@@ -565,3 +565,81 @@ fn caps_mid_tick_drops_batched_entries_queued_before_it() {
     let g = h.got(p);
     assert_eq!((g.originals(), g.records().len()), (0, 1), "{g:?}");
 }
+
+/// What the transport has been handed so far, without running a tick.
+fn sent_so_far(h: &mut H, p: PlayerId) -> Got {
+    h.lo.collect(&mut h.zone);
+    h.got(p)
+}
+
+#[test]
+fn a_weapon_is_sent_at_once_and_movement_waits_for_the_tick() {
+    let dir = temp_zone(GLOBAL);
+    let mut h = H::new(&dir);
+    let sender = h.join("sender-three", 0, false, "posext");
+    let other = h.join("sender-four", 0, false, "posext");
+    let classic = h.join("classic-pilot-two", 0, false, "posext");
+    let granted = h.join("ext-pilot-four", 0, true, "posext");
+    let also = h.join("ext-pilot-five", 0, true, "posext");
+    h.tick(5);
+    for p in [sender, other, classic, granted, also] {
+        h.got(p);
+    }
+
+    // movement from one player, then a shot from another, in the same tick
+    h.pos(other, |c| c.x = 8070);
+    let mut word = WeaponInfo::default();
+    word.set_kind(weapon_type::BULLET);
+    h.pos(sender, |c| {
+        c.x = 8160;
+        c.weapon = word;
+    });
+    let sent_at = h.t as u32;
+    let g = sent_so_far(&mut h, granted);
+    let [r] = &g.records()[..] else {
+        panic!("only the shot leaves before the tick, got {g:?}");
+    };
+    assert_eq!((r.pid, r.x, r.weapon), (sender.0, 8160 * 256, Some(word.0)));
+    assert_eq!(
+        r.time(g.posext[0].base_time),
+        sent_at,
+        "stamped when relayed"
+    );
+    assert_eq!(g.frames, 1);
+    // encoded once: every recipient with the same tail gets the same bytes
+    let g2 = sent_so_far(&mut h, also);
+    assert_eq!(g2.posext, g.posext);
+    assert_eq!(sent_so_far(&mut h, classic).weapon.len(), 1, "0x05 at once");
+
+    // the movement goes out at the tick, and the shot is not sent again
+    h.tick(1);
+    let g = h.got(granted);
+    let [r] = &g.records()[..] else {
+        panic!("expected the movement record at the tick, got {g:?}");
+    };
+    assert_eq!((r.pid, r.x, r.weapon), (other.0, 8070 * 256, None));
+}
+
+#[test]
+fn movement_from_many_players_still_shares_a_frame_at_the_tick() {
+    let dir = temp_zone(GLOBAL);
+    let mut h = H::new(&dir);
+    let senders: Vec<_> = (0..4)
+        .map(|i| h.join(&format!("mover-{i}"), 0, false, "posext"))
+        .collect();
+    let granted = h.join("ext-pilot-six", 0, true, "posext");
+    h.tick(5);
+    h.got(granted);
+
+    for &s in &senders {
+        h.pos(s, |_| {});
+    }
+    assert!(
+        sent_so_far(&mut h, granted).posext.is_empty(),
+        "waits for the tick"
+    );
+    h.tick(1);
+    let g = h.got(granted);
+    assert_eq!(g.frames, 1, "{g:?}");
+    assert_eq!(g.records().len(), senders.len());
+}

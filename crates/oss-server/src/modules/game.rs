@@ -56,8 +56,14 @@
 //! or `0x3A`. Every update it would have been sent becomes a `POS_EXT`
 //! record instead, sent once per tick in as few frames as fit the
 //! recipient's frame limit, unreliably, as the spec page `positions-ext`
-//! says. As the original relay encodes a position once for every recipient,
-//! each update is stored once per tick and encoded once per tail; a
+//! says. An update that carries a weapon does not wait for the tick: it is
+//! encoded once and sent at once, one record to a frame, as the original
+//! `0x05` is. Sending every update at once would cost a frame per record
+//! instead of one per recipient per tick, many times the frames in a crowded
+//! arena (`docs/performance.md`); a weapon is the update a player reacts to,
+//! and a client drops the older movement records that arrive after it. As
+//! the original relay encodes a position once for every recipient, each
+//! update is stored once per tick and encoded once per tail; a
 //! recipient's share of it is a small index, and its frames are copies of
 //! those bytes (`PosTick`). Which updates it gets is decided exactly as for any
 //! other client; only the encoding differs. A record carries what the
@@ -1036,7 +1042,8 @@ fn extra_bytes(e: &ExtraPositionData) -> [u8; 10] {
 }
 
 /// Queues this update for the `positions_ext` recipients in `scratch.posext`:
-/// the update once, and one fan entry per recipient.
+/// the update once, and one fan entry per recipient. An update carrying a
+/// weapon is sent at once instead ([`send_posext_now`]).
 fn queue_posext(
     zone: &mut Zone,
     pid: PlayerId,
@@ -1048,6 +1055,17 @@ fn queue_posext(
     let energy = pos.energy as u16;
     let mut extra = pos.extra.unwrap_or_default();
     extra.energy = energy;
+    if pos.weapon.kind() != weapon_type::NONE {
+        let update = PosUpdate {
+            time,
+            rec: pos_record(pid, pos, latency),
+            energy,
+            extra: extra_bytes(&extra),
+            live: true,
+        };
+        send_posext_now(zone, update, &scratch.posext);
+        return;
+    }
     let tick = zone.res.get_or_default::<PosTick>();
     let u = tick.updates.len() as u32;
     tick.updates.push(PosUpdate {
@@ -1084,6 +1102,57 @@ struct PosScratch {
     order: Vec<u32>,
     /// Made at the first flush, at the first recipient's frame limit.
     writer: Option<PosExtWriter>,
+    /// The three tail variants of an update sent at once.
+    now: EncodedRecords,
+}
+
+/// Sends `u` to `recipients` now, one record in a frame each, without waiting
+/// for the tick: the weapon an update carries is what a player reacts to, as
+/// the original relay sends `0x05` at once. Its three tail variants are
+/// encoded once for every recipient.
+fn send_posext_now(zone: &mut Zone, mut u: PosUpdate, recipients: &[(PlayerId, Tail)]) {
+    let mut scratch = std::mem::take(zone.res.get_or_default::<PosScratch>());
+    scratch.now.clear();
+    // relayed now: the frame's base time is the update's own
+    u.rec.dt = 0;
+    for tail in [Tail::Plain, Tail::Energy, Tail::Extra] {
+        u.rec.energy = (tail == Tail::Energy).then_some(u.energy);
+        u.rec.extra = (tail == Tail::Extra).then_some(u.extra);
+        if let Err(e) = scratch.now.push(&u.rec) {
+            // pos_record keeps every field in range, so this is not expected
+            tracing::warn!(target: "game", pid = u.rec.pid, "can't encode POS_EXT: {e}");
+            *zone.res.get_or_default::<PosScratch>() = scratch;
+            return;
+        }
+    }
+    for &(id, tail) in recipients {
+        let Some(p) = zone.players.get(id) else {
+            continue;
+        };
+        let max_frame = p.ext.get::<PositionsExt>().map(|g| g.max_frame);
+        let (Some(max_frame), PlayerStatus::Playing) = (max_frame, p.status) else {
+            continue;
+        };
+        let writer = match &mut scratch.writer {
+            Some(w) => w.set_max_frame(max_frame).map(|()| w),
+            None => PosExtWriter::new(max_frame).map(|w| scratch.writer.insert(w)),
+        };
+        let writer = match writer {
+            Ok(w) => w,
+            Err(e) => {
+                tracing::warn!(target: "game", pid = id.0, "can't pack POS_EXT: {e}");
+                continue;
+            }
+        };
+        writer.set_base_time(u.time);
+        let sent = writer.write_all_encoded(&scratch.now, [tail as usize], |frame| {
+            zone.send(id, frame, SendFlags::DROPPABLE);
+        });
+        if let Err(e) = sent {
+            tracing::warn!(target: "game", pid = id.0, "can't encode POS_EXT: {e}");
+        }
+    }
+    *zone.res.get_or_default::<PosScratch>() = scratch;
 }
 
 /// Sends every queued `POS_EXT` record now: per recipient, in as few frames
