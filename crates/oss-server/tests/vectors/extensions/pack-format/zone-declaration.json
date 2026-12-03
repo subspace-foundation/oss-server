@@ -1,0 +1,183 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "pack-format",
+  "spec_version": "0.1.0",
+  "description": "Parsing the [Packs] arena setting.",
+  "cases": [
+    {
+      "id": "one-each",
+      "description": "One required and one optional pack.",
+      "section": "zone-declaration",
+      "op": "parse_packs_setting",
+      "input": {
+        "required": "example.voice-menu 1.0.0",
+        "optional": "example.lights 1.0.0"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "required": [
+            {
+              "pack_id": "example.voice-menu",
+              "version": "1.0.0"
+            }
+          ],
+          "optional": [
+            {
+              "pack_id": "example.lights",
+              "version": "1.0.0"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "empty",
+      "description": "No packs: the arena is open to every client.",
+      "section": "zone-declaration",
+      "op": "parse_packs_setting",
+      "input": {
+        "required": "",
+        "optional": ""
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "required": [],
+          "optional": []
+        }
+      }
+    },
+    {
+      "id": "several-with-spaces",
+      "description": "Several entries, extra spaces trimmed.",
+      "section": "zone-declaration",
+      "op": "parse_packs_setting",
+      "input": {
+        "required": " example.voice-menu  1.0.0 ,example.shop 2.1.0",
+        "optional": ""
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "required": [
+            {
+              "pack_id": "example.voice-menu",
+              "version": "1.0.0"
+            },
+            {
+              "pack_id": "example.shop",
+              "version": "2.1.0"
+            }
+          ],
+          "optional": []
+        }
+      }
+    },
+    {
+      "id": "missing-version",
+      "description": "An entry without a version.",
+      "section": "zone-declaration",
+      "op": "parse_packs_setting",
+      "input": {
+        "required": "example.voice-menu",
+        "optional": ""
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_setting_entry",
+          "where": "Required",
+          "message": "Required entry \"example.voice-menu\" must be a pack id and a version, like \"example.voice-menu 1.0.0\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-id",
+      "description": "An invalid pack id.",
+      "section": "zone-declaration",
+      "op": "parse_packs_setting",
+      "input": {
+        "required": "Voice 1.0.0",
+        "optional": ""
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "invalid_pack_id",
+          "where": "Required",
+          "message": "Required pack id \"Voice\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64)."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-version",
+      "description": "An invalid version.",
+      "section": "zone-declaration",
+      "op": "parse_packs_setting",
+      "input": {
+        "required": "example.voice-menu 1.0",
+        "optional": ""
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "invalid_version",
+          "where": "Required",
+          "message": "Required version \"1.0\" is not a version like \"1.0.0\" (each part at most 65535)."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "in-both",
+      "description": "A pack both required and optional.",
+      "section": "zone-declaration",
+      "op": "parse_packs_setting",
+      "input": {
+        "required": "example.lights 1.0.0",
+        "optional": "example.lights 1.0.0"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "duplicate_pack",
+          "where": "Optional",
+          "message": "\"example.lights\" is listed more than once in [Packs]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "trailing-comma",
+      "description": "An empty entry after a trailing comma.",
+      "section": "zone-declaration",
+      "op": "parse_packs_setting",
+      "input": {
+        "required": "example.voice-menu 1.0.0,",
+        "optional": ""
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_setting_entry",
+          "where": "Required",
+          "message": "Required entry \"\" must be a pack id and a version, like \"example.voice-menu 1.0.0\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}

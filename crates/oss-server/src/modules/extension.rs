@@ -1,0 +1,736 @@
+//! `extension`: the Open SubSpace extension handshake, pack downloads and
+//! pack `DATA` routing.
+//!
+//! Implements the server side of the extension spec 0.1.0 (draft): the
+//! extension frame (`oss_proto::ext`, provisional type `0x40`), its `CAPS` /
+//! `CAPS_ACK` handshake, `PACK_WANT` answered with `PACK_BLOB` over a sized
+//! transfer or with `PACK_UNAVAILABLE`, and `DATA` routed to other modules by
+//! pack id.
+//!
+//! # Packs
+//!
+//! A zone serves pack archives from `Packs:Directory` (default `packs`), one
+//! file per pack and version, named `<pack_id>-<version>.zip`, keyed by the
+//! SHA-256 of the file. They are listed in `[Packs]`:
+//!
+//! ```ini
+//! [Packs]
+//! Required = example.voice-menu 1.0.0
+//! Optional = example.lights 1.0.0, example.hud 0.2.1
+//! ```
+//!
+//! - In `global.conf` this is the zone's catalog: the packs every `CAPS_ACK`
+//!   offers, flagged required or optional as listed there. `CAPS` arrives
+//!   right after login, before the player picks an arena, so the offer can't
+//!   depend on the arena, and it is fixed for the session.
+//! - In an arena's `arena.conf` it is what the arena needs, chosen from the
+//!   catalog. An arena that requires a pack the catalog doesn't list can't be
+//!   satisfied by anyone, so it refuses everyone and the error is logged; an
+//!   optional pack the catalog doesn't list is skipped with a warning.
+//!
+//! Entering an arena whose `Required` list is not empty waits until the
+//! client holds each required pack: listed in its `CAPS`, or sent to it. A
+//! client that never sent `CAPS` (Continuum, or any classic client), or that
+//! can't get a required pack, is refused the way `arenaperm` refuses: it is
+//! told why and sent to the first running arena that requires no packs. If
+//! there is none, the refusal is logged and the player stays where they were
+//! sent. Arenas with an empty `Required` list admit everyone, and a client
+//! that never sent `CAPS` is never sent an extension frame.
+//!
+//! The full archive checks of the pack format (zip safety, manifest id and
+//! version) are not done here yet: the module checks that the file exists
+//! and hashes it.
+//!
+//! # Pack data
+//!
+//! A module that implements a pack's server side listens for
+//! [`ExtensionData`] with its pack id and answers with [`send_data`], which
+//! stamps the player's `pack_idx` for that pack.
+//!
+//! Malformed frames are dropped and logged at debug level. Nothing here
+//! disconnects a player.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use oss_proto::ext::{
+    self, AckPack, Capabilities, Caps, CapsAck, Frame, Message, PackEntry, Via, check_ack,
+};
+use sha2::{Digest, Sha256};
+
+use crate::arena::{ArenaId, ArenaStatus};
+use crate::module::{Module, ModuleError};
+use crate::net::SendFlags;
+use crate::player::PlayerId;
+use crate::registry::{Event, Owner, Scope};
+use crate::zone::Zone;
+
+use super::arenaman::{ArenaAction, ArenaActionKind};
+use super::core::{Action, ArenaEntryGate, PlayerAction};
+
+/// Default folder for pack archives, relative to the zone directory.
+pub const DEFAULT_PACK_DIR: &str = "packs";
+
+// ---- the [Packs] setting ----------------------------------------------------
+
+/// A pack named in `[Packs]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackRef {
+    /// Pack id.
+    pub pack_id: String,
+    /// Version text, `major.minor.patch`.
+    pub version: String,
+}
+
+/// A parsed `[Packs]` section.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PacksSetting {
+    /// `Required`, in order.
+    pub required: Vec<PackRef>,
+    /// `Optional`, in order.
+    pub optional: Vec<PackRef>,
+}
+
+/// Why a `[Packs]` section is invalid, with the spec's code and message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PacksError {
+    /// `bad_setting_entry`, `invalid_pack_id`, `invalid_version` or
+    /// `duplicate_pack`.
+    pub code: &'static str,
+    /// `Required` or `Optional`.
+    pub r#where: &'static str,
+    /// The message to log.
+    pub message: String,
+}
+
+impl std::fmt::Display for PacksError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// Whether `id` is a valid pack id: 1–64 of `a`–`z`, `0`–`9`, `.`, `_`, `-`.
+pub fn valid_pack_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|c| matches!(c, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
+}
+
+/// Parses `major.minor.patch`: decimal, no leading zeros, each part ≤ 65535.
+pub fn parse_version(v: &str) -> Option<[u16; 3]> {
+    let mut out = [0u16; 3];
+    let mut parts = v.split('.');
+    for slot in &mut out {
+        let p = parts.next()?;
+        if p.is_empty()
+            || p.len() > 5
+            || !p.bytes().all(|c| c.is_ascii_digit())
+            || (p.len() > 1 && p.starts_with('0'))
+        {
+            return None;
+        }
+        *slot = p.parse().ok()?;
+    }
+    parts.next().is_none().then_some(out)
+}
+
+/// Parses the `Required` and `Optional` settings of `[Packs]` (the spec's
+/// `parse_packs_setting`). An empty or missing setting means no packs.
+pub fn parse_packs_setting(required: &str, optional: &str) -> Result<PacksSetting, PacksError> {
+    let mut out = PacksSetting::default();
+    let mut seen = HashSet::new();
+    for (field, text, list) in [
+        ("Required", required, &mut out.required),
+        ("Optional", optional, &mut out.optional),
+    ] {
+        if text.trim().is_empty() {
+            continue;
+        }
+        for entry in text.split(',') {
+            let entry = entry.trim();
+            let words: Vec<&str> = entry.split_whitespace().collect();
+            let [id, version] = words[..] else {
+                return Err(PacksError {
+                    code: "bad_setting_entry",
+                    r#where: field,
+                    message: format!(
+                        "{field} entry \"{entry}\" must be a pack id and a version, like \"example.voice-menu 1.0.0\"."
+                    ),
+                });
+            };
+            if !valid_pack_id(id) {
+                return Err(PacksError {
+                    code: "invalid_pack_id",
+                    r#where: field,
+                    message: format!(
+                        "{field} pack id \"{id}\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64)."
+                    ),
+                });
+            }
+            if parse_version(version).is_none() {
+                return Err(PacksError {
+                    code: "invalid_version",
+                    r#where: field,
+                    message: format!(
+                        "{field} version \"{version}\" is not a version like \"1.0.0\" (each part at most 65535)."
+                    ),
+                });
+            }
+            if !seen.insert(id.to_owned()) {
+                return Err(PacksError {
+                    code: "duplicate_pack",
+                    r#where: field,
+                    message: format!("\"{id}\" is listed more than once in [Packs]."),
+                });
+            }
+            list.push(PackRef {
+                pack_id: id.to_owned(),
+                version: version.to_owned(),
+            });
+        }
+    }
+    Ok(out)
+}
+
+// ---- the zone's catalog -----------------------------------------------------
+
+/// A pack archive the zone serves.
+#[derive(Debug)]
+pub struct ZonePack {
+    /// Pack id.
+    pub pack_id: String,
+    /// Version.
+    pub version: [u16; 3],
+    /// SHA-256 of the archive.
+    pub sha256: [u8; 32],
+    /// The complete `PACK_BLOB` frame, sent as a sized transfer.
+    blob: Arc<[u8]>,
+}
+
+impl ZonePack {
+    fn entry(&self) -> PackEntry {
+        PackEntry {
+            id: self.pack_id.clone(),
+            version: self.version,
+            sha256: self.sha256,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Catalog {
+    dir: PathBuf,
+    /// Packs in the order they joined, with whether any list requires them.
+    packs: Vec<(Arc<ZonePack>, bool)>,
+}
+
+/// The catalog's pack for an arena's `[Packs]` entry.
+fn catalog_pack(zone: &Zone, r: &PackRef) -> Option<Arc<ZonePack>> {
+    let version = parse_version(&r.version)?;
+    zone.res.get::<Catalog>().and_then(|c| {
+        c.packs
+            .iter()
+            .find(|(p, _)| p.pack_id == r.pack_id && p.version == version)
+            .map(|(p, _)| p.clone())
+    })
+}
+
+/// Reads and hashes `<dir>/<id>-<version>.zip`, adding it to the catalog.
+/// `[Packs]` parsing already refused a pack id listed twice.
+fn load_pack(zone: &mut Zone, r: &PackRef, required: bool) -> Option<Arc<ZonePack>> {
+    let version = parse_version(&r.version)?;
+    let dir = zone.res.get_or_default::<Catalog>().dir.clone();
+    let path = dir.join(format!("{}-{}.zip", r.pack_id, r.version));
+    let Some(zip) = zone.cfg.source().read(&path) else {
+        tracing::error!(target: "extension", file = %path.display(), "pack archive not found");
+        return None;
+    };
+    let sha256: [u8; 32] = Sha256::digest(&zip).into();
+    // the long flag: the payload runs to the end of the sized transfer
+    let frame = Frame {
+        pack_idx: ext::CONTROL,
+        long: true,
+        message: Message::PackBlob { sha256, zip },
+    };
+    let blob = match frame.encode(Via::Sized) {
+        Ok(b) => Arc::from(b),
+        Err(e) => {
+            tracing::error!(target: "extension", file = %path.display(), "pack archive can't be sent: {e}");
+            return None;
+        }
+    };
+    let pack = Arc::new(ZonePack {
+        pack_id: r.pack_id.clone(),
+        version,
+        sha256,
+        blob,
+    });
+    tracing::info!(target: "extension", pack = %r.pack_id, version = %r.version, "pack loaded");
+    zone.res
+        .get_or_default::<Catalog>()
+        .packs
+        .push((pack.clone(), required));
+    Some(pack)
+}
+
+fn read_setting(cfg: &crate::config::ConfigFile) -> Result<PacksSetting, PacksError> {
+    parse_packs_setting(
+        cfg.get("Packs", "Required").unwrap_or(""),
+        cfg.get("Packs", "Optional").unwrap_or(""),
+    )
+}
+
+// ---- per-arena and per-player state -----------------------------------------
+
+/// What an arena needs, from its `[Packs]`.
+#[derive(Debug, Default)]
+struct ArenaPacks {
+    /// Hashes of the required packs.
+    required: Vec<[u8; 32]>,
+    /// `[Packs]` was invalid or a required pack couldn't be loaded: nobody
+    /// can satisfy this arena.
+    broken: bool,
+}
+
+/// A player's extension session, created by their first valid `CAPS`.
+#[derive(Debug, Default)]
+struct Session {
+    /// Packs offered in `CAPS_ACK`; the index is the `pack_idx`.
+    offered: Vec<Arc<ZonePack>>,
+    /// Hashes the client said it holds.
+    held: HashSet<[u8; 32]>,
+    /// Hashes sent to it with `PACK_BLOB`.
+    sent: HashSet<[u8; 32]>,
+}
+
+impl Session {
+    fn has(&self, sha: &[u8; 32]) -> bool {
+        self.held.contains(sha) || self.sent.contains(sha)
+    }
+    fn offers(&self, sha: &[u8; 32]) -> bool {
+        self.offered.iter().any(|p| &p.sha256 == sha)
+    }
+}
+
+/// Where a player stands with an arena's required packs.
+#[derive(Debug, PartialEq, Eq)]
+enum Standing {
+    /// Nothing required, or everything held.
+    Ok,
+    /// Still downloading.
+    Waiting,
+    /// Can't be satisfied this session.
+    Refused,
+}
+
+fn standing(zone: &Zone, player: PlayerId, arena: ArenaId) -> Standing {
+    let Some(needs) = zone
+        .arenas
+        .get(arena)
+        .and_then(|a| a.ext.get::<ArenaPacks>())
+    else {
+        return Standing::Ok;
+    };
+    if needs.broken {
+        return Standing::Refused;
+    }
+    if needs.required.is_empty() {
+        return Standing::Ok;
+    }
+    let Some(s) = zone
+        .players
+        .get(player)
+        .and_then(|p| p.ext.get::<Session>())
+    else {
+        return Standing::Refused;
+    };
+    if needs.required.iter().any(|sha| !s.offers(sha)) {
+        return Standing::Refused;
+    }
+    if needs.required.iter().all(|sha| s.has(sha)) {
+        Standing::Ok
+    } else {
+        Standing::Waiting
+    }
+}
+
+/// Holds arena entry while a player is still downloading required packs.
+struct Gate;
+
+impl ArenaEntryGate for Gate {
+    fn ready(&self, zone: &Zone, player: PlayerId, arena: ArenaId) -> bool {
+        standing(zone, player, arena) != Standing::Waiting
+    }
+}
+
+/// `arenaperm`'s refusal: tell the player and send them to the first running
+/// arena they can enter.
+fn on_pre_enter(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
+    if standing(zone, player, arena) == Standing::Ok {
+        return;
+    }
+    let name = zone
+        .arenas
+        .get(arena)
+        .map(|a| a.name.clone())
+        .unwrap_or_default();
+    let elsewhere = zone.arenas.ids().into_iter().find(|&id| {
+        id != arena
+            && zone
+                .arenas
+                .get(id)
+                .is_some_and(|a| a.status == ArenaStatus::Running)
+            && standing(zone, player, id) == Standing::Ok
+    });
+    let Some(other) = elsewhere else {
+        tracing::warn!(target: "extension", pid = player.0, arena = %name, "no arena without required packs to send them to");
+        return;
+    };
+    if let Some(p) = zone.players.get_mut(player) {
+        p.arena = Some(other);
+    }
+    super::chat::message(
+        zone,
+        player,
+        &format!("Arena {name} requires add-on packs this client can't load."),
+    );
+    tracing::info!(target: "extension", pid = player.0, arena = %name, "refused: required packs");
+}
+
+fn on_arena(zone: &mut Zone, arena: ArenaId, kind: ArenaActionKind) {
+    match kind {
+        ArenaActionKind::Create | ArenaActionKind::ConfChanged => {
+            let Some(cfg) = zone.arenas.get(arena).map(|a| a.cfg.clone()) else {
+                return;
+            };
+            let mut needs = ArenaPacks::default();
+            match read_setting(&cfg) {
+                Ok(setting) => {
+                    for r in &setting.required {
+                        match catalog_pack(zone, r) {
+                            Some(p) => needs.required.push(p.sha256),
+                            None => {
+                                tracing::error!(target: "extension", arena = arena.0, pack = %r.pack_id, version = %r.version, "required pack is not in the zone's [Packs] in global.conf");
+                                needs.broken = true;
+                            }
+                        }
+                    }
+                    for r in &setting.optional {
+                        if catalog_pack(zone, r).is_none() {
+                            tracing::warn!(target: "extension", arena = arena.0, pack = %r.pack_id, version = %r.version, "optional pack is not in the zone's [Packs] in global.conf; skipped");
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::error!(target: "extension", arena = arena.0, code = e.code, "{e}");
+                    needs.broken = true;
+                }
+            }
+            if needs.broken {
+                tracing::error!(target: "extension", arena = arena.0, "arena's required packs can't be served; nobody can enter it");
+            }
+            if let Some(a) = zone.arenas.get_mut(arena) {
+                a.ext.insert(needs);
+            }
+        }
+        ArenaActionKind::Destroy => {
+            if let Some(a) = zone.arenas.get_mut(arena) {
+                a.ext.remove::<ArenaPacks>();
+            }
+        }
+        _ => {}
+    }
+}
+
+// ---- packets ------------------------------------------------------------------
+
+fn send_frame(zone: &mut Zone, player: PlayerId, frame: &Frame) {
+    match frame.encode(Via::DATAGRAM) {
+        Ok(bytes) => zone.send(player, &bytes, SendFlags::RELIABLE),
+        Err(e) => tracing::warn!(target: "extension", pid = player.0, "can't encode frame: {e}"),
+    }
+}
+
+fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
+    if zone
+        .players
+        .get(player)
+        .is_none_or(|p| p.ext.get::<Session>().is_some())
+    {
+        return; // a later CAPS in the same session is ignored
+    }
+    let mut packs: Vec<(Arc<ZonePack>, bool)> = zone
+        .res
+        .get::<Catalog>()
+        .map(|c| c.packs.clone())
+        .unwrap_or_default();
+    // required first, so they survive if the list has to be cut to fit
+    packs.sort_by_key(|(_, required)| !required);
+    // Nothing the client offers is implemented here yet, so nothing is
+    // granted: the session keeps the original datagram size and behaviour.
+    let mut ack = CapsAck {
+        ext_protocol: caps.ext_protocol.min(ext::PROTO),
+        caps: Capabilities::default(),
+        packs: packs
+            .iter()
+            .enumerate()
+            .map(|(i, (p, required))| AckPack {
+                pack: p.entry(),
+                required: *required,
+                pack_idx: i as u16,
+            })
+            .collect(),
+    };
+    let frame = loop {
+        let f = Frame::control(Message::CapsAck(ack.clone()));
+        match f.encode(Via::DATAGRAM) {
+            Ok(_) => break f,
+            Err(_) if !ack.packs.is_empty() => {
+                let dropped = ack.packs.pop();
+                tracing::warn!(target: "extension", pack = ?dropped.map(|p| p.pack.id), "pack list too long for CAPS_ACK; pack left out");
+            }
+            Err(e) => {
+                tracing::warn!(target: "extension", pid = player.0, "can't build CAPS_ACK: {e}");
+                return;
+            }
+        }
+    };
+    if let Err(e) = check_ack(caps, &ack) {
+        tracing::error!(target: "extension", "CAPS_ACK would grant what wasn't offered: {e}");
+        return;
+    }
+    let session = Session {
+        offered: packs
+            .into_iter()
+            .take(ack.packs.len())
+            .map(|(p, _)| p)
+            .collect(),
+        held: caps.packs.iter().map(|p| p.sha256).collect(),
+        sent: HashSet::new(),
+    };
+    if let Some(p) = zone.players.get_mut(player) {
+        p.ext.insert(session);
+    }
+    send_frame(zone, player, &frame);
+    tracing::debug!(target: "extension", pid = player.0, packs = ack.packs.len(), "CAPS answered");
+}
+
+fn on_pack_want(zone: &mut Zone, player: PlayerId, sha256: [u8; 32]) {
+    let Some(s) = zone
+        .players
+        .get_mut(player)
+        .and_then(|p| p.ext.get_mut::<Session>())
+    else {
+        return;
+    };
+    let Some(pack) = s.offered.iter().find(|p| p.sha256 == sha256).cloned() else {
+        // only hashes offered to this client are served
+        send_frame(
+            zone,
+            player,
+            &Frame::control(Message::PackUnavailable { sha256, reason: 1 }),
+        );
+        return;
+    };
+    s.sent.insert(sha256);
+    zone.send_sized(player, pack.blob.clone());
+    tracing::debug!(target: "extension", pid = player.0, pack = %pack.pack_id, bytes = pack.blob.len(), "pack sent");
+}
+
+/// A pack's `DATA` from a client, for the module that implements the pack.
+#[derive(Debug, Clone)]
+pub struct ExtensionData {
+    /// Sender.
+    pub player: PlayerId,
+    /// The sender's arena, if any.
+    pub arena: Option<ArenaId>,
+    /// The pack the data belongs to.
+    pub pack_id: String,
+    /// The payload, defined by the pack.
+    pub payload: Vec<u8>,
+}
+
+impl Event for ExtensionData {
+    fn arena(&self) -> Option<ArenaId> {
+        self.arena
+    }
+}
+
+fn on_data(zone: &mut Zone, player: PlayerId, pack_idx: u16, payload: Vec<u8>) {
+    let Some(p) = zone.players.get(player) else {
+        return;
+    };
+    let Some(pack_id) = p
+        .ext
+        .get::<Session>()
+        .and_then(|s| s.offered.get(usize::from(pack_idx)))
+        .map(|z| z.pack_id.clone())
+    else {
+        tracing::debug!(target: "extension", pid = player.0, pack_idx, "DATA on an unassigned pack_idx");
+        return;
+    };
+    let ev = ExtensionData {
+        player,
+        arena: p.arena,
+        pack_id,
+        payload,
+    };
+    zone.fire(&ev);
+}
+
+fn on_ext_packet(zone: &mut Zone, player: PlayerId, pkt: &[u8]) {
+    let frame = match Frame::decode(pkt, Via::DATAGRAM) {
+        Ok(f) => f,
+        Err(e) => {
+            tracing::debug!(target: "extension", pid = player.0, code = e.code(), "extension frame dropped: {e}");
+            return;
+        }
+    };
+    let has_session = zone
+        .players
+        .get(player)
+        .is_some_and(|p| p.ext.get::<Session>().is_some());
+    match frame.message {
+        Message::Caps(c) => on_caps(zone, player, &c),
+        // nothing but CAPS before the handshake
+        _ if !has_session => {
+            tracing::debug!(target: "extension", pid = player.0, "extension frame before CAPS dropped");
+        }
+        Message::PackWant { sha256 } => on_pack_want(zone, player, sha256),
+        Message::Data(payload) => on_data(zone, player, frame.pack_idx, payload),
+        // server-to-client messages sent the wrong way are ignored
+        _ => {}
+    }
+}
+
+// ---- for other modules ------------------------------------------------------
+
+/// Sends a pack's `DATA` to `player` on that player's `pack_idx` for
+/// `pack_id`. Returns false, sending nothing, if the player has no extension
+/// session or wasn't offered the pack.
+pub fn send_data(zone: &mut Zone, player: PlayerId, pack_id: &str, payload: &[u8]) -> bool {
+    let Some(idx) = zone
+        .players
+        .get(player)
+        .and_then(|p| p.ext.get::<Session>())
+        .and_then(|s| s.offered.iter().position(|p| p.pack_id == pack_id))
+    else {
+        return false;
+    };
+    let Ok(idx) = u16::try_from(idx) else {
+        return false;
+    };
+    match Frame::data(idx, payload.to_vec()).encode(Via::DATAGRAM) {
+        Ok(bytes) => {
+            zone.send(player, &bytes, SendFlags::RELIABLE);
+            true
+        }
+        Err(e) => {
+            tracing::warn!(target: "extension", pid = player.0, pack = pack_id, "can't send pack data: {e}");
+            false
+        }
+    }
+}
+
+/// Whether `player` completed the handshake and holds (or was sent) `pack_id`.
+pub fn has_pack(zone: &Zone, player: PlayerId, pack_id: &str) -> bool {
+    zone.players
+        .get(player)
+        .and_then(|p| p.ext.get::<Session>())
+        .is_some_and(|s| {
+            s.offered
+                .iter()
+                .any(|p| p.pack_id == pack_id && s.has(&p.sha256))
+        })
+}
+
+// ---- the module ---------------------------------------------------------------
+
+/// The `extension` module.
+pub struct ExtensionModule;
+
+impl Module for ExtensionModule {
+    fn load(&self, zone: &mut Zone, me: Owner) -> Result<(), ModuleError> {
+        let global = zone.cfg.global().clone();
+        zone.res.insert(Catalog {
+            dir: PathBuf::from(global.get("Packs", "Directory").unwrap_or(DEFAULT_PACK_DIR)),
+            packs: Vec::new(),
+        });
+        match read_setting(&global) {
+            Ok(setting) => {
+                for r in &setting.required {
+                    load_pack(zone, r, true);
+                }
+                for r in &setting.optional {
+                    load_pack(zone, r, false);
+                }
+            }
+            Err(e) => {
+                tracing::error!(target: "extension", file = "global.conf", code = e.code, "{e}");
+            }
+        }
+        // arenas already running when the module is loaded
+        for id in zone.arenas.ids() {
+            on_arena(zone, id, ArenaActionKind::Create);
+        }
+        zone.reg
+            .provide::<dyn ArenaEntryGate>(me, Scope::Global, Arc::new(Gate));
+        zone.on_packet(me, ext::TYPE, on_ext_packet);
+        zone.on::<ArenaAction>(me, Scope::Global, |z, ev| on_arena(z, ev.arena, ev.action));
+        zone.on::<PlayerAction>(me, Scope::Global, |z, ev| {
+            if ev.action == Action::PreEnterArena
+                && let Some(arena) = ev.arena
+            {
+                on_pre_enter(z, ev.player, arena);
+            }
+        });
+        Ok(())
+    }
+
+    fn unload(&self, zone: &mut Zone, _me: Owner) {
+        zone.res.remove::<Catalog>();
+        for id in zone.arenas.ids() {
+            if let Some(a) = zone.arenas.get_mut(id) {
+                a.ext.remove::<ArenaPacks>();
+            }
+        }
+        for id in zone.players.ids() {
+            if let Some(p) = zone.players.get_mut(id) {
+                p.ext.remove::<Session>();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions() {
+        assert_eq!(parse_version("1.0.0"), Some([1, 0, 0]));
+        assert_eq!(parse_version("0.2.65535"), Some([0, 2, 65535]));
+        for bad in [
+            "1.0",
+            "1.0.0.0",
+            "01.0.0",
+            "1.0.65536",
+            "1.-1.0",
+            "",
+            "a.b.c",
+            "1..0",
+        ] {
+            assert_eq!(parse_version(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn pack_ids() {
+        assert!(valid_pack_id("example.voice-menu_2"));
+        assert!(!valid_pack_id("Voice"));
+        assert!(!valid_pack_id(""));
+        assert!(!valid_pack_id(&"a".repeat(65)));
+    }
+}
