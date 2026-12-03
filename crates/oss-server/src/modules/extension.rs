@@ -57,8 +57,17 @@
 //! the player on screen (spec page `position-rate`). The settings packet, and
 //! so `Misc:SendPositionDelay` for every other client, is unchanged.
 //!
-//! Nothing else the client offers is granted yet, so the frame limit stays at
-//! [`ext::DEFAULT_FRAME_LIMIT`].
+//! `max_datagram` is granted when the client offers it and
+//! `Extensions:MaxDatagram` in `global.conf` is above 0 (default
+//! [`DEFAULT_MAX_DATAGRAM`] bytes, never above 1400): the grant is the smaller
+//! of the offer and that ceiling. Right after the `CAPS_ACK` that grants it,
+//! the connection switches to the larger transport limits (spec page
+//! `extension-packet`, "Core transport with `max_datagram`"): datagrams of up
+//! to N bytes, slices of N − 32 and 64 reliables in flight. The session's
+//! extension frame limit becomes N − 32 too. Clients that do not offer it, and
+//! classic clients, keep the original limits.
+//!
+//! Nothing else the client offers is granted yet.
 //!
 //! # Pack data
 //!
@@ -246,6 +255,9 @@ struct Catalog {
     /// `Extensions:PositionDelay`: the shortest `position_rate` delay granted,
     /// in ticks; 0 grants none.
     position_delay: u8,
+    /// `Extensions:MaxDatagram`: the largest `max_datagram` granted, in
+    /// bytes; 0 grants none.
+    max_datagram: u16,
     /// Packs in the order they joined, with whether any list requires them.
     packs: Vec<(Arc<ZonePack>, bool)>,
 }
@@ -347,8 +359,26 @@ pub fn grant_position_delay(offered: Option<u8>, zone_delay: u8) -> Option<u8> {
     (zone_delay > 0).then(|| offered.max(zone_delay).min(*ext::POSITION_RATE_RANGE.end()))
 }
 
+/// `Extensions:MaxDatagram` when it is not set: room for a full-size slice
+/// on any path with a 1280-byte IPv6 minimum MTU.
+pub const DEFAULT_MAX_DATAGRAM: u16 = 1200;
+
+/// The `max_datagram` to grant for an offer, given the zone's ceiling
+/// (0 = never): the smaller of the two, or `None`. A ceiling outside
+/// [`ext::MAX_DATAGRAM_RANGE`] is brought into it.
+pub fn grant_max_datagram(offered: Option<u16>, ceiling: u16) -> Option<u16> {
+    let offered = offered.filter(|n| ext::MAX_DATAGRAM_RANGE.contains(n))?;
+    (ceiling > 0).then(|| {
+        let ceiling = ceiling.clamp(
+            *ext::MAX_DATAGRAM_RANGE.start(),
+            *ext::MAX_DATAGRAM_RANGE.end(),
+        );
+        offered.min(ceiling)
+    })
+}
+
 /// A player's extension session, created by their first valid `CAPS`.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Session {
     /// Packs offered in `CAPS_ACK`; the index is the `pack_idx`.
     offered: Vec<Arc<ZonePack>>,
@@ -356,6 +386,21 @@ struct Session {
     held: HashSet<[u8; 32]>,
     /// Hashes sent to it with `PACK_BLOB`.
     sent: HashSet<[u8; 32]>,
+    /// The extension frame limit for datagrams, from the granted
+    /// `max_datagram` ([`ext::Grant::max_frame`]).
+    max_frame: usize,
+}
+
+/// How frames to and from `player` travel in datagrams: with the session's
+/// frame limit, or the default before the handshake.
+fn datagram_via(zone: &Zone, player: PlayerId) -> Via {
+    Via::Datagram {
+        max_frame: zone
+            .players
+            .get(player)
+            .and_then(|p| p.ext.get::<Session>())
+            .map_or(ext::DEFAULT_FRAME_LIMIT, |s| s.max_frame),
+    }
 }
 
 impl Session {
@@ -500,7 +545,7 @@ fn on_arena(zone: &mut Zone, arena: ArenaId, kind: ArenaActionKind) {
 // ---- packets ------------------------------------------------------------------
 
 fn send_frame(zone: &mut Zone, player: PlayerId, frame: &Frame) {
-    match frame.encode(Via::DATAGRAM) {
+    match frame.encode(datagram_via(zone, player)) {
         Ok(bytes) => zone.send(player, &bytes, SendFlags::RELIABLE),
         Err(e) => tracing::warn!(target: "extension", pid = player.0, "can't encode frame: {e}"),
     }
@@ -521,19 +566,24 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         .unwrap_or_default();
     // required first, so they survive if the list has to be cut to fit
     packs.sort_by_key(|(_, required)| !required);
-    // Only positions_ext and position_rate are implemented here, so nothing
-    // else is granted: the session keeps the original datagram size.
+    // positions_ext, position_rate and max_datagram are implemented here;
+    // nothing else is granted.
     let grant_pos =
         caps.caps.positions_ext && zone.res.get::<Catalog>().is_some_and(|c| c.positions_ext);
     let grant_rate = grant_position_delay(
         caps.caps.position_rate,
         zone.res.get::<Catalog>().map_or(0, |c| c.position_delay),
     );
+    let grant_datagram = grant_max_datagram(
+        caps.caps.max_datagram,
+        zone.res.get::<Catalog>().map_or(0, |c| c.max_datagram),
+    );
     let mut ack = CapsAck {
         ext_protocol: caps.ext_protocol.min(ext::PROTO),
         caps: Capabilities {
             positions_ext: grant_pos,
             position_rate: grant_rate,
+            max_datagram: grant_datagram,
             ..Capabilities::default()
         },
         packs: packs
@@ -560,10 +610,13 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
             }
         }
     };
-    if let Err(e) = check_ack(caps, &ack) {
-        tracing::error!(target: "extension", "CAPS_ACK would grant what wasn't offered: {e}");
-        return;
-    }
+    let grant = match check_ack(caps, &ack) {
+        Ok(g) => g,
+        Err(e) => {
+            tracing::error!(target: "extension", "CAPS_ACK would grant what wasn't offered: {e}");
+            return;
+        }
+    };
     let session = Session {
         offered: packs
             .into_iter()
@@ -572,20 +625,33 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
             .collect(),
         held: caps.packs.iter().map(|p| p.sha256).collect(),
         sent: HashSet::new(),
+        max_frame: grant.max_frame,
     };
     if let Some(p) = zone.players.get_mut(player) {
         p.ext.insert(session);
         if grant_pos {
             p.ext.insert(PositionsExt {
-                max_frame: ext::DEFAULT_FRAME_LIMIT,
+                max_frame: grant.max_frame,
             });
         }
         if let Some(delay) = grant_rate {
             p.ext.insert(PositionRate { delay });
         }
     }
-    // reliable, and queued before any POS_EXT, so the grant arrives first
-    send_frame(zone, player, &frame);
+    // reliable, and queued before any POS_EXT, so the grant arrives first.
+    // Encoded before the switch, so it fits the original limits.
+    match frame.encode(Via::DATAGRAM) {
+        Ok(bytes) => zone.send(player, &bytes, SendFlags::RELIABLE),
+        Err(e) => {
+            tracing::warn!(target: "extension", pid = player.0, "can't encode CAPS_ACK: {e}");
+            return;
+        }
+    }
+    // The client accepts the larger limits since it offered them; the server
+    // starts using them with the next datagram after the CAPS_ACK.
+    if let Some(n) = grant_datagram {
+        zone.use_limits(player, n);
+    }
     tracing::debug!(target: "extension", pid = player.0, packs = ack.packs.len(), "CAPS answered");
 }
 
@@ -653,7 +719,7 @@ fn on_data(zone: &mut Zone, player: PlayerId, pack_idx: u16, payload: Vec<u8>) {
 }
 
 fn on_ext_packet(zone: &mut Zone, player: PlayerId, pkt: &[u8]) {
-    let frame = match Frame::decode(pkt, Via::DATAGRAM) {
+    let frame = match Frame::decode(pkt, datagram_via(zone, player)) {
         Ok(f) => f,
         Err(e) => {
             tracing::debug!(target: "extension", pid = player.0, code = e.code(), "extension frame dropped: {e}");
@@ -694,7 +760,7 @@ pub fn send_data(zone: &mut Zone, player: PlayerId, pack_id: &str, payload: &[u8
     let Ok(idx) = u16::try_from(idx) else {
         return false;
     };
-    match Frame::data(idx, payload.to_vec()).encode(Via::DATAGRAM) {
+    match Frame::data(idx, payload.to_vec()).encode(datagram_via(zone, player)) {
         Ok(bytes) => {
             zone.send(player, &bytes, SendFlags::RELIABLE);
             true
@@ -737,6 +803,10 @@ impl Module for ExtensionModule {
                 )
                 .clamp(0, i32::from(*ext::POSITION_RATE_RANGE.end()))
                 as u8,
+            max_datagram: global
+                .get_int("Extensions", "MaxDatagram", i32::from(DEFAULT_MAX_DATAGRAM))
+                .clamp(0, i32::from(*ext::MAX_DATAGRAM_RANGE.end()))
+                as u16,
             packs: Vec::new(),
         });
         match read_setting(&global) {
@@ -790,6 +860,23 @@ impl Module for ExtensionModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The smaller of offer and ceiling; nothing without an offer or with the
+    /// setting at 0; a ceiling outside 512..=1400 is brought into it.
+    #[test]
+    fn max_datagram_grants() {
+        assert_eq!(grant_max_datagram(Some(1400), 1200), Some(1200));
+        assert_eq!(grant_max_datagram(Some(900), 1200), Some(900));
+        assert_eq!(grant_max_datagram(None, 1200), None);
+        assert_eq!(grant_max_datagram(Some(1200), 0), None);
+        assert_eq!(grant_max_datagram(Some(1400), 9000), Some(1400));
+        assert_eq!(grant_max_datagram(Some(1400), 100), Some(512));
+        assert_eq!(
+            grant_max_datagram(Some(100), 1200),
+            None,
+            "an offer out of range"
+        );
+    }
 
     #[test]
     fn versions() {

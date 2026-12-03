@@ -76,6 +76,7 @@ pub struct Outbox {
     items: Vec<Outgoing>,
     disconnects: Vec<Disconnect>,
     sized: Vec<(PlayerId, std::sync::Arc<[u8]>)>,
+    limits: Vec<(PlayerId, u16)>,
 }
 
 impl Outbox {
@@ -164,9 +165,26 @@ impl Outbox {
         &self.sized
     }
 
+    /// Asks the transport to switch a player's connection to the transport
+    /// limits of a granted `max_datagram` of `n` bytes (spec page
+    /// `extension-packet`, "Core transport with `max_datagram`"). Queued after
+    /// the `CAPS_ACK` that grants it; the transport applies it after sending
+    /// what was queued before it, and before the connection's next datagram.
+    pub fn use_limits(&mut self, to: PlayerId, max_datagram: u16) {
+        self.limits.push((to, max_datagram));
+    }
+
+    /// Queued limit switches: each player and its granted `max_datagram`.
+    pub fn limits(&self) -> &[(PlayerId, u16)] {
+        &self.limits
+    }
+
     /// True if nothing is queued.
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty() && self.disconnects.is_empty() && self.sized.is_empty()
+        self.items.is_empty()
+            && self.disconnects.is_empty()
+            && self.sized.is_empty()
+            && self.limits.is_empty()
     }
 
     /// Empties the queue, keeping its capacity.
@@ -175,6 +193,7 @@ impl Outbox {
         self.items.clear();
         self.disconnects.clear();
         self.sized.clear();
+        self.limits.clear();
     }
 }
 

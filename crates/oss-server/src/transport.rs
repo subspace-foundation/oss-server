@@ -408,6 +408,17 @@ impl Transport for SubspaceTransport {
                 touched.insert(*addr);
             }
         }
+        // After everything queued before it (the `CAPS_ACK` granting the
+        // limits among it), and before the connection's next datagram.
+        for &(to, n) in out.limits() {
+            if let Some(addr) = self.addrs.get(&to)
+                && let Some(c) = self.server.connection_mut(addr)
+            {
+                c.use_limits(oss_net::Limits::granted(n));
+                tracing::debug!(target: "net", addr = %addr.1, pid = to.0, max_datagram = n, "granted transport limits");
+                touched.insert(*addr);
+            }
+        }
         for d in out.disconnects() {
             let Some(&addr) = self.addrs.get(&d.player) else {
                 continue;
