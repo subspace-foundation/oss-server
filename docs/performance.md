@@ -37,6 +37,7 @@ Everything runs in one thread on a simulated clock (100 ticks a second, as in th
 | `--pos-ext-share` | 100 | with `--pos-ext`, the percentage of players that offer it; the rest stay on the original packets |
 | `--compare` | off | runs three times: the original packets, `--batch-positions` and `--pos-ext`, and prints the position traffic, allocations and CPU side by side; `--max-cpu` applies to every run. With `--position-rate`, a fourth run has `--pos-ext` and `--position-rate` together |
 | `--position-rate` | off | players offer `position_rate` with this delay in ticks; those the zone grants it send a position every granted delay (at least `Extensions:PositionDelay`, default 5) instead of every `--position-ms` |
+| `--position-rate-recipients` | the zone's (32) | `Extensions:PositionRateRecipients` for the run: at most this many fast recipients get a fast sender's not-due update; 0 = no cap |
 | `--position-rate-share` | 100 | with `--position-rate`, the percentage of players that offer it |
 | `--compare-rate` | off | runs twice, without and with `--position-rate` (2 if not given), and prints CPU, packets in and out and position traffic side by side |
 | `--position-age` | off | records how old each player's view of the players on its screen is (see [A crowded arena](#a-crowded-arena-40)); read outside the zone's time and allocations, so the zone's figures do not change |
@@ -221,7 +222,39 @@ Two things make the faster rate dear, and both suggest fixes:
 - **The transport.** Granted recipients get every update from every player on their screen, which in a crowded arena is most of them. The bytes out grow with the rate (384 against 144 Mbit/s with `POS_EXT`), and OpenSec pays for every byte.
 - **The zone's `POS_EXT` flush.** With the rate, `POS_EXT` costs the zone more than the original packets (8.25% against 6.87%), the reverse of the classic cadence. It copies 2.4 million records a second into frames.
 
-**Proposed fix: a cap on fast recipients per update.** Give the faster rate to at most the N nearest recipients that have the sender on screen (for example 32), and send the rest the arena's cadence, as radar-only recipients already get. A player rarely watches more than a few dozen ships closely. This cuts the extra bytes in proportion to the crowd and leaves the uncrowded case unchanged. A lower default `Extensions:PositionDelay`, 10 ticks instead of 5, halves the cost everywhere but also halves the gain where it matters. The cap is the better trade. It would be a relay change in `modules::game` with a spec note on `position-rate`, so it is left for its own issue. The half-granted row shows the cost scales with the share of players who hold the grant: zone CPU 4.39% against 6.87% for everyone.
+**Proposed fix: a cap on fast recipients per update.** Give the faster rate to at most the N nearest recipients that have the sender on screen (for example 32), and send the rest the arena's cadence, as radar-only recipients already get. A player rarely watches more than a few dozen ships closely. This cuts the extra bytes in proportion to the crowd and leaves the uncrowded case unchanged. A lower default `Extensions:PositionDelay`, 10 ticks instead of 5, halves the cost everywhere but also halves the gain where it matters. The cap is the better trade. It is now in place, measured in the next section. The half-granted row shows the cost scales with the share of players who hold the grant: zone CPU 4.39% against 6.87% for everyone.
+
+### Capping fast recipients ([#43](https://github.com/subspace-foundation/oss-server/issues/43))
+
+`Extensions:PositionRateRecipients`, default **32**, caps how many fast recipients a fast sender's not-due update goes to. The cap keeps the nearest recipients that have the sender on screen, with ties going to the lower player id. Spectators of the sender and players attached to it are not counted and get every update. Recipients over the cap get the sender's due updates, one per classic interval, as classic and radar-only recipients already do. `0` turns the cap off. Due updates, weapons and packets to everyone are unchanged, so classic clients and players without the grant receive exactly what they did before. The relay sets the capped recipients aside in the same pass that chooses everyone else, and picks the nearest with a partial sort, so the cap adds no second scan of the arena.
+
+Measured on 2026-12-03 with the crowded-arena scenario above, `--pos-ext --position-rate 2 --position-age`, and `--position-rate-recipients 0` or the default 32. Same machine. Zone CPU is from five interleaved pairs, medians, at a load average of 4–8 from other work. Traffic and age are deterministic to under 0.1%. The transport is oss-core's harness set to the same traffic, as above: `--position-ms 50 --batch 20:13:480` with `--fanout 236` uncapped and `--fanout 128` capped (1,278,700 records out for 10,025 positions in). Three runs each, medians. The model sent 86,300 frames against the zone's 81,500.
+
+| `POS_EXT` + `position_rate` | Frames out per s | Game bytes out per s | Position age in view (gap, 95% within) | Zone | Transport, VIE | **Whole, VIE** | Transport, OpenSec | **Whole, OpenSec** |
+|---|---|---|---|---|---|---|---|---|
+| no cap (`0`) | 128,600 | 50.0 MB | 27 ms (53 ms, 100 ms) | 8.84% (8.82–8.98) | 3.84% | **about 12.7%** | 15.03% | **about 23.9%** |
+| cap 32 (default) | 81,500 | 27.7 MB | 81 ms (110 ms, 200 ms) | **8.15%** (8.10–8.28) | **2.30%** | **about 10.5%** | **9.00%** | **about 17.2%** |
+| change | −37% | −45% | | −0.7 points | −40% | −2.2 points | −40% | **−6.7 points** |
+
+For context, the same run with the original packets and no rate costs about 4.0% with VIE and 7.6% with OpenSec (previous section).
+
+**With OpenSec the cap brings the fast rate back under 20% on this machine**, from about 23.9% to about 17.2%. With VIE it saves about a sixth. The transport's half falls by 40% with either cipher, and the zone's falls a little as well, because its flush copies 46% fewer records.
+
+**What the zone's half still pays for is the four times as many positions in.** Each one is checked against every player in the arena whether or not it is sent, and that loop is most of the 8.2%. The cap cannot reduce it. Only granting fewer players the rate does, or a longer `Extensions:PositionDelay`. The half-granted row in the previous section shows that cost scales with the share of players who hold the grant.
+
+**Position age.** The age column is averaged over every pair of players in view of each other, about 350 per player here. A sender's nearest 32 recipients still get every update, about 53 ms apart. The rest get one per classic interval, about 210 ms apart. The average over all pairs is therefore 81 ms instead of 27 ms, still below the 109 ms of the classic cadence. Other caps, one run each:
+
+| Cap | Frames out per s | Game bytes out per s | Age in view | Zone |
+|---|---|---|---|---|
+| 16 | 81,300 | 25.8 MB | 86 ms | 9.4%* |
+| 32 | 81,500 | 27.7 MB | 81 ms | 8.2% |
+| 64 | 85,200 | 31.6 MB | 73 ms | 8.5%* |
+| 128 | 105,500 | 39.4 MB | 55 ms | 8.8%* |
+| none | 128,600 | 50.0 MB | 27 ms | 8.8% |
+
+\* Single runs at a load average up to 9; only the traffic columns are exact.
+
+Bytes grow with the cap, but frames barely change below 64. A recipient's frame for the tick is sent anyway, and the cap only makes it shorter. 32 keeps most of the saving, and a player rarely follows more ships closely than that. Classic clients are unaffected. With the cap, the classic run of `--compare-rate` sent 901,800 packets a second at 1.89% zone CPU, the same as without it. With every player granted the rate on the original packets, the cap cuts packets out from 2,419,900 to 1,315,600 a second (−46%), at 7.2% zone CPU.
 
 ## Against the 20% budget
 

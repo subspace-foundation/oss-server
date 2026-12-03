@@ -81,6 +81,14 @@
 //! updates stay at the classic cadence for everyone (spec page
 //! `position-rate`).
 //!
+//! In a crowded arena most fast recipients have a fast sender on screen, and
+//! sending them all every update roughly triples the server's cost
+//! (`docs/performance.md`). So a not-due update goes to at most
+//! `Extensions:PositionRateRecipients` of them, the nearest
+//! ([`super::extension::PositionRateRecipients`]); spectators of the sender
+//! and players attached to it are not counted. The rest get the sender's due
+//! updates, as classic recipients do.
+//!
 //! Not yet ported: the "during change" ack wait.
 
 use std::sync::Arc;
@@ -109,7 +117,7 @@ use crate::zone::Zone;
 
 use super::arenaman::spec_freq;
 use super::core::{Action, FreqManager, PlayerAction};
-use super::extension::{PositionRate, PositionsExt};
+use super::extension::{PositionRate, PositionRateRecipients, PositionsExt};
 
 /// ASSS `ENERGY_SEE_*`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -253,6 +261,31 @@ struct RelayScratch {
     batchers: Vec<PlayerId>,
     /// recipients granted `positions_ext`, with the tail each may see
     posext: Vec<(PlayerId, Tail)>,
+    /// the fast recipients a not-due update could go to, with their
+    /// distance, for the `PositionRateRecipients` cap
+    near: Vec<(i64, PlayerId, Tail)>,
+}
+
+/// Puts recipient `i` in the list that sends it this update with `tail`:
+/// `POS_EXT`, a batched entry (when `batchable`), or a group by tail.
+fn place_recipient(
+    scratch: &mut RelayScratch,
+    i: &crate::player::Player,
+    tail: Tail,
+    batchable: bool,
+) {
+    if i.ext.get::<PositionsExt>().is_some() {
+        scratch.posext.push((i.id, tail));
+        return;
+    }
+    if i.client_features & client_features::BATCH_POSITIONS != 0 {
+        if tail == Tail::Plain && batchable {
+            scratch.batch.push(i.id);
+            return;
+        }
+        scratch.batchers.push(i.id);
+    }
+    scratch.groups[tail as usize].push(i.id);
 }
 
 /// Which variant of the outgoing packet a recipient gets. The values index
@@ -569,6 +602,16 @@ fn relay(
         .and_then(|p| p.ext.get::<BotFeatures>())
         .is_some_and(|b| b.see_own_posn);
     let mut scratch = std::mem::take(zone.res.get_or_default::<RelayScratch>());
+    // a not-due update goes to at most `cap` of the fast recipients that see
+    // it up close, the nearest; they are set aside in `scratch.near` and
+    // placed after the loop
+    let cap = if due {
+        0
+    } else {
+        zone.res
+            .get::<PositionRateRecipients>()
+            .map_or(0, |c| usize::from(c.0))
+    };
     for i in zone.players.iter() {
         if i.status != PlayerStatus::Playing
             || i.arena != Some(arena)
@@ -620,18 +663,27 @@ fn relay(
             }
             _ => Tail::Plain,
         };
-        if i.ext.get::<PositionsExt>().is_some() {
-            scratch.posext.push((i.id, tail));
+        // spectators, attached players and the sender itself (a bot that
+        // asked to see its own positions) are not counted
+        if cap > 0 && !(watching || turret || i.id == pid) {
+            scratch.near.push((dist, i.id, tail));
             continue;
         }
-        if i.client_features & client_features::BATCH_POSITIONS != 0 {
-            if tail == Tail::Plain && entry.is_some() {
-                scratch.batch.push(i.id);
-                continue;
-            }
-            scratch.batchers.push(i.id);
+        place_recipient(&mut scratch, i, tail, entry.is_some());
+    }
+    if !scratch.near.is_empty() {
+        let mut near = std::mem::take(&mut scratch.near);
+        if near.len() > cap {
+            near.select_nth_unstable_by_key(cap - 1, |&(dist, id, _)| (dist, id.0));
+            near.truncate(cap);
         }
-        scratch.groups[tail as usize].push(i.id);
+        for &(_, id, tail) in &near {
+            if let Some(i) = zone.players.get(id) {
+                place_recipient(&mut scratch, i, tail, entry.is_some());
+            }
+        }
+        near.clear();
+        scratch.near = near;
     }
     if let Some(entry) = entry {
         queue_batched(zone, pid, pos.bounty, entry, &mut scratch);
@@ -712,6 +764,7 @@ fn relay(
         }
     }
     scratch.posext.clear();
+    scratch.near.clear();
     for g in &mut scratch.groups {
         g.clear();
     }
