@@ -119,7 +119,7 @@ Measured on 2026-12-03 with `--peers 500 --seconds 60 --spread 4096 --max-playin
 | original `0x28`/`0x05` | 1,747,800 | 32,712,000 | 1,777,000 | 2,122 | 8.7 KB | 3.0% (2.93–3.08) |
 | batched `0x39`/`0x3A` | 1,027,700 | 28,140,000 | 1,057,000 | 2,133 | 15.0 KB | 6.3% (6.18–6.54) |
 | `POS_EXT` | 100,100 | 36,520,000 | 129,400 | 2,136 | 14.6 KB | **6.7%** (6.62–7.25) |
-| `POS_EXT` against original | **−94.3%** | +11.6% | −92.7% | +0.6% | | +3.4 points |
+| `POS_EXT` against original | **−94.3%** | +11.6% | −92.7% | +0.6% | | +3.7 points |
 
 The `POS_EXT` row was re-measured after the flush stopped allocating ([#29](https://github.com/subspace-foundation/oss-server/issues/29)): three runs of the same `--compare` on the same machine, medians, load average 3–4.7. The original and batched runs alongside it measured 3.2% (3.18–3.28) and 6.5% (6.49–6.63), within a few tenths of the figures above. The traffic counts did not change.
 
