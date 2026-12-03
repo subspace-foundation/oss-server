@@ -192,18 +192,18 @@ The CPU grows with packets **in**, not out. Each incoming update is checked agai
 
 Measured on 2026-12-03 with `--peers 500 --seconds 60 --max-playing 600 --position-ms 200 --spread 4096 --position-age`, a quarter of the map, about 350 recipients per position. Four encodings come from `--compare --position-rate 2`. The classic-packet rows come from `--compare-rate --position-rate 2`, and from the same with `--position-rate-share 50`. Release build on an Apple M5 Max, load average 3–3.6 from other work, medians of three runs. Traffic counts varied by under 0.3% between runs, and CPU by under 3%.
 
-**Position age** is how old a recipient's view of a player on its screen is. The harness has no network, so that view is as old as the last update the recipient got from that player. "On its screen" is the relay's own test: closer than width + height, 1,792 pixels for the 1024×768 the players ask for. A gap between updates counts only if the pair was in view at both ends. The age is averaged over time, which is (sum of gap²) / (2 × sum of gap). A real client adds the network's latency to every row alike.
+**Position age** is how old a recipient's view of a player on its screen is. The harness has no network, so that view is as old as the last update the recipient got from that player. "On its screen" is the relay's own test: closer than width + height, 1,792 pixels for the 1024×768 the players ask for. A gap between updates counts only if the pair was in view at both ends. The age is averaged over time, which is (sum of gap²) / (2 × sum of gap). A real client adds the network's latency to every row alike. The first three rows send at the same 20-tick cadence, so they show the same age. The mean gap sits above the 95th percentile because of a tail of longer gaps. A position carrying a weapon goes only to recipients within weapon range, not to the whole screen, so a recipient at the edge of the screen misses every fifth update. Reading the outbox for the age does not change the zone's figures. Three runs of the same `--compare` without `--position-age`, at a load average of 4.3–4.7, gave 1.81%, 2.59%, 2.37% and 8.46%.
 
 | Run | Packets in per s | Game packets out per s | Game bytes out per s | Position age in view (update gap, 95% within) | Zone CPU |
 |---|---|---|---|---|---|
-| original `0x28`/`0x05` | 2,527 | 901,600 | 16.8 MB | 111 ms (210 ms, 200 ms) | 1.80% (1.79–1.81) |
-| batched `0x39`/`0x3A` | 2,527 | 581,300 | 14.6 MB | 111 ms (210 ms, 200 ms) | 2.58% (2.56–2.61) |
-| `POS_EXT` | 2,528 | 83,100 | 18.8 MB | 111 ms (210 ms, 200 ms) | 2.33% (2.32–2.38) |
-| `POS_EXT` + `position_rate` | 10,025 | 157,900 | 50.0 MB | **29 ms** (53 ms, 100 ms) | **8.25%** (8.21–8.34) |
-| original + `position_rate` | 10,025 | 2,419,900 | 45.7 MB | **29 ms** (53 ms, 100 ms) | 6.87% (6.76–6.93) |
-| original + `position_rate`, half granted | 6,488 | 1,384,100 | 26.2 MB | 83 ms over everyone (107 ms, 200 ms) | 4.39% (4.35–4.46) |
+| original `0x28`/`0x05` | 2,527 | 901,600 | 16.8 MB | 109 ms (209 ms, 200 ms) | 1.80% (1.79–1.81) |
+| batched `0x39`/`0x3A` | 2,527 | 581,300 | 14.6 MB | 109 ms (209 ms, 200 ms) | 2.58% (2.56–2.61) |
+| `POS_EXT` | 2,528 | 83,100 | 18.8 MB | 109 ms (209 ms, 200 ms) | 2.33% (2.32–2.38) |
+| `POS_EXT` + `position_rate` | 10,025 | 157,900 | 50.0 MB | **27 ms** (53 ms, 100 ms) | **8.25%** (8.21–8.34) |
+| original + `position_rate` | 10,025 | 2,419,900 | 45.7 MB | **27 ms** (53 ms, 100 ms) | 6.87% (6.76–6.93) |
+| original + `position_rate`, half granted | 6,488 | 1,384,100 | 26.2 MB | 81 ms over everyone (107 ms, 200 ms) | 4.39% (4.35–4.46) |
 
-565 players were granted the rate in a run (500 at a time, the rest churn). In a crowded arena **the cost follows the rate**. Four times the updates in gives 2.7 times the position packets out with the original encoding: 2,390,600 against 871,800 a second, where the full map gave 1.6 times. `POS_EXT` turns that into 2.7 times the frames, 128,600 against 53,900 a second, and the same 2.7 times the bytes. The age of what a player sees on screen falls by three quarters, from 111 ms to 29 ms.
+565 players were granted the rate in a run (500 at a time, the rest churn). In a crowded arena **the cost follows the rate**. Four times the updates in gives 2.7 times the position packets out with the original encoding: 2,390,600 against 871,800 a second, where the full map gave 1.6 times. `POS_EXT` turns that into 2.7 times the frames, 128,600 against 53,900 a second, and the same 2.7 times the bytes. The age of what a player sees on screen falls by three quarters, from 109 ms to 27 ms.
 
 **The transport's half.** oss-core's transport harness (`oss-net/examples/soak.rs`), same machine, three runs each, medians, was set up to send what the zone sent. Fan-out is the zone's positions out divided by its positions in: 349 at `--position-ms 200`, and 236 to 239 at `--position-ms 50`, since thinned recipients get a quarter of the updates. Batched is `--batch 10:1:480 --batch-full 58`, because the zone sent 58% of positions in full. `POS_EXT` is `--batch 20:13:480`. The model sent 58,600 frames against the zone's 53,900 without the rate, and 128,100 against 128,600 with it. Every run delivered every reliable packet.
 

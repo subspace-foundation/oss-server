@@ -982,8 +982,12 @@ fn run(o: &Opts) -> Option<RunResult> {
             let k = h.rng.below(sims.len() as u32) as usize;
             let gone = sims.swap_remove(k);
             h.timed(|z| core_mod::kick(z, gone.pid));
+            // its id is reused: a newcomer's first update is not a gap
             if let Some(a) = h.ages.as_mut() {
-                a.at.remove(&gone.pid.0);
+                let id = gone.pid.0;
+                a.at.remove(&id);
+                a.last
+                    .retain(|k, _| (k >> 16) as u16 != id && (k & 0xffff) as u16 != id);
             }
             if let Some(mut s) = h.join() {
                 place(&mut h.rng, &mut s, o.spread);
