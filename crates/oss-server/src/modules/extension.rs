@@ -46,8 +46,18 @@
 //! `positions_ext` is granted when the client offers it and
 //! `Extensions:PositionsExt` in `global.conf` is on (the default). A granted
 //! player is marked with [`PositionsExt`], and the `game` module then relays
-//! every position to it as `POS_EXT` instead of the original packets. Nothing
-//! else the client offers is granted yet, so the frame limit stays at
+//! every position to it as `POS_EXT` instead of the original packets.
+//!
+//! `position_rate` is granted when the client offers it and
+//! `Extensions:PositionDelay` in `global.conf` is above 0 (default
+//! [`DEFAULT_POSITION_DELAY`] ticks): the granted delay is that setting, or the
+//! client's offer when that is longer. A granted player is marked with
+//! [`PositionRate`]; it sends positions that often, and the `game` module
+//! passes the extra ones only to recipients that also hold the grant and see
+//! the player on screen (spec page `position-rate`). The settings packet, and
+//! so `Misc:SendPositionDelay` for every other client, is unchanged.
+//!
+//! Nothing else the client offers is granted yet, so the frame limit stays at
 //! [`ext::DEFAULT_FRAME_LIMIT`].
 //!
 //! # Pack data
@@ -233,6 +243,9 @@ struct Catalog {
     dir: PathBuf,
     /// `Extensions:PositionsExt`: grant `positions_ext` when offered.
     positions_ext: bool,
+    /// `Extensions:PositionDelay`: the shortest `position_rate` delay granted,
+    /// in ticks; 0 grants none.
+    position_delay: u8,
     /// Packs in the order they joined, with whether any list requires them.
     packs: Vec<(Arc<ZonePack>, bool)>,
 }
@@ -312,6 +325,26 @@ struct ArenaPacks {
 pub struct PositionsExt {
     /// The session's datagram frame limit, for packing `POS_EXT` frames.
     pub max_frame: usize,
+}
+
+/// `Extensions:PositionDelay` when it is not set: 20 positions a second.
+pub const DEFAULT_POSITION_DELAY: u8 = 5;
+
+/// Marks a player whose `CAPS_ACK` granted `position_rate`: its client sends
+/// a position every `delay` ticks, and the `game` module thins those for
+/// recipients without the grant. Inserted when that `CAPS_ACK` is sent,
+/// removed with the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PositionRate {
+    /// The granted delay between position packets, in ticks.
+    pub delay: u8,
+}
+
+/// The `position_rate` delay to grant for an offer, given the zone's
+/// shortest (0 = never): the longer of the two, or `None`.
+pub fn grant_position_delay(offered: Option<u8>, zone_delay: u8) -> Option<u8> {
+    let offered = offered?;
+    (zone_delay > 0).then(|| offered.max(zone_delay).min(*ext::POSITION_RATE_RANGE.end()))
 }
 
 /// A player's extension session, created by their first valid `CAPS`.
@@ -488,14 +521,19 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         .unwrap_or_default();
     // required first, so they survive if the list has to be cut to fit
     packs.sort_by_key(|(_, required)| !required);
-    // Only positions_ext is implemented here, so nothing else is granted:
-    // the session keeps the original datagram size.
+    // Only positions_ext and position_rate are implemented here, so nothing
+    // else is granted: the session keeps the original datagram size.
     let grant_pos =
         caps.caps.positions_ext && zone.res.get::<Catalog>().is_some_and(|c| c.positions_ext);
+    let grant_rate = grant_position_delay(
+        caps.caps.position_rate,
+        zone.res.get::<Catalog>().map_or(0, |c| c.position_delay),
+    );
     let mut ack = CapsAck {
         ext_protocol: caps.ext_protocol.min(ext::PROTO),
         caps: Capabilities {
             positions_ext: grant_pos,
+            position_rate: grant_rate,
             ..Capabilities::default()
         },
         packs: packs
@@ -541,6 +579,9 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
             p.ext.insert(PositionsExt {
                 max_frame: ext::DEFAULT_FRAME_LIMIT,
             });
+        }
+        if let Some(delay) = grant_rate {
+            p.ext.insert(PositionRate { delay });
         }
     }
     // reliable, and queued before any POS_EXT, so the grant arrives first
@@ -688,6 +729,14 @@ impl Module for ExtensionModule {
         zone.res.insert(Catalog {
             dir: PathBuf::from(global.get("Packs", "Directory").unwrap_or(DEFAULT_PACK_DIR)),
             positions_ext: global.get_int("Extensions", "PositionsExt", 1) != 0,
+            position_delay: global
+                .get_int(
+                    "Extensions",
+                    "PositionDelay",
+                    i32::from(DEFAULT_POSITION_DELAY),
+                )
+                .clamp(0, i32::from(*ext::POSITION_RATE_RANGE.end()))
+                as u8,
             packs: Vec::new(),
         });
         match read_setting(&global) {
@@ -732,6 +781,7 @@ impl Module for ExtensionModule {
             if let Some(p) = zone.players.get_mut(id) {
                 p.ext.remove::<Session>();
                 p.ext.remove::<PositionsExt>();
+                p.ext.remove::<PositionRate>();
             }
         }
     }

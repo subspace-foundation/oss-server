@@ -36,6 +36,9 @@ Everything runs in one thread on a simulated clock (100 ticks a second, as in th
 | `--pos-ext` | off | players send an extension `CAPS` offering `positions_ext` right after login, so the zone relays positions to them as `POS_EXT` frames |
 | `--pos-ext-share` | 100 | with `--pos-ext`, the percentage of players that offer it; the rest stay on the original packets |
 | `--compare` | off | runs three times: the original packets, `--batch-positions` and `--pos-ext`, and prints the position traffic, allocations and CPU side by side; `--max-cpu` applies to every run |
+| `--position-rate` | off | players offer `position_rate` with this delay in ticks; those the zone grants it send a position every granted delay (at least `Extensions:PositionDelay`, default 5) instead of every `--position-ms` |
+| `--position-rate-share` | 100 | with `--position-rate`, the percentage of players that offer it |
+| `--compare-rate` | off | runs twice, without and with `--position-rate` (2 if not given), and prints CPU, packets in and out and position traffic side by side |
 
 The simulated players log in with the zone's open login (`allow_any_login`). The bundled zone generates a zone password at start, and before the harness asked for the open login every simulated login was refused: runs from then until 2026-12-02 measured an empty zone (0 packets, 0 players at the end) and the CI gate passed on nothing. A run that ends with nobody in a ship now fails.
 
@@ -167,6 +170,22 @@ Packets, bytes and allocations out are unchanged, within the usual 0.3% run-to-r
 With VIE, `POS_EXT` now costs the whole server slightly less than the original packets: about 7.2% against 7.5%. Before #32 it was about 9.5%. With OpenSec it is still about 0.8 points dearer, because the transport saves only 4% there.
 
 The sums carry the same caveat as the earlier ones. They are on a fast machine, so only the ratios carry over to the machine the 20% budget was measured on. oss-core's own whole-server table still shows the zone's `POS_EXT` figure from before #32.
+
+## Position rate ([#11](https://github.com/subspace-foundation/oss-server/issues/11))
+
+A client granted `position_rate` sends its position every granted delay (5 ticks, 20 a second, by default) instead of the arena's `Misc:SendPositionDelay`. The zone passes every one of those updates only to recipients that also hold the grant and have the sender on screen. Everyone else, classic clients and radar-only recipients alike, gets one plain update per `SendPositionDelay` (spec page `position-rate`; see the `game` module). Continuum is not affected: its settings packet, and so its delay, is the arena's.
+
+Measured on 2026-12-03 with `--peers 500 --seconds 60 --max-playing 600 --position-ms 200 --compare-rate --position-rate 2`. `--position-ms 200` matches the bundled zone's `SendPositionDelay=20`, so the classic run sends what Continuum would. Release build on an Apple M5 Max, load average 4.2–5.5 from other work, medians of three runs. Traffic counts varied by under 0.5% between runs, and CPU by under 4%.
+
+| Run | Game packets in per s | Game packets out per s | Position packets out per s | Position bytes out per s | Zone CPU |
+|---|---|---|---|---|---|
+| classic, every 20 ticks | 2,527 | 220,100 | 190,800 | 3,545,000 | 1.09% (1.08–1.09) |
+| everyone granted, every 5 ticks | 10,025 | 358,100 (+63%) | 328,800 (+72%) | 6,171,000 (+74%) | **4.20%** (4.10–4.21) |
+| half granted (`--position-rate-share 50`) | 6,488 | 265,500 (+21%) | 236,200 (+24%) | 4,423,000 (+25%) | 2.77% (2.75–2.79) |
+
+The full map spreads 500 players thinly, so most recipients of an update see the sender only on radar, and thinning keeps those at the classic cadence. Four times the updates in therefore cost 1.6 times the position packets out, not four times. Thinning is what makes this possible: without it, every recipient would get every update. A run with the default `--position-ms 100` shows it from the other side. There the classic clients already send twice as often as the zone's setting, so thinning radar to the zone's 20 ticks makes the "after" run send **13% fewer** packets out (357,000 against 411,600), while CPU goes from 2.09% to 4.09%.
+
+The CPU grows with packets **in**, not out. Each incoming update is checked against every player in the arena, whether or not it is sent, and four times the updates is about four times that loop. Even with all 500 players granted the faster rate, the zone stays at about a fifth of the 20% budget. A crowded arena (`--spread 4096`) sends more of each update on screen, so its packets out grow closer to the rate. That case was not measured here.
 
 ## Against the 20% budget
 
