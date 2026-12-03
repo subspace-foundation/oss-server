@@ -963,7 +963,8 @@ pub fn flush_batches(zone: &mut Zone) {
         let Some(p) = zone.players.get_mut(id) else {
             continue;
         };
-        let playing = p.status == PlayerStatus::Playing;
+        // granted positions_ext since these were queued: never sent now
+        let playing = p.status == PlayerStatus::Playing && p.ext.get::<PositionsExt>().is_none();
         let Some(b) = p.ext.get_mut::<Batch>() else {
             continue;
         };

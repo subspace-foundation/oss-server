@@ -483,3 +483,38 @@ fn a_departed_player_s_queued_records_are_dropped() {
     let g = h.got(p);
     assert!(g.records().iter().all(|r| r.pid != sender.0), "{g:?}");
 }
+
+#[test]
+fn caps_mid_tick_drops_batched_entries_queued_before_it() {
+    let dir = temp_zone(GLOBAL);
+    let mut h = H::new(&dir);
+    let sender = h.join("sender-one", 0, false, "posext");
+    let p = h.join("batch-pilot", BATCH, false, "posext");
+    // the batcher learns the bounty from a full packet first
+    h.pos(sender, |_| {});
+    h.tick(1);
+    assert_eq!(h.got(p).plain.len(), 1);
+    // a batched entry is queued, then CAPS arrives in the same tick
+    h.pos(sender, |c| c.x = 8050);
+    let f = Frame::control(Message::Caps(Caps {
+        ext_protocol: 1,
+        api_version: 1,
+        caps: Capabilities {
+            positions_ext: true,
+            ..Capabilities::default()
+        },
+        packs: vec![],
+    }));
+    h.zone
+        .handle_packet(p, &f.encode(Via::DATAGRAM).expect("encode CAPS"));
+    h.tick(1);
+    let g = h.got(p);
+    assert_eq!(g.acks.len(), 1);
+    assert!(g.acks[0].caps.positions_ext);
+    assert_eq!(g.originals(), 0, "nothing original after the grant: {g:?}");
+    // and the next update arrives as POS_EXT
+    h.pos(sender, |c| c.x = 8060);
+    h.tick(1);
+    let g = h.got(p);
+    assert_eq!((g.originals(), g.records().len()), (0, 1), "{g:?}");
+}
