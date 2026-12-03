@@ -1,0 +1,141 @@
+name: oss-core drift
+
+# CI builds against the oss-core commit pinned in oss-core.rev, so an oss-core
+# merge cannot turn this repository's pull requests red. This workflow is what
+# keeps the pin from going stale unnoticed: every day it runs the gating checks
+# against oss-core's main instead.
+#
+# * If they fail, it opens an issue here (or comments on the one already open)
+#   naming the oss-core commit, so the breakage is found once, by one run, and
+#   fixed in a bump pull request rather than in every unrelated one.
+# * If they pass and main is ahead of the pin, the run summary says the pin can
+#   be bumped to it.
+#
+# It never fails a build and never changes oss-core.rev itself.
+
+on:
+  schedule:
+    - cron: "43 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  CARGO_TERM_COLOR: always
+  # Same toolchain as ci.yml, so only oss-core differs from a CI run.
+  RUST_PINNED: "1.100.0"
+
+jobs:
+  drift:
+    name: Gates against oss-core main
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: oss-server
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: oss-server
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/oss-core
+          path: oss-core
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_PINNED }}
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: oss-server
+
+      - name: Commits
+        id: revs
+        run: |
+          echo "pinned=$(grep -v '^#' oss-core.rev | head -n 1 | tr -d '[:space:]')" >> "$GITHUB_OUTPUT"
+          echo "main=$(git -C ../oss-core rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: cargo clippy
+        id: clippy
+        continue-on-error: true
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: cargo test
+        id: test
+        continue-on-error: true
+        run: cargo test --workspace
+      - name: cargo doc
+        id: docs
+        continue-on-error: true
+        run: cargo doc --workspace --no-deps --all-features
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+      - name: Report
+        if: always()
+        # Reporting must never turn the run red, so a failing `gh` call is a
+        # warning here, not a failed build.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PINNED: ${{ steps.revs.outputs.pinned }}
+          MAIN: ${{ steps.revs.outputs.main }}
+          CLIPPY: ${{ steps.clippy.outcome }}
+          TEST: ${{ steps.test.outcome }}
+          DOCS: ${{ steps.docs.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          CORE_URL: ${{ github.server_url }}/${{ github.repository_owner }}/oss-core
+        run: |
+          table="| Gate | Against oss-core main |
+          |---|---|
+          | cargo clippy --workspace --all-targets -- -D warnings | ${CLIPPY} |
+          | cargo test --workspace | ${TEST} |
+          | cargo doc with RUSTDOCFLAGS=-D warnings | ${DOCS} |"
+          {
+            echo "# oss-core drift"
+            echo
+            echo "Pinned: \`${PINNED}\`. oss-core main: \`${MAIN}\`."
+            echo
+            echo "${table}"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          # Only a gate that ran and failed counts. A gate that never ran
+          # (checkout or toolchain trouble) is not oss-core's doing, so it is
+          # reported in the summary without opening an issue.
+          failed=0
+          ran=1
+          for outcome in "$CLIPPY" "$TEST" "$DOCS"; do
+            [ "$outcome" = "failure" ] && failed=1
+            [ "$outcome" = "success" ] || [ "$outcome" = "failure" ] || ran=0
+          done
+          if [ "$failed" = "0" ] && [ "$ran" = "0" ]; then
+            echo "Not every gate ran, so there is nothing to compare; see the steps above." >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=oss-core drift::Not every gate ran; no issue opened."
+            exit 0
+          fi
+          if [ "$failed" = "0" ]; then
+            if [ "$MAIN" != "$PINNED" ]; then
+              echo "Every gate passes on oss-core main, so oss-core.rev can be bumped to \`${MAIN}\` in a pull request." >> "$GITHUB_STEP_SUMMARY"
+              echo "::notice title=oss-core drift::Every gate passes on oss-core ${MAIN}; oss-core.rev is ${PINNED} and can be bumped."
+            else
+              echo "The pin is oss-core main; nothing to report." >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 0
+          fi
+          title="oss-core main no longer passes CI here"
+          body="The daily oss-core drift run failed against oss-core [\`${MAIN:0:12}\`](${CORE_URL}/commit/${MAIN}). CI is still pinned at [\`${PINNED:0:12}\`](${CORE_URL}/commit/${PINNED}), so pull requests are not affected.
+
+          ${table}
+
+          Run: ${RUN_URL}
+
+          Fix it in the pull request that bumps oss-core.rev past this commit."
+          # The search is fuzzy, so keep only an exact title match.
+          existing="$(TITLE="$title" gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"${title}\"" --json number,title --jq '[.[] | select(.title == env.TITLE)][0].number // empty')"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi
+          echo "::warning title=oss-core drift::oss-core main ${MAIN} fails a gate here; see the issue."

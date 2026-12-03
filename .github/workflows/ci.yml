@@ -50,6 +50,14 @@ env:
 # oss-core is consumed as a sibling path dependency (../oss-core), so both repos
 # are checked out side by side. oss-core comes from the same owner as this
 # repository, so a fork tests against its own oss-core (upstream: unchanged).
+#
+# It is checked out at the commit named in oss-core.rev, not at its main, so an
+# oss-core merge cannot change this repository's CI results until a pull request
+# here moves the pin. To bump it, put the new full commit hash in oss-core.rev
+# and fix whatever the new oss-core breaks in the same pull request. A change
+# spanning both repositories lands in oss-core first, then the bump here carries
+# the matching change. oss-core-drift.yml tries oss-core main on a schedule and
+# opens an issue when this repository no longer builds or passes against it.
 jobs:
   test:
     strategy:
@@ -64,9 +72,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: oss-server
+      - name: oss-core pin
+        id: core
+        working-directory: .
+        shell: bash
+        run: |
+          rev="$(grep -v '^#' oss-server/oss-core.rev | head -n 1 | tr -d '[:space:]')"
+          if ! [[ "$rev" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::oss-core.rev must hold one full commit hash, got '${rev}'"
+            exit 1
+          fi
+          echo "rev=${rev}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/oss-core
+          ref: ${{ steps.core.outputs.rev }}
           path: oss-core
 
       - uses: dtolnay/rust-toolchain@stable
@@ -94,9 +114,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: oss-server
+      - name: oss-core pin
+        id: core
+        working-directory: .
+        shell: bash
+        run: |
+          rev="$(grep -v '^#' oss-server/oss-core.rev | head -n 1 | tr -d '[:space:]')"
+          if ! [[ "$rev" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::oss-core.rev must hold one full commit hash, got '${rev}'"
+            exit 1
+          fi
+          echo "rev=${rev}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/oss-core
+          ref: ${{ steps.core.outputs.rev }}
           path: oss-core
 
       - uses: dtolnay/rust-toolchain@stable
@@ -124,9 +156,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: oss-server
+      - name: oss-core pin
+        id: core
+        working-directory: .
+        shell: bash
+        run: |
+          rev="$(grep -v '^#' oss-server/oss-core.rev | head -n 1 | tr -d '[:space:]')"
+          if ! [[ "$rev" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::oss-core.rev must hold one full commit hash, got '${rev}'"
+            exit 1
+          fi
+          echo "rev=${rev}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/oss-core
+          ref: ${{ steps.core.outputs.rev }}
           path: oss-core
 
       - uses: dtolnay/rust-toolchain@stable
@@ -141,9 +185,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: oss-server
+      - name: oss-core pin
+        id: core
+        working-directory: .
+        shell: bash
+        run: |
+          rev="$(grep -v '^#' oss-server/oss-core.rev | head -n 1 | tr -d '[:space:]')"
+          if ! [[ "$rev" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::oss-core.rev must hold one full commit hash, got '${rev}'"
+            exit 1
+          fi
+          echo "rev=${rev}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/oss-core
+          ref: ${{ steps.core.outputs.rev }}
           path: oss-core
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
