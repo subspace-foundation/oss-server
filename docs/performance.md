@@ -156,6 +156,18 @@ Packets, bytes and allocations out are unchanged, within the usual 0.3% run-to-r
 
 `POS_EXT` now costs 1.3 points more than the original relay, down from 3.7. What remains is the flush, which groups and copies about 20 bytes per record for each recipient, and the per-frame send. The original relay hands one buffer to `send_many` and avoids both. Batched positions still look up each recipient's `Batch` and write each entry for each recipient. Encoding entries once, as `POS_EXT` now does, is the next step if they matter. No client in use advertises batching today.
 
+**The whole server, POS_EXT now cheapest.** This adds the zone figures above to oss-core's transport figures for the same scenario on the same machine (oss-core `docs/performance.md`, Extended positions). Transport is the re-run medians where there are any: original 4.44% VIE and 10.78% OpenSec, `POS_EXT` 2.83% and 10.34%. Batched uses its modelled 4.19% and 9.27%.
+
+| Encoding | Zone | Transport, VIE | Whole server, VIE | Transport, OpenSec | Whole server, OpenSec |
+|---|---|---|---|---|---|
+| original `0x28`/`0x05` | 3.10% | 4.44% | about 7.5% | 10.78% | about 13.9% |
+| batched `0x39`/`0x3A` | 4.63% | 4.19% | about 8.8% | 9.27% | about 13.9% |
+| `POS_EXT` | 4.37% | 2.83% | **about 7.2%** | 10.34% | about 14.7% |
+
+With VIE, `POS_EXT` now costs the whole server slightly less than the original packets: about 7.2% against 7.5%. Before #32 it was about 9.5%. With OpenSec it is still about 0.8 points dearer, because the transport saves only 4% there.
+
+The sums carry the same caveat as the earlier ones. They are on a fast machine, so only the ratios carry over to the machine the 20% budget was measured on. oss-core's own whole-server table still shows the zone's `POS_EXT` figure from before #32.
+
 ## Against the 20% budget
 
 Measured, not computed, on 2026-11-12. The transport half comes from oss-core's harness run at the fan-outs this harness produces (`--fanout 82`, `210`, `350`), the zone half from this one at the matching `--spread` with `--max-playing 500`. Both halves on the same machine, VIE, 500 players, each figure the median of three runs paired with a control (see [Measuring under load](#measuring-under-load)).
