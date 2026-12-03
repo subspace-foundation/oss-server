@@ -144,6 +144,19 @@
 //! saying how long the player will be out, so they can use `?trust -r` to
 //! override a false positive. Players with `bypasssecurity` are exempt, as
 //! are bots.
+//!
+//! **Validating a packet yourself.** The per-packet judgements are public, so
+//! another module, a tool replaying a log, or a test can ask the same
+//! questions without the trust score or any per-player state:
+//! [`sample`] turns a C2S position packet (`0x03`) into oss-sim's
+//! [`Sample`]; [`fired`] says what it fired (for the energy accounting);
+//! [`validate_position`] judges two consecutive packets of one ship with
+//! oss-sim's [`check_motion`](oss_sim::check_motion), the flash bit cleared
+//! as above. They hold no state: the caller supplies the ship's [`Limits`],
+//! the arena's [`MotionMap`] and the [`Context`] (what the server excused,
+//! and how many ticks the client may claim), and decides what a finding is
+//! worth. `docs/anticheat.md` says what the server enforces this way and
+//! what an open client can still fake.
 
 use std::collections::HashMap;
 
@@ -151,7 +164,8 @@ use oss_proto::Packet;
 use oss_proto::c2s;
 use oss_proto::position::{C2SPosition, weapon_type};
 use oss_sim::{
-    ClientClock, Context, Finding, Fired, Limits, MotionMap, Sample, TileMap, Tolerance,
+    ClientClock, Context, Finding, Fired, Limits, MotionMap, MotionVerdict, Sample, TileMap,
+    Tolerance,
 };
 
 use crate::arena::ArenaId;
@@ -835,6 +849,68 @@ fn repelled_near(
         })
 }
 
+// ---- validating one packet with oss-sim ----
+
+/// A C2S position packet (`0x03`) as oss-sim's motion [`Sample`].
+pub fn sample(pos: &C2SPosition) -> Sample {
+    Sample {
+        time: pos.time,
+        x: i32::from(pos.x),
+        y: i32::from(pos.y),
+        x_speed: i32::from(pos.x_speed),
+        y_speed: i32::from(pos.y_speed),
+        rotation: pos.rotation as u8,
+        status: pos.status,
+        energy: i32::from(pos.energy),
+    }
+}
+
+/// What a C2S position packet fired, as oss-sim counts it for energy:
+/// bullets (bouncing or not, with the multifire bit), bombs (proximity or
+/// not) and mines (a bomb with the alternate bit). `None` for no shot and for
+/// items, which cost no energy.
+pub fn fired(pos: &C2SPosition) -> Option<Fired> {
+    let level = pos.weapon.level();
+    match pos.weapon.kind() {
+        weapon_type::BULLET | weapon_type::BOUNCE_BULLET => Some(Fired::Bullet {
+            level,
+            multifire: pos.weapon.alternate(),
+        }),
+        weapon_type::BOMB | weapon_type::PROX_BOMB if pos.weapon.alternate() => {
+            Some(Fired::Mine { level })
+        }
+        weapon_type::BOMB | weapon_type::PROX_BOMB => Some(Fired::Bomb { level }),
+        _ => None,
+    }
+}
+
+/// Judges the motion between two consecutive position packets of one ship
+/// with oss-sim: distance, reported speed, turn, path through walls, energy
+/// and status bits, against the ship's `limits` on the arena's `map`.
+///
+/// The client's flash bit is cleared from `next` first: the client sets it
+/// itself, so it may only excuse a jump the caller has its own evidence for
+/// (this module asks for a warp signature and a spawn area, or spends a
+/// portal). `context` carries everything else the caller knows: jumps it
+/// caused or excused, repels nearby, refills, energy spent on shots, and the
+/// most ticks the client may claim between the two (see [`ClientClock`]).
+///
+/// Stateless and cheap, so it can be called for any pair of packets; what a
+/// [`Finding`] is worth, and any margin over it, is the caller's decision.
+pub fn validate_position(
+    limits: &Limits,
+    map: &MotionMap<'_>,
+    prev: &Sample,
+    next: &Sample,
+    context: &Context,
+) -> MotionVerdict {
+    let honest = Sample {
+        status: next.status & !oss_proto::position::status::FLASH,
+        ..*next
+    };
+    oss_sim::check_motion(limits, map, prev, &honest, context, &Tolerance::default())
+}
+
 fn on_position(zone: &mut Zone, p: PlayerId, pkt: &[u8]) {
     let Some(pl) = zone.players.get(p) else {
         return;
@@ -945,23 +1021,11 @@ fn weapon_checks(
 ) -> Option<Fired> {
     let kind = pos.weapon.kind();
     let level = pos.weapon.level();
-    let (class, max, delay, fired) = match kind {
-        weapon_type::BULLET | weapon_type::BOUNCE_BULLET => (
-            0,
-            lim.max_guns,
-            lim.bullet_delay,
-            Fired::Bullet {
-                level,
-                multifire: pos.weapon.alternate(),
-            },
-        ),
-        weapon_type::BOMB | weapon_type::PROX_BOMB if pos.weapon.alternate() => {
-            (2, lim.max_bombs, lim.mine_delay, Fired::Mine { level })
-        }
-        weapon_type::BOMB | weapon_type::PROX_BOMB => {
-            (1, lim.max_bombs, lim.bomb_delay, Fired::Bomb { level })
-        }
-        _ => return None,
+    let fired = fired(pos)?;
+    let (class, max, delay) = match fired {
+        Fired::Bullet { .. } => (0, lim.max_guns, lim.bullet_delay),
+        Fired::Bomb { .. } => (1, lim.max_bombs, lim.bomb_delay),
+        Fired::Mine { .. } => (2, lim.max_bombs, lim.mine_delay),
     };
     let shown = level + 1;
     if shown > max + u8::from(flagger) {
@@ -1079,16 +1143,7 @@ fn motion_checks(
     fired: Option<Fired>,
     flagger: bool,
 ) {
-    let next = Sample {
-        time: pos.time,
-        x: i32::from(pos.x),
-        y: i32::from(pos.y),
-        x_speed: i32::from(pos.x_speed),
-        y_speed: i32::from(pos.y_speed),
-        rotation: pos.rotation as u8,
-        status: pos.status,
-        energy: i32::from(pos.energy),
-    };
+    let next = sample(pos);
     let server_now = now.0 as u32;
     let free_shots = state(zone, p)
         .and_then(|a| a.super_until)
@@ -1172,18 +1227,7 @@ fn motion_checks(
     // The client sets the flash bit itself, so the motion is judged with it
     // cleared first; it can then only excuse a jump that needs excusing.
     let flashed = next.status & oss_proto::position::status::FLASH != 0;
-    let honest = Sample {
-        status: next.status & !oss_proto::position::status::FLASH,
-        ..next
-    };
-    let verdict = oss_sim::check_motion(
-        &lim.motion,
-        &map,
-        &prev,
-        &honest,
-        &context,
-        &Tolerance::default(),
-    );
+    let verdict = validate_position(&lim.motion, &map, &prev, &next, &context);
     let over = 100 + cfg.motion_margin;
     // A jump worth excusing: one that would otherwise count against the
     // player. A shorter one costs nothing, so it costs no portal either.
