@@ -47,6 +47,7 @@ pub mod security;
 pub mod staffcmd;
 pub mod stats;
 pub mod turf_reward;
+pub mod voice;
 pub mod watchdamage;
 
 use crate::module::ModuleCatalog;
@@ -170,6 +171,7 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("sendfile", &[], || filetrans::SendFileModule);
     c.register("arenaperm", &[], || arenaperm::ArenaPermModule);
     c.register("extension", &[], || extension::ExtensionModule);
+    c.register("voice", &[], || voice::VoiceModule);
     c.register("fg_turf", &["<py> fg_turf"], || fg_turf::FgTurfModule);
     c.register("jackpot", &["scoring:jackpot"], || jackpot::JackpotModule);
     c.register("points_flag", &["scoring:points_flag"], || {
