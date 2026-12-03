@@ -582,6 +582,7 @@ fn on_login(zone: &mut Zone, player: PlayerId, pkt: &[u8]) {
         p.machine_id = req.machine_id;
         p.permission_id = req.permission_id;
         p.client_version = req.client_version;
+        p.client_features = req.packet.client_features();
         p.client_name = match kind {
             ClientKind::Continuum => format!("<continuum, v. {}>", req.client_version),
             // chatnet names chat clients itself
