@@ -37,6 +37,10 @@ cd oss-server
 cargo run --release
 ```
 
+oss-core's `main` usually works. CI builds against the oss-core commit named in
+[`oss-core.rev`](oss-core.rev), so if `main` does not build here, check out that commit
+in `../oss-core` (`git -C ../oss-core checkout $(head -n 1 oss-core.rev)`).
+
 With no arguments it runs its bundled default zone — the ASSS 1.4.4 sample zone, compiled
 into the binary, so there are no files to put anywhere — on UDP port 5000, with the ping port
 on 5001. You are now a zone. Connect with [oss-client](https://github.com/osubspace/oss-client)

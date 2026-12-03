@@ -39,9 +39,9 @@ name: Release
 # The sibling oss-core checkout, and why a release has to pin it.
 #
 # This repository consumes oss-core as a path dependency from a sibling
-# checkout, so CI checks both repositories out side by side. ci.yml takes
-# oss-core's default branch, which is right for CI: it is asking whether this
-# repository works against oss-core as it stands today.
+# checkout, so CI checks both repositories out side by side. ci.yml takes the
+# oss-core commit pinned in oss-core.rev, and oss-core-drift.yml tries
+# oss-core's default branch daily.
 #
 # A release is asking a different question -- what is in this file I am handing
 # out -- and "whatever oss-core's main happened to be that afternoon" is not an
