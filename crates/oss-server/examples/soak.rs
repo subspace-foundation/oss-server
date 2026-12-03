@@ -407,6 +407,11 @@ fn main() -> std::process::ExitCode {
             );
         }
     }
+    // a run nobody played in measures nothing, and would pass any CPU gate
+    if results.iter().any(|r| r.in_ships == 0) {
+        eprintln!("FAILED: no player was in a ship at the end; the run measured an empty zone");
+        return std::process::ExitCode::FAILURE;
+    }
     let worst = results.iter().map(|r| r.cpu).fold(0.0, f64::max);
     match o.max_cpu {
         Some(max) if worst > max => {
@@ -420,6 +425,7 @@ fn main() -> std::process::ExitCode {
 /// What one run measured, for the comparison.
 struct RunResult {
     cpu: f64,
+    in_ships: usize,
     packets: f64,
     position_packets: f64,
     position_bytes: f64,
@@ -691,6 +697,7 @@ fn run(o: &Opts) -> Option<RunResult> {
     }
     Some(RunResult {
         cpu,
+        in_ships,
         packets: h.tot.packets_out as f64 / secs,
         position_packets: (h.tot.unbatched_out + h.tot.batched_out) as f64 / secs,
         position_bytes: h.tot.position_bytes_out as f64 / secs,

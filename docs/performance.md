@@ -35,7 +35,7 @@ Everything runs in one thread on a simulated clock (100 ticks a second, as in th
 | `--batch-positions` | off | every player advertises batched positions (`client_features` `BATCH_POSITIONS`), so plain updates go out as S2C `0x39`/`0x3A` |
 | `--compare` | off | runs twice, without and then with `--batch-positions`, and prints the position traffic side by side; `--max-cpu` applies to both runs |
 
-The simulated players log in with the zone's open login (`allow_any_login`). The bundled zone generates a zone password at start, and before the harness asked for the open login every simulated login was refused: runs from then until 2026-12-03 measured an empty zone (0 packets, 0 players at the end) and the CI gate passed on nothing.
+The simulated players log in with the zone's open login (`allow_any_login`). The bundled zone generates a zone password at start, and before the harness asked for the open login every simulated login was refused: runs from then until 2026-12-02 measured an empty zone (0 packets, 0 players at the end) and the CI gate passed on nothing. A run that ends with nobody in a ship now fails.
 
 Unlike the transport harness, relay fan-out is not a parameter. The zone decides who receives each position, as ASSS does:
 - players within the recipient's screen size;
@@ -90,21 +90,21 @@ The zone's own cost hardly changes with crowding. The number of packets it hands
 
 ## Batched positions
 
-Measured on 2026-12-03 with `--peers 500 --seconds 30 --max-playing 500 --compare` (release build on a different machine from the table above; the CPU column is not comparable with it). Position packets are S2C `0x28`/`0x05` plus `0x39`/`0x3A`.
+Measured on 2026-12-02 with `--peers 500 --seconds 30 --max-playing 500 --compare` (release build on a different machine from the table above; the CPU column is not comparable with it). Position packets are S2C `0x28`/`0x05` plus `0x39`/`0x3A`.
 
 | Run | Position packets out per s | Position bytes out per s | Game packets out per s | Zone CPU |
 |---|---|---|---|---|
-| unbatched | 388,238 | 7,222,144 | 417,018 | 3.3% |
-| batched | 251,580 (202,993 full + 48,587 batches) | 6,153,743 | 280,360 | 4.0% |
-| change | **−35%** | −15% | −33% | +0.7 points |
-| unbatched, `--weapon-every 0` | 470,528 | 8,719,077 | 499,308 | 3.5% |
-| batched, `--weapon-every 0` | 288,763 | 7,373,436 | 317,543 | 4.4% |
-| change | **−39%** | −15% | −36% | +1.0 point |
+| unbatched | 388,642 | 7,230,033 | 417,423 | 3.2% |
+| batched | 266,462 (218,704 full + 48,085 batches) | 6,249,381 | 295,243 | 3.9% |
+| change | **−31%** | −14% | −29% | +0.7 points |
+| unbatched, `--weapon-every 0` | 470,467 | 8,716,606 | 499,248 | 3.3% |
+| batched, `--weapon-every 0` | 304,677 (255,646 full + 49,137 batches) | 7,478,675 | 333,458 | 4.2% |
+| change | **−35%** | −14% | −33% | +0.9 points |
 
 What stays a full packet even for a batching client:
 - weapons (every 5th position by default);
 - updates to teammates, who see energy under the bundled zone's `Misc:SeeEnergy = 2`, because an entry has no room for energy;
-- the first update of each player's bounty.
+- the first update of each player's bounty, and one every 3 seconds after it (`BOUNTY_REFRESH_TICKS`). Positions are unreliable, so a lost full packet must not leave a recipient with a stale bounty for long. Recipients that hear about a player only through the occasional radar update get almost all of them in full. Refreshing every second instead cut the saving to −26%.
 
 Bytes fall less than packets. An entry is 10 or 11 bytes against 16 for a plain `0x28`, but a batch for a recipient that hears from few players in one tick holds only one or two entries. The saving that matters to the transport is the packet count: one batch replaces up to 47 positions.
 

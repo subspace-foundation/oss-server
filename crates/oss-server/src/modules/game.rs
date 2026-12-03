@@ -30,13 +30,16 @@
 //! is batched for a recipient only when it would have been a plain `0x28`
 //! with no energy tail, unreliable (no flash or safe-zone entry), with
 //! status bits 6 and 7 clear and every field in the entry's range, and the
-//! recipient was already sent this bounty for this player in a full packet.
+//! recipient was sent this bounty for this player in a full packet within the
+//! last [`BOUNTY_REFRESH_TICKS`] (positions are unreliable, so what a
+//! recipient knows is refreshed by a full packet every 3 seconds).
 //! Anything else goes out as `0x28`/`0x05` as before, and a full packet
 //! replaces any entry still queued for that player. What a recipient knows
 //! of a player's bounty is forgotten when either enters or leaves an arena
 //! or the player changes ship (clients drop a player's position then).
-//! `0x39` is used for player ids under 256 with no status bits, `0x3A`
-//! otherwise.
+//! `0x39` is used when the update has no status bits, `0x3A` (status bits
+//! 0-5) otherwise. Player ids over 255 are never batched: their updates are
+//! always `0x05`.
 //!
 //! Not yet ported: the "during change" ack wait.
 
@@ -57,6 +60,7 @@ use crate::net::SendFlags;
 use crate::player::{ClientKind, PlayerId, PlayerStatus, Ship};
 use crate::prng::Prng;
 use crate::registry::{Event, Owner, Scope};
+use crate::time::Ticks;
 use crate::zone::Zone;
 
 use super::arenaman::spec_freq;
@@ -569,13 +573,14 @@ fn relay(
         zone.send_many(scratch.groups[idx].iter().copied(), &scratch.buf, flags);
     }
     // what batching recipients now know of this player's bounty
+    let now = zone.now();
     for &id in &scratch.batchers {
         if let Some(b) = zone
             .players
             .get_mut(id)
             .map(|p| p.ext.get_or_default::<Batch>())
         {
-            b.learn(pid, pos.bounty);
+            b.learn(pid, pos.bounty, now);
             b.unqueue(pid);
         }
     }
@@ -601,6 +606,11 @@ fn relay(
 pub const BATCH_MAX_BYTES: usize = 480;
 const SMALL_PER_PACKET: usize = (BATCH_MAX_BYTES - 1) / 10;
 const LARGE_PER_PACKET: usize = (BATCH_MAX_BYTES - 1) / 11;
+/// How long a bounty sent in a full packet counts as known: positions are
+/// unreliable, so a lost full packet must not leave a recipient with a
+/// stale bounty for longer than this. After it, the next update goes out
+/// in full again.
+pub const BOUNTY_REFRESH_TICKS: u32 = 300;
 
 /// One update as a batched entry.
 #[derive(Clone, Copy)]
@@ -612,7 +622,8 @@ enum Entry {
 /// The batched form of `pos` from `pid`, or `None` if an entry can't carry
 /// it: a player id over 1023, status bits 6 or 7 (an entry has room for
 /// bits 0-5 only), or a position, velocity or rotation out of the entry's
-/// range.
+/// range. (Player ids over 255 never get here today: their updates are
+/// always `0x05`, as in ASSS. The check keeps this correct on its own.)
 fn batch_entry(pid: PlayerId, pos: &C2SPosition, time: u16) -> Option<Entry> {
     const COORD: std::ops::RangeInclusive<i16> = 0..=0x3FFF;
     const SPEED: std::ops::RangeInclusive<i16> = -0x2000..=0x1FFF;
@@ -654,24 +665,29 @@ struct Batch {
     small: Vec<SmallBatchedPosition>,
     large: Vec<LargeBatchedPosition>,
     /// The bounty last sent to this recipient in a full packet, by player
-    /// id, plus one; 0 when unknown.
-    known: Vec<u16>,
+    /// id, plus one (0 when unknown), and the tick it was sent.
+    known: Vec<(u16, u32)>,
     /// Listed in [`BatchDirty`].
     dirty: bool,
 }
 
 impl Batch {
-    fn knows(&self, pid: PlayerId, bounty: u16) -> bool {
-        bounty != u16::MAX && self.known.get(usize::from(pid.0)) == Some(&(bounty + 1))
+    /// Whether a full packet with this bounty was sent to this recipient
+    /// within the last [`BOUNTY_REFRESH_TICKS`].
+    fn knows(&self, pid: PlayerId, bounty: u16, now: Ticks) -> bool {
+        bounty != u16::MAX
+            && self.known.get(usize::from(pid.0)).is_some_and(|&(b, at)| {
+                b == bounty + 1 && now.wire().wrapping_sub(at) < BOUNTY_REFRESH_TICKS
+            })
     }
 
-    fn learn(&mut self, pid: PlayerId, bounty: u16) {
+    fn learn(&mut self, pid: PlayerId, bounty: u16, now: Ticks) {
         let i = usize::from(pid.0);
         if self.known.len() <= i {
-            self.known.resize(i + 1, 0);
+            self.known.resize(i + 1, (0, 0));
         }
         // u16::MAX wraps to 0, unknown: never batched
-        self.known[i] = bounty.wrapping_add(1);
+        self.known[i] = (bounty.wrapping_add(1), now.wire());
     }
 
     fn unqueue(&mut self, pid: PlayerId) {
@@ -683,7 +699,7 @@ impl Batch {
 
     fn forget(&mut self, pid: PlayerId) {
         if let Some(k) = self.known.get_mut(usize::from(pid.0)) {
-            *k = 0;
+            k.0 = 0;
         }
         self.unqueue(pid);
     }
@@ -702,6 +718,7 @@ fn queue_batched(
     entry: Entry,
     scratch: &mut RelayScratch,
 ) {
+    let now = zone.now();
     let mut newly = 0;
     for k in 0..scratch.batch.len() {
         let id = scratch.batch[k];
@@ -712,7 +729,7 @@ fn queue_batched(
         else {
             continue;
         };
-        if !b.knows(pid, bounty) {
+        if !b.knows(pid, bounty, now) {
             scratch.groups[Tail::Plain as usize].push(id);
             scratch.batchers.push(id);
             continue;

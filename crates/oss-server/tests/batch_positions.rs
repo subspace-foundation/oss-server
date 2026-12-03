@@ -435,3 +435,33 @@ fn a_crowd_is_split_into_packets_that_fit() {
     assert_eq!(g.batched(), senders.len(), "{g:?}");
     assert!(g.small.len() >= 2, "60 entries don't fit one packet");
 }
+
+#[test]
+fn a_known_bounty_is_refreshed_by_a_full_packet_now_and_then() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let sender = h.join("sender-one", 0, "batch");
+    let batcher = h.join("batch-pilot", BATCH, "batch");
+    h.pos(sender, |_| {});
+    h.tick(1);
+    h.got(batcher);
+    // batched until the refresh interval is up...
+    let refresh = u64::from(oss_server::modules::game::BOUNTY_REFRESH_TICKS);
+    let mut full = 0;
+    let mut batched = 0;
+    for _ in 0..refresh / 10 - 1 {
+        h.tick(9);
+        h.pos(sender, |_| {});
+        h.tick(1);
+        let g = h.got(batcher);
+        full += g.plain.len();
+        batched += g.batched();
+    }
+    assert_eq!((full, batched), (0, (refresh / 10 - 1) as usize));
+    // ...then a full packet, in case the one that taught it was lost
+    h.tick(10);
+    h.pos(sender, |_| {});
+    h.tick(1);
+    let g = h.got(batcher);
+    assert_eq!((g.plain.len(), g.batched()), (1, 0), "{g:?}");
+}
