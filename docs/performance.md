@@ -133,7 +133,28 @@ A `POS_EXT` frame carried 17.4 records in 365 bytes on average. That is 20.2 byt
 
 The flush now encodes every frame with oss-core's `PosExtWriter` into one buffer it keeps, and reuses one record list, as the original relay reuses its scratch lists (see [Allocations](#allocations)). The zone's allocations fell to 2,136 a second, the same as the other two encodings, and its CPU to 6.7%, level with the batched relay. `tests/alloc_free_relay.rs` holds it there: a warm arena whose granted players are flushed every round allocates nothing.
 
-What is left is not allocation. It is the per-recipient queue that `POS_EXT`, like batching, keeps for each tick: every relayed position is turned into a record and queued once per recipient, then written out at the flush. The original relay encodes a position once and hands the same bytes to every recipient.
+What was left was not allocation. It was the per-recipient queue that `POS_EXT`, like batching, kept for each tick: every relayed position was turned into a record and queued once per recipient, then copied and encoded again per recipient at the flush. The original relay encodes a position once and hands the same bytes to every recipient.
+
+### The per-recipient queue ([#32](https://github.com/subspace-foundation/oss-server/issues/32))
+
+A profile of the `POS_EXT` run (macOS `sample`, symbols kept) put about 60% of the zone's time in `relay`, with the queueing inlined. That was a 70-byte record clone, an `ext` lookup and a push for each of 1.75 million records a second. Another 18% went to encoding each record once per recipient, and 11% to the flush. The batched relay's extra cost was `Batch::unqueue`. It ran `retain` over the recipient's whole queue for every entry it queued, which is quadratic in a tick's updates.
+
+Three changes, none of which changes a byte on the wire:
+- **`POS_EXT` is queued once per update, not per recipient.** A tick-wide table (`PosTick`) holds each update once. A recipient's share is one `(recipient, update, tail)` entry. The flush groups the entries by recipient with a counting sort, which keeps each recipient's records in relay order.
+- **Each update is encoded once per tail.** oss-core's `EncodedRecords` and `PosExtWriter::write_all_encoded` ([oss-core#25](https://github.com/subspace-foundation/oss-core/pull/25)) encode the plain, energy and extra variants once, and each recipient's frames are copies of those bytes. The frames are identical to what encoding per recipient gave.
+- **Batching scans only when it must.** `Batch` keeps a per-sender "queued" flag, so `unqueue` runs `retain` only when that sender really has an entry waiting. Entry order is unchanged.
+
+Measured on 2026-12-03 with the same `--compare` scenario on the same machine. These are six interleaved pairs of the previous build and this one, medians, with load average 4.6–5.7 from other work:
+
+| Run | Zone CPU before | Zone CPU after | Heap per player before → after |
+|---|---|---|---|
+| original `0x28`/`0x05` | 3.09% (3.07–3.11) | 3.10% (3.08–3.22) | 8.7 → 8.7 KB |
+| batched `0x39`/`0x3A` | 6.55% (6.51–6.69) | **4.63%** (4.62–4.69) | 15.0 → 15.4 KB |
+| `POS_EXT` | 6.76% (6.71–6.87) | **4.37%** (4.35–4.41) | 14.6 → 10.3 KB |
+
+Packets, bytes and allocations out are unchanged, within the usual 0.3% run-to-run spread: `POS_EXT` sends 100,100 frames and 36.5 MB a second, and allocates about 2,130 times a second, in every encoding. `tests/alloc_free_relay.rs` still passes.
+
+`POS_EXT` now costs 1.3 points more than the original relay, down from 3.7. What remains is the flush, which groups and copies about 20 bytes per record for each recipient, and the per-frame send. The original relay hands one buffer to `send_many` and avoids both. Batched positions still look up each recipient's `Batch` and write each entry for each recipient. Encoding entries once, as `POS_EXT` now does, is the next step if they matter. No client in use advertises batching today.
 
 ## Against the 20% budget
 

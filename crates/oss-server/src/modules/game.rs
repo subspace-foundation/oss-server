@@ -54,9 +54,12 @@
 //! A player whose `CAPS_ACK` granted `positions_ext` (see
 //! [`super::extension::PositionsExt`]) is never sent `0x28`, `0x05`, `0x39`
 //! or `0x3A`. Every update it would have been sent becomes a `POS_EXT`
-//! record instead, queued per recipient and sent once per tick in as few
-//! frames as fit its frame limit, unreliably, as the spec page
-//! `positions-ext` says. Which updates it gets is decided exactly as for any
+//! record instead, sent once per tick in as few frames as fit the
+//! recipient's frame limit, unreliably, as the spec page `positions-ext`
+//! says. As the original relay encodes a position once for every recipient,
+//! each update is stored once per tick and encoded once per tail; a
+//! recipient's share of it is a small index, and its frames are copies of
+//! those bytes (`PosTick`). Which updates it gets is decided exactly as for any
 //! other client; only the encoding differs. A record carries what the
 //! original packet would have: the energy or extra-data tail the recipient
 //! is allowed, the weapon word when a weapon was fired, and the latency.
@@ -69,7 +72,7 @@ use std::sync::Arc;
 use oss_proto::Packet;
 use oss_proto::c2s::{self, client_features};
 use oss_proto::common::{LargeBatchedPosition, PackedMotion, SmallBatchedPosition};
-use oss_proto::ext::pos::{PosExtWriter, PosRecord};
+use oss_proto::ext::pos::{EncodedRecords, PosExtWriter, PosRecord};
 use oss_proto::position::{
     C2SPosition, ExtraPositionData, PositionTail, S2CPosition, S2CWeapon, status, weapon_type,
 };
@@ -232,12 +235,13 @@ struct RelayScratch {
     posext: Vec<(PlayerId, Tail)>,
 }
 
-/// Which variant of the outgoing packet a recipient gets.
+/// Which variant of the outgoing packet a recipient gets. The values index
+/// `RelayScratch::groups` and each update's variants in `PosScratch::recs`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tail {
-    Plain,
-    Energy,
-    Extra,
+    Plain = 0,
+    Energy = 1,
+    Extra = 2,
 }
 
 /// A player entered or left an eLVL region (ASSS `CB_REGION`).
@@ -726,6 +730,10 @@ struct Batch {
     /// The bounty last sent to this recipient in a full packet, by player
     /// id, plus one (0 when unknown), and the tick it was sent.
     known: Vec<(u16, u32)>,
+    /// Whether an entry from this player id is in `small` or `large`, by id:
+    /// most updates have none queued, and then [`unqueue`](Self::unqueue)
+    /// need not scan the queue.
+    queued: Vec<bool>,
     /// Listed in [`BatchDirty`].
     dirty: bool,
 }
@@ -750,10 +758,38 @@ impl Batch {
     }
 
     fn unqueue(&mut self, pid: PlayerId) {
-        if self.dirty {
+        if let Some(q) = self.queued.get_mut(usize::from(pid.0))
+            && *q
+        {
+            *q = false;
             self.small.retain(|e| u16::from(e.pid) != pid.0);
             self.large.retain(|e| e.pid != pid.0);
         }
+    }
+
+    fn enqueue(&mut self, pid: PlayerId, entry: Entry) {
+        self.unqueue(pid);
+        match entry {
+            Entry::Small(e) => self.small.push(e),
+            Entry::Large(e) => self.large.push(e),
+        }
+        let i = usize::from(pid.0);
+        if self.queued.len() <= i {
+            self.queued.resize(i + 1, false);
+        }
+        self.queued[i] = true;
+    }
+
+    /// Empties the queue (sent or dropped).
+    fn clear_queue(&mut self) {
+        for e in &self.small {
+            self.queued[usize::from(e.pid)] = false;
+        }
+        for e in &self.large {
+            self.queued[usize::from(e.pid)] = false;
+        }
+        self.small.clear();
+        self.large.clear();
     }
 
     fn forget(&mut self, pid: PlayerId) {
@@ -793,11 +829,7 @@ fn queue_batched(
             scratch.batchers.push(id);
             continue;
         }
-        b.unqueue(pid);
-        match entry {
-            Entry::Small(e) => b.small.push(e),
-            Entry::Large(e) => b.large.push(e),
-        }
+        b.enqueue(pid, entry);
         if !b.dirty {
             b.dirty = true;
             // reuse the batch list's front for the newly dirty
@@ -819,26 +851,54 @@ fn forget_everywhere(zone: &mut Zone, pid: PlayerId) {
         if let Some(b) = p.ext.get_mut::<Batch>() {
             b.forget(pid);
         }
-        if let Some(q) = p.ext.get_mut::<PosQueue>() {
-            q.recs.retain(|(_, r)| r.pid != pid.0);
+    }
+    if let Some(tick) = zone.res.get_mut::<PosTick>() {
+        for u in &mut tick.updates {
+            if u.rec.pid == pid.0 {
+                u.live = false;
+            }
         }
     }
 }
 
 // ---- extended positions (POS_EXT) -------------------------------------------
 
-/// A `positions_ext` recipient's records for this tick, each with the server
-/// time it was relayed at.
-#[derive(Default)]
-struct PosQueue {
-    recs: Vec<(u32, PosRecord)>,
-    /// Listed in [`PosDirty`].
-    dirty: bool,
+/// One relayed update, built once for all of its `positions_ext` recipients.
+struct PosUpdate {
+    /// The server time it was relayed at.
+    time: u32,
+    /// The record without a tail; `dt` is set at the flush.
+    rec: PosRecord,
+    energy: u16,
+    extra: [u8; 10],
+    /// False once the sender was forgotten (left, or changed ship): never sent.
+    live: bool,
 }
 
-/// Recipients with records queued.
+/// This tick's `POS_EXT` traffic, for every recipient at once. The original
+/// relay encodes a position once and hands the same bytes to every
+/// recipient; this keeps `POS_EXT` the same shape. Each update is stored
+/// once, and a recipient's share of it is one small `fan` entry, not a copy
+/// of the record. The flush groups the entries by recipient, in the order
+/// they were queued, and encodes each update's three tail variants once.
 #[derive(Default)]
-struct PosDirty(Vec<PlayerId>);
+struct PosTick {
+    updates: Vec<PosUpdate>,
+    /// (recipient, index into `updates`, tail), in relay order.
+    fan: Vec<(PlayerId, u32, Tail)>,
+    /// Recipients with entries, in the order they first got one.
+    dirty: Vec<PlayerId>,
+    /// Whether a player id is in `dirty`, by id.
+    is_dirty: Vec<bool>,
+}
+
+impl PosTick {
+    /// Drops what was queued for `to` so far, as when it enters or leaves an
+    /// arena; it stays listed, and gets what is queued for it later.
+    fn clear_recipient(&mut self, to: PlayerId) {
+        self.fan.retain(|&(id, _, _)| id != to);
+    }
+}
 
 /// The update as a `POS_EXT` record, without a tail.
 fn pos_record(pid: PlayerId, pos: &C2SPosition, latency: u8) -> PosRecord {
@@ -866,7 +926,8 @@ fn extra_bytes(e: &ExtraPositionData) -> [u8; 10] {
     b
 }
 
-/// Queues this update for the `positions_ext` recipients in `scratch.posext`.
+/// Queues this update for the `positions_ext` recipients in `scratch.posext`:
+/// the update once, and one fan entry per recipient.
 fn queue_posext(
     zone: &mut Zone,
     pid: PlayerId,
@@ -875,40 +936,43 @@ fn queue_posext(
     scratch: &mut RelayScratch,
 ) {
     let time = zone.now().wire();
-    let base = pos_record(pid, pos, latency);
     let energy = pos.energy as u16;
     let mut extra = pos.extra.unwrap_or_default();
     extra.energy = energy;
-    let extra = extra_bytes(&extra);
+    let tick = zone.res.get_or_default::<PosTick>();
+    let u = tick.updates.len() as u32;
+    tick.updates.push(PosUpdate {
+        time,
+        rec: pos_record(pid, pos, latency),
+        energy,
+        extra: extra_bytes(&extra),
+        live: true,
+    });
     for &(id, tail) in &scratch.posext {
-        let Some(q) = zone
-            .players
-            .get_mut(id)
-            .map(|p| p.ext.get_or_default::<PosQueue>())
-        else {
-            continue;
-        };
-        let mut rec = base.clone();
-        match tail {
-            Tail::Plain => {}
-            Tail::Energy => rec.energy = Some(energy),
-            Tail::Extra => rec.extra = Some(extra),
+        tick.fan.push((id, u, tail));
+        let i = usize::from(id.0);
+        if tick.is_dirty.len() <= i {
+            tick.is_dirty.resize(i + 1, false);
         }
-        q.recs.push((time, rec));
-        if !q.dirty {
-            q.dirty = true;
-            zone.res.get_or_default::<PosDirty>().0.push(id);
+        if !tick.is_dirty[i] {
+            tick.is_dirty[i] = true;
+            tick.dirty.push(id);
         }
     }
 }
 
 /// What [`flush_posext`] reuses from tick to tick, so that sending `POS_EXT`
-/// allocates nothing once warm: the records of the recipient being flushed,
-/// and the writer whose buffer every frame is encoded into. Taken out of the
-/// registry for the flush and put back after, like [`RelayScratch`].
+/// allocates nothing once warm. Taken out of the registry for the flush and
+/// put back after, like [`RelayScratch`].
 #[derive(Default)]
 struct PosScratch {
-    recs: Vec<PosRecord>,
+    /// Each update's three tail variants, `dt` set, encoded once:
+    /// `3 * update + tail`.
+    recs: EncodedRecords,
+    /// Where each recipient's fan entries start in `order`, by player id.
+    start: Vec<u32>,
+    /// Indexes into the tick's `fan`, grouped by recipient in relay order.
+    order: Vec<u32>,
     /// Made at the first flush, at the first recipient's frame limit.
     writer: Option<PosExtWriter>,
 }
@@ -916,33 +980,76 @@ struct PosScratch {
 /// Sends every queued `POS_EXT` record now: per recipient, in as few frames
 /// as fit its frame limit, unreliably.
 fn flush_posext(zone: &mut Zone) {
-    let mut dirty = std::mem::take(&mut zone.res.get_or_default::<PosDirty>().0);
-    if dirty.is_empty() {
-        zone.res.get_or_default::<PosDirty>().0 = dirty;
+    let mut tick = std::mem::take(zone.res.get_or_default::<PosTick>());
+    if tick.dirty.is_empty() {
+        tick.updates.clear();
+        *zone.res.get_or_default::<PosTick>() = tick;
         return;
     }
     let mut scratch = std::mem::take(zone.res.get_or_default::<PosScratch>());
     let base_time = zone.now().wire();
-    for &id in &dirty {
-        let Some(p) = zone.players.get_mut(id) else {
+
+    // Every update's variants, encoded once for all recipients.
+    scratch.recs.clear();
+    for u in &mut tick.updates {
+        let dt = u.time.wrapping_sub(base_time) as i32;
+        u.rec.dt = dt.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        for tail in [Tail::Plain, Tail::Energy, Tail::Extra] {
+            u.rec.energy = (tail == Tail::Energy).then_some(u.energy);
+            u.rec.extra = (tail == Tail::Extra).then_some(u.extra);
+            if let Err(e) = scratch.recs.push(&u.rec) {
+                // pos_record keeps every field in range, so this is not expected
+                tracing::warn!(target: "game", pid = u.rec.pid, "can't encode POS_EXT: {e}");
+                u.live = false;
+                // keep the 3-per-update layout
+                scratch.recs.push(&PosRecord::new(0, 0, 0, 0)).ok();
+            }
+        }
+    }
+
+    // Group the fan entries by recipient, keeping relay order (a counting
+    // sort): count, turn counts into starts in `dirty` order, then place.
+    if scratch.start.len() < tick.is_dirty.len() {
+        scratch.start.resize(tick.is_dirty.len(), 0);
+    }
+    for &id in &tick.dirty {
+        scratch.start[usize::from(id.0)] = 0;
+    }
+    for &(id, _, _) in &tick.fan {
+        scratch.start[usize::from(id.0)] += 1;
+    }
+    let mut at = 0;
+    for &id in &tick.dirty {
+        let n = scratch.start[usize::from(id.0)];
+        scratch.start[usize::from(id.0)] = at;
+        at += n;
+    }
+    scratch.order.clear();
+    scratch.order.resize(tick.fan.len(), 0);
+    for (k, &(id, _, _)) in tick.fan.iter().enumerate() {
+        let slot = &mut scratch.start[usize::from(id.0)];
+        scratch.order[*slot as usize] = k as u32;
+        *slot += 1;
+    }
+    // `start` now holds each recipient's end; its start is the previous
+    // recipient's end, in `dirty` order.
+
+    let mut from = 0;
+    for &id in &tick.dirty {
+        tick.is_dirty[usize::from(id.0)] = false;
+        let end = scratch.start[usize::from(id.0)] as usize;
+        let mine = &scratch.order[from..end];
+        from = end;
+        let Some(p) = zone.players.get(id) else {
             continue;
         };
-        let playing = p.status == PlayerStatus::Playing;
         let max_frame = p.ext.get::<PositionsExt>().map(|g| g.max_frame);
-        let Some(q) = p.ext.get_mut::<PosQueue>() else {
+        let (Some(max_frame), PlayerStatus::Playing) = (max_frame, p.status) else {
             continue;
         };
-        q.dirty = false;
-        let (Some(max_frame), true) = (max_frame, playing) else {
-            q.recs.clear();
+        if mine.is_empty() {
             continue;
-        };
-        scratch.recs.clear();
-        scratch.recs.extend(q.recs.drain(..).map(|(t, mut r)| {
-            let dt = t.wrapping_sub(base_time) as i32;
-            r.dt = dt.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-            r
-        }));
+        }
         let writer = match &mut scratch.writer {
             Some(w) => w.set_max_frame(max_frame).map(|()| w),
             None => PosExtWriter::new(max_frame).map(|w| scratch.writer.insert(w)),
@@ -955,17 +1062,27 @@ fn flush_posext(zone: &mut Zone) {
             }
         };
         writer.set_base_time(base_time);
-        let sent = writer.write_all(&scratch.recs, |frame| {
+        let (fan, updates) = (&tick.fan, &tick.updates);
+        let records = mine.iter().filter_map(|&k| {
+            let (_, u, tail) = fan[k as usize];
+            updates[u as usize]
+                .live
+                .then_some(3 * u as usize + tail as usize)
+        });
+        let sent = writer.write_all_encoded(&scratch.recs, records, |frame| {
             zone.send(id, frame, SendFlags::DROPPABLE);
         });
         if let Err(e) = sent {
             tracing::warn!(target: "game", pid = id.0, "can't encode POS_EXT: {e}");
         }
     }
+    tick.dirty.clear();
+    tick.fan.clear();
+    tick.updates.clear();
     scratch.recs.clear();
+    scratch.order.clear();
     *zone.res.get_or_default::<PosScratch>() = scratch;
-    dirty.clear();
-    zone.res.get_or_default::<PosDirty>().0 = dirty;
+    *zone.res.get_or_default::<PosTick>() = tick;
 }
 
 /// Sends every queued batched position now. The game module does this
@@ -988,8 +1105,8 @@ pub fn flush_batches(zone: &mut Zone) {
             continue;
         };
         b.dirty = false;
-        let mut small = std::mem::take(&mut b.small);
-        let mut large = std::mem::take(&mut b.large);
+        let small = std::mem::take(&mut b.small);
+        let large = std::mem::take(&mut b.large);
         if playing {
             for chunk in small.chunks(SMALL_PER_PACKET) {
                 buf.clear();
@@ -1008,8 +1125,6 @@ pub fn flush_batches(zone: &mut Zone) {
                 zone.send(id, &buf, SendFlags::DROPPABLE);
             }
         }
-        small.clear();
-        large.clear();
         if let Some(b) = zone
             .players
             .get_mut(id)
@@ -1017,6 +1132,7 @@ pub fn flush_batches(zone: &mut Zone) {
         {
             b.small = small;
             b.large = large;
+            b.clear_queue();
         }
     }
     dirty.clear();
@@ -1611,15 +1727,10 @@ impl Module for GameModule {
                     .and_then(|p| p.ext.get_mut::<Batch>())
                 {
                     b.known.clear();
-                    b.small.clear();
-                    b.large.clear();
+                    b.clear_queue();
                 }
-                if let Some(q) = z
-                    .players
-                    .get_mut(ev.player)
-                    .and_then(|p| p.ext.get_mut::<PosQueue>())
-                {
-                    q.recs.clear();
+                if let Some(tick) = z.res.get_mut::<PosTick>() {
+                    tick.clear_recipient(ev.player);
                 }
             }
         });
