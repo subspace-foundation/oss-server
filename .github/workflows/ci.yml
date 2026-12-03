@@ -1,7 +1,10 @@
 name: CI
 on:
   push:
-    branches: [main]
+    # `t/**` (task branches) is here because pull_request events are not
+    # delivered for this fork's PRs; a push run attaches its checks to the
+    # commit instead. Remove once PR events run again.
+    branches: [main, "t/**"]
   pull_request:
 
 env:
