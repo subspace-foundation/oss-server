@@ -118,18 +118,22 @@ Measured on 2026-12-03 with `--peers 500 --seconds 60 --spread 4096 --max-playin
 |---|---|---|---|---|---|---|
 | original `0x28`/`0x05` | 1,747,800 | 32,712,000 | 1,777,000 | 2,122 | 8.7 KB | 3.0% (2.93–3.08) |
 | batched `0x39`/`0x3A` | 1,027,700 | 28,140,000 | 1,057,000 | 2,133 | 15.0 KB | 6.3% (6.18–6.54) |
-| `POS_EXT` | 100,100 | 36,520,000 | 129,400 | 793,600 | 14.6 KB | **8.8%** (8.73–9.19) |
-| `POS_EXT` against original | **−94.3%** | +11.6% | −92.7% | | | +5.8 points |
+| `POS_EXT` | 100,100 | 36,520,000 | 129,400 | 2,136 | 14.6 KB | **6.7%** (6.62–7.25) |
+| `POS_EXT` against original | **−94.3%** | +11.6% | −92.7% | +0.6% | | +3.7 points |
+
+The `POS_EXT` row was re-measured after the flush stopped allocating ([#29](https://github.com/subspace-foundation/oss-server/issues/29)): three runs of the same `--compare` on the same machine, medians, load average 3–4.7. The original and batched runs alongside it measured 3.2% (3.18–3.28) and 6.5% (6.49–6.63), within a few tenths of the figures above. The traffic counts did not change.
 
 A `POS_EXT` frame carried 17.4 records in 365 bytes on average. That is 20.2 bytes a record: the 19-byte record, the latency byte that every record carries, and a weapon word on every fifth. Frames are cut at 480 bytes, so a recipient's tick becomes one full frame and one partial frame.
 
 **The packet count is what the design predicted.** oss-core modelled 104,751 frames per second for this scenario with 20-byte entries. The zone sent 100,100, about 4% fewer.
 
-**The zone's half is not.** oss-core estimated it at 2.8–6.1%, the range between the original and the batched relay. It measures 8.8%, because the flush allocates about 8 times per frame, 794,000 times a second:
-- `PosExt::batch` returns a new `Vec` of messages, each holding its own record `Vec`.
-- `Frame::encode` returns a new byte `Vec`.
+**The zone's half took two steps.** oss-core estimated it at 2.8–6.1%, the range between the original and the batched relay. It first measured 8.8%, because the flush allocated about 8 times per frame, 794,000 times a second:
+- `PosExt::batch` returned a new `Vec` of messages, each holding its own record `Vec`.
+- `Frame::encode` returned a new byte `Vec`.
 
-The original relay was taken down to about 2,100 allocations a second for exactly this reason (see [Allocations](#allocations)). Making the `POS_EXT` flush allocation-free needs an encoder in oss-core that writes into a caller's buffer. That is [#29](https://github.com/subspace-foundation/oss-server/issues/29). Until it lands, `POS_EXT` costs the zone more than either other encoding.
+The flush now encodes every frame with oss-core's `PosExtWriter` into one buffer it keeps, and reuses one record list, as the original relay reuses its scratch lists (see [Allocations](#allocations)). The zone's allocations fell to 2,136 a second, the same as the other two encodings, and its CPU to 6.7%, level with the batched relay. `tests/alloc_free_relay.rs` holds it there: a warm arena whose granted players are flushed every round allocates nothing.
+
+What is left is not allocation. It is the per-recipient queue that `POS_EXT`, like batching, keeps for each tick: every relayed position is turned into a record and queued once per recipient, then written out at the flush. The original relay encodes a position once and hands the same bytes to every recipient.
 
 ## Against the 20% budget
 

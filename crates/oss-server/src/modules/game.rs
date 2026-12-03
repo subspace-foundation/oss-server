@@ -69,8 +69,7 @@ use std::sync::Arc;
 use oss_proto::Packet;
 use oss_proto::c2s::{self, client_features};
 use oss_proto::common::{LargeBatchedPosition, PackedMotion, SmallBatchedPosition};
-use oss_proto::ext::pos::{PosExt, PosRecord};
-use oss_proto::ext::{Frame, Message, Via};
+use oss_proto::ext::pos::{PosExtWriter, PosRecord};
 use oss_proto::position::{
     C2SPosition, ExtraPositionData, PositionTail, S2CPosition, S2CWeapon, status, weapon_type,
 };
@@ -903,6 +902,17 @@ fn queue_posext(
     }
 }
 
+/// What [`flush_posext`] reuses from tick to tick, so that sending `POS_EXT`
+/// allocates nothing once warm: the records of the recipient being flushed,
+/// and the writer whose buffer every frame is encoded into. Taken out of the
+/// registry for the flush and put back after, like [`RelayScratch`].
+#[derive(Default)]
+struct PosScratch {
+    recs: Vec<PosRecord>,
+    /// Made at the first flush, at the first recipient's frame limit.
+    writer: Option<PosExtWriter>,
+}
+
 /// Sends every queued `POS_EXT` record now: per recipient, in as few frames
 /// as fit its frame limit, unreliably.
 fn flush_posext(zone: &mut Zone) {
@@ -911,6 +921,7 @@ fn flush_posext(zone: &mut Zone) {
         zone.res.get_or_default::<PosDirty>().0 = dirty;
         return;
     }
+    let mut scratch = std::mem::take(zone.res.get_or_default::<PosScratch>());
     let base_time = zone.now().wire();
     for &id in &dirty {
         let Some(p) = zone.players.get_mut(id) else {
@@ -926,25 +937,33 @@ fn flush_posext(zone: &mut Zone) {
             q.recs.clear();
             continue;
         };
-        let recs = q.recs.drain(..).map(|(t, mut r)| {
+        scratch.recs.clear();
+        scratch.recs.extend(q.recs.drain(..).map(|(t, mut r)| {
             let dt = t.wrapping_sub(base_time) as i32;
             r.dt = dt.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
             r
-        });
-        let msgs = match PosExt::batch(base_time, recs, max_frame) {
-            Ok(m) => m,
+        }));
+        let writer = match &mut scratch.writer {
+            Some(w) => w.set_max_frame(max_frame).map(|()| w),
+            None => PosExtWriter::new(max_frame).map(|w| scratch.writer.insert(w)),
+        };
+        let writer = match writer {
+            Ok(w) => w,
             Err(e) => {
                 tracing::warn!(target: "game", pid = id.0, "can't pack POS_EXT: {e}");
                 continue;
             }
         };
-        for m in msgs {
-            match Frame::control(Message::PosExt(m)).encode(Via::DATAGRAM) {
-                Ok(bytes) => zone.send(id, &bytes, SendFlags::DROPPABLE),
-                Err(e) => tracing::warn!(target: "game", pid = id.0, "can't encode POS_EXT: {e}"),
-            }
+        writer.set_base_time(base_time);
+        let sent = writer.write_all(&scratch.recs, |frame| {
+            zone.send(id, frame, SendFlags::DROPPABLE);
+        });
+        if let Err(e) = sent {
+            tracing::warn!(target: "game", pid = id.0, "can't encode POS_EXT: {e}");
         }
     }
+    scratch.recs.clear();
+    *zone.res.get_or_default::<PosScratch>() = scratch;
     dirty.clear();
     zone.res.get_or_default::<PosDirty>().0 = dirty;
 }

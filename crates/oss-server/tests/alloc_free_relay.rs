@@ -22,6 +22,7 @@ use std::cell::Cell;
 
 use oss_proto::Packet;
 use oss_proto::c2s::{self, GoArena};
+use oss_proto::ext::{Capabilities, Caps, Frame, Message, Via, msg};
 use oss_proto::position::{C2SPosition, WeaponInfo};
 use oss_proto::wire::FixedStr;
 
@@ -145,7 +146,7 @@ fn position(x: i16, y: i16, time: u32) -> Vec<u8> {
 
 #[test]
 fn the_position_relay_allocates_nothing_when_warm() {
-    relay_allocates_nothing(|_| 0, false);
+    relay_allocates_nothing(|_| 0, |_| false, false);
 }
 
 /// Half the arena takes batched positions (S2C `0x39`/`0x3A`), and the
@@ -160,11 +161,37 @@ fn the_batched_relay_allocates_nothing_when_warm() {
                 0
             }
         },
+        |_| false,
         true,
     );
 }
 
-fn relay_allocates_nothing(features: impl Fn(u32) -> u16, flush: bool) {
+/// Half the arena is granted `positions_ext` and gets every position as
+/// `POS_EXT` frames from the per-tick flush, which is counted as well.
+#[test]
+fn the_posext_relay_allocates_nothing_when_warm() {
+    relay_allocates_nothing(|_| 0, |n| n % 2 == 0, true);
+}
+
+/// Sends `CAPS` offering `positions_ext`, as a client that wants it does.
+fn offer_posext(zone: &mut Zone, p: PlayerId) {
+    let caps = Frame::control(Message::Caps(Caps {
+        ext_protocol: 1,
+        api_version: 1,
+        caps: Capabilities {
+            positions_ext: true,
+            ..Capabilities::default()
+        },
+        packs: vec![],
+    }));
+    zone.handle_packet(p, &caps.encode(Via::DATAGRAM).expect("encode CAPS"));
+}
+
+fn relay_allocates_nothing(
+    features: impl Fn(u32) -> u16,
+    posext: impl Fn(u32) -> bool,
+    flush: bool,
+) {
     // Logs real players in to the BUNDLED zone, which since D29 needs a zone
     // password it generates at start. The subject here is allocation, not
     // authentication, so it asks for the open login explicitly.
@@ -173,18 +200,24 @@ fn relay_allocates_nothing(features: impl Fn(u32) -> u16, flush: bool) {
         .build_zone()
         .expect("zone");
     let mut t = 0u64;
-    // drains the outbox the way a transport would, and says how much it took
-    let tick = |z: &mut Zone, t: &mut u64, n: u64| -> usize {
-        let mut drained = 0;
+    // drains the outbox the way a transport would, and says how much it
+    // took, and how many of those were POS_EXT frames
+    let tick = |z: &mut Zone, t: &mut u64, n: u64| -> (usize, usize) {
+        let (mut drained, mut frames) = (0, 0);
         for _ in 0..n {
             *t += 1;
             z.set_now(Ticks(*t));
             oss_server::timers::run_due(z);
             let out = z.take_outbox();
             drained += out.items().len();
+            frames += out
+                .items()
+                .iter()
+                .filter(|i| out.bytes(i).starts_with(&[0x40, 1, msg::POS_EXT]))
+                .count();
             z.return_outbox(out);
         }
-        drained
+        (drained, frames)
     };
 
     // everyone logs in, enters the arena and takes a ship
@@ -201,6 +234,12 @@ fn relay_allocates_nothing(features: impl Fn(u32) -> u16, flush: bool) {
         zone.handle_packet(p, &[c2s::kind::SET_SHIP, 1]);
     }
     tick(&mut zone, &mut t, 20);
+    for (n, &p) in players.iter().enumerate() {
+        if posext(n as u32) {
+            offer_posext(&mut zone, p);
+        }
+    }
+    tick(&mut zone, &mut t, 1);
     let playing = zone
         .players
         .iter()
@@ -227,22 +266,32 @@ fn relay_allocates_nothing(features: impl Fn(u32) -> u16, flush: bool) {
                 .collect()
         })
         .collect();
-    let mut relayed = 0;
+    let (mut relayed, mut frames) = (0, 0);
     for round in &packets[..WARM_ROUNDS] {
         for (i, pkt) in round.iter().enumerate() {
             zone.handle_packet(players[i], pkt);
         }
-        relayed += tick(&mut zone, &mut t, 1);
+        let (r, f) = tick(&mut zone, &mut t, 1);
+        relayed += r;
+        frames += f;
     }
     // the warm-up has to have relayed to everyone, or this test proves nothing
     // all but the first couple of rounds, where not everyone has a position yet
     // (with batching, only the players that don't batch get one packet per
     // update)
-    let legacy = (0..PLAYERS as u32).filter(|&n| features(n) == 0).count();
+    let legacy = (0..PLAYERS as u32)
+        .filter(|&n| features(n) == 0 && !posext(n))
+        .count();
     let want = (WARM_ROUNDS - 3) * legacy * (PLAYERS - 1);
     assert!(
         relayed >= want,
         "the warm-up relayed {relayed} packets, expected at least {want}"
+    );
+    // and every granted player got POS_EXT frames, about one a round each
+    let granted = (0..PLAYERS as u32).filter(|&n| posext(n)).count();
+    assert!(
+        frames >= (WARM_ROUNDS - 3) * granted,
+        "the warm-up sent {frames} POS_EXT frames to {granted} granted players"
     );
 
     let before = ALLOCS.with(Cell::get);
