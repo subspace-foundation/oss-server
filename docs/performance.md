@@ -256,6 +256,42 @@ For context, the same run with the original packets and no rate costs about 4.0%
 
 Bytes grow with the cap, but frames barely change below 64. A recipient's frame for the tick is sent anyway, and the cap only makes it shorter. 32 keeps most of the saving, and a player rarely follows more ships closely than that. Classic clients are unaffected. With the cap, the classic run of `--compare-rate` sent 901,800 packets a second at 1.89% zone CPU, the same as without it. With every player granted the rate on the original packets, the cap cuts packets out from 2,419,900 to 1,315,600 a second (−46%), at 7.2% zone CPU.
 
+### Sending `POS_EXT` before the tick: measured, not adopted ([#48](https://github.com/subspace-foundation/oss-server/issues/48))
+
+A `POS_EXT` record waits for the tick's flush, up to 10 ms. The original `0x28` and `0x05` leave as soon as the zone has handled the packet. The movement and combat latency audit measured that wait (`zone receives → zone sends`) as 5–6 ms p50 and 13–14 ms p95 for `POS_EXT`, against 0 ms for `0x28`. Two ways of removing it were built and measured. Neither was adopted: **`POS_EXT` stays flushed once per tick**, because both cost more than they gain.
+
+**1. Flush after each inbound batch.** The zone sent every queued record when it had handled a batch of input, as well as at the tick. A zone that is not saturated reads its datagrams about one at a time, so nearly every record went out in a frame of its own. Measured on 2026-12-03 with `--peers 500 --seconds 30 --max-playing 600 --position-ms 200 --spread 4096 --pos-ext --position-rate 2`, the capped crowded arena above, one run each, load average 5–6:
+
+| Flush | Zone | Frames out per s | Position bytes out per s |
+|---|---|---|---|
+| at the tick (kept) | 8.13% | 81,600 | 27.4 MB |
+| after every inbound packet | 10.89% | 1,286,000 (×16) | 43.1 MB |
+| after every 8 inbound packets | 8.49% | 442,000 | 32.1 MB |
+
+The transport pays for every frame, and OpenSec for every byte. Sixteen times the frames is far more than 5 ms on movement is worth.
+
+**2. Weapons at once, movement at the tick.** An update carrying a weapon was encoded once and sent at once, one record to a frame per recipient. Movement kept the tick. A client drops a movement record older than one it already holds, so movement queued before a shot and delivered after it was harmless. Same scenario, which fires a bullet on every fifth position, a heavy fight. The zone figures are three interleaved pairs, medians, load average 3.5–4.5. The transport figures come from oss-core's harness at the same traffic: `--position-ms 50 --fanout 128 --batch 20:13:480`, plus `--batch-full 23` for the weapon records, which were 23% of the records. Three runs of 30 s each, medians.
+
+| `POS_EXT` + `position_rate`, cap 32 | Frames out per s | Position bytes out per s | Zone | Transport, VIE | Transport, OpenSec |
+|---|---|---|---|---|---|
+| at the tick (kept) | 81,700 | 27.4 MB | 8.19% | 2.23% | 8.29% |
+| weapons at once | 377,000 (×4.6) | 31.3 MB (+14%) | 8.18% | 2.98% (+0.75 points) | 9.07% (+0.78 points) |
+
+The transport figures are a lower bound. The model packs the extra frames into datagrams with the tick's other traffic (83,500 → 99,000 datagrams a second). A real zone sends what an inbound packet produced once it has handled it, so more of those frames would go in datagrams of their own.
+
+The gain, from the oss-client latency audit harness (`scripts/latency-audit.sh`, `POS_EXT` encoding, one 75 s run of each build), in ms p50/p95/p99:
+
+| Profile | Stage | At the tick | Weapons at once |
+|---|---|---|---|
+| 0 ms | zone hold, weapon update | 9/11/12 | 0/0/0 |
+| 0 ms | weapon: fired → drawn | 24/26/26 | 19/20/34 |
+| 100 ms ±20, 1% loss | zone hold, weapon update | 6/14/16 | 0/0/13 |
+| 100 ms ±20, 1% loss | weapon: fired → drawn | 133/151/155 | 133/152/166 |
+
+The zone hold is the audit's `zone receives → zone sends`, split by whether the update carried a weapon. A weapon left the zone 6–9 ms sooner at the median. End to end, that showed at 0 ms but not at 100 ms, where the client's frame pickup and its 17 ms jitter buffer absorb a change this size. Each cell is one run of about 250 shots.
+
+**Decision.** 4.6 times the frames and at least +0.75 points of transport CPU, for a gain the client absorbs on a real link, is not among the smallest, most impactful changes. The code is on the branch of the closed [#51](https://github.com/subspace-foundation/oss-server/pull/51). A gain on the client side, such as a shorter jitter buffer for weapon updates, would have to come first before the zone's few milliseconds could show.
+
 ## Against the 20% budget
 
 Measured, not computed, on 2026-11-12. The transport half comes from oss-core's harness run at the fan-outs this harness produces (`--fanout 82`, `210`, `350`), the zone half from this one at the matching `--spread` with `--max-playing 500`. Both halves on the same machine, VIE, 500 players, each figure the median of three runs paired with a control (see [Measuring under load](#measuring-under-load)).
