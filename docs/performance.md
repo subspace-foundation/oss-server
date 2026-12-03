@@ -35,10 +35,11 @@ Everything runs in one thread on a simulated clock (100 ticks a second, as in th
 | `--batch-positions` | off | every player advertises batched positions (`client_features` `BATCH_POSITIONS`), so plain updates go out as S2C `0x39`/`0x3A` |
 | `--pos-ext` | off | players send an extension `CAPS` offering `positions_ext` right after login, so the zone relays positions to them as `POS_EXT` frames |
 | `--pos-ext-share` | 100 | with `--pos-ext`, the percentage of players that offer it; the rest stay on the original packets |
-| `--compare` | off | runs three times: the original packets, `--batch-positions` and `--pos-ext`, and prints the position traffic, allocations and CPU side by side; `--max-cpu` applies to every run |
+| `--compare` | off | runs three times: the original packets, `--batch-positions` and `--pos-ext`, and prints the position traffic, allocations and CPU side by side; `--max-cpu` applies to every run. With `--position-rate`, a fourth run has `--pos-ext` and `--position-rate` together |
 | `--position-rate` | off | players offer `position_rate` with this delay in ticks; those the zone grants it send a position every granted delay (at least `Extensions:PositionDelay`, default 5) instead of every `--position-ms` |
 | `--position-rate-share` | 100 | with `--position-rate`, the percentage of players that offer it |
 | `--compare-rate` | off | runs twice, without and with `--position-rate` (2 if not given), and prints CPU, packets in and out and position traffic side by side |
+| `--position-age` | off | records how old each player's view of the players on its screen is (see [A crowded arena](#a-crowded-arena-40)); read outside the zone's time and allocations, so the zone's figures do not change |
 
 The simulated players log in with the zone's open login (`allow_any_login`). The bundled zone generates a zone password at start, and before the harness asked for the open login every simulated login was refused: runs from then until 2026-12-02 measured an empty zone (0 packets, 0 players at the end) and the CI gate passed on nothing. A run that ends with nobody in a ship now fails.
 
@@ -185,7 +186,42 @@ Measured on 2026-12-03 with `--peers 500 --seconds 60 --max-playing 600 --positi
 
 The full map spreads 500 players thinly, so most recipients of an update see the sender only on radar, and thinning keeps those at the classic cadence. Four times the updates in therefore cost 1.6 times the position packets out, not four times. Thinning is what makes this possible: without it, every recipient would get every update. A run with the default `--position-ms 100` shows it from the other side. There the classic clients already send twice as often as the zone's setting, so thinning radar to the zone's 20 ticks makes the "after" run send **13% fewer** packets out (357,000 against 411,600), while CPU goes from 2.09% to 4.09%.
 
-The CPU grows with packets **in**, not out. Each incoming update is checked against every player in the arena, whether or not it is sent, and four times the updates is about four times that loop. Even with all 500 players granted the faster rate, the zone stays at about a fifth of the 20% budget. A crowded arena (`--spread 4096`) sends more of each update on screen, so its packets out grow closer to the rate. That case was not measured here.
+The CPU grows with packets **in**, not out. Each incoming update is checked against every player in the arena, whether or not it is sent, and four times the updates is about four times that loop. Even with all 500 players granted the faster rate, the zone stays at about a fifth of the 20% budget. A crowded arena (`--spread 4096`) sends more of each update on screen, so its packets out grow closer to the rate: see the next section.
+
+### A crowded arena ([#40](https://github.com/subspace-foundation/oss-server/issues/40))
+
+Measured on 2026-12-03 with `--peers 500 --seconds 60 --max-playing 600 --position-ms 200 --spread 4096 --position-age`, a quarter of the map, about 350 recipients per position. Four encodings come from `--compare --position-rate 2`. The classic-packet rows come from `--compare-rate --position-rate 2`, and from the same with `--position-rate-share 50`. Release build on an Apple M5 Max, load average 3–3.6 from other work, medians of three runs. Traffic counts varied by under 0.3% between runs, and CPU by under 3%.
+
+**Position age** is how old a recipient's view of a player on its screen is. The harness has no network, so that view is as old as the last update the recipient got from that player. "On its screen" is the relay's own test: closer than width + height, 1,792 pixels for the 1024×768 the players ask for. A gap between updates counts only if the pair was in view at both ends. The age is averaged over time, which is (sum of gap²) / (2 × sum of gap). A real client adds the network's latency to every row alike.
+
+| Run | Packets in per s | Game packets out per s | Game bytes out per s | Position age in view (update gap, 95% within) | Zone CPU |
+|---|---|---|---|---|---|
+| original `0x28`/`0x05` | 2,527 | 901,600 | 16.8 MB | 111 ms (210 ms, 200 ms) | 1.80% (1.79–1.81) |
+| batched `0x39`/`0x3A` | 2,527 | 581,300 | 14.6 MB | 111 ms (210 ms, 200 ms) | 2.58% (2.56–2.61) |
+| `POS_EXT` | 2,528 | 83,100 | 18.8 MB | 111 ms (210 ms, 200 ms) | 2.33% (2.32–2.38) |
+| `POS_EXT` + `position_rate` | 10,025 | 157,900 | 50.0 MB | **29 ms** (53 ms, 100 ms) | **8.25%** (8.21–8.34) |
+| original + `position_rate` | 10,025 | 2,419,900 | 45.7 MB | **29 ms** (53 ms, 100 ms) | 6.87% (6.76–6.93) |
+| original + `position_rate`, half granted | 6,488 | 1,384,100 | 26.2 MB | 83 ms over everyone (107 ms, 200 ms) | 4.39% (4.35–4.46) |
+
+565 players were granted the rate in a run (500 at a time, the rest churn). In a crowded arena **the cost follows the rate**. Four times the updates in gives 2.7 times the position packets out with the original encoding: 2,390,600 against 871,800 a second, where the full map gave 1.6 times. `POS_EXT` turns that into 2.7 times the frames, 128,600 against 53,900 a second, and the same 2.7 times the bytes. The age of what a player sees on screen falls by three quarters, from 111 ms to 29 ms.
+
+**The transport's half.** oss-core's transport harness (`oss-net/examples/soak.rs`), same machine, three runs each, medians, was set up to send what the zone sent. Fan-out is the zone's positions out divided by its positions in: 349 at `--position-ms 200`, and 236 to 239 at `--position-ms 50`, since thinned recipients get a quarter of the updates. Batched is `--batch 10:1:480 --batch-full 58`, because the zone sent 58% of positions in full. `POS_EXT` is `--batch 20:13:480`. The model sent 58,600 frames against the zone's 53,900 without the rate, and 128,100 against 128,600 with it. Every run delivered every reliable packet.
+
+| Encoding | Zone | Transport, VIE | **Whole server, VIE** | Transport, OpenSec | **Whole server, OpenSec** | Transport out (VIE) |
+|---|---|---|---|---|---|---|
+| original | 1.80% | 2.16% | **about 4.0%** | 5.78% | **about 7.6%** | 118 Mbit/s |
+| batched | 2.58% | 2.20% | about 4.8% | 5.47% | about 8.1% | 99 Mbit/s |
+| `POS_EXT` | 2.33% | 1.51% | **about 3.8%** | 5.83% | about 8.2% | 144 Mbit/s |
+| `POS_EXT` + `position_rate` | 8.25% | 3.62% | **about 11.9%** | 14.48% | **about 22.7%** | 384 Mbit/s |
+| original + `position_rate` | 6.87% | 5.99% | about 12.9% | 15.30% | about 22.2% | 321 Mbit/s |
+
+**Against the 20% budget.** At the bundled zone's 20-tick cadence, `POS_EXT` is the cheapest whole server with VIE, about 3.8% against 4.0%, as at `--position-ms 100`. With the faster rate granted to everyone, the whole server costs about three times as much: about 11.9% with VIE and 22.7% with OpenSec. On this machine VIE fits and OpenSec does not. On the machine the budget was measured against, the original encoding alone needs about 27% for a quarter-map arena with VIE (see [Against the 20% budget](#against-the-20-budget)), so the faster rate does not fit there with either cipher. Only the ratios carry over.
+
+Two things make the faster rate dear, and both suggest fixes:
+- **The transport.** Granted recipients get every update from every player on their screen, which in a crowded arena is most of them. The bytes out grow with the rate (384 against 144 Mbit/s with `POS_EXT`), and OpenSec pays for every byte.
+- **The zone's `POS_EXT` flush.** With the rate, `POS_EXT` costs the zone more than the original packets (8.25% against 6.87%), the reverse of the classic cadence. It copies 2.4 million records a second into frames.
+
+**Proposed fix: a cap on fast recipients per update.** Give the faster rate to at most the N nearest recipients that have the sender on screen (for example 32), and send the rest the arena's cadence, as radar-only recipients already get. A player rarely watches more than a few dozen ships closely. This cuts the extra bytes in proportion to the crowd and leaves the uncrowded case unchanged. A lower default `Extensions:PositionDelay`, 10 ticks instead of 5, halves the cost everywhere but also halves the gain where it matters. The cap is the better trade. It would be a relay change in `modules::game` with a spec note on `position-rate`, so it is left for its own issue. The half-granted row shows the cost scales with the share of players who hold the grant: zone CPU 4.39% against 6.87% for everyone.
 
 ## Against the 20% budget
 
