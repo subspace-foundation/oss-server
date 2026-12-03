@@ -382,6 +382,43 @@ fn a_client_listing_the_pack_in_caps_enters_at_once() {
     assert_eq!(h.arena_name(p).as_deref(), Some("needpack"));
 }
 
+/// Only the archive hash counts. A client listing the same pack id at another
+/// version and hash (a stale cached copy) does not hold the arena's pack: it
+/// waits outside until it has fetched the catalog's archive.
+#[test]
+fn a_stale_listed_pack_does_not_count_as_held() {
+    let dir = temp_zone(&base_files());
+    let mut h = H::new(&dir);
+    // someone in the public arena, so it is running and can take refusals
+    let anchor = h.login("anchor-pilot");
+    h.go(anchor, None);
+
+    let p = h.login("stale-pilot");
+    let stale = sha256(b"an older build of the pack");
+    assert_ne!(stale, sha256(ARCHIVE));
+    h.frame(
+        p,
+        caps(vec![PackEntry {
+            id: PACK_ID.into(),
+            version: [0, 9, 0],
+            sha256: stale,
+        }]),
+    );
+    h.packets(p);
+    h.go(p, Some("needpack"));
+    h.tick(50);
+    assert_eq!(h.arena_name(p), None, "entered on a stale hash");
+
+    h.frame(
+        p,
+        Frame::control(Message::PackWant {
+            sha256: sha256(ARCHIVE),
+        }),
+    );
+    h.tick(20);
+    assert_eq!(h.arena_name(p).as_deref(), Some("needpack"));
+}
+
 #[test]
 fn a_classic_client_is_sent_elsewhere_from_a_required_pack_arena() {
     let dir = temp_zone(&base_files());
