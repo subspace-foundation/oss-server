@@ -49,6 +49,19 @@
 //! 0-5) otherwise. Player ids over 255 are never batched: their updates are
 //! always `0x05`.
 //!
+//! # Extended positions (`POS_EXT`)
+//!
+//! A player whose `CAPS_ACK` granted `positions_ext` (see
+//! [`super::extension::PositionsExt`]) is never sent `0x28`, `0x05`, `0x39`
+//! or `0x3A`. Every update it would have been sent becomes a `POS_EXT`
+//! record instead, queued per recipient and sent once per tick in as few
+//! frames as fit its frame limit, unreliably, as the spec page
+//! `positions-ext` says. Which updates it gets is decided exactly as for any
+//! other client; only the encoding differs. A record carries what the
+//! original packet would have: the energy or extra-data tail the recipient
+//! is allowed, the weapon word when a weapon was fired, and the latency.
+//! Coordinates are pixels × 256, so a record is exact where the original was.
+//!
 //! Not yet ported: the "during change" ack wait.
 
 use std::sync::Arc;
@@ -56,7 +69,11 @@ use std::sync::Arc;
 use oss_proto::Packet;
 use oss_proto::c2s::{self, client_features};
 use oss_proto::common::{LargeBatchedPosition, PackedMotion, SmallBatchedPosition};
-use oss_proto::position::{C2SPosition, PositionTail, S2CPosition, S2CWeapon, status, weapon_type};
+use oss_proto::ext::pos::{PosExt, PosRecord};
+use oss_proto::ext::{Frame, Message, Via};
+use oss_proto::position::{
+    C2SPosition, ExtraPositionData, PositionTail, S2CPosition, S2CWeapon, status, weapon_type,
+};
 use oss_proto::s2c::{
     self as s2c, FreqChange, Green as S2CGreen, Kill as S2CKill, ShipChange, Turret, TurretKickoff,
 };
@@ -73,6 +90,7 @@ use crate::zone::Zone;
 
 use super::arenaman::spec_freq;
 use super::core::{Action, FreqManager, PlayerAction};
+use super::extension::PositionsExt;
 
 /// ASSS `ENERGY_SEE_*`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -211,6 +229,8 @@ struct RelayScratch {
     batch: Vec<PlayerId>,
     /// batching recipients sent this update in full
     batchers: Vec<PlayerId>,
+    /// recipients granted `positions_ext`, with the tail each may see
+    posext: Vec<(PlayerId, Tail)>,
 }
 
 /// Which variant of the outgoing packet a recipient gets.
@@ -541,6 +561,10 @@ fn relay(
             }
             _ => Tail::Plain,
         };
+        if i.ext.get::<PositionsExt>().is_some() {
+            scratch.posext.push((i.id, tail));
+            continue;
+        }
         if i.client_features & client_features::BATCH_POSITIONS != 0 {
             if tail == Tail::Plain && entry.is_some() {
                 scratch.batch.push(i.id);
@@ -552,6 +576,9 @@ fn relay(
     }
     if let Some(entry) = entry {
         queue_batched(zone, pid, pos.bounty, entry, &mut scratch);
+    }
+    if !scratch.posext.is_empty() {
+        queue_posext(zone, pid, pos, latency, &mut scratch);
     }
 
     let time = zone.now().wire() as u16;
@@ -618,12 +645,14 @@ fn relay(
     scratch.batchers.clear();
     // weapon packets each recipient was sent, for weapon loss
     if wtype != weapon_type::NONE {
-        for id in scratch.groups.iter().flatten().copied() {
+        let posext = scratch.posext.iter().map(|&(id, _)| id);
+        for id in scratch.groups.iter().flatten().copied().chain(posext) {
             if let Some(d) = gd(zone, id) {
                 d.wpn_sent += 1;
             }
         }
     }
+    scratch.posext.clear();
     for g in &mut scratch.groups {
         g.clear();
     }
@@ -791,12 +820,139 @@ fn forget_everywhere(zone: &mut Zone, pid: PlayerId) {
         if let Some(b) = p.ext.get_mut::<Batch>() {
             b.forget(pid);
         }
+        if let Some(q) = p.ext.get_mut::<PosQueue>() {
+            q.recs.retain(|(_, r)| r.pid != pid.0);
+        }
     }
+}
+
+// ---- extended positions (POS_EXT) -------------------------------------------
+
+/// A `positions_ext` recipient's records for this tick, each with the server
+/// time it was relayed at.
+#[derive(Default)]
+struct PosQueue {
+    recs: Vec<(u32, PosRecord)>,
+    /// Listed in [`PosDirty`].
+    dirty: bool,
+}
+
+/// Recipients with records queued.
+#[derive(Default)]
+struct PosDirty(Vec<PlayerId>);
+
+/// The update as a `POS_EXT` record, without a tail.
+fn pos_record(pid: PlayerId, pos: &C2SPosition, latency: u8) -> PosRecord {
+    let mut rec = PosRecord::new(pid.0, 0, i32::from(pos.x) * 256, i32::from(pos.y) * 256);
+    rec.vx = pos.x_speed;
+    rec.vy = pos.y_speed;
+    // a client may send any byte; POS_EXT can only carry 0-39
+    rec.rotation = (i16::from(pos.rotation).rem_euclid(40)) as u8;
+    rec.status = pos.status;
+    rec.bounty = pos.bounty;
+    if pos.weapon.kind() != weapon_type::NONE {
+        rec.weapon = Some(pos.weapon.0);
+    }
+    rec.latency = Some(latency);
+    rec
+}
+
+/// The original packets' 10-byte extra data, energy first.
+fn extra_bytes(e: &ExtraPositionData) -> [u8; 10] {
+    let mut b = [0; 10];
+    b[0..2].copy_from_slice(&e.energy.to_le_bytes());
+    b[2..4].copy_from_slice(&e.s2c_ping.to_le_bytes());
+    b[4..6].copy_from_slice(&e.timer.to_le_bytes());
+    b[6..10].copy_from_slice(&e.items.to_le_bytes());
+    b
+}
+
+/// Queues this update for the `positions_ext` recipients in `scratch.posext`.
+fn queue_posext(
+    zone: &mut Zone,
+    pid: PlayerId,
+    pos: &C2SPosition,
+    latency: u8,
+    scratch: &mut RelayScratch,
+) {
+    let time = zone.now().wire();
+    let base = pos_record(pid, pos, latency);
+    let energy = pos.energy as u16;
+    let mut extra = pos.extra.unwrap_or_default();
+    extra.energy = energy;
+    let extra = extra_bytes(&extra);
+    for &(id, tail) in &scratch.posext {
+        let Some(q) = zone
+            .players
+            .get_mut(id)
+            .map(|p| p.ext.get_or_default::<PosQueue>())
+        else {
+            continue;
+        };
+        let mut rec = base.clone();
+        match tail {
+            Tail::Plain => {}
+            Tail::Energy => rec.energy = Some(energy),
+            Tail::Extra => rec.extra = Some(extra),
+        }
+        q.recs.push((time, rec));
+        if !q.dirty {
+            q.dirty = true;
+            zone.res.get_or_default::<PosDirty>().0.push(id);
+        }
+    }
+}
+
+/// Sends every queued `POS_EXT` record now: per recipient, in as few frames
+/// as fit its frame limit, unreliably.
+fn flush_posext(zone: &mut Zone) {
+    let mut dirty = std::mem::take(&mut zone.res.get_or_default::<PosDirty>().0);
+    if dirty.is_empty() {
+        zone.res.get_or_default::<PosDirty>().0 = dirty;
+        return;
+    }
+    let base_time = zone.now().wire();
+    for &id in &dirty {
+        let Some(p) = zone.players.get_mut(id) else {
+            continue;
+        };
+        let playing = p.status == PlayerStatus::Playing;
+        let max_frame = p.ext.get::<PositionsExt>().map(|g| g.max_frame);
+        let Some(q) = p.ext.get_mut::<PosQueue>() else {
+            continue;
+        };
+        q.dirty = false;
+        let (Some(max_frame), true) = (max_frame, playing) else {
+            q.recs.clear();
+            continue;
+        };
+        let recs = q.recs.drain(..).map(|(t, mut r)| {
+            let dt = t.wrapping_sub(base_time) as i32;
+            r.dt = dt.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+            r
+        });
+        let msgs = match PosExt::batch(base_time, recs, max_frame) {
+            Ok(m) => m,
+            Err(e) => {
+                tracing::warn!(target: "game", pid = id.0, "can't pack POS_EXT: {e}");
+                continue;
+            }
+        };
+        for m in msgs {
+            match Frame::control(Message::PosExt(m)).encode(Via::DATAGRAM) {
+                Ok(bytes) => zone.send(id, &bytes, SendFlags::DROPPABLE),
+                Err(e) => tracing::warn!(target: "game", pid = id.0, "can't encode POS_EXT: {e}"),
+            }
+        }
+    }
+    dirty.clear();
+    zone.res.get_or_default::<PosDirty>().0 = dirty;
 }
 
 /// Sends every queued batched position now. The game module does this
 /// once per tick on a timer; calling it in between only sends early.
 pub fn flush_batches(zone: &mut Zone) {
+    flush_posext(zone);
     let mut dirty = std::mem::take(&mut zone.res.get_or_default::<BatchDirty>().0);
     if dirty.is_empty() {
         zone.res.get_or_default::<BatchDirty>().0 = dirty;
@@ -1437,6 +1593,13 @@ impl Module for GameModule {
                     b.known.clear();
                     b.small.clear();
                     b.large.clear();
+                }
+                if let Some(q) = z
+                    .players
+                    .get_mut(ev.player)
+                    .and_then(|p| p.ext.get_mut::<PosQueue>())
+                {
+                    q.recs.clear();
                 }
             }
         });

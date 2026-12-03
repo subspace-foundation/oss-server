@@ -41,6 +41,15 @@
 //! version) are not done here yet: the module checks that the file exists
 //! and hashes it.
 //!
+//! # Capabilities
+//!
+//! `positions_ext` is granted when the client offers it and
+//! `Extensions:PositionsExt` in `global.conf` is on (the default). A granted
+//! player is marked with [`PositionsExt`], and the `game` module then relays
+//! every position to it as `POS_EXT` instead of the original packets. Nothing
+//! else the client offers is granted yet, so the frame limit stays at
+//! [`ext::DEFAULT_FRAME_LIMIT`].
+//!
 //! # Pack data
 //!
 //! A module that implements a pack's server side listens for
@@ -222,6 +231,8 @@ impl ZonePack {
 #[derive(Default)]
 struct Catalog {
     dir: PathBuf,
+    /// `Extensions:PositionsExt`: grant `positions_ext` when offered.
+    positions_ext: bool,
     /// Packs in the order they joined, with whether any list requires them.
     packs: Vec<(Arc<ZonePack>, bool)>,
 }
@@ -292,6 +303,15 @@ struct ArenaPacks {
     /// `[Packs]` was invalid or a required pack couldn't be loaded: nobody
     /// can satisfy this arena.
     broken: bool,
+}
+
+/// Marks a player whose `CAPS_ACK` granted `positions_ext`: from then on it
+/// is relayed positions as `POS_EXT` only. Inserted when that `CAPS_ACK` is
+/// sent, removed with the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PositionsExt {
+    /// The session's datagram frame limit, for packing `POS_EXT` frames.
+    pub max_frame: usize,
 }
 
 /// A player's extension session, created by their first valid `CAPS`.
@@ -468,11 +488,16 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         .unwrap_or_default();
     // required first, so they survive if the list has to be cut to fit
     packs.sort_by_key(|(_, required)| !required);
-    // Nothing the client offers is implemented here yet, so nothing is
-    // granted: the session keeps the original datagram size and behaviour.
+    // Only positions_ext is implemented here, so nothing else is granted:
+    // the session keeps the original datagram size.
+    let grant_pos =
+        caps.caps.positions_ext && zone.res.get::<Catalog>().is_some_and(|c| c.positions_ext);
     let mut ack = CapsAck {
         ext_protocol: caps.ext_protocol.min(ext::PROTO),
-        caps: Capabilities::default(),
+        caps: Capabilities {
+            positions_ext: grant_pos,
+            ..Capabilities::default()
+        },
         packs: packs
             .iter()
             .enumerate()
@@ -512,7 +537,13 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
     };
     if let Some(p) = zone.players.get_mut(player) {
         p.ext.insert(session);
+        if grant_pos {
+            p.ext.insert(PositionsExt {
+                max_frame: ext::DEFAULT_FRAME_LIMIT,
+            });
+        }
     }
+    // reliable, and queued before any POS_EXT, so the grant arrives first
     send_frame(zone, player, &frame);
     tracing::debug!(target: "extension", pid = player.0, packs = ack.packs.len(), "CAPS answered");
 }
@@ -656,6 +687,7 @@ impl Module for ExtensionModule {
         let global = zone.cfg.global().clone();
         zone.res.insert(Catalog {
             dir: PathBuf::from(global.get("Packs", "Directory").unwrap_or(DEFAULT_PACK_DIR)),
+            positions_ext: global.get_int("Extensions", "PositionsExt", 1) != 0,
             packs: Vec::new(),
         });
         match read_setting(&global) {
@@ -699,6 +731,7 @@ impl Module for ExtensionModule {
         for id in zone.players.ids() {
             if let Some(p) = zone.players.get_mut(id) {
                 p.ext.remove::<Session>();
+                p.ext.remove::<PositionsExt>();
             }
         }
     }
