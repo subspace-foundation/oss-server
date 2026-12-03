@@ -21,7 +21,13 @@
 //! those the zone grants it send a position every granted delay instead of
 //! every `--position-ms`, and the zone thins their extra updates for everyone
 //! else. `--compare-rate` runs without it and then with it, and prints the
-//! zone's CPU and packets per second side by side.
+//! zone's CPU and packets per second side by side. `--compare` with
+//! `--position-rate` adds a fourth run, `POS_EXT` and `position_rate`
+//! together.
+//!
+//! `--position-age` records how old each player's view of the others is:
+//! for every recipient and every sender on its screen, the time between the
+//! updates it receives (see `docs/performance.md`).
 
 // The heap tracker is a global allocator wrapper, which needs `unsafe`; it only
 // forwards to `System` and updates counters. Same shape as oss-core's harness,
@@ -131,7 +137,10 @@ Game-logic load harness for oss-server (no network transport).
                        2 if not given), and compare CPU and packets per second
   --compare            run three times: original packets, --batch-positions
                        and --pos-ext, and compare the position traffic
-                       (--max-cpu applies to every run)
+                       (--max-cpu applies to every run); with --position-rate,
+                       a fourth run has --pos-ext and --position-rate together
+  --position-age       record the age of each recipient's view of the players
+                       on its screen (slower; the zone's figures are unchanged)
   --json               print one JSON line instead of the table (one per run)
   --max-cpu PCT        exit with status 1 if the zone needs more than PCT % of a core";
 
@@ -157,6 +166,7 @@ struct Opts {
     position_rate: Option<u8>,
     position_rate_share: u32,
     compare_rate: bool,
+    position_age: bool,
 }
 
 fn parse() -> Result<Opts, String> {
@@ -181,6 +191,7 @@ fn parse() -> Result<Opts, String> {
         position_rate: None,
         position_rate_share: 100,
         compare_rate: false,
+        position_age: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -205,6 +216,7 @@ fn parse() -> Result<Opts, String> {
             "--position-rate" => o.position_rate = Some(num(val()?)?.clamp(1, 100) as u8),
             "--position-rate-share" => o.position_rate_share = num(val()?)?.min(100) as u32,
             "--compare-rate" => o.compare_rate = true,
+            "--position-age" => o.position_age = true,
             "--max-cpu" => {
                 let v = val()?;
                 o.max_cpu = Some(v.parse().map_err(|e| format!("{v}: {e}"))?);
@@ -251,6 +263,129 @@ struct Totals {
     slow_ticks: u64,
 }
 
+/// What `--position-age` records: for each (recipient, sender) pair in view
+/// of each other, the ticks between the position updates the recipient
+/// receives from that sender.
+///
+/// "In view" is the relay's own test for a recipient's screen with the
+/// 1024x768 the simulated players ask for: closer than width + height, 1,792
+/// pixels (`modules::game`). A gap counts only when the pair was in view at
+/// both ends of it, so an update that brought a sender back from radar range
+/// does not count the time it was out of view. The positions are the ones the
+/// harness last sent, which is what the zone holds for each player. The
+/// harness has no network, so a recipient's view of a sender is as old as the
+/// sender's last update to it: the age of a position is the gap since it was
+/// sent, and its average over time is (sum of gap squared) / (2 sum of gap).
+#[derive(Default)]
+struct Ages {
+    /// each player's last position sent, by player id
+    at: std::collections::HashMap<u16, (i32, i32)>,
+    /// (recipient << 16 | sender) -> tick of the last update and whether the
+    /// pair was in view then
+    last: std::collections::HashMap<u32, (u64, bool)>,
+    gaps: u64,
+    sum: u64,
+    sum_sq: u64,
+    /// gaps by length in ticks; the last bucket holds every longer gap
+    hist: Vec<u64>,
+    /// the senders found in one outgoing packet
+    senders: Vec<u16>,
+}
+
+/// Gaps of this many ticks and more share the histogram's last bucket.
+const AGE_BUCKETS: usize = 201;
+
+/// Closer than this (pixels) is on the screen of a 1024x768 recipient.
+const VIEW_PX: i64 = 1024 + 768;
+
+impl Ages {
+    fn in_view(&self, a: u16, b: u16) -> bool {
+        match (self.at.get(&a), self.at.get(&b)) {
+            (Some(&(ax, ay)), Some(&(bx, by))) => {
+                let (dx, dy) = (i64::from(ax - bx), i64::from(ay - by));
+                dx * dx + dy * dy < VIEW_PX * VIEW_PX
+            }
+            _ => false,
+        }
+    }
+
+    /// Records the position updates in one outgoing packet to `to` at tick `t`.
+    fn packet(&mut self, to: u16, d: &[u8], t: u64) {
+        use oss_proto::Packet as _;
+        self.senders.clear();
+        match d.first().copied() {
+            Some(s2c::kind::POSITION) => {
+                if let Ok(p) = oss_proto::position::S2CPosition::decode(d) {
+                    self.senders.push(u16::from(p.player_id));
+                }
+            }
+            Some(s2c::kind::WEAPON) => {
+                if let Ok(p) = oss_proto::position::S2CWeapon::decode(d) {
+                    self.senders.push(p.player_id);
+                }
+            }
+            Some(s2c::kind::BATCHED_SMALL_POSITION) => {
+                if let Ok(b) = s2c::BatchedSmallPositions::decode(d) {
+                    self.senders
+                        .extend(b.entries.iter().map(|e| u16::from(e.pid)));
+                }
+            }
+            Some(s2c::kind::BATCHED_LARGE_POSITION) => {
+                if let Ok(b) = s2c::BatchedLargePositions::decode(d) {
+                    self.senders.extend(b.entries.iter().map(|e| e.pid));
+                }
+            }
+            Some(ext::TYPE) if d.get(2) == Some(&ext::msg::POS_EXT) => {
+                if let Some(body) = d.get(ext::HEADER_LEN..)
+                    && let Ok(f) = ext::pos::PosExt::decode(body)
+                {
+                    self.senders.extend(f.records.iter().map(|r| r.pid));
+                }
+            }
+            _ => return,
+        }
+        if self.hist.is_empty() {
+            self.hist = vec![0; AGE_BUCKETS];
+        }
+        for k in 0..self.senders.len() {
+            let from = self.senders[k];
+            let seen = self.in_view(to, from);
+            let key = u32::from(to) << 16 | u32::from(from);
+            if let Some((then, was)) = self.last.insert(key, (t, seen))
+                && was
+                && seen
+                && t > then
+            {
+                let gap = t - then;
+                self.gaps += 1;
+                self.sum += gap;
+                self.sum_sq += gap * gap;
+                self.hist[(gap as usize).min(AGE_BUCKETS - 1)] += 1;
+            }
+        }
+    }
+
+    /// (mean gap, time-averaged age, 95th-percentile gap), in milliseconds.
+    fn summary(&self) -> Option<(f64, f64, f64)> {
+        if self.gaps == 0 {
+            return None;
+        }
+        let mean = self.sum as f64 / self.gaps as f64 * 10.0;
+        let age = self.sum_sq as f64 / (2.0 * self.sum as f64) * 10.0;
+        let want = self.gaps.div_ceil(20) * 19;
+        let mut n = 0;
+        let p95 = self
+            .hist
+            .iter()
+            .position(|&c| {
+                n += c;
+                n >= want
+            })
+            .unwrap_or(AGE_BUCKETS - 1);
+        Some((mean, age, p95 as f64 * 10.0))
+    }
+}
+
 struct H {
     zone: Zone,
     rng: Prng,
@@ -270,6 +405,8 @@ struct H {
     /// players that offered `position_rate`, and that were granted it
     offered_rate: usize,
     granted_rate: usize,
+    /// with `--position-age`
+    ages: Option<Ages>,
 }
 
 impl H {
@@ -380,7 +517,7 @@ impl H {
         let t = self.t;
         let zone = &mut self.zone;
         let start = Instant::now();
-        let (n, bytes, pos) = zone_heap(|| {
+        let (n, bytes, pos, out) = zone_heap(|| {
             zone.set_now(Ticks(t));
             oss_server::timers::run_due(zone);
             // what a transport would do with the outbox
@@ -410,10 +547,21 @@ impl H {
                 }
                 (n + 1, b + d.len() as u64)
             });
-            zone.return_outbox(out);
-            (counted.0, counted.1, pos)
+            (counted.0, counted.1, pos, out)
         });
-        let ns = start.elapsed().as_nanos() as u64;
+        let mut ns = start.elapsed().as_nanos() as u64;
+        // what the clients receive, read outside the zone's time and
+        // allocations
+        if self.measuring
+            && let Some(ages) = self.ages.as_mut()
+        {
+            for i in out.items() {
+                ages.packet(i.to.0, out.bytes(i), t);
+            }
+        }
+        let start = Instant::now();
+        zone_heap(|| zone.return_outbox(out));
+        ns += start.elapsed().as_nanos() as u64;
         if self.measuring {
             self.tot.zone_ns += ns;
             self.tot.packets_out += n;
@@ -450,11 +598,19 @@ fn main() -> std::process::ExitCode {
             })
             .collect()
     } else if o.compare {
-        [(false, false), (true, false), (false, true)]
-            .into_iter()
-            .map(|(b, p)| Opts {
+        let mut runs = vec![
+            (false, false, None),
+            (true, false, None),
+            (false, true, None),
+        ];
+        if o.position_rate.is_some() {
+            runs.push((false, true, o.position_rate));
+        }
+        runs.into_iter()
+            .map(|(b, p, r)| Opts {
                 batch_positions: b,
                 pos_ext: p,
+                position_rate: r,
                 ..o.clone()
             })
             .collect()
@@ -577,6 +733,9 @@ fn main() -> std::process::ExitCode {
             );
         }
     }
+    if let ([_, _, _, _], false) = (&results[..], o.compare_rate) {
+        compare_four(&results, o.json);
+    }
     // a POS_EXT run that sent no POS_EXT measured the original packets
     if results.iter().any(|r| r.pos_ext_missing) {
         eprintln!("FAILED: players offered positions_ext but no POS_EXT frame was sent");
@@ -597,6 +756,93 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+/// One figure of a run, for a row of the comparison.
+type Field = fn(&RunResult) -> f64;
+
+/// `--compare --position-rate`: the original packets, batched, `POS_EXT`, and
+/// `POS_EXT` with `position_rate`, side by side.
+fn compare_four(r: &[RunResult], json: bool) {
+    const NAMES: [&str; 4] = ["original", "batched", "pos_ext", "pos_ext_rate"];
+    let rows: [(&str, &str, Field, usize); 7] = [
+        ("game packets in", "packets_in_per_s", |r| r.packets_in, 0),
+        ("game packets out", "packets_out_per_s", |r| r.packets, 0),
+        ("game bytes out", "bytes_out_per_s", |r| r.bytes, 0),
+        (
+            "position packets out",
+            "position_packets_out_per_s",
+            |r| r.position_packets,
+            0,
+        ),
+        (
+            "position bytes out",
+            "position_bytes_out_per_s",
+            |r| r.position_bytes,
+            0,
+        ),
+        ("zone allocations", "zone_allocs_per_s", |r| r.allocs, 1),
+        ("zone CPU %", "zone_cpu_percent", |r| r.cpu, 2),
+    ];
+    let ages: [(&str, &str, Field); 3] = [
+        ("age in view, ms", "position_age_ms", |r| {
+            r.age.map_or(f64::NAN, |a| a.1)
+        }),
+        ("update gap, ms", "position_gap_ms", |r| {
+            r.age.map_or(f64::NAN, |a| a.0)
+        }),
+        ("95% gap within, ms", "position_gap_p95_ms", |r| {
+            r.age.map_or(f64::NAN, |a| a.2)
+        }),
+    ];
+    let with_age = r.iter().all(|r| r.age.is_some());
+    if json {
+        let mut fields: Vec<String> = rows
+            .iter()
+            .map(|(_, key, f, d)| {
+                let v: Vec<String> = r.iter().map(|r| format!("{:.*}", d, f(r))).collect();
+                format!("\"{key}\":[{}]", v.join(","))
+            })
+            .collect();
+        if with_age {
+            fields.extend(ages.iter().map(|(_, key, f)| {
+                let v: Vec<String> = r.iter().map(|r| format!("{:.1}", f(r))).collect();
+                format!("\"{key}\":[{}]", v.join(","))
+            }));
+        }
+        println!(
+            "{{\"compare\":{:?},\"position_rate_players\":{},{}}}",
+            NAMES,
+            r[3].granted_rate,
+            fields.join(",")
+        );
+        return;
+    }
+    println!();
+    println!(
+        "four encodings ({} players granted position_rate in the last)",
+        r[3].granted_rate
+    );
+    println!(
+        "{:<22}{:>14}{:>14}{:>14}{:>16}",
+        "", "original", "batched", "POS_EXT", "+position_rate"
+    );
+    for (name, _, f, d) in rows {
+        print!("{name:<22}");
+        for r in r {
+            print!("{:>14.*}", d, f(r));
+        }
+        println!();
+    }
+    if with_age {
+        for (name, _, f) in ages {
+            print!("{name:<22}");
+            for r in r {
+                print!("{:>14.0}", f(r));
+            }
+            println!();
+        }
+    }
+}
+
 /// What one run measured, for the comparison.
 struct RunResult {
     cpu: f64,
@@ -611,6 +857,11 @@ struct RunResult {
     /// players that offered `position_rate`, yet none was granted it
     rate_missing: bool,
     granted_rate: usize,
+    /// game bytes out per second
+    bytes: f64,
+    /// with `--position-age`: mean gap, time-averaged age and 95th-percentile
+    /// gap between updates of a player in view, in milliseconds
+    age: Option<(f64, f64, f64)>,
 }
 
 /// One soak run; prints its own report. `None` if the zone can't be built.
@@ -649,6 +900,7 @@ fn run(o: &Opts) -> Option<RunResult> {
         rate_share: o.position_rate_share,
         offered_rate: 0,
         granted_rate: 0,
+        ages: o.position_age.then(Ages::default),
     };
     let pos_every = (o.position_ms / 10).max(1);
     let chat_every = (o.chat_interval_ms / 10).max(1);
@@ -730,6 +982,13 @@ fn run(o: &Opts) -> Option<RunResult> {
             let k = h.rng.below(sims.len() as u32) as usize;
             let gone = sims.swap_remove(k);
             h.timed(|z| core_mod::kick(z, gone.pid));
+            // its id is reused: a newcomer's first update is not a gap
+            if let Some(a) = h.ages.as_mut() {
+                let id = gone.pid.0;
+                a.at.remove(&id);
+                a.last
+                    .retain(|k, _| (k >> 16) as u16 != id && (k & 0xffff) as u16 != id);
+            }
             if let Some(mut s) = h.join() {
                 place(&mut h.rng, &mut s, o.spread);
                 pending.push((t + 10, s));
@@ -757,6 +1016,9 @@ fn run(o: &Opts) -> Option<RunResult> {
                     s.sent += 1;
                     (s.pid, s.x, s.y, s.vx, s.vy, s.sent)
                 };
+                if let Some(a) = h.ages.as_mut() {
+                    a.at.insert(pid.0, (x, y));
+                }
                 let mut w = WeaponInfo::default();
                 if o.weapon_every > 0 && n % o.weapon_every == 0 {
                     w.set_kind(weapon_type::BULLET);
@@ -816,6 +1078,7 @@ fn run(o: &Opts) -> Option<RunResult> {
     let allocs_per_s = h.tot.zone_allocs as f64 / secs;
     let heap_per_peer = h.tot.zone_heap as f64 / o.peers.max(1) as f64;
     let pkts = (h.tot.packets_in + h.tot.packets_out).max(1);
+    let age = h.ages.as_ref().and_then(Ages::summary);
     let in_arena = h
         .zone
         .players
@@ -830,7 +1093,7 @@ fn run(o: &Opts) -> Option<RunResult> {
         .count();
     if o.json {
         println!(
-            "{{\"peers\":{},\"seconds\":{},\"zone_cpu_percent\":{cpu:.3},\"ns_per_packet\":{:.1},\"packets_in_per_s\":{:.0},\"packets_out_per_s\":{:.0},\"bytes_out_per_s\":{:.0},\"zone_allocs_per_s\":{allocs_per_s:.1},\"zone_heap_bytes\":{},\"heap_per_peer\":{heap_per_peer:.0},\"tick_max_ms\":{:.3},\"slow_ticks\":{},\"playing_at_end\":{in_arena},\"in_ships_at_end\":{in_ships},\"batch_positions\":{},\"pos_ext_players\":{},\"unbatched_positions_out_per_s\":{:.0},\"batched_positions_out_per_s\":{:.0},\"pos_ext_frames_out_per_s\":{:.0},\"pos_ext_records_out_per_s\":{:.0},\"position_bytes_out_per_s\":{:.0},\"position_rate_players\":{}}}",
+            "{{\"peers\":{},\"seconds\":{},\"zone_cpu_percent\":{cpu:.3},\"ns_per_packet\":{:.1},\"packets_in_per_s\":{:.0},\"packets_out_per_s\":{:.0},\"bytes_out_per_s\":{:.0},\"zone_allocs_per_s\":{allocs_per_s:.1},\"zone_heap_bytes\":{},\"heap_per_peer\":{heap_per_peer:.0},\"tick_max_ms\":{:.3},\"slow_ticks\":{},\"playing_at_end\":{in_arena},\"in_ships_at_end\":{in_ships},\"batch_positions\":{},\"pos_ext_players\":{},\"unbatched_positions_out_per_s\":{:.0},\"batched_positions_out_per_s\":{:.0},\"pos_ext_frames_out_per_s\":{:.0},\"pos_ext_records_out_per_s\":{:.0},\"position_bytes_out_per_s\":{:.0},\"position_rate_players\":{},\"position_age_ms\":{}}}",
             o.peers,
             o.seconds,
             h.tot.zone_ns as f64 / pkts as f64,
@@ -848,6 +1111,9 @@ fn run(o: &Opts) -> Option<RunResult> {
             h.tot.posext_records as f64 / secs,
             h.tot.position_bytes_out as f64 / secs,
             h.granted_rate,
+            age.map_or("null".to_string(), |(m, a, p)| format!(
+                "{{\"mean_gap\":{m:.1},\"average\":{a:.1},\"p95_gap\":{p:.0}}}"
+            )),
         );
     } else {
         println!(
@@ -908,6 +1174,11 @@ fn run(o: &Opts) -> Option<RunResult> {
             h.tot.tick_max_ns as f64 / 1e6,
             h.tot.slow_ticks
         );
+        if let Some((mean, avg, p95)) = age {
+            println!(
+                "position age          {avg:>10.0} ms on average for players in view (updates {mean:.0} ms apart, 95% within {p95:.0} ms)"
+            );
+        }
         println!("playing at the end    {in_arena:>10}");
         println!("in a ship at the end  {in_ships:>10}");
     }
@@ -923,5 +1194,7 @@ fn run(o: &Opts) -> Option<RunResult> {
         packets_in: h.tot.packets_in as f64 / secs,
         rate_missing: h.offered_rate > 0 && h.granted_rate == 0,
         granted_rate: h.granted_rate,
+        bytes: h.tot.bytes_out as f64 / secs,
+        age,
     })
 }
