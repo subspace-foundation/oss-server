@@ -65,6 +65,22 @@
 //! is allowed, the weapon word when a weapon was fired, and the latency.
 //! Coordinates are pixels × 256, so a record is exact where the original was.
 //!
+//! # Position rate
+//!
+//! A player whose `CAPS_ACK` granted `position_rate` (see
+//! [`super::extension::PositionRate`]) sends positions more often than the
+//! arena's `Misc:SendPositionDelay` (the *classic interval*, cached per arena,
+//! never 0). Its every packet goes only to recipients that also hold the
+//! grant and are chosen because the player is on their screen (or within the
+//! weapon's range), or because they spectate it or are attached to it. Every
+//! other recipient chosen by the rules above, including those chosen only by
+//! the radar share, gets a plain update from it only when
+//! [`oss_proto::ext::rate::Thinner`] says it is due: one per classic interval.
+//! Weapons and updates sent to everyone are always due. So classic clients
+//! see a fast player at the rate a classic one would send, and far-radar
+//! updates stay at the classic cadence for everyone (spec page
+//! `position-rate`).
+//!
 //! Not yet ported: the "during change" ack wait.
 
 use std::sync::Arc;
@@ -73,6 +89,7 @@ use oss_proto::Packet;
 use oss_proto::c2s::{self, client_features};
 use oss_proto::common::{LargeBatchedPosition, PackedMotion, SmallBatchedPosition};
 use oss_proto::ext::pos::{EncodedRecords, PosExtWriter, PosRecord};
+use oss_proto::ext::rate::Thinner;
 use oss_proto::position::{
     C2SPosition, ExtraPositionData, PositionTail, S2CPosition, S2CWeapon, status, weapon_type,
 };
@@ -92,7 +109,7 @@ use crate::zone::Zone;
 
 use super::arenaman::spec_freq;
 use super::core::{Action, FreqManager, PlayerAction};
-use super::extension::PositionsExt;
+use super::extension::{PositionRate, PositionsExt};
 
 /// ASSS `ENERGY_SEE_*`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -175,6 +192,9 @@ struct GameData {
     see_nrg: SeeEnergy,
     see_nrg_spec: SeeEnergy,
     see_epd: bool,
+    /// With a `position_rate` grant: which updates go to classic and
+    /// radar-only recipients.
+    thinner: Thinner,
 }
 
 #[derive(Clone, Copy)]
@@ -269,6 +289,22 @@ impl Event for RegionChange {
 
 /// `Misc:RegionCheckInterval`, cached per arena.
 struct RegionInterval(u64);
+
+/// `Misc:SendPositionDelay` as the settings packet sends it (never 0),
+/// cached per arena: the classic interval for thinning a fast sender.
+#[derive(Clone, Copy)]
+struct ClassicDelay(u16);
+
+impl ClassicDelay {
+    fn from_cfg(cfg: &crate::config::ConfigFile) -> Self {
+        let v = cfg.get_int_raw("Misc:SendPositionDelay", 0) as u32 & 0xFFFF;
+        let safe = crate::clientset::ZERO_CRASHES_CONTINUUM
+            .iter()
+            .find(|(n, _)| *n == "Misc:SendPositionDelay")
+            .map_or(10, |&(_, v)| v);
+        Self(if v == 0 { safe } else { v as u16 })
+    }
+}
 
 /// `Misc:MaxViewWidth`/`MaxViewHeight` (0 = no cap), cached per arena.
 #[derive(Clone, Copy, Default)]
@@ -505,6 +541,22 @@ fn relay(
     let range = if send_wpn { cfg.range(wtype) } else { 0 };
     let (x1, y1) = (i64::from(pos.x), i64::from(pos.y));
 
+    // a fast sender's update goes to everyone chosen only when due; when not,
+    // only to fast recipients that see it up close
+    let fast_sender = zone
+        .players
+        .get(pid)
+        .is_some_and(|p| p.ext.get::<PositionRate>().is_some());
+    let due = !fast_sender || {
+        let classic = zone
+            .arenas
+            .get(arena)
+            .and_then(|a| a.ext.get::<ClassicDelay>())
+            .map_or(10, |c| c.0);
+        let always = wtype != weapon_type::NONE || to_all;
+        gd(zone, pid).is_none_or(|d| d.thinner.due(pos.time, classic, always))
+    };
+
     let view_cap = zone
         .arenas
         .get(arena)
@@ -533,14 +585,18 @@ fn relay(
         let watching = d.is_some_and(|d| d.speccing == Some(pid));
         let turret = i.attached == Some(pid);
         let radar = dist <= cfg.pos_pix && dist < radar_cut;
-        let near = if send_wpn {
-            dist <= range || (wtype == weapon_type::NONE && radar)
+        let close = if send_wpn {
+            dist <= range
         } else {
             // the screen the arena lets this client see, not its raw window
             let (w, h) = view_cap.effective(i.resolution.0, i.resolution.1);
-            dist < w + h || radar
+            dist < w + h
         };
+        let near = close || (radar && (!send_wpn || wtype == weapon_type::NONE));
         if !(near || to_all || watching || turret || see_all) {
+            continue;
+        }
+        if !due && !((close || watching || turret) && i.ext.get::<PositionRate>().is_some()) {
             continue;
         }
         let tail = match d {
@@ -1713,6 +1769,7 @@ impl Module for GameModule {
                     .insert(RegionInterval(u64::try_from(every).unwrap_or(100)));
                 let (w, h) = crate::clientset::view_cap(&a.cfg);
                 a.ext.insert(ViewCap(i64::from(w), i64::from(h)));
+                a.ext.insert(ClassicDelay::from_cfg(&a.cfg));
             }
         });
         zone.on::<PlayerAction>(me, Scope::Global, |z, ev| {

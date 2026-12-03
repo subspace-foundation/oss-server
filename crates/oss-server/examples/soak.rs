@@ -16,6 +16,12 @@
 //! the zone relays their positions as `POS_EXT` frames, encoded by the real
 //! codec; `--compare` runs the original packets, batched positions and
 //! `POS_EXT` one after the other.
+//!
+//! `--position-rate D` has players offer `position_rate` with delay `D`;
+//! those the zone grants it send a position every granted delay instead of
+//! every `--position-ms`, and the zone thins their extra updates for everyone
+//! else. `--compare-rate` runs without it and then with it, and prints the
+//! zone's CPU and packets per second side by side.
 
 // The heap tracker is a global allocator wrapper, which needs `unsafe`; it only
 // forwards to `System` and updates counters. Same shape as oss-core's harness,
@@ -36,6 +42,7 @@ use oss_proto::s2c::{self, ChatBody};
 use oss_proto::wire::FixedStr;
 
 use oss_server::modules::core as core_mod;
+use oss_server::modules::extension::PositionRate;
 use oss_server::player::{ClientKind, PlayerId, PlayerStatus};
 use oss_server::prng::Prng;
 use oss_server::runtime::ServerBuilder;
@@ -114,6 +121,14 @@ Game-logic load harness for oss-server (no network transport).
   --pos-ext            players offer positions_ext and get POS_EXT frames
   --pos-ext-share PCT  with --pos-ext, the share of players that offer it
                        (default 100); the rest stay classic
+  --position-rate D    players offer position_rate with a delay of D ticks;
+                       granted ones send that often (the zone grants at least
+                       Extensions:PositionDelay, default 5)
+  --position-rate-share PCT
+                       with --position-rate, the share of players that offer
+                       it (default 100); the rest stay classic
+  --compare-rate       run twice: without and with --position-rate (default
+                       2 if not given), and compare CPU and packets per second
   --compare            run three times: original packets, --batch-positions
                        and --pos-ext, and compare the position traffic
                        (--max-cpu applies to every run)
@@ -139,6 +154,9 @@ struct Opts {
     pos_ext: bool,
     pos_ext_share: u32,
     compare: bool,
+    position_rate: Option<u8>,
+    position_rate_share: u32,
+    compare_rate: bool,
 }
 
 fn parse() -> Result<Opts, String> {
@@ -160,6 +178,9 @@ fn parse() -> Result<Opts, String> {
         pos_ext: false,
         pos_ext_share: 100,
         compare: false,
+        position_rate: None,
+        position_rate_share: 100,
+        compare_rate: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -181,6 +202,9 @@ fn parse() -> Result<Opts, String> {
             "--pos-ext" => o.pos_ext = true,
             "--pos-ext-share" => o.pos_ext_share = num(val()?)?.min(100) as u32,
             "--compare" => o.compare = true,
+            "--position-rate" => o.position_rate = Some(num(val()?)?.clamp(1, 100) as u8),
+            "--position-rate-share" => o.position_rate_share = num(val()?)?.min(100) as u32,
+            "--compare-rate" => o.compare_rate = true,
             "--max-cpu" => {
                 let v = val()?;
                 o.max_cpu = Some(v.parse().map_err(|e| format!("{v}: {e}"))?);
@@ -202,6 +226,8 @@ struct Sim {
     sent: u64,
     /// tick offsets so players don't all act on the same tick
     phase: u64,
+    /// ticks between positions when the zone granted `position_rate`
+    every: Option<u64>,
 }
 
 #[derive(Default)]
@@ -236,8 +262,14 @@ struct H {
     features: u16,
     /// share of players (percent) that offer positions_ext; 0 = none
     pos_ext_share: u32,
-    /// players that were sent `CAPS`
+    /// players that were sent `CAPS` offering `positions_ext`
     offered_pos_ext: usize,
+    /// the `position_rate` delay offered, and the share (percent) that offer it
+    rate_offer: Option<u8>,
+    rate_share: u32,
+    /// players that offered `position_rate`, and that were granted it
+    offered_rate: usize,
+    granted_rate: usize,
 }
 
 impl H {
@@ -295,30 +327,37 @@ impl H {
             vy: 0,
             sent: 0,
             phase: u64::from(self.rng.below(1000)),
+            every: None,
         })
     }
 
-    /// Offers `positions_ext` in a `CAPS`, as a client that implements it
-    /// does right after login.
-    fn caps(&mut self, p: PlayerId) {
+    /// Offers `positions_ext` and/or `position_rate` in a `CAPS`, as a
+    /// client that implements them does right after login.
+    fn caps(&mut self, p: PlayerId, positions_ext: bool, position_rate: Option<u8>) {
         let frame = Frame::control(Message::Caps(Caps {
             ext_protocol: 1,
             api_version: 1,
             caps: Capabilities {
-                positions_ext: true,
+                positions_ext,
+                position_rate,
                 ..Capabilities::default()
             },
             packs: vec![],
         }));
         if let Ok(b) = frame.encode(Via::DATAGRAM) {
-            self.offered_pos_ext += 1;
+            self.offered_pos_ext += usize::from(positions_ext);
+            self.offered_rate += usize::from(position_rate.is_some());
             self.packet(p, &b);
         }
     }
 
     fn go(&mut self, p: PlayerId) {
-        if self.pos_ext_share > 0 && self.rng.below(100) < self.pos_ext_share {
-            self.caps(p);
+        let pos_ext = self.pos_ext_share > 0 && self.rng.below(100) < self.pos_ext_share;
+        let rate = self
+            .rate_offer
+            .filter(|_| self.rate_share > 0 && self.rng.below(100) < self.rate_share);
+        if pos_ext || rate.is_some() {
+            self.caps(p, pos_ext, rate);
         }
         self.buf.clear();
         GoArena {
@@ -402,7 +441,15 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
-    let runs: Vec<Opts> = if o.compare {
+    let runs: Vec<Opts> = if o.compare_rate {
+        [None, Some(o.position_rate.unwrap_or(2))]
+            .into_iter()
+            .map(|r| Opts {
+                position_rate: r,
+                ..o.clone()
+            })
+            .collect()
+    } else if o.compare {
         [(false, false), (true, false), (false, true)]
             .into_iter()
             .map(|(b, p)| Opts {
@@ -424,7 +471,66 @@ fn main() -> std::process::ExitCode {
             None => return std::process::ExitCode::FAILURE,
         }
     }
-    if let [plain, batched, posext] = &results[..] {
+    if let ([before, after], true) = (&results[..], o.compare_rate) {
+        let ratio = |a: f64, b: f64| if a > 0.0 { 100.0 * (b - a) / a } else { 0.0 };
+        if o.json {
+            println!(
+                "{{\"compare\":[\"classic\",\"position_rate\"],\"position_rate_players\":{},\"zone_cpu_percent\":[{:.3},{:.3}],\"packets_in_per_s\":[{:.0},{:.0}],\"packets_out_per_s\":[{:.0},{:.0}],\"position_packets_out_per_s\":[{:.0},{:.0}],\"position_bytes_out_per_s\":[{:.0},{:.0}]}}",
+                after.granted_rate,
+                before.cpu,
+                after.cpu,
+                before.packets_in,
+                after.packets_in,
+                before.packets,
+                after.packets,
+                before.position_packets,
+                after.position_packets,
+                before.position_bytes,
+                after.position_bytes,
+            );
+        } else {
+            println!();
+            println!(
+                "before and after position_rate ({} players granted it)",
+                after.granted_rate
+            );
+            println!("{:<22}{:>14}{:>16}", "", "classic", "position_rate");
+            let row = |name: &str, a: f64, b: f64, unit: &str| {
+                println!(
+                    "{name:<22}{a:>11.0}{unit:<3}{b:>11.0}{unit:<3} ({:+6.1}%)",
+                    ratio(a, b)
+                );
+            };
+            row(
+                "game packets in",
+                before.packets_in,
+                after.packets_in,
+                " /s",
+            );
+            row("game packets out", before.packets, after.packets, " /s");
+            row(
+                "position packets out",
+                before.position_packets,
+                after.position_packets,
+                " /s",
+            );
+            row(
+                "position bytes out",
+                before.position_bytes,
+                after.position_bytes,
+                " /s",
+            );
+            println!(
+                "{:<22}{:>11.2} % {:>11.2} %",
+                "zone CPU", before.cpu, after.cpu
+            );
+        }
+    }
+    if results.iter().any(|r| r.rate_missing) {
+        eprintln!("FAILED: players offered position_rate but none was granted it");
+        return std::process::ExitCode::FAILURE;
+    }
+    if let ([plain, batched, posext], false) = (&results[..], o.compare_rate) {
         let ratio = |a: f64, b: f64| if a > 0.0 { 100.0 * (b - a) / a } else { 0.0 };
         if o.json {
             let three = |f: fn(&RunResult) -> f64, digits: usize| {
@@ -501,6 +607,10 @@ struct RunResult {
     packets: f64,
     position_packets: f64,
     position_bytes: f64,
+    packets_in: f64,
+    /// players that offered `position_rate`, yet none was granted it
+    rate_missing: bool,
+    granted_rate: usize,
 }
 
 /// One soak run; prints its own report. `None` if the zone can't be built.
@@ -535,6 +645,10 @@ fn run(o: &Opts) -> Option<RunResult> {
         },
         pos_ext_share: if o.pos_ext { o.pos_ext_share } else { 0 },
         offered_pos_ext: 0,
+        rate_offer: o.position_rate,
+        rate_share: o.position_rate_share,
+        offered_rate: 0,
+        granted_rate: 0,
     };
     let pos_every = (o.position_ms / 10).max(1);
     let chat_every = (o.chat_interval_ms / 10).max(1);
@@ -595,6 +709,14 @@ fn run(o: &Opts) -> Option<RunResult> {
                 {
                     let ship = h.rng.below(8) as u8;
                     h.packet(s.pid, &[c2s::kind::SET_SHIP, ship]);
+                    let mut s = s;
+                    s.every = h
+                        .zone
+                        .players
+                        .get(s.pid)
+                        .and_then(|p| p.ext.get::<PositionRate>())
+                        .map(|r| u64::from(r.delay));
+                    h.granted_rate += usize::from(s.every.is_some());
                     sims.push(s);
                 } else {
                     pending.push((t + 5, s));
@@ -616,11 +738,12 @@ fn run(o: &Opts) -> Option<RunResult> {
         // traffic
         for k in 0..sims.len() {
             let phase = sims[k].phase;
-            if (t + phase).is_multiple_of(pos_every) {
+            let every = sims[k].every.unwrap_or(pos_every);
+            if (t + phase).is_multiple_of(every) {
                 let (pid, x, y, vx, vy, n) = {
                     let s = &mut sims[k];
-                    s.x += s.vx * pos_every as i32 / 100;
-                    s.y += s.vy * pos_every as i32 / 100;
+                    s.x += s.vx * every as i32 / 100;
+                    s.y += s.vy * every as i32 / 100;
                     let lo = (16384 - o.spread) / 2;
                     let hi = lo + o.spread - 1;
                     if s.x < lo || s.x > hi {
@@ -707,7 +830,7 @@ fn run(o: &Opts) -> Option<RunResult> {
         .count();
     if o.json {
         println!(
-            "{{\"peers\":{},\"seconds\":{},\"zone_cpu_percent\":{cpu:.3},\"ns_per_packet\":{:.1},\"packets_in_per_s\":{:.0},\"packets_out_per_s\":{:.0},\"bytes_out_per_s\":{:.0},\"zone_allocs_per_s\":{allocs_per_s:.1},\"zone_heap_bytes\":{},\"heap_per_peer\":{heap_per_peer:.0},\"tick_max_ms\":{:.3},\"slow_ticks\":{},\"playing_at_end\":{in_arena},\"in_ships_at_end\":{in_ships},\"batch_positions\":{},\"pos_ext_players\":{},\"unbatched_positions_out_per_s\":{:.0},\"batched_positions_out_per_s\":{:.0},\"pos_ext_frames_out_per_s\":{:.0},\"pos_ext_records_out_per_s\":{:.0},\"position_bytes_out_per_s\":{:.0}}}",
+            "{{\"peers\":{},\"seconds\":{},\"zone_cpu_percent\":{cpu:.3},\"ns_per_packet\":{:.1},\"packets_in_per_s\":{:.0},\"packets_out_per_s\":{:.0},\"bytes_out_per_s\":{:.0},\"zone_allocs_per_s\":{allocs_per_s:.1},\"zone_heap_bytes\":{},\"heap_per_peer\":{heap_per_peer:.0},\"tick_max_ms\":{:.3},\"slow_ticks\":{},\"playing_at_end\":{in_arena},\"in_ships_at_end\":{in_ships},\"batch_positions\":{},\"pos_ext_players\":{},\"unbatched_positions_out_per_s\":{:.0},\"batched_positions_out_per_s\":{:.0},\"pos_ext_frames_out_per_s\":{:.0},\"pos_ext_records_out_per_s\":{:.0},\"position_bytes_out_per_s\":{:.0},\"position_rate_players\":{}}}",
             o.peers,
             o.seconds,
             h.tot.zone_ns as f64 / pkts as f64,
@@ -724,6 +847,7 @@ fn run(o: &Opts) -> Option<RunResult> {
             h.tot.posext_out as f64 / secs,
             h.tot.posext_records as f64 / secs,
             h.tot.position_bytes_out as f64 / secs,
+            h.granted_rate,
         );
     } else {
         println!(
@@ -737,7 +861,10 @@ fn run(o: &Opts) -> Option<RunResult> {
                 format!(", POS_EXT offered by {}% of players", o.pos_ext_share)
             } else {
                 String::new()
-            }
+            } + &o.position_rate.map_or(String::new(), |d| format!(
+                ", position_rate {d} offered by {}% ({} granted)",
+                o.position_rate_share, h.granted_rate
+            ))
         );
         println!();
         println!("zone CPU              {cpu:>10.2} % of one core");
@@ -793,5 +920,8 @@ fn run(o: &Opts) -> Option<RunResult> {
         position_packets: (h.tot.unbatched_out + h.tot.batched_out + h.tot.posext_out) as f64
             / secs,
         position_bytes: h.tot.position_bytes_out as f64 / secs,
+        packets_in: h.tot.packets_in as f64 / secs,
+        rate_missing: h.offered_rate > 0 && h.granted_rate == 0,
+        granted_rate: h.granted_rate,
     })
 }
