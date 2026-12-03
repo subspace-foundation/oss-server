@@ -20,16 +20,36 @@
 //! [`RegionChange`] (ASSS `CB_REGION`), and inside no-weapons or
 //! no-antiwarp regions weapons and antiwarp are stripped before relaying.
 //!
+//! # Batched positions
+//!
+//! A client that advertised `BATCH_POSITIONS` in its login `client_features`
+//! (Continuum and SubSpace never do) gets plain updates as S2C `0x39`/`0x3A`
+//! entries instead of one `0x28` each: they are queued per recipient and
+//! sent once per tick, at most [`BATCH_MAX_BYTES`] a packet. An entry
+//! carries motion only, no bounty, energy, weapon or latency, so an update
+//! is batched for a recipient only when it would have been a plain `0x28`
+//! with no energy tail, unreliable (no flash or safe-zone entry), with
+//! status bits 6 and 7 clear and every field in the entry's range, and the
+//! recipient was already sent this bounty for this player in a full packet.
+//! Anything else goes out as `0x28`/`0x05` as before, and a full packet
+//! replaces any entry still queued for that player. What a recipient knows
+//! of a player's bounty is forgotten when either enters or leaves an arena
+//! or the player changes ship (clients drop a player's position then).
+//! `0x39` is used for player ids under 256 with no status bits, `0x3A`
+//! otherwise.
+//!
 //! Not yet ported: the "during change" ack wait.
 
 use std::sync::Arc;
 
 use oss_proto::Packet;
-use oss_proto::c2s;
+use oss_proto::c2s::{self, client_features};
+use oss_proto::common::{LargeBatchedPosition, PackedMotion, SmallBatchedPosition};
 use oss_proto::position::{C2SPosition, PositionTail, S2CPosition, S2CWeapon, status, weapon_type};
 use oss_proto::s2c::{
-    FreqChange, Green as S2CGreen, Kill as S2CKill, ShipChange, Turret, TurretKickoff,
+    self as s2c, FreqChange, Green as S2CGreen, Kill as S2CKill, ShipChange, Turret, TurretKickoff,
 };
+use oss_proto::wire::Wire;
 
 use crate::arena::{ArenaId, ArenaStatus};
 use crate::module::{Module, ModuleError};
@@ -175,6 +195,10 @@ fn rand(zone: &mut Zone) -> &mut Prng {
 struct RelayScratch {
     groups: [Vec<PlayerId>; 3],
     buf: Vec<u8>,
+    /// recipients that may get this update as a batched entry
+    batch: Vec<PlayerId>,
+    /// batching recipients sent this update in full
+    batchers: Vec<PlayerId>,
 }
 
 /// Which variant of the outgoing packet a recipient gets.
@@ -419,6 +443,11 @@ fn relay(
         to_all = true;
         flags = SendFlags::RELIABLE;
     }
+    let entry = if send_wpn || flags.reliable {
+        None
+    } else {
+        batch_entry(pid, pos, zone.now().wire() as u16)
+    };
     // one random draw per packet: radar updates go to recipients closer than
     // r * PositionExtraPixels
     let radar_cut = i64::from(rand(zone).below(1 << 16)) * cfg.pos_pix / (1 << 16);
@@ -431,7 +460,6 @@ fn relay(
         .and_then(|p| p.ext.get::<BotFeatures>())
         .is_some_and(|b| b.see_own_posn);
     let mut scratch = std::mem::take(zone.res.get_or_default::<RelayScratch>());
-    let groups = &mut scratch.groups;
     for i in zone.players.iter() {
         if i.status != PlayerStatus::Playing
             || i.arena != Some(arena)
@@ -478,7 +506,17 @@ fn relay(
             }
             _ => Tail::Plain,
         };
-        groups[tail as usize].push(i.id);
+        if i.client_features & client_features::BATCH_POSITIONS != 0 {
+            if tail == Tail::Plain && entry.is_some() {
+                scratch.batch.push(i.id);
+                continue;
+            }
+            scratch.batchers.push(i.id);
+        }
+        scratch.groups[tail as usize].push(i.id);
+    }
+    if let Some(entry) = entry {
+        queue_batched(zone, pid, pos.bounty, entry, &mut scratch);
     }
 
     let time = zone.now().wire() as u16;
@@ -530,6 +568,18 @@ fn relay(
         }
         zone.send_many(scratch.groups[idx].iter().copied(), &scratch.buf, flags);
     }
+    // what batching recipients now know of this player's bounty
+    for &id in &scratch.batchers {
+        if let Some(b) = zone
+            .players
+            .get_mut(id)
+            .map(|p| p.ext.get_or_default::<Batch>())
+        {
+            b.learn(pid, pos.bounty);
+            b.unqueue(pid);
+        }
+    }
+    scratch.batchers.clear();
     // weapon packets each recipient was sent, for weapon loss
     if wtype != weapon_type::NONE {
         for id in scratch.groups.iter().flatten().copied() {
@@ -543,6 +593,212 @@ fn relay(
     }
     scratch.buf.clear();
     *zone.res.get_or_default::<RelayScratch>() = scratch;
+}
+
+// ---- batched positions (S2C 0x39/0x3A) ----------------------------------------
+
+/// The most bytes a batched position packet takes, its type byte included.
+pub const BATCH_MAX_BYTES: usize = 480;
+const SMALL_PER_PACKET: usize = (BATCH_MAX_BYTES - 1) / 10;
+const LARGE_PER_PACKET: usize = (BATCH_MAX_BYTES - 1) / 11;
+
+/// One update as a batched entry.
+#[derive(Clone, Copy)]
+enum Entry {
+    Small(SmallBatchedPosition),
+    Large(LargeBatchedPosition),
+}
+
+/// The batched form of `pos` from `pid`, or `None` if an entry can't carry
+/// it: a player id over 1023, status bits 6 or 7 (an entry has room for
+/// bits 0-5 only), or a position, velocity or rotation out of the entry's
+/// range.
+fn batch_entry(pid: PlayerId, pos: &C2SPosition, time: u16) -> Option<Entry> {
+    const COORD: std::ops::RangeInclusive<i16> = 0..=0x3FFF;
+    const SPEED: std::ops::RangeInclusive<i16> = -0x2000..=0x1FFF;
+    if pid.0 > 0x3FF
+        || pos.status & 0xC0 != 0
+        || !COORD.contains(&pos.x)
+        || !COORD.contains(&pos.y)
+        || !SPEED.contains(&pos.x_speed)
+        || !SPEED.contains(&pos.y_speed)
+        || !(0..40).contains(&pos.rotation)
+    {
+        return None;
+    }
+    let motion = PackedMotion {
+        rotation: pos.rotation as u8,
+        time: time & 0x3FF,
+        x: pos.x as u16,
+        y: pos.y as u16,
+        x_speed: pos.x_speed,
+        y_speed: pos.y_speed,
+    };
+    Some(if pid.0 < 0x100 && pos.status == 0 {
+        Entry::Small(SmallBatchedPosition {
+            pid: pid.0 as u8,
+            motion,
+        })
+    } else {
+        Entry::Large(LargeBatchedPosition {
+            pid: pid.0,
+            status: pos.status,
+            motion,
+        })
+    })
+}
+
+/// A batching recipient's queue and what it knows.
+#[derive(Default)]
+struct Batch {
+    small: Vec<SmallBatchedPosition>,
+    large: Vec<LargeBatchedPosition>,
+    /// The bounty last sent to this recipient in a full packet, by player
+    /// id, plus one; 0 when unknown.
+    known: Vec<u16>,
+    /// Listed in [`BatchDirty`].
+    dirty: bool,
+}
+
+impl Batch {
+    fn knows(&self, pid: PlayerId, bounty: u16) -> bool {
+        bounty != u16::MAX && self.known.get(usize::from(pid.0)) == Some(&(bounty + 1))
+    }
+
+    fn learn(&mut self, pid: PlayerId, bounty: u16) {
+        let i = usize::from(pid.0);
+        if self.known.len() <= i {
+            self.known.resize(i + 1, 0);
+        }
+        // u16::MAX wraps to 0, unknown: never batched
+        self.known[i] = bounty.wrapping_add(1);
+    }
+
+    fn unqueue(&mut self, pid: PlayerId) {
+        if self.dirty {
+            self.small.retain(|e| u16::from(e.pid) != pid.0);
+            self.large.retain(|e| e.pid != pid.0);
+        }
+    }
+
+    fn forget(&mut self, pid: PlayerId) {
+        if let Some(k) = self.known.get_mut(usize::from(pid.0)) {
+            *k = 0;
+        }
+        self.unqueue(pid);
+    }
+}
+
+/// Recipients with something queued.
+#[derive(Default)]
+struct BatchDirty(Vec<PlayerId>);
+
+/// Queues `entry` for the recipients in `scratch.batch` that know `bounty`;
+/// the rest get the full packet (moved to the plain group).
+fn queue_batched(
+    zone: &mut Zone,
+    pid: PlayerId,
+    bounty: u16,
+    entry: Entry,
+    scratch: &mut RelayScratch,
+) {
+    let mut newly = 0;
+    for k in 0..scratch.batch.len() {
+        let id = scratch.batch[k];
+        let Some(b) = zone
+            .players
+            .get_mut(id)
+            .map(|p| p.ext.get_or_default::<Batch>())
+        else {
+            continue;
+        };
+        if !b.knows(pid, bounty) {
+            scratch.groups[Tail::Plain as usize].push(id);
+            scratch.batchers.push(id);
+            continue;
+        }
+        b.unqueue(pid);
+        match entry {
+            Entry::Small(e) => b.small.push(e),
+            Entry::Large(e) => b.large.push(e),
+        }
+        if !b.dirty {
+            b.dirty = true;
+            // reuse the batch list's front for the newly dirty
+            scratch.batch.swap(newly, k);
+            newly += 1;
+        }
+    }
+    if newly > 0 {
+        zone.res
+            .get_or_default::<BatchDirty>()
+            .0
+            .extend_from_slice(&scratch.batch[..newly]);
+    }
+    scratch.batch.clear();
+}
+
+fn forget_everywhere(zone: &mut Zone, pid: PlayerId) {
+    for p in zone.players.iter_mut() {
+        if let Some(b) = p.ext.get_mut::<Batch>() {
+            b.forget(pid);
+        }
+    }
+}
+
+/// Sends every queued batched position now. The game module does this
+/// once per tick on a timer; calling it in between only sends early.
+pub fn flush_batches(zone: &mut Zone) {
+    let mut dirty = std::mem::take(&mut zone.res.get_or_default::<BatchDirty>().0);
+    if dirty.is_empty() {
+        zone.res.get_or_default::<BatchDirty>().0 = dirty;
+        return;
+    }
+    let mut buf = std::mem::take(&mut zone.res.get_or_default::<RelayScratch>().buf);
+    for &id in &dirty {
+        let Some(p) = zone.players.get_mut(id) else {
+            continue;
+        };
+        let playing = p.status == PlayerStatus::Playing;
+        let Some(b) = p.ext.get_mut::<Batch>() else {
+            continue;
+        };
+        b.dirty = false;
+        let mut small = std::mem::take(&mut b.small);
+        let mut large = std::mem::take(&mut b.large);
+        if playing {
+            for chunk in small.chunks(SMALL_PER_PACKET) {
+                buf.clear();
+                buf.push(s2c::kind::BATCHED_SMALL_POSITION);
+                for e in chunk {
+                    e.write(&mut buf);
+                }
+                zone.send(id, &buf, SendFlags::DROPPABLE);
+            }
+            for chunk in large.chunks(LARGE_PER_PACKET) {
+                buf.clear();
+                buf.push(s2c::kind::BATCHED_LARGE_POSITION);
+                for e in chunk {
+                    e.write(&mut buf);
+                }
+                zone.send(id, &buf, SendFlags::DROPPABLE);
+            }
+        }
+        small.clear();
+        large.clear();
+        if let Some(b) = zone
+            .players
+            .get_mut(id)
+            .and_then(|p| p.ext.get_mut::<Batch>())
+        {
+            b.small = small;
+            b.large = large;
+        }
+    }
+    dirty.clear();
+    zone.res.get_or_default::<BatchDirty>().0 = dirty;
+    buf.clear();
+    zone.res.get_or_default::<RelayScratch>().buf = buf;
 }
 
 /// ASSS `SetIgnoreWeapons`: drop this share (0 to 1) of a player's weapons.
@@ -1117,6 +1373,39 @@ impl Module for GameModule {
                     .insert(RegionInterval(u64::try_from(every).unwrap_or(100)));
             }
         });
+        zone.on::<PlayerAction>(me, Scope::Global, |z, ev| {
+            if matches!(
+                ev.action,
+                Action::EnterArena | Action::LeaveArena | Action::Disconnect
+            ) {
+                forget_everywhere(z, ev.player);
+                if let Some(b) = z
+                    .players
+                    .get_mut(ev.player)
+                    .and_then(|p| p.ext.get_mut::<Batch>())
+                {
+                    b.known.clear();
+                    b.small.clear();
+                    b.large.clear();
+                }
+            }
+        });
+        zone.on::<ShipFreqChange>(me, Scope::Global, |z, ev| {
+            if ev.ship_change {
+                forget_everywhere(z, ev.player);
+            }
+        });
+        let now = zone.now();
+        zone.timers.add(
+            me,
+            now,
+            1,
+            1,
+            Arc::new(|z: &mut Zone| {
+                flush_batches(z);
+                true
+            }),
+        );
         if zone.iface::<dyn FreqManager>().is_none() {
             zone.reg
                 .provide::<dyn FreqManager>(me, Scope::Global, Arc::new(BalancedFreqs));

@@ -12,7 +12,7 @@ cargo run --release -p oss-server --example soak -- --peers 500 --seconds 60 --j
 cargo run --release -p oss-server --example soak -- --help
 ```
 
-Always build with `--release`. With `--max-cpu PCT` the harness exits with status 1 if the zone needs more than that share of a core. CI's `soak` job runs `--peers 500 --seconds 30 --max-playing 500 --max-cpu 15`.
+Always build with `--release`. With `--max-cpu PCT` the harness exits with status 1 if the zone needs more than that share of a core. CI's `soak` job runs `--peers 500 --seconds 30 --max-playing 500 --max-cpu 15 --compare`.
 
 **`--max-playing` is needed for the budget scenario, and this is the trap.** ASSS's `fm_normal` caps a single arena at `General:MaxPlaying` players, default **100**, and the bundled sample zone does not raise it. A spectator's position is never relayed (`relay()` runs only for players in a ship), so a plain `--peers 500` run measures 100 players relaying and 400 spectators who send positions that go nowhere: 105,125 packets out per second and 1.6% of a core, about a quarter of the real load. `--max-playing 500` raises the cap for the soak arena so all 500 are in ships, which is what the PRD's "500 players in one arena" means. The zone's own `[Misc] MaxPlaying=75` is not that setting; `fm_normal` reads `General:MaxPlaying`, and ASSS ignores the `[Misc]` line too.
 
@@ -32,6 +32,10 @@ Everything runs in one thread on a simulated clock (100 ticks a second, as in th
 | `--spread` | 16384 | players move within a square this many pixels wide (16384 is the whole map) |
 | `--seed` | 1 | random seed for the simulated players |
 | `--max-playing` | unset | raises `General:MaxPlaying` for the soak arena; unset leaves ASSS's default of 100 |
+| `--batch-positions` | off | every player advertises batched positions (`client_features` `BATCH_POSITIONS`), so plain updates go out as S2C `0x39`/`0x3A` |
+| `--compare` | off | runs twice, without and then with `--batch-positions`, and prints the position traffic side by side; `--max-cpu` applies to both runs |
+
+The simulated players log in with the zone's open login (`allow_any_login`). The bundled zone generates a zone password at start, and before the harness asked for the open login every simulated login was refused: runs from then until 2026-12-03 measured an empty zone (0 packets, 0 players at the end) and the CI gate passed on nothing.
 
 Unlike the transport harness, relay fan-out is not a parameter. The zone decides who receives each position, as ASSS does:
 - players within the recipient's screen size;
@@ -83,6 +87,26 @@ Every player was still playing at the end, apart from the one in the middle of c
 Each 2026-11-12 figure is the median of three runs paired with controls, taken twice: with the machine at 99% busy and again at 51% (see [Measuring under load](#measuring-under-load)). The quiet set is the one quoted, and it is remarkably tight — the three whole-map runs spanned 6.69 to 6.74. They reproduce the 2026-11-08 figures: **the zone has not got more expensive** since, despite the modules added in between.
 
 The zone's own cost hardly changes with crowding. The number of packets it hands the transport does.
+
+## Batched positions
+
+Measured on 2026-12-03 with `--peers 500 --seconds 30 --max-playing 500 --compare` (release build on a different machine from the table above; the CPU column is not comparable with it). Position packets are S2C `0x28`/`0x05` plus `0x39`/`0x3A`.
+
+| Run | Position packets out per s | Position bytes out per s | Game packets out per s | Zone CPU |
+|---|---|---|---|---|
+| unbatched | 388,238 | 7,222,144 | 417,018 | 3.3% |
+| batched | 251,580 (202,993 full + 48,587 batches) | 6,153,743 | 280,360 | 4.0% |
+| change | **−35%** | −15% | −33% | +0.7 points |
+| unbatched, `--weapon-every 0` | 470,528 | 8,719,077 | 499,308 | 3.5% |
+| batched, `--weapon-every 0` | 288,763 | 7,373,436 | 317,543 | 4.4% |
+| change | **−39%** | −15% | −36% | +1.0 point |
+
+What stays a full packet even for a batching client:
+- weapons (every 5th position by default);
+- updates to teammates, who see energy under the bundled zone's `Misc:SeeEnergy = 2`, because an entry has no room for energy;
+- the first update of each player's bounty.
+
+Bytes fall less than packets. An entry is 10 or 11 bytes against 16 for a plain `0x28`, but a batch for a recipient that hears from few players in one tick holds only one or two entries. The saving that matters to the transport is the packet count: one batch replaces up to 47 positions.
 
 ## Against the 20% budget
 
@@ -152,7 +176,7 @@ The whole set was then repeated after two competing jobs stopped, with the machi
 
 ## What is gated
 
-CI runs `--peers 500 --seconds 30 --max-playing 500 --max-cpu 15` as the `soak` job: the PRD scenario, with the threshold set from the measured 7.0% (8.3% worst observed under load) plus headroom for a shared CI runner, and still comfortably under the 20% whole-server budget. oss-core gates its half at `--fanout 30` (the old smoke test) and `--fanout 82 --max-cpu 12` (the whole-map case). The crowded case is deliberately left ungated in both repos, because it does not pass; see the table above.
+CI runs `--peers 500 --seconds 30 --max-playing 500 --max-cpu 15 --compare` as the `soak` job (the CPU gate applies to the unbatched and the batched run): the PRD scenario, with the threshold set from the measured 7.0% (8.3% worst observed under load) plus headroom for a shared CI runner, and still comfortably under the 20% whole-server budget. oss-core gates its half at `--fanout 30` (the old smoke test) and `--fanout 82 --max-cpu 12` (the whole-map case). The crowded case is deliberately left ungated in both repos, because it does not pass; see the table above.
 
 ## Reporting, not fixed here
 

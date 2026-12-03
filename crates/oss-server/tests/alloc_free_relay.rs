@@ -19,7 +19,6 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use oss_proto::Packet;
 use oss_proto::c2s::{self, GoArena};
@@ -32,27 +31,30 @@ use oss_server::runtime::ServerBuilder;
 use oss_server::time::Ticks;
 use oss_server::zone::Zone;
 
+// Both are per thread: the tests in this file run in parallel.
 thread_local! {
     static COUNTING: Cell<bool> = const { Cell::new(false) };
+    static ALLOCS: Cell<u64> = const { Cell::new(0) };
 }
-static ALLOCS: AtomicU64 = AtomicU64::new(0);
+
+fn count_alloc() {
+    if COUNTING.try_with(Cell::get).unwrap_or(false) {
+        let _ = ALLOCS.try_with(|a| a.set(a.get() + 1));
+    }
+}
 
 struct Counting;
 
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if COUNTING.try_with(Cell::get).unwrap_or(false) {
-            ALLOCS.fetch_add(1, Ordering::Relaxed);
-        }
+        count_alloc();
         unsafe { System.alloc(layout) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if COUNTING.try_with(Cell::get).unwrap_or(false) {
-            ALLOCS.fetch_add(1, Ordering::Relaxed);
-        }
+        count_alloc();
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
@@ -76,7 +78,7 @@ const WARM_ROUNDS: usize = 100;
 /// Rounds counted.
 const COUNTED_ROUNDS: usize = 100;
 
-fn login(zone: &mut Zone, n: u32) -> PlayerId {
+fn login(zone: &mut Zone, n: u32, features: u16) -> PlayerId {
     let name = format!("alloc{n:04}");
     let p = core_mod::new_connection(zone, ClientKind::Vie, None).expect("slot");
     let mut buf = Vec::new();
@@ -90,7 +92,7 @@ fn login(zone: &mut Zone, n: u32) -> PlayerId {
         timezone_bias: 0,
         unknown1: 0,
         client_version: 134,
-        field444: 444,
+        field444: (i32::from(features) << 16) | 444,
         bound_ip: 0,
         permission_id: n,
         server_ip: 0,
@@ -143,6 +145,26 @@ fn position(x: i16, y: i16, time: u32) -> Vec<u8> {
 
 #[test]
 fn the_position_relay_allocates_nothing_when_warm() {
+    relay_allocates_nothing(|_| 0, false);
+}
+
+/// Half the arena takes batched positions (S2C `0x39`/`0x3A`), and the
+/// flush that sends them is counted as well.
+#[test]
+fn the_batched_relay_allocates_nothing_when_warm() {
+    relay_allocates_nothing(
+        |n| {
+            if n % 2 == 0 {
+                c2s::client_features::BATCH_POSITIONS
+            } else {
+                0
+            }
+        },
+        true,
+    );
+}
+
+fn relay_allocates_nothing(features: impl Fn(u32) -> u16, flush: bool) {
     // Logs real players in to the BUNDLED zone, which since D29 needs a zone
     // password it generates at start. The subject here is allocation, not
     // authentication, so it asks for the open login explicitly.
@@ -168,7 +190,7 @@ fn the_position_relay_allocates_nothing_when_warm() {
     // everyone logs in, enters the arena and takes a ship
     let mut players = Vec::new();
     for n in 0..PLAYERS as u32 {
-        players.push(login(&mut zone, n));
+        players.push(login(&mut zone, n, features(n)));
     }
     tick(&mut zone, &mut t, 20);
     for &p in &players {
@@ -214,17 +236,25 @@ fn the_position_relay_allocates_nothing_when_warm() {
     }
     // the warm-up has to have relayed to everyone, or this test proves nothing
     // all but the first couple of rounds, where not everyone has a position yet
-    let want = (WARM_ROUNDS - 3) * PLAYERS * (PLAYERS - 1);
+    // (with batching, only the players that don't batch get one packet per
+    // update)
+    let legacy = (0..PLAYERS as u32).filter(|&n| features(n) == 0).count();
+    let want = (WARM_ROUNDS - 3) * legacy * (PLAYERS - 1);
     assert!(
         relayed >= want,
         "the warm-up relayed {relayed} packets, expected at least {want}"
     );
 
-    let before = ALLOCS.load(Ordering::Relaxed);
+    let before = ALLOCS.with(Cell::get);
     counted(|| {
         for round in &packets[WARM_ROUNDS..] {
             for (i, pkt) in round.iter().enumerate() {
                 zone.handle_packet(players[i], pkt);
+            }
+            if flush {
+                // what the game module's per-tick timer does (the other
+                // timers aren't part of the relay, so they aren't counted)
+                oss_server::modules::game::flush_batches(&mut zone);
             }
             // drain as a transport would; left to pile up, the outbox's own
             // arena would double a few times and that is not what is measured
@@ -232,7 +262,7 @@ fn the_position_relay_allocates_nothing_when_warm() {
             zone.return_outbox(out);
         }
     });
-    let allocs = ALLOCS.load(Ordering::Relaxed) - before;
+    let allocs = ALLOCS.with(Cell::get) - before;
     assert_eq!(
         allocs,
         0,

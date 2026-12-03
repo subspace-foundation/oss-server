@@ -26,7 +26,7 @@ use oss_proto::Packet;
 use oss_proto::c2s::{self, GoArena, Login};
 use oss_proto::common::chat_type;
 use oss_proto::position::{C2SPosition, WeaponInfo, weapon_type};
-use oss_proto::s2c::ChatBody;
+use oss_proto::s2c::{self, ChatBody};
 use oss_proto::wire::FixedStr;
 
 use oss_server::modules::core as core_mod;
@@ -104,7 +104,10 @@ Game-logic load harness for oss-server (no network transport).
   --max-playing N      raise General:MaxPlaying for the arena (default: the
                        zone's own value, which is ASSS's default of 100)
   --seed N             random seed (default 1)
-  --json               print one JSON line instead of the table
+  --batch-positions    every player advertises batched positions (S2C 0x39/0x3A)
+  --compare            run twice, without and with --batch-positions, and
+                       compare the position traffic (--max-cpu applies to both)
+  --json               print one JSON line instead of the table (one per run)
   --max-cpu PCT        exit with status 1 if the zone needs more than PCT % of a core";
 
 #[derive(Debug, Clone)]
@@ -122,6 +125,8 @@ struct Opts {
     json: bool,
     max_cpu: Option<f64>,
     max_playing: Option<i32>,
+    batch_positions: bool,
+    compare: bool,
 }
 
 fn parse() -> Result<Opts, String> {
@@ -139,6 +144,8 @@ fn parse() -> Result<Opts, String> {
         json: false,
         max_cpu: None,
         max_playing: None,
+        batch_positions: false,
+        compare: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -156,6 +163,8 @@ fn parse() -> Result<Opts, String> {
             "--spread" => o.spread = num(val()?)?.clamp(16, 16384) as i32,
             "--seed" => o.seed = num(val()?)?,
             "--json" => o.json = true,
+            "--batch-positions" => o.batch_positions = true,
+            "--compare" => o.compare = true,
             "--max-cpu" => {
                 let v = val()?;
                 o.max_cpu = Some(v.parse().map_err(|e| format!("{v}: {e}"))?);
@@ -187,6 +196,10 @@ struct Totals {
     packets_in: u64,
     packets_out: u64,
     bytes_out: u64,
+    /// position packets out: S2C 0x28/0x05, and 0x39/0x3A
+    unbatched_out: u64,
+    batched_out: u64,
+    position_bytes_out: u64,
     ticks: u64,
     tick_max_ns: u64,
     slow_ticks: u64,
@@ -200,6 +213,7 @@ struct H {
     tot: Totals,
     buf: Vec<u8>,
     next_name: u32,
+    features: u16,
 }
 
 impl H {
@@ -236,7 +250,7 @@ impl H {
             timezone_bias: 0,
             unknown1: 0,
             client_version: 134,
-            field444: 444,
+            field444: (i32::from(self.features) << 16) | 444,
             bound_ip: 0,
             permission_id: self.next_name,
             server_ip: 0,
@@ -282,22 +296,38 @@ impl H {
         let t = self.t;
         let zone = &mut self.zone;
         let start = Instant::now();
-        let (n, bytes) = zone_heap(|| {
+        let (n, bytes, pos) = zone_heap(|| {
             zone.set_now(Ticks(t));
             oss_server::timers::run_due(zone);
             // what a transport would do with the outbox
             let out = zone.take_outbox();
+            let mut pos = [0u64; 3];
             let counted = out.items().iter().fold((0u64, 0u64), |(n, b), i| {
-                (n + 1, b + out.bytes(i).len() as u64)
+                let d = out.bytes(i);
+                match d.first().copied() {
+                    Some(s2c::kind::POSITION | s2c::kind::WEAPON) => {
+                        pos[0] += 1;
+                        pos[2] += d.len() as u64;
+                    }
+                    Some(s2c::kind::BATCHED_SMALL_POSITION | s2c::kind::BATCHED_LARGE_POSITION) => {
+                        pos[1] += 1;
+                        pos[2] += d.len() as u64;
+                    }
+                    _ => {}
+                }
+                (n + 1, b + d.len() as u64)
             });
             zone.return_outbox(out);
-            counted
+            (counted.0, counted.1, pos)
         });
         let ns = start.elapsed().as_nanos() as u64;
         if self.measuring {
             self.tot.zone_ns += ns;
             self.tot.packets_out += n;
             self.tot.bytes_out += bytes;
+            self.tot.unbatched_out += pos[0];
+            self.tot.batched_out += pos[1];
+            self.tot.position_bytes_out += pos[2];
             self.tot.ticks += 1;
             self.tot.tick_max_ns = self.tot.tick_max_ns.max(ns);
             if ns > 10_000_000 {
@@ -315,11 +345,100 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
-    let mut zone = match ServerBuilder::default_zone().build_zone() {
+    let runs: Vec<Opts> = if o.compare {
+        [false, true]
+            .into_iter()
+            .map(|b| Opts {
+                batch_positions: b,
+                ..o.clone()
+            })
+            .collect()
+    } else {
+        vec![o.clone()]
+    };
+    let mut results = Vec::new();
+    for (i, r) in runs.iter().enumerate() {
+        if i > 0 && !o.json {
+            println!();
+        }
+        match run(r) {
+            Some(res) => results.push(res),
+            None => return std::process::ExitCode::FAILURE,
+        }
+    }
+    if let [plain, batched] = &results[..] {
+        let ratio = |a: f64, b: f64| if a > 0.0 { 100.0 * (b - a) / a } else { 0.0 };
+        if o.json {
+            println!(
+                "{{\"compare\":true,\"position_packets_out_per_s\":[{:.0},{:.0}],\"position_bytes_out_per_s\":[{:.0},{:.0}],\"packets_out_per_s\":[{:.0},{:.0}],\"zone_cpu_percent\":[{:.3},{:.3}]}}",
+                plain.position_packets,
+                batched.position_packets,
+                plain.position_bytes,
+                batched.position_bytes,
+                plain.packets,
+                batched.packets,
+                plain.cpu,
+                batched.cpu,
+            );
+        } else {
+            println!();
+            println!("batched positions vs unbatched (every client advertising them)");
+            println!(
+                "position packets out  {:>10.0} /s -> {:>10.0} /s ({:+.1} %)",
+                plain.position_packets,
+                batched.position_packets,
+                ratio(plain.position_packets, batched.position_packets)
+            );
+            println!(
+                "position bytes out    {:>10.0} /s -> {:>10.0} /s ({:+.1} %)",
+                plain.position_bytes,
+                batched.position_bytes,
+                ratio(plain.position_bytes, batched.position_bytes)
+            );
+            println!(
+                "game packets out      {:>10.0} /s -> {:>10.0} /s ({:+.1} %)",
+                plain.packets,
+                batched.packets,
+                ratio(plain.packets, batched.packets)
+            );
+            println!(
+                "zone CPU              {:>10.2} %  -> {:>10.2} %",
+                plain.cpu, batched.cpu
+            );
+        }
+    }
+    let worst = results.iter().map(|r| r.cpu).fold(0.0, f64::max);
+    match o.max_cpu {
+        Some(max) if worst > max => {
+            eprintln!("FAILED: zone CPU {worst:.2}% is over {max}%");
+            std::process::ExitCode::FAILURE
+        }
+        _ => std::process::ExitCode::SUCCESS,
+    }
+}
+
+/// What one run measured, for the comparison.
+struct RunResult {
+    cpu: f64,
+    packets: f64,
+    position_packets: f64,
+    position_bytes: f64,
+}
+
+/// One soak run; prints its own report. `None` if the zone can't be built.
+fn run(o: &Opts) -> Option<RunResult> {
+    let heap_at_start = ZONE_LIVE.load(Ordering::Relaxed);
+    // The bundled zone generates a zone password at start; the simulated
+    // players log in openly, as tests/alloc_free_relay.rs does. Without this
+    // every login is refused and the run measures an empty zone.
+    let mut zone = match ServerBuilder::default_zone()
+        .allow_any_login(true)
+        .build_zone()
+    {
         Ok(z) => z,
         Err(e) => {
             eprintln!("can't build the default zone: {e}");
-            return std::process::ExitCode::FAILURE;
+            return None;
         }
     };
     zone.set_now(Ticks(0));
@@ -331,6 +450,11 @@ fn main() -> std::process::ExitCode {
         tot: Totals::default(),
         buf: Vec::with_capacity(64),
         next_name: 0,
+        features: if o.batch_positions {
+            c2s::client_features::BATCH_POSITIONS
+        } else {
+            0
+        },
     };
     let pos_every = (o.position_ms / 10).max(1);
     let chat_every = (o.chat_interval_ms / 10).max(1);
@@ -482,7 +606,8 @@ fn main() -> std::process::ExitCode {
     }
 
     h.tot.zone_allocs = ZONE_ALLOCS.load(Ordering::Relaxed) - allocs_at_start.unwrap_or(0);
-    h.tot.zone_heap = ZONE_LIVE.load(Ordering::Relaxed);
+    // a run's own heap: what an earlier run left counted is taken off
+    h.tot.zone_heap = ZONE_LIVE.load(Ordering::Relaxed) - heap_at_start;
     let secs = o.seconds as f64;
     let cpu = 100.0 * h.tot.zone_ns as f64 / 1e9 / secs;
     let allocs_per_s = h.tot.zone_allocs as f64 / secs;
@@ -502,7 +627,7 @@ fn main() -> std::process::ExitCode {
         .count();
     if o.json {
         println!(
-            "{{\"peers\":{},\"seconds\":{},\"zone_cpu_percent\":{cpu:.3},\"ns_per_packet\":{:.1},\"packets_in_per_s\":{:.0},\"packets_out_per_s\":{:.0},\"bytes_out_per_s\":{:.0},\"zone_allocs_per_s\":{allocs_per_s:.1},\"zone_heap_bytes\":{},\"heap_per_peer\":{heap_per_peer:.0},\"tick_max_ms\":{:.3},\"slow_ticks\":{},\"playing_at_end\":{in_arena},\"in_ships_at_end\":{in_ships}}}",
+            "{{\"peers\":{},\"seconds\":{},\"zone_cpu_percent\":{cpu:.3},\"ns_per_packet\":{:.1},\"packets_in_per_s\":{:.0},\"packets_out_per_s\":{:.0},\"bytes_out_per_s\":{:.0},\"zone_allocs_per_s\":{allocs_per_s:.1},\"zone_heap_bytes\":{},\"heap_per_peer\":{heap_per_peer:.0},\"tick_max_ms\":{:.3},\"slow_ticks\":{},\"playing_at_end\":{in_arena},\"in_ships_at_end\":{in_ships},\"batch_positions\":{},\"unbatched_positions_out_per_s\":{:.0},\"batched_positions_out_per_s\":{:.0},\"position_bytes_out_per_s\":{:.0}}}",
             o.peers,
             o.seconds,
             h.tot.zone_ns as f64 / pkts as f64,
@@ -512,11 +637,22 @@ fn main() -> std::process::ExitCode {
             h.tot.zone_heap,
             h.tot.tick_max_ns as f64 / 1e6,
             h.tot.slow_ticks,
+            o.batch_positions,
+            h.tot.unbatched_out as f64 / secs,
+            h.tot.batched_out as f64 / secs,
+            h.tot.position_bytes_out as f64 / secs,
         );
     } else {
         println!(
-            "oss-server game-logic soak: {} players, {} s measured (seed {})",
-            o.peers, o.seconds, o.seed
+            "oss-server game-logic soak: {} players, {} s measured (seed {}){}",
+            o.peers,
+            o.seconds,
+            o.seed,
+            if o.batch_positions {
+                ", batched positions"
+            } else {
+                ""
+            }
         );
         println!();
         println!("zone CPU              {cpu:>10.2} % of one core");
@@ -533,6 +669,12 @@ fn main() -> std::process::ExitCode {
             h.tot.packets_out as f64 / secs,
             h.tot.bytes_out as f64 * 8.0 / secs / 1e6
         );
+        println!(
+            "position packets out  {:>10.0} /s 0x28/0x05, {:.0} /s 0x39/0x3A ({:.0} bytes/s)",
+            h.tot.unbatched_out as f64 / secs,
+            h.tot.batched_out as f64 / secs,
+            h.tot.position_bytes_out as f64 / secs
+        );
         println!("zone allocations      {allocs_per_s:>10.1} /s");
         println!(
             "zone heap             {:>10.1} KB ({:.1} KB per player)",
@@ -547,11 +689,10 @@ fn main() -> std::process::ExitCode {
         println!("playing at the end    {in_arena:>10}");
         println!("in a ship at the end  {in_ships:>10}");
     }
-    match o.max_cpu {
-        Some(max) if cpu > max => {
-            eprintln!("FAILED: zone CPU {cpu:.2}% is over {max}%");
-            std::process::ExitCode::FAILURE
-        }
-        _ => std::process::ExitCode::SUCCESS,
-    }
+    Some(RunResult {
+        cpu,
+        packets: h.tot.packets_out as f64 / secs,
+        position_packets: (h.tot.unbatched_out + h.tot.batched_out) as f64 / secs,
+        position_bytes: h.tot.position_bytes_out as f64 / secs,
+    })
 }

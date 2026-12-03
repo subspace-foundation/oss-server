@@ -177,6 +177,9 @@ pub struct Player {
     pub when_logged_in: Option<PlayerStatus>,
     /// Client version from the login packet.
     pub client_version: u16,
+    /// Feature flags the client advertised at login
+    /// (`oss_proto::c2s::client_features`; 0 for Continuum and SubSpace).
+    pub client_features: u16,
     /// Machine id from the login packet.
     pub machine_id: u32,
     /// Permission id from the login packet.
@@ -225,6 +228,7 @@ impl Player {
             authenticated: false,
             when_logged_in: None,
             client_version: 0,
+            client_features: 0,
             machine_id: 0,
             permission_id: 0,
             resolution: (0, 0),

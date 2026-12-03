@@ -133,7 +133,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: oss-server
-      - run: cargo run --release -p oss-server --example soak -- --peers 500 --seconds 30 --max-playing 500 --max-cpu 15
+      - run: cargo run --release -p oss-server --example soak -- --peers 500 --seconds 30 --max-playing 500 --max-cpu 15 --compare
 
   deny:
     runs-on: ubuntu-latest
