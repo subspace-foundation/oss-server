@@ -75,6 +75,7 @@ jobs:
       - name: oss-core pin
         id: core
         working-directory: .
+        shell: bash
         run: |
           rev="$(grep -v '^#' oss-server/oss-core.rev | head -n 1 | tr -d '[:space:]')"
           if ! [[ "$rev" =~ ^[0-9a-f]{40}$ ]]; then
@@ -116,6 +117,7 @@ jobs:
       - name: oss-core pin
         id: core
         working-directory: .
+        shell: bash
         run: |
           rev="$(grep -v '^#' oss-server/oss-core.rev | head -n 1 | tr -d '[:space:]')"
           if ! [[ "$rev" =~ ^[0-9a-f]{40}$ ]]; then
@@ -157,6 +159,7 @@ jobs:
       - name: oss-core pin
         id: core
         working-directory: .
+        shell: bash
         run: |
           rev="$(grep -v '^#' oss-server/oss-core.rev | head -n 1 | tr -d '[:space:]')"
           if ! [[ "$rev" =~ ^[0-9a-f]{40}$ ]]; then
@@ -185,6 +188,7 @@ jobs:
       - name: oss-core pin
         id: core
         working-directory: .
+        shell: bash
         run: |
           rev="$(grep -v '^#' oss-server/oss-core.rev | head -n 1 | tr -d '[:space:]')"
           if ! [[ "$rev" =~ ^[0-9a-f]{40}$ ]]; then

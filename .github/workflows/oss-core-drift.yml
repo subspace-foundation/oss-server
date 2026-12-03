@@ -74,6 +74,9 @@ jobs:
 
       - name: Report
         if: always()
+        # Reporting must never turn the run red, so a failing `gh` call is a
+        # warning here, not a failed build.
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           PINNED: ${{ steps.revs.outputs.pinned }}
@@ -97,10 +100,20 @@ jobs:
             echo "${table}"
             echo
           } >> "$GITHUB_STEP_SUMMARY"
+          # Only a gate that ran and failed counts. A gate that never ran
+          # (checkout or toolchain trouble) is not oss-core's doing, so it is
+          # reported in the summary without opening an issue.
           failed=0
+          ran=1
           for outcome in "$CLIPPY" "$TEST" "$DOCS"; do
-            [ "$outcome" = "success" ] || failed=1
+            [ "$outcome" = "failure" ] && failed=1
+            [ "$outcome" = "success" ] || [ "$outcome" = "failure" ] || ran=0
           done
+          if [ "$failed" = "0" ] && [ "$ran" = "0" ]; then
+            echo "Not every gate ran, so there is nothing to compare; see the steps above." >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=oss-core drift::Not every gate ran; no issue opened."
+            exit 0
+          fi
           if [ "$failed" = "0" ]; then
             if [ "$MAIN" != "$PINNED" ]; then
               echo "Every gate passes on oss-core main, so oss-core.rev can be bumped to \`${MAIN}\` in a pull request." >> "$GITHUB_STEP_SUMMARY"
@@ -118,7 +131,8 @@ jobs:
           Run: ${RUN_URL}
 
           Fix it in the pull request that bumps oss-core.rev past this commit."
-          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"${title}\"" --json number --jq '.[0].number // empty')"
+          # The search is fuzzy, so keep only an exact title match.
+          existing="$(TITLE="$title" gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"${title}\"" --json number,title --jq '[.[] | select(.title == env.TITLE)][0].number // empty')"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
           else
