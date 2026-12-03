@@ -11,6 +11,11 @@
 //! ```sh
 //! cargo run --release -p oss-server --example soak -- --peers 500 --seconds 60
 //! ```
+//!
+//! `--pos-ext` has players offer `positions_ext` in an extension `CAPS`, so
+//! the zone relays their positions as `POS_EXT` frames, encoded by the real
+//! codec; `--compare` runs the original packets, batched positions and
+//! `POS_EXT` one after the other.
 
 // The heap tracker is a global allocator wrapper, which needs `unsafe`; it only
 // forwards to `System` and updates counters. Same shape as oss-core's harness,
@@ -25,6 +30,7 @@ use std::time::Instant;
 use oss_proto::Packet;
 use oss_proto::c2s::{self, GoArena, Login};
 use oss_proto::common::chat_type;
+use oss_proto::ext::{self, Capabilities, Caps, Frame, Message, Via};
 use oss_proto::position::{C2SPosition, WeaponInfo, weapon_type};
 use oss_proto::s2c::{self, ChatBody};
 use oss_proto::wire::FixedStr;
@@ -105,8 +111,12 @@ Game-logic load harness for oss-server (no network transport).
                        zone's own value, which is ASSS's default of 100)
   --seed N             random seed (default 1)
   --batch-positions    every player advertises batched positions (S2C 0x39/0x3A)
-  --compare            run twice, without and with --batch-positions, and
-                       compare the position traffic (--max-cpu applies to both)
+  --pos-ext            players offer positions_ext and get POS_EXT frames
+  --pos-ext-share PCT  with --pos-ext, the share of players that offer it
+                       (default 100); the rest stay classic
+  --compare            run three times: original packets, --batch-positions
+                       and --pos-ext, and compare the position traffic
+                       (--max-cpu applies to every run)
   --json               print one JSON line instead of the table (one per run)
   --max-cpu PCT        exit with status 1 if the zone needs more than PCT % of a core";
 
@@ -126,6 +136,8 @@ struct Opts {
     max_cpu: Option<f64>,
     max_playing: Option<i32>,
     batch_positions: bool,
+    pos_ext: bool,
+    pos_ext_share: u32,
     compare: bool,
 }
 
@@ -145,6 +157,8 @@ fn parse() -> Result<Opts, String> {
         max_cpu: None,
         max_playing: None,
         batch_positions: false,
+        pos_ext: false,
+        pos_ext_share: 100,
         compare: false,
     };
     let mut args = std::env::args().skip(1);
@@ -164,6 +178,8 @@ fn parse() -> Result<Opts, String> {
             "--seed" => o.seed = num(val()?)?,
             "--json" => o.json = true,
             "--batch-positions" => o.batch_positions = true,
+            "--pos-ext" => o.pos_ext = true,
+            "--pos-ext-share" => o.pos_ext_share = num(val()?)?.min(100) as u32,
             "--compare" => o.compare = true,
             "--max-cpu" => {
                 let v = val()?;
@@ -199,6 +215,9 @@ struct Totals {
     /// position packets out: S2C 0x28/0x05, and 0x39/0x3A
     unbatched_out: u64,
     batched_out: u64,
+    /// `POS_EXT` frames out, and the records in them
+    posext_out: u64,
+    posext_records: u64,
     position_bytes_out: u64,
     ticks: u64,
     tick_max_ns: u64,
@@ -214,6 +233,10 @@ struct H {
     buf: Vec<u8>,
     next_name: u32,
     features: u16,
+    /// share of players (percent) that offer positions_ext; 0 = none
+    pos_ext_share: u32,
+    /// players that were sent `CAPS`
+    offered_pos_ext: usize,
 }
 
 impl H {
@@ -274,7 +297,28 @@ impl H {
         })
     }
 
+    /// Offers `positions_ext` in a `CAPS`, as a client that implements it
+    /// does right after login.
+    fn caps(&mut self, p: PlayerId) {
+        let frame = Frame::control(Message::Caps(Caps {
+            ext_protocol: 1,
+            api_version: 1,
+            caps: Capabilities {
+                positions_ext: true,
+                ..Capabilities::default()
+            },
+            packs: vec![],
+        }));
+        if let Ok(b) = frame.encode(Via::DATAGRAM) {
+            self.offered_pos_ext += 1;
+            self.packet(p, &b);
+        }
+    }
+
     fn go(&mut self, p: PlayerId) {
+        if self.pos_ext_share > 0 && self.rng.below(100) < self.pos_ext_share {
+            self.caps(p);
+        }
         self.buf.clear();
         GoArena {
             ship: 8,
@@ -301,7 +345,8 @@ impl H {
             oss_server::timers::run_due(zone);
             // what a transport would do with the outbox
             let out = zone.take_outbox();
-            let mut pos = [0u64; 3];
+            // 0x28/0x05, 0x39/0x3A, bytes, POS_EXT frames, POS_EXT records
+            let mut pos = [0u64; 5];
             let counted = out.items().iter().fold((0u64, 0u64), |(n, b), i| {
                 let d = out.bytes(i);
                 match d.first().copied() {
@@ -311,6 +356,13 @@ impl H {
                     }
                     Some(s2c::kind::BATCHED_SMALL_POSITION | s2c::kind::BATCHED_LARGE_POSITION) => {
                         pos[1] += 1;
+                        pos[2] += d.len() as u64;
+                    }
+                    // an extension frame whose msg is POS_EXT; the record
+                    // count is the body's fifth byte
+                    Some(ext::TYPE) if d.get(2) == Some(&ext::msg::POS_EXT) => {
+                        pos[3] += 1;
+                        pos[4] += u64::from(d.get(ext::HEADER_LEN + 4).copied().unwrap_or(0));
                         pos[2] += d.len() as u64;
                     }
                     _ => {}
@@ -328,6 +380,8 @@ impl H {
             self.tot.unbatched_out += pos[0];
             self.tot.batched_out += pos[1];
             self.tot.position_bytes_out += pos[2];
+            self.tot.posext_out += pos[3];
+            self.tot.posext_records += pos[4];
             self.tot.ticks += 1;
             self.tot.tick_max_ns = self.tot.tick_max_ns.max(ns);
             if ns > 10_000_000 {
@@ -346,10 +400,11 @@ fn main() -> std::process::ExitCode {
         }
     };
     let runs: Vec<Opts> = if o.compare {
-        [false, true]
+        [(false, false), (true, false), (false, true)]
             .into_iter()
-            .map(|b| Opts {
+            .map(|(b, p)| Opts {
                 batch_positions: b,
+                pos_ext: p,
                 ..o.clone()
             })
             .collect()
@@ -366,44 +421,50 @@ fn main() -> std::process::ExitCode {
             None => return std::process::ExitCode::FAILURE,
         }
     }
-    if let [plain, batched] = &results[..] {
+    if let [plain, batched, posext] = &results[..] {
         let ratio = |a: f64, b: f64| if a > 0.0 { 100.0 * (b - a) / a } else { 0.0 };
         if o.json {
+            let three = |f: fn(&RunResult) -> f64, digits: usize| {
+                format!(
+                    "[{:.*},{:.*},{:.*}]",
+                    digits,
+                    f(plain),
+                    digits,
+                    f(batched),
+                    digits,
+                    f(posext)
+                )
+            };
             println!(
-                "{{\"compare\":true,\"position_packets_out_per_s\":[{:.0},{:.0}],\"position_bytes_out_per_s\":[{:.0},{:.0}],\"packets_out_per_s\":[{:.0},{:.0}],\"zone_cpu_percent\":[{:.3},{:.3}]}}",
-                plain.position_packets,
-                batched.position_packets,
-                plain.position_bytes,
-                batched.position_bytes,
-                plain.packets,
-                batched.packets,
-                plain.cpu,
-                batched.cpu,
+                "{{\"compare\":[\"original\",\"batched\",\"pos_ext\"],\"position_packets_out_per_s\":{},\"position_bytes_out_per_s\":{},\"packets_out_per_s\":{},\"zone_cpu_percent\":{},\"zone_allocs_per_s\":{}}}",
+                three(|r| r.position_packets, 0),
+                three(|r| r.position_bytes, 0),
+                three(|r| r.packets, 0),
+                three(|r| r.cpu, 3),
+                three(|r| r.allocs, 1),
             );
         } else {
             println!();
-            println!("batched positions vs unbatched (every client advertising them)");
+            println!("against the original packets (every client asking for the encoding)");
             println!(
-                "position packets out  {:>10.0} /s -> {:>10.0} /s ({:+.1} %)",
-                plain.position_packets,
-                batched.position_packets,
-                ratio(plain.position_packets, batched.position_packets)
+                "{:<22}{:>14}{:>22}{:>22}",
+                "", "original", "batched 0x39/0x3A", "POS_EXT"
             );
+            let row = |name: &str, f: fn(&RunResult) -> f64, unit: &str| {
+                let (a, b, c) = (f(plain), f(batched), f(posext));
+                println!(
+                    "{name:<22}{a:>11.0}{unit:<3}{b:>11.0}{unit:<3} ({:+6.1}%){c:>11.0}{unit:<3} ({:+6.1}%)",
+                    ratio(a, b),
+                    ratio(a, c)
+                );
+            };
+            row("position packets out", |r| r.position_packets, " /s");
+            row("position bytes out", |r| r.position_bytes, " /s");
+            row("game packets out", |r| r.packets, " /s");
+            row("zone allocations", |r| r.allocs, " /s");
             println!(
-                "position bytes out    {:>10.0} /s -> {:>10.0} /s ({:+.1} %)",
-                plain.position_bytes,
-                batched.position_bytes,
-                ratio(plain.position_bytes, batched.position_bytes)
-            );
-            println!(
-                "game packets out      {:>10.0} /s -> {:>10.0} /s ({:+.1} %)",
-                plain.packets,
-                batched.packets,
-                ratio(plain.packets, batched.packets)
-            );
-            println!(
-                "zone CPU              {:>10.2} %  -> {:>10.2} %",
-                plain.cpu, batched.cpu
+                "{:<22}{:>11.2} % {:>11.2} %          {:>11.2} %",
+                "zone CPU", plain.cpu, batched.cpu, posext.cpu
             );
         }
     }
@@ -425,6 +486,7 @@ fn main() -> std::process::ExitCode {
 /// What one run measured, for the comparison.
 struct RunResult {
     cpu: f64,
+    allocs: f64,
     in_ships: usize,
     packets: f64,
     position_packets: f64,
@@ -461,6 +523,8 @@ fn run(o: &Opts) -> Option<RunResult> {
         } else {
             0
         },
+        pos_ext_share: if o.pos_ext { o.pos_ext_share } else { 0 },
+        offered_pos_ext: 0,
     };
     let pos_every = (o.position_ms / 10).max(1);
     let chat_every = (o.chat_interval_ms / 10).max(1);
@@ -633,7 +697,7 @@ fn run(o: &Opts) -> Option<RunResult> {
         .count();
     if o.json {
         println!(
-            "{{\"peers\":{},\"seconds\":{},\"zone_cpu_percent\":{cpu:.3},\"ns_per_packet\":{:.1},\"packets_in_per_s\":{:.0},\"packets_out_per_s\":{:.0},\"bytes_out_per_s\":{:.0},\"zone_allocs_per_s\":{allocs_per_s:.1},\"zone_heap_bytes\":{},\"heap_per_peer\":{heap_per_peer:.0},\"tick_max_ms\":{:.3},\"slow_ticks\":{},\"playing_at_end\":{in_arena},\"in_ships_at_end\":{in_ships},\"batch_positions\":{},\"unbatched_positions_out_per_s\":{:.0},\"batched_positions_out_per_s\":{:.0},\"position_bytes_out_per_s\":{:.0}}}",
+            "{{\"peers\":{},\"seconds\":{},\"zone_cpu_percent\":{cpu:.3},\"ns_per_packet\":{:.1},\"packets_in_per_s\":{:.0},\"packets_out_per_s\":{:.0},\"bytes_out_per_s\":{:.0},\"zone_allocs_per_s\":{allocs_per_s:.1},\"zone_heap_bytes\":{},\"heap_per_peer\":{heap_per_peer:.0},\"tick_max_ms\":{:.3},\"slow_ticks\":{},\"playing_at_end\":{in_arena},\"in_ships_at_end\":{in_ships},\"batch_positions\":{},\"pos_ext_players\":{},\"unbatched_positions_out_per_s\":{:.0},\"batched_positions_out_per_s\":{:.0},\"pos_ext_frames_out_per_s\":{:.0},\"pos_ext_records_out_per_s\":{:.0},\"position_bytes_out_per_s\":{:.0}}}",
             o.peers,
             o.seconds,
             h.tot.zone_ns as f64 / pkts as f64,
@@ -644,8 +708,11 @@ fn run(o: &Opts) -> Option<RunResult> {
             h.tot.tick_max_ns as f64 / 1e6,
             h.tot.slow_ticks,
             o.batch_positions,
+            h.offered_pos_ext,
             h.tot.unbatched_out as f64 / secs,
             h.tot.batched_out as f64 / secs,
+            h.tot.posext_out as f64 / secs,
+            h.tot.posext_records as f64 / secs,
             h.tot.position_bytes_out as f64 / secs,
         );
     } else {
@@ -655,9 +722,11 @@ fn run(o: &Opts) -> Option<RunResult> {
             o.seconds,
             o.seed,
             if o.batch_positions {
-                ", batched positions"
+                ", batched positions".to_string()
+            } else if o.pos_ext {
+                format!(", POS_EXT offered by {}% of players", o.pos_ext_share)
             } else {
-                ""
+                String::new()
             }
         );
         println!();
@@ -681,6 +750,16 @@ fn run(o: &Opts) -> Option<RunResult> {
             h.tot.batched_out as f64 / secs,
             h.tot.position_bytes_out as f64 / secs
         );
+        if h.tot.posext_out > 0 {
+            let recs = h.tot.posext_records.max(1) as f64;
+            println!(
+                "POS_EXT               {:>10.0} frames/s, {:.0} records/s, {:.1} records and {:.0} bytes a frame",
+                h.tot.posext_out as f64 / secs,
+                h.tot.posext_records as f64 / secs,
+                recs / h.tot.posext_out as f64,
+                h.tot.position_bytes_out as f64 / h.tot.posext_out as f64
+            );
+        }
         println!("zone allocations      {allocs_per_s:>10.1} /s");
         println!(
             "zone heap             {:>10.1} KB ({:.1} KB per player)",
@@ -697,9 +776,11 @@ fn run(o: &Opts) -> Option<RunResult> {
     }
     Some(RunResult {
         cpu,
+        allocs: allocs_per_s,
         in_ships,
         packets: h.tot.packets_out as f64 / secs,
-        position_packets: (h.tot.unbatched_out + h.tot.batched_out) as f64 / secs,
+        position_packets: (h.tot.unbatched_out + h.tot.batched_out + h.tot.posext_out) as f64
+            / secs,
         position_bytes: h.tot.position_bytes_out as f64 / secs,
     })
 }
