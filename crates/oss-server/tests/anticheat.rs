@@ -850,3 +850,134 @@ fn a_teammates_share_of_a_portal_green_pays_for_a_wall_hop() {
     flash_hop(&mut h, mate, t0 + 200);
     assert_eq!(h.seen().len(), 2, "{:?}", h.seen());
 }
+
+// ---- the acceptance cases of the anti-cheat helpers ----
+
+/// The stateless helper on its own: two `0x03` packets, judged with oss-sim.
+#[test]
+fn validate_position_judges_a_pair_of_packets() {
+    use oss_server::modules::anticheat::{fired, sample, validate_position};
+    use oss_sim::{ArenaSettings, Context, Finding, Limits, MotionMap, TileMap};
+
+    let arena = ArenaSettings::sandbox();
+    let limits = Limits::new(&arena.ships[0], &arena);
+    let tiles = TileMap::empty();
+    let map = MotionMap::new(&tiles);
+    let at = |time: u32, x: i16, x_speed: i16| C2SPosition {
+        time,
+        x,
+        y: 8000,
+        x_speed,
+        energy: 1000,
+        ..Default::default()
+    };
+    let top = i16::try_from(arena.ships[0].maximum_speed).expect("speed");
+
+    // a tenth of a second at top speed: nothing to find
+    let prev = sample(&at(1000, 4000, top));
+    let next = sample(&at(1010, 4000 + top / 100, top));
+    let v = validate_position(&limits, &map, &prev, &next, &Context::new(10));
+    assert_eq!(v.findings().count(), 0);
+
+    // a speed hack: ten times as far, at a reported speed ten times the top
+    let hacked = sample(&at(1010, 4000 + top / 10, top.saturating_mul(10)));
+    let v = validate_position(&limits, &map, &prev, &hacked, &Context::new(10));
+    let found: Vec<Finding> = v.findings().collect();
+    assert!(
+        found.iter().any(|f| matches!(f, Finding::Teleport { .. })),
+        "{found:?}"
+    );
+    assert!(
+        found.iter().any(|f| matches!(f, Finding::Speed { .. })),
+        "{found:?}"
+    );
+
+    // the flash bit the client sets itself excuses nothing here
+    let mut flashed = hacked;
+    flashed.status |= oss_proto::position::status::FLASH;
+    let v = validate_position(&limits, &map, &prev, &flashed, &Context::new(10));
+    assert!(v.findings().any(|f| matches!(f, Finding::Teleport { .. })));
+
+    // what a packet fired
+    let mut shot = at(1020, 4000, 0);
+    shot.weapon.set_kind(weapon_type::BOMB);
+    shot.weapon.set_level(1);
+    assert_eq!(fired(&shot), Some(oss_sim::Fired::Bomb { level: 1 }));
+    assert_eq!(fired(&at(1020, 4000, 0)), None);
+}
+
+/// Acceptance: with the module enabled, a speed-hacked `0x03` is logged (a
+/// finding and lower trust) and, at the default `Action = 0`, nothing more.
+#[test]
+fn a_speed_hacked_position_is_logged_when_enabled() {
+    let mut h = H::new("Enabled = 1\n");
+    let p = h.player("alice");
+    let (mut t, mut x) = (h.t as u32, 2000i32);
+    for _ in 0..5 {
+        h.tick(10);
+        t += 10;
+        x += 32; // top speed: 3250 px per 10 s
+        h.send_pos(p, t, x as i16, 8000, 3250, 1000, 0, 0);
+    }
+    assert!(h.seen().is_empty(), "{:?}", h.seen());
+    // the hacked client covers three times the distance, honest timestamps
+    for _ in 0..5 {
+        h.tick(10);
+        t += 10;
+        x += 100;
+        h.send_pos(p, t, x as i16, 8000, 9750, 1000, 0, 0);
+    }
+    let seen = h.seen();
+    assert!(
+        seen.contains(&Check::Teleport) || seen.contains(&Check::Speed),
+        "a 3x speed hack went unnoticed: {seen:?}"
+    );
+    assert!(trust(&h.zone, p) < 100);
+    assert_eq!(h.ship(p), 0, "Action = 0 only logs");
+
+    // and with the module off, the same packets find nothing
+    let mut off = H::new("");
+    let q = off.player("bob");
+    let (mut t, mut x) = (off.t as u32, 2000i32);
+    for _ in 0..10 {
+        off.tick(10);
+        t += 10;
+        x += 100;
+        off.send_pos(q, t, x as i16, 8000, 9750, 1000, 0, 0);
+    }
+    assert!(off.seen().is_empty());
+}
+
+/// Acceptance: a genuine lag spike at the default slack settings does not
+/// auto-spec, even with `Action = 1`. The player flies at top speed; three
+/// times the connection stalls for three seconds and the backlog then
+/// arrives at once, each packet with its honest timestamp.
+#[test]
+fn a_lag_spike_at_default_slacks_is_not_auto_specced() {
+    let mut h = H::new("Enabled = 1\nAction = 1\n");
+    let p = h.player("alice");
+    let (mut t, mut x) = (h.t as u32, 2000i32);
+    let mut fly = |h: &mut H, server_ticks: u64| {
+        h.tick(server_ticks);
+        t += 10;
+        x += 32;
+        h.send_pos(p, t, x as i16, 8000, 3250, 1000, 0, 0);
+    };
+    for _ in 0..3 {
+        for _ in 0..50 {
+            fly(&mut h, 10);
+        }
+        // the stall: three seconds where nothing arrives
+        h.tick(300);
+        // the backlog, all in the same server tick
+        for _ in 0..30 {
+            fly(&mut h, 0);
+        }
+    }
+    for _ in 0..50 {
+        fly(&mut h, 10);
+    }
+    assert!(h.seen().is_empty(), "{:?}", h.seen());
+    assert_eq!(trust(&h.zone, p), 100);
+    assert_eq!(h.ship(p), 0, "still in a ship");
+}
