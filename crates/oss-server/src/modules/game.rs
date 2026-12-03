@@ -20,6 +20,14 @@
 //! [`RegionChange`] (ASSS `CB_REGION`), and inside no-weapons or
 //! no-antiwarp regions weapons and antiwarp are stripped before relaying.
 //!
+//! A player's "screen" for the relay is the resolution it gave when entering
+//! the arena, capped by the arena's `Misc:MaxViewWidth`/`MaxViewHeight`
+//! (game pixels, 0 = no cap, the default): with a cap, a client with a
+//! larger window is relayed exactly what one with a window the size of the
+//! cap is. The cap is also sent to clients in the settings packet (see
+//! [`crate::clientset::VIEW_CAP`]), so a client that knows it shows no more
+//! than that. It doesn't refuse anyone a ship; `Misc:MaxXres`/`MaxYres` do.
+//!
 //! # Batched positions
 //!
 //! A client that advertised `BATCH_POSITIONS` in its login `client_features`
@@ -238,6 +246,22 @@ impl Event for RegionChange {
 
 /// `Misc:RegionCheckInterval`, cached per arena.
 struct RegionInterval(u64);
+
+/// `Misc:MaxViewWidth`/`MaxViewHeight` (0 = no cap), cached per arena.
+#[derive(Clone, Copy, Default)]
+struct ViewCap(i64, i64);
+
+impl ViewCap {
+    /// The part of a `width` x `height` screen the arena lets a client see:
+    /// what the position relay treats as its screen.
+    fn effective(self, width: i16, height: i16) -> (i64, i64) {
+        let cap = |v: i16, c: i64| {
+            let v = i64::from(v);
+            if c > 0 { v.min(c) } else { v }
+        };
+        (cap(width, self.0), cap(height, self.1))
+    }
+}
 
 /// The regions a player was in at the last check.
 pub fn player_regions(zone: &Zone, pid: PlayerId) -> Vec<usize> {
@@ -458,6 +482,12 @@ fn relay(
     let range = if send_wpn { cfg.range(wtype) } else { 0 };
     let (x1, y1) = (i64::from(pos.x), i64::from(pos.y));
 
+    let view_cap = zone
+        .arenas
+        .get(arena)
+        .and_then(|a| a.ext.get::<ViewCap>())
+        .copied()
+        .unwrap_or_default();
     let see_own = zone
         .players
         .get(pid)
@@ -483,8 +513,9 @@ fn relay(
         let near = if send_wpn {
             dist <= range || (wtype == weapon_type::NONE && radar)
         } else {
-            let res = i64::from(i.resolution.0) + i64::from(i.resolution.1);
-            dist < res || radar
+            // the screen the arena lets this client see, not its raw window
+            let (w, h) = view_cap.effective(i.resolution.0, i.resolution.1);
+            dist < w + h || radar
         };
         if !(near || to_all || watching || turret || see_all) {
             continue;
@@ -1388,6 +1419,8 @@ impl Module for GameModule {
                 let every = a.cfg.get_int("Misc", "RegionCheckInterval", 100);
                 a.ext
                     .insert(RegionInterval(u64::try_from(every).unwrap_or(100)));
+                let (w, h) = crate::clientset::view_cap(&a.cfg);
+                a.ext.insert(ViewCap(i64::from(w), i64::from(h)));
             }
         });
         zone.on::<PlayerAction>(me, Scope::Global, |z, ev| {

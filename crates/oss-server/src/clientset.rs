@@ -484,6 +484,32 @@ pub const ZERO_CRASHES_CONTINUUM: [(&str, u16); 3] = [
     ("Prize:PrizeNegativeFactor", 1),
 ];
 
+/// The server's cap on the world a client shows, in game pixels: Open
+/// SubSpace settings `(name, zone-wide short slot that carries it)`.
+///
+/// `Misc:MaxViewWidth` and `Misc:MaxViewHeight` (0 = no cap, the default)
+/// bound how much of the map a client may show, however large its window,
+/// and the server relays positions as if the client's view were no larger
+/// (see the `game` module). ASSS's `Misc:MaxXres`/`MaxYres` are a different
+/// thing: they refuse a ship to a client whose screen is too large.
+///
+/// The settings packet has no field for this, so the cap travels in the
+/// last two zone-wide 16-bit slots ASSS calls `Unused:Unused2` and
+/// `Unused:Unused1`. They are written only when the cap is set: with the
+/// cap at 0 the packet is byte for byte what ASSS sends. A client that
+/// knows the slots letterboxes its view to the cap; Continuum and SubSpace
+/// ignore them, and their relay is capped all the same.
+pub const VIEW_CAP: [(&str, &str); 2] = [
+    ("Misc:MaxViewWidth", "Unused:Unused2"),
+    ("Misc:MaxViewHeight", "Unused:Unused1"),
+];
+
+/// The arena's view cap `(width, height)` in game pixels; 0 means no cap.
+pub fn view_cap(cfg: &ConfigFile) -> (u16, u16) {
+    let get = |name: &str| cfg.get_int_raw(name, 0).clamp(0, i32::from(u16::MAX)) as u16;
+    (get(VIEW_CAP[0].0), get(VIEW_CAP[1].0))
+}
+
 /// ASSS `load_settings`, except that a setting in [`ZERO_CRASHES_CONTINUUM`]
 /// left at 0 (or truncated to 0) is replaced by its safe value, with a
 /// warning in the log.
@@ -559,6 +585,14 @@ pub fn load(cfg: &ConfigFile) -> ArenaSettings {
             v = u32::from(safe);
         }
         s.set_bits(8 * (SHORTS + 2 * i) as u32, 16, v);
+    }
+    let (w, h) = view_cap(cfg);
+    for ((_, slot), v) in VIEW_CAP.iter().zip([w, h]) {
+        if v > 0
+            && let Some(i) = SHORT_NAMES.iter().position(|n| n == slot)
+        {
+            s.set_bits(8 * (SHORTS + 2 * i) as u32, 16, u32::from(v));
+        }
     }
     for (i, name) in BYTE_NAMES.iter().enumerate() {
         s.set_bits(8 * (BYTES + i) as u32, 8, cfg.get_int_raw(name, 0) as u32);
@@ -659,6 +693,11 @@ pub fn override_key(section: &str, key: &str) -> Option<OverrideKey> {
         return None;
     }
     let full = format!("{section}:{key}");
+    // the view cap's settings address the slots that carry them
+    let full = VIEW_CAP
+        .iter()
+        .find(|(name, _)| eq(name, &full))
+        .map_or(full.clone(), |(_, slot)| (*slot).to_owned());
     if let Some(i) = LONG_NAMES.iter().position(|n| eq(n, &full)) {
         return Some(OverrideKey::new(8 * (LONGS + 4 * i), 32));
     }
@@ -881,5 +920,44 @@ PrizeNegativeFactor=80
         assert!(override_key("NoSection", "X").is_none());
         let drift = override_key("Misc", "DisableBallThroughWalls").expect("bit");
         assert_eq!((drift.offset(), drift.len()), (19, 1));
+    }
+
+    #[test]
+    fn the_view_cap_rides_in_two_unused_slots_only_when_set() {
+        // unset or 0: byte for byte what ASSS sends
+        let plain = load(&ConfigFile::default());
+        let zero = load(&ConfigFile::from_text(
+            "[Misc]\nMaxViewWidth=0\nMaxViewHeight=0\n",
+        ));
+        assert!(plain.block.as_bytes() == zero.block.as_bytes());
+        assert_eq!(view_cap(&ConfigFile::default()), (0, 0));
+
+        let cfg = ConfigFile::from_text("[Misc]\nMaxViewWidth=1280\nMaxViewHeight=1024\n");
+        let s = load(&cfg);
+        assert_eq!(view_cap(&cfg), (1280, 1024));
+        assert_eq!(short(&s, "Unused:Unused2"), 1280);
+        assert_eq!(short(&s, "Unused:Unused1"), 1024);
+        // nothing else moved
+        let mut b = s.block.clone();
+        for (_, slot) in VIEW_CAP {
+            let i = SHORT_NAMES.iter().position(|n| *n == slot).expect("slot");
+            b.set_bits(8 * (SHORTS + 2 * i) as u32, 16, 0);
+        }
+        assert!(b.as_bytes() == plain.block.as_bytes());
+
+        // nonsense values: negative is no cap, too large is clamped
+        let cfg = ConfigFile::from_text("[Misc]\nMaxViewWidth=-5\nMaxViewHeight=99999\n");
+        assert_eq!(view_cap(&cfg), (0, u16::MAX));
+
+        // overrides address the same slots
+        assert_eq!(
+            override_key("Misc", "MaxViewWidth"),
+            override_key("Unused", "Unused2")
+        );
+        assert_eq!(
+            override_key("misc", "maxviewheight"),
+            override_key("Unused", "Unused1")
+        );
+        assert!(override_key("Misc", "MaxViewWidth").is_some());
     }
 }
