@@ -21,6 +21,7 @@ pub mod clientset;
 pub mod cmdman;
 pub mod core;
 pub mod directory;
+pub mod extension;
 pub mod fg_turf;
 pub mod fg_wz;
 pub mod filetrans;
@@ -168,6 +169,7 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("filetrans", &[], || filetrans::FileTransModule);
     c.register("sendfile", &[], || filetrans::SendFileModule);
     c.register("arenaperm", &[], || arenaperm::ArenaPermModule);
+    c.register("extension", &[], || extension::ExtensionModule);
     c.register("fg_turf", &["<py> fg_turf"], || fg_turf::FgTurfModule);
     c.register("jackpot", &["scoring:jackpot"], || jackpot::JackpotModule);
     c.register("points_flag", &["scoring:points_flag"], || {

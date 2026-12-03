@@ -185,6 +185,14 @@ pub trait LoginGate: Send + Sync {
     fn check(&self, zone: &mut Zone, player: PlayerId, login: &LoginRequest) -> Option<AuthData>;
 }
 
+/// Holds a player in the arena-entry queue (ASSS has no equivalent). While
+/// any provider returns false the player stays logged in with the arena
+/// pending, and is checked again every tick.
+pub trait ArenaEntryGate: Send + Sync {
+    /// Whether `player` may move into `arena` now.
+    fn ready(&self, zone: &Zone, player: PlayerId, arena: ArenaId) -> bool;
+}
+
 /// Loads and saves persistent player data (ASSS `Ipersist`). Each call must
 /// eventually be answered with [`player_sync_done`]. Without a provider the
 /// core continues immediately.
@@ -751,6 +759,14 @@ fn process_player_states(zone: &mut Zone) {
                 .is_some_and(|a| a.status == ArenaStatus::Running)
         })
         .collect();
+    let gate = zone.iface::<dyn ArenaEntryGate>();
+    let ready: Vec<(PlayerId, ArenaId)> = match gate {
+        Some(g) => ready
+            .into_iter()
+            .filter(|&(pid, a)| g.ready(zone, pid, a))
+            .collect(),
+        None => ready,
+    };
     for (pid, a) in ready {
         if let Some(p) = zone.players.get_mut(pid)
             && p.status == PlayerStatus::LoggedIn
