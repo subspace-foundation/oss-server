@@ -663,7 +663,9 @@ fn relay(
             }
             _ => Tail::Plain,
         };
-        if cap > 0 && !(watching || turret) {
+        // spectators, attached players and the sender itself (a bot that
+        // asked to see its own positions) are not counted
+        if cap > 0 && !(watching || turret || i.id == pid) {
             scratch.near.push((dist, i.id, tail));
             continue;
         }
