@@ -141,7 +141,7 @@ A profile of the `POS_EXT` run (macOS `sample`, symbols kept) put about 60% of t
 
 Three changes, none of which changes a byte on the wire:
 - **`POS_EXT` is queued once per update, not per recipient.** A tick-wide table (`PosTick`) holds each update once. A recipient's share is one `(recipient, update, tail)` entry. The flush groups the entries by recipient with a counting sort, which keeps each recipient's records in relay order.
-- **Each update is encoded once per tail.** oss-core's `EncodedRecords` and `PosExtWriter::write_all_encoded` (oss-core#24) encode the plain, energy and extra variants once, and each recipient's frames are copies of those bytes. The frames are identical to what encoding per recipient gave.
+- **Each update is encoded once per tail.** oss-core's `EncodedRecords` and `PosExtWriter::write_all_encoded` ([oss-core#25](https://github.com/subspace-foundation/oss-core/pull/25)) encode the plain, energy and extra variants once, and each recipient's frames are copies of those bytes. The frames are identical to what encoding per recipient gave.
 - **Batching scans only when it must.** `Batch` keeps a per-sender "queued" flag, so `unqueue` runs `retain` only when that sender really has an entry waiting. Entry order is unchanged.
 
 Measured on 2026-12-03 with the same `--compare` scenario on the same machine. These are six interleaved pairs of the previous build and this one, medians, with load average 4.6–5.7 from other work:

@@ -235,12 +235,13 @@ struct RelayScratch {
     posext: Vec<(PlayerId, Tail)>,
 }
 
-/// Which variant of the outgoing packet a recipient gets.
+/// Which variant of the outgoing packet a recipient gets. The values index
+/// `RelayScratch::groups` and each update's variants in `PosScratch::recs`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tail {
-    Plain,
-    Energy,
-    Extra,
+    Plain = 0,
+    Energy = 1,
+    Extra = 2,
 }
 
 /// A player entered or left an eLVL region (ASSS `CB_REGION`).
