@@ -227,6 +227,14 @@ impl Zone {
         }
     }
 
+    /// Switches a player's connection to the transport limits of a granted
+    /// `max_datagram` of `n` bytes (see [`Outbox::use_limits`]).
+    pub fn use_limits(&mut self, player: PlayerId, n: u16) {
+        if !self.text.is_text(player) {
+            self.outbox.use_limits(player, n);
+        }
+    }
+
     /// Asks the transport to drop a player's connection.
     pub fn disconnect(&mut self, player: PlayerId, reason: impl Into<String>) {
         if self.text.is_text(player) {

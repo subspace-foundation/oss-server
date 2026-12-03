@@ -243,8 +243,15 @@ fn two_caps_clients_complete_the_handshake_and_download_the_pack() {
         else {
             panic!("expected one CAPS_ACK, got {got:?}");
         };
-        // nothing the client offered is implemented, so nothing is granted
-        assert_eq!(ack.caps, Capabilities::default());
+        // of what the client offered, only max_datagram is implemented: it
+        // is granted (the default ceiling is the offer), compression is not
+        assert_eq!(
+            ack.caps,
+            Capabilities {
+                max_datagram: Some(1200),
+                ..Capabilities::default()
+            }
+        );
         assert_eq!(ack.packs.len(), 1);
         assert_eq!(ack.packs[0].pack.id, PACK_ID);
         assert_eq!(ack.packs[0].pack.version, [1, 0, 0]);
