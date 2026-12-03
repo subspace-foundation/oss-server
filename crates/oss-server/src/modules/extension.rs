@@ -20,11 +20,13 @@
 //! ```
 //!
 //! - In `global.conf` this is the zone's catalog: the packs every `CAPS_ACK`
-//!   offers. `CAPS` arrives right after login, before the player picks an
-//!   arena, so the offer can't depend on the arena.
-//! - In an arena's `arena.conf` it is what the arena needs. Its packs join the
-//!   catalog when the arena loads. A pack is flagged required in `CAPS_ACK`
-//!   if any loaded list requires it.
+//!   offers, flagged required or optional as listed there. `CAPS` arrives
+//!   right after login, before the player picks an arena, so the offer can't
+//!   depend on the arena, and it is fixed for the session.
+//! - In an arena's `arena.conf` it is what the arena needs, chosen from the
+//!   catalog. An arena that requires a pack the catalog doesn't list can't be
+//!   satisfied by anyone, so it refuses everyone and the error is logged; an
+//!   optional pack the catalog doesn't list is skipped with a warning.
 //!
 //! Entering an arena whose `Required` list is not empty waits until the
 //! client holds each required pack: listed in its `CAPS`, or sent to it. A
@@ -224,19 +226,22 @@ struct Catalog {
     packs: Vec<(Arc<ZonePack>, bool)>,
 }
 
+/// The catalog's pack for an arena's `[Packs]` entry.
+fn catalog_pack(zone: &Zone, r: &PackRef) -> Option<Arc<ZonePack>> {
+    let version = parse_version(&r.version)?;
+    zone.res.get::<Catalog>().and_then(|c| {
+        c.packs
+            .iter()
+            .find(|(p, _)| p.pack_id == r.pack_id && p.version == version)
+            .map(|(p, _)| p.clone())
+    })
+}
+
 /// Reads and hashes `<dir>/<id>-<version>.zip`, adding it to the catalog.
+/// `[Packs]` parsing already refused a pack id listed twice.
 fn load_pack(zone: &mut Zone, r: &PackRef, required: bool) -> Option<Arc<ZonePack>> {
     let version = parse_version(&r.version)?;
     let dir = zone.res.get_or_default::<Catalog>().dir.clone();
-    if let Some(cat) = zone.res.get_mut::<Catalog>()
-        && let Some(i) = cat
-            .packs
-            .iter()
-            .position(|(p, _)| p.pack_id == r.pack_id && p.version == version)
-    {
-        cat.packs[i].1 |= required;
-        return Some(cat.packs[i].0.clone());
-    }
     let path = dir.join(format!("{}-{}.zip", r.pack_id, r.version));
     let Some(zip) = zone.cfg.source().read(&path) else {
         tracing::error!(target: "extension", file = %path.display(), "pack archive not found");
@@ -404,13 +409,18 @@ fn on_arena(zone: &mut Zone, arena: ArenaId, kind: ArenaActionKind) {
             match read_setting(&cfg) {
                 Ok(setting) => {
                     for r in &setting.required {
-                        match load_pack(zone, r, true) {
+                        match catalog_pack(zone, r) {
                             Some(p) => needs.required.push(p.sha256),
-                            None => needs.broken = true,
+                            None => {
+                                tracing::error!(target: "extension", arena = arena.0, pack = %r.pack_id, version = %r.version, "required pack is not in the zone's [Packs] in global.conf");
+                                needs.broken = true;
+                            }
                         }
                     }
                     for r in &setting.optional {
-                        load_pack(zone, r, false);
+                        if catalog_pack(zone, r).is_none() {
+                            tracing::warn!(target: "extension", arena = arena.0, pack = %r.pack_id, version = %r.version, "optional pack is not in the zone's [Packs] in global.conf; skipped");
+                        }
                     }
                 }
                 Err(e) => {

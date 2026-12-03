@@ -211,7 +211,16 @@ fn base_files() -> Vec<(&'static str, &'static [u8])> {
             "arenas/needpack/arena.conf",
             b"[Packs]\nRequired = example.voice-menu 1.0.0\n",
         ),
+        // requires a pack that is on disk but not in the zone's catalog
+        (
+            "arenas/orphan/arena.conf",
+            b"[Packs]\nRequired = example.lights 1.0.0\n",
+        ),
         ("packs/example.voice-menu-1.0.0.zip", ARCHIVE),
+        (
+            "packs/example.lights-1.0.0.zip",
+            b"PK\x05\x06 invented lights",
+        ),
     ]
 }
 
@@ -343,8 +352,7 @@ fn a_required_pack_holds_entry_until_downloaded() {
     else {
         panic!("no CAPS_ACK: {got:?}");
     };
-    // the arena's requirement joined the catalog when the arena loaded, or
-    // the global catalog already listed it
+    // the arena requires a pack from the zone's catalog
     let sha = ack.packs[0].pack.sha256;
 
     h.go(p, Some("needpack"));
@@ -478,4 +486,37 @@ fn packs_setting_vectors() {
         assert_eq!(got, c["expect"]["ok"], "{}", c["id"]);
     }
     assert_eq!(cases.len(), 8);
+}
+
+#[test]
+fn an_arena_requiring_a_pack_outside_the_catalog_refuses_everyone() {
+    let dir = temp_zone(&base_files());
+    let mut h = H::new(&dir);
+    let anchor = h.login("anchor-pilot");
+    h.go(anchor, None);
+    let p = h.login("caps-pilot");
+    h.frame(p, caps(vec![]));
+    let got = ext_frames(&h.packets(p));
+    let Some(Frame {
+        message: Message::CapsAck(ack),
+        ..
+    }) = got.first()
+    else {
+        panic!("no CAPS_ACK: {got:?}");
+    };
+    // only the catalog is offered, whatever the arenas on disk list
+    assert!(ack.packs.iter().all(|a| a.pack.id == PACK_ID));
+    h.go(p, Some("orphan"));
+    h.tick(20);
+    assert_eq!(
+        h.arena_name(p).as_deref(),
+        Some("0"),
+        "sent elsewhere, not held"
+    );
+    assert!(
+        h.packets(p)
+            .iter()
+            .any(|d| d.windows(14).any(|w| w == b"add-on packs t")),
+        "the player is told why"
+    );
 }
