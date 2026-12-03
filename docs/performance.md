@@ -33,7 +33,9 @@ Everything runs in one thread on a simulated clock (100 ticks a second, as in th
 | `--seed` | 1 | random seed for the simulated players |
 | `--max-playing` | unset | raises `General:MaxPlaying` for the soak arena; unset leaves ASSS's default of 100 |
 | `--batch-positions` | off | every player advertises batched positions (`client_features` `BATCH_POSITIONS`), so plain updates go out as S2C `0x39`/`0x3A` |
-| `--compare` | off | runs twice, without and then with `--batch-positions`, and prints the position traffic side by side; `--max-cpu` applies to both runs |
+| `--pos-ext` | off | players send an extension `CAPS` offering `positions_ext` right after login, so the zone relays positions to them as `POS_EXT` frames |
+| `--pos-ext-share` | 100 | with `--pos-ext`, the percentage of players that offer it; the rest stay on the original packets |
+| `--compare` | off | runs three times: the original packets, `--batch-positions` and `--pos-ext`, and prints the position traffic, allocations and CPU side by side; `--max-cpu` applies to every run |
 
 The simulated players log in with the zone's open login (`allow_any_login`). The bundled zone generates a zone password at start, and before the harness asked for the open login every simulated login was refused: runs from then until 2026-12-02 measured an empty zone (0 packets, 0 players at the end) and the CI gate passed on nothing. A run that ends with nobody in a ship now fails.
 
@@ -108,6 +110,27 @@ What stays a full packet even for a batching client:
 
 Bytes fall less than packets. An entry is 10 or 11 bytes against 16 for a plain `0x28`, but a batch for a recipient that hears from few players in one tick holds only one or two entries. The saving that matters to the transport is the packet count: one batch replaces up to 47 positions.
 
+## Extended positions (`POS_EXT`)
+
+Measured on 2026-12-03 with `--peers 500 --seconds 60 --spread 4096 --max-playing 500 --compare`, a quarter of the map, which gives about 350 recipients per position. Release build on an Apple M5 Max. This is the same machine and scenario as oss-core's `POS_EXT` transport figures, so the two halves can be added. It is not the machine of the tables above. Each figure is the median of six runs. The traffic counts varied by under 0.3% between runs. CPU varied by under 5%. Load average from other work on the machine was 3.5–7 throughout.
+
+| Run | Position packets out per s | Position bytes out per s | Game packets out per s | Zone allocations per s | Heap per player | Zone CPU |
+|---|---|---|---|---|---|---|
+| original `0x28`/`0x05` | 1,747,800 | 32,712,000 | 1,777,000 | 2,122 | 8.7 KB | 3.0% (2.93–3.08) |
+| batched `0x39`/`0x3A` | 1,027,700 | 28,140,000 | 1,057,000 | 2,133 | 15.0 KB | 6.3% (6.18–6.54) |
+| `POS_EXT` | 100,100 | 36,520,000 | 129,400 | 793,600 | 14.6 KB | **8.8%** (8.73–9.19) |
+| `POS_EXT` against original | **−94.3%** | +11.6% | −92.7% | | | +5.8 points |
+
+A `POS_EXT` frame carried 17.4 records in 365 bytes on average. That is 20.2 bytes a record: the 19-byte record, the latency byte that every record carries, and a weapon word on every fifth. Frames are cut at 480 bytes, so a recipient's tick becomes one full frame and one partial frame.
+
+**The packet count is what the design predicted.** oss-core modelled 104,751 frames per second for this scenario with 20-byte entries. The zone sent 100,100, about 4% fewer.
+
+**The zone's half is not.** oss-core estimated it at 2.8–6.1%, the range between the original and the batched relay. It measures 8.8%, because the flush allocates about 8 times per frame, 794,000 times a second:
+- `PosExt::batch` returns a new `Vec` of messages, each holding its own record `Vec`.
+- `Frame::encode` returns a new byte `Vec`.
+
+The original relay was taken down to about 2,100 allocations a second for exactly this reason (see [Allocations](#allocations)). Making the `POS_EXT` flush allocation-free needs an encoder in oss-core that writes into a caller's buffer. That is [#29](https://github.com/subspace-foundation/oss-server/issues/29). Until it lands, `POS_EXT` costs the zone more than either other encoding.
+
 ## Against the 20% budget
 
 Measured, not computed, on 2026-11-12. The transport half comes from oss-core's harness run at the fan-outs this harness produces (`--fanout 82`, `210`, `350`), the zone half from this one at the matching `--spread` with `--max-playing 500`. Both halves on the same machine, VIE, 500 players, each figure the median of three runs paired with a control (see [Measuring under load](#measuring-under-load)).
@@ -176,7 +199,7 @@ The whole set was then repeated after two competing jobs stopped, with the machi
 
 ## What is gated
 
-CI runs `--peers 500 --seconds 30 --max-playing 500 --max-cpu 15 --compare` as the `soak` job (the CPU gate applies to the unbatched and the batched run): the PRD scenario, with the threshold set from the measured 7.0% (8.3% worst observed under load) plus headroom for a shared CI runner, and still comfortably under the 20% whole-server budget. oss-core gates its half at `--fanout 30` (the old smoke test) and `--fanout 82 --max-cpu 12` (the whole-map case). The crowded case is deliberately left ungated in both repos, because it does not pass; see the table above.
+CI runs `--peers 500 --seconds 30 --max-playing 500 --max-cpu 15 --compare` as the `soak` job (the CPU gate applies to the original, the batched and the `POS_EXT` run): the PRD scenario, with the threshold set from the measured 7.0% (8.3% worst observed under load) plus headroom for a shared CI runner, and still comfortably under the 20% whole-server budget. oss-core gates its half at `--fanout 30` (the old smoke test) and `--fanout 82 --max-cpu 12` (the whole-map case). The crowded case is deliberately left ungated in both repos, because it does not pass; see the table above.
 
 ## Reporting, not fixed here
 
