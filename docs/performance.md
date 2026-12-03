@@ -290,7 +290,7 @@ The gain, from the oss-client latency audit harness (`scripts/latency-audit.sh`,
 
 The zone hold is the audit's `zone receives → zone sends`, split by whether the update carried a weapon. A weapon left the zone 6–9 ms sooner at the median. End to end, that showed at 0 ms but not at 100 ms, where the client's frame pickup and its 17 ms jitter buffer absorb a change this size. Each cell is one run of about 250 shots.
 
-**Decision.** 4.6 times the frames and at least +0.75 points of transport CPU, for a gain the client absorbs on a real link, is not among the smallest, most impactful changes. The code is on the branch of the closed [#51](https://github.com/subspace-foundation/oss-server/pull/51). A gain on the client side, such as a shorter jitter buffer for weapon updates, would have to come first before the zone's few milliseconds could show.
+**Decision.** 4.6 times the frames and at least +0.75 points of transport CPU, for a gain the client absorbs on a real link, is not worth it. The code is on the branch of the closed [#51](https://github.com/subspace-foundation/oss-server/pull/51). A gain on the client side, such as a shorter jitter buffer for weapon updates, would have to come first before the zone's few milliseconds could show.
 
 ## Against the 20% budget
 
