@@ -461,6 +461,10 @@ fn a_crowd_is_split_into_frames_within_the_limit() {
     let mut want: Vec<u16> = senders.iter().map(|s| s.0).collect();
     want.sort_unstable();
     assert_eq!(pids, want, "every update, once");
+    // and in the order they were relayed, across the frame splits
+    let sent: Vec<u16> = g.records().iter().map(|r| r.pid).collect();
+    let order: Vec<u16> = senders.iter().map(|s| s.0).collect();
+    assert_eq!(sent, order, "relay order");
     let base = g.posext[0].base_time;
     assert!(
         g.posext.iter().all(|m| m.base_time == base),
@@ -482,6 +486,49 @@ fn a_departed_player_s_queued_records_are_dropped() {
     h.tick(1);
     let g = h.got(p);
     assert!(g.records().iter().all(|r| r.pid != sender.0), "{g:?}");
+}
+
+#[test]
+fn a_recipient_that_leaves_gets_nothing_queued_for_it() {
+    let dir = temp_zone(GLOBAL);
+    let mut h = H::new(&dir);
+    let sender = h.join("sender-one", 0, false, "posext");
+    let p = h.join("ext-pilot", 0, true, "posext");
+    let q = h.join("ext-other", 0, true, "posext");
+    h.tick(2);
+    h.got(p);
+    h.got(q);
+    // queued for both, then one recipient leaves before the tick ends
+    h.pos(sender, |_| {});
+    h.zone.handle_packet(p, &[c2s::kind::LEAVE_ARENA]);
+    h.tick(1);
+    assert!(h.got(p).records().is_empty());
+    let g = h.got(q);
+    assert_eq!(g.records().len(), 1, "the other still gets it: {g:?}");
+    assert_eq!(g.records()[0].pid, sender.0);
+}
+
+/// Recipients that see the same tail get the same bytes: each update is
+/// encoded once for all of them.
+#[test]
+fn recipients_with_the_same_tail_get_identical_frames() {
+    let dir = temp_zone(GLOBAL);
+    let mut h = H::new(&dir);
+    let senders: Vec<PlayerId> = (0..5)
+        .map(|i| h.join(&format!("sender-{i}"), 0, false, "posext"))
+        .collect();
+    let p = h.join("ext-pilot", 0, true, "posext");
+    let q = h.join("ext-other", 0, true, "posext");
+    h.tick(2);
+    h.got(p);
+    h.got(q);
+    for &s in &senders {
+        h.pos(s, |c| c.y = 8150);
+    }
+    h.tick(1);
+    let (a, b) = (h.got(p), h.got(q));
+    assert_eq!(a.records().len(), 5, "{a:?}");
+    assert_eq!(a.posext, b.posext);
 }
 
 #[test]
