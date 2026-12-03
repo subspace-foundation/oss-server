@@ -70,6 +70,18 @@
 //! extension frame limit becomes N − 32 too. Clients that do not offer it, and
 //! classic clients, keep the original limits.
 //!
+//! `compress` (zstd) is granted when the client offers it and
+//! `Extensions:Compress` in `global.conf` is on (the default). A granted
+//! player is marked with [`Compress`]. From then on [`Zone::send`] and
+//! [`Zone::send_many`] send it a reliable packet of at least 1024 bytes as a
+//! `COMPRESSED` frame when the rules allow it (spec page `compression`: never
+//! positions, maps, the handshake, `PACK_BLOB` or `POS_EXT`), it is shorter,
+//! and the frame fits the session's datagram frame limit. A larger frame would
+//! need a sized transfer, which is not ordered with reliable packets, so that
+//! packet goes as it is. A `COMPRESSED` frame from a granted client is
+//! decompressed and its packet handled as if it had arrived reliably. Without
+//! the grant it is ignored, and a hostile one is dropped.
+//!
 //! Nothing else the client offers is granted yet.
 //!
 //! # Pack data
@@ -87,6 +99,7 @@ use std::sync::Arc;
 
 use oss_proto::ext::{
     self, AckPack, Capabilities, Caps, CapsAck, Frame, Message, PackEntry, Via, check_ack,
+    compress, compression,
 };
 use sha2::{Digest, Sha256};
 
@@ -261,6 +274,8 @@ struct Catalog {
     /// `Extensions:MaxDatagram`: the largest `max_datagram` granted, in
     /// bytes; 0 grants none.
     max_datagram: u16,
+    /// `Extensions:Compress`: grant `compress` (zstd) when offered.
+    compress: bool,
     /// Packs in the order they joined, with whether any list requires them.
     packs: Vec<(Arc<ZonePack>, bool)>,
 }
@@ -371,6 +386,40 @@ pub struct PositionRate {
 pub fn grant_position_delay(offered: Option<u8>, zone_delay: u8) -> Option<u8> {
     let offered = offered?;
     (zone_delay > 0).then(|| offered.max(zone_delay).min(*ext::POSITION_RATE_RANGE.end()))
+}
+
+/// Marks a player whose `CAPS_ACK` granted `compress` (zstd): large
+/// reliable packets to it may go as `COMPRESSED`, and `COMPRESSED` from it is
+/// decoded. Inserted when that `CAPS_ACK` is sent, removed with the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Compress {
+    /// The session's datagram frame limit: a `COMPRESSED` frame is sent only
+    /// when it fits.
+    pub max_frame: usize,
+}
+
+/// Whether a packet sent with `flags` is worth trying to compress at all:
+/// reliable and at least [`compress::MIN_LEN`] bytes. Cheap, so the send
+/// path can ask it of every packet.
+pub fn worth_compressing(data: &[u8], flags: SendFlags) -> bool {
+    flags.reliable && data.len() >= compress::MIN_LEN
+}
+
+/// The datagram frame limit of `player` if it holds the `compress` grant.
+pub fn compress_limit(zone: &Zone, player: PlayerId) -> Option<usize> {
+    zone.players
+        .get(player)
+        .and_then(|p| p.ext.get::<Compress>())
+        .map(|c| c.max_frame)
+}
+
+/// The encoded `COMPRESSED` frame for `packet`, when the rules allow it and
+/// it is shorter than the packet. The caller still checks it against the
+/// recipient's frame limit.
+pub fn compressed_frame(packet: &[u8]) -> Option<Vec<u8>> {
+    compress::compress(compress::Dir::S2C, packet)?
+        .encode(Via::Sized)
+        .ok()
 }
 
 /// `Extensions:MaxDatagram` when it is not set: room for a full-size slice
@@ -580,7 +629,7 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         .unwrap_or_default();
     // required first, so they survive if the list has to be cut to fit
     packs.sort_by_key(|(_, required)| !required);
-    // positions_ext, position_rate and max_datagram are implemented here;
+    // positions_ext, position_rate, max_datagram and compress are implemented here;
     // nothing else is granted.
     let grant_pos =
         caps.caps.positions_ext && zone.res.get::<Catalog>().is_some_and(|c| c.positions_ext);
@@ -592,12 +641,19 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         caps.caps.max_datagram,
         zone.res.get::<Catalog>().map_or(0, |c| c.max_datagram),
     );
+    let grant_compress = caps.caps.compress.contains(&compression::ZSTD)
+        && zone.res.get::<Catalog>().is_some_and(|c| c.compress);
     let mut ack = CapsAck {
         ext_protocol: caps.ext_protocol.min(ext::PROTO),
         caps: Capabilities {
             positions_ext: grant_pos,
             position_rate: grant_rate,
             max_datagram: grant_datagram,
+            compress: if grant_compress {
+                vec![compression::ZSTD]
+            } else {
+                Vec::new()
+            },
             ..Capabilities::default()
         },
         packs: packs
@@ -650,6 +706,11 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         }
         if let Some(delay) = grant_rate {
             p.ext.insert(PositionRate { delay });
+        }
+        if grant_compress {
+            p.ext.insert(Compress {
+                max_frame: grant.max_frame,
+            });
         }
     }
     // reliable, and queued before any POS_EXT, so the grant arrives first.
@@ -733,7 +794,31 @@ fn on_data(zone: &mut Zone, player: PlayerId, pack_idx: u16, payload: Vec<u8>) {
 }
 
 fn on_ext_packet(zone: &mut Zone, player: PlayerId, pkt: &[u8]) {
-    let frame = match Frame::decode(pkt, datagram_via(zone, player)) {
+    let via = datagram_via(zone, player);
+    on_ext_frame(zone, player, pkt, via);
+}
+
+/// A `COMPRESSED` frame's body from `player`: decoded with the player's grant
+/// (ignored without one), then handled as the packet it holds. An inner
+/// extension frame is decoded as if it arrived in a sized transfer.
+fn on_compressed(zone: &mut Zone, player: PlayerId, body: &[u8]) {
+    let granted = compress_limit(zone, player).map(|_| compression::ZSTD);
+    match compress::decompress(compress::Dir::C2S, granted, body) {
+        Ok(Some(inner)) if inner.first() == Some(&ext::TYPE) => {
+            on_ext_frame(zone, player, &inner, Via::Sized);
+        }
+        Ok(Some(inner)) => zone.handle_packet(player, &inner),
+        Ok(None) => {
+            tracing::debug!(target: "extension", pid = player.0, "COMPRESSED without the grant ignored");
+        }
+        Err(e) => {
+            tracing::debug!(target: "extension", pid = player.0, code = e.code(), "COMPRESSED dropped: {e}");
+        }
+    }
+}
+
+fn on_ext_frame(zone: &mut Zone, player: PlayerId, pkt: &[u8], via: Via) {
+    let frame = match Frame::decode(pkt, via) {
         Ok(f) => f,
         Err(e) => {
             tracing::debug!(target: "extension", pid = player.0, code = e.code(), "extension frame dropped: {e}");
@@ -752,6 +837,7 @@ fn on_ext_packet(zone: &mut Zone, player: PlayerId, pkt: &[u8]) {
         }
         Message::PackWant { sha256 } => on_pack_want(zone, player, sha256),
         Message::Data(payload) => on_data(zone, player, frame.pack_idx, payload),
+        Message::Compressed(body) => on_compressed(zone, player, &body),
         // server-to-client messages sent the wrong way are ignored
         _ => {}
     }
@@ -830,6 +916,7 @@ impl Module for ExtensionModule {
                 .get_int("Extensions", "MaxDatagram", i32::from(DEFAULT_MAX_DATAGRAM))
                 .clamp(0, i32::from(*ext::MAX_DATAGRAM_RANGE.end()))
                 as u16,
+            compress: global.get_int("Extensions", "Compress", 1) != 0,
             packs: Vec::new(),
         });
         match read_setting(&global) {
@@ -875,6 +962,7 @@ impl Module for ExtensionModule {
                 p.ext.remove::<Session>();
                 p.ext.remove::<PositionsExt>();
                 p.ext.remove::<PositionRate>();
+                p.ext.remove::<Compress>();
             }
         }
     }

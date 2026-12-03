@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use oss_proto::Packet;
 use oss_proto::c2s::{self, GoArena, Login};
+use oss_proto::ext::compress::{self, Dir};
 use oss_proto::ext::{self, Capabilities, Caps, Frame, Message, PackEntry, Via};
 use oss_proto::wire::FixedStr;
 
@@ -243,12 +244,13 @@ fn two_caps_clients_complete_the_handshake_and_download_the_pack() {
         else {
             panic!("expected one CAPS_ACK, got {got:?}");
         };
-        // of what the client offered, only max_datagram is implemented: it
-        // is granted (the default ceiling is the offer), compression is not
+        // max_datagram is granted (the default ceiling is the offer), and so
+        // is zstd compression
         assert_eq!(
             ack.caps,
             Capabilities {
                 max_datagram: Some(1200),
+                compress: vec![ext::compression::ZSTD],
                 ..Capabilities::default()
             }
         );
@@ -563,4 +565,195 @@ fn an_arena_requiring_a_pack_outside_the_catalog_refuses_everyone() {
             .any(|d| d.windows(14).any(|w| w == b"add-on packs t")),
         "the player is told why"
     );
+}
+
+// ---- compression (spec page `compression`) ----------------------------------
+
+/// A pack payload of `n` bytes of invented, repetitive text: large enough to
+/// be compressed, small enough for the echo to fit one datagram frame.
+fn chatter(n: usize) -> Vec<u8> {
+    b"Outpost relay: all quiet on deck four. "
+        .iter()
+        .copied()
+        .cycle()
+        .take(n)
+        .collect()
+}
+
+/// The `COMPRESSED` frame a client would send for `packet`.
+fn c2s_compressed(packet: &[u8]) -> Frame {
+    compress::compress(Dir::C2S, packet).expect("compressible")
+}
+
+/// Decodes an S2C `COMPRESSED` body with the zstd grant.
+fn unpack(body: &[u8]) -> Vec<u8> {
+    compress::decompress(Dir::S2C, Some(ext::compression::ZSTD), body)
+        .expect("valid frame")
+        .expect("granted")
+}
+
+fn settings_packet(packets: &[Vec<u8>]) -> Option<&Vec<u8>> {
+    packets
+        .iter()
+        .find(|d| d.first() == Some(&oss_proto::s2c::kind::SETTINGS))
+}
+
+#[test]
+fn a_granted_client_gets_large_reliables_compressed_and_a_classic_one_does_not() {
+    let dir = temp_zone(&base_files());
+    let mut h = H::new(&dir);
+    let classic = h.login("classic-tester");
+    let granted = h.login("zstd-tester");
+    h.frame(granted, caps(vec![]));
+    h.packets(granted);
+    h.go(classic, None);
+    h.go(granted, None);
+
+    // The arena settings packet (1428 bytes, reliable) goes plain to the
+    // classic client and as COMPRESSED to the granted one.
+    let plain = h.packets(classic);
+    let settings = settings_packet(&plain).expect("classic client gets settings");
+    assert!(settings.len() >= compress::MIN_LEN);
+    assert!(
+        ext_frames(&plain).is_empty(),
+        "a classic client never sees an extension frame"
+    );
+    let got = h.packets(granted);
+    assert!(settings_packet(&got).is_none(), "no plain settings packet");
+    let inner: Vec<Vec<u8>> = got
+        .iter()
+        .filter(|d| d.first() == Some(&ext::TYPE))
+        .filter_map(
+            |d| match Frame::decode(d, Via::Datagram { max_frame: 1168 }) {
+                Ok(Frame {
+                    message: Message::Compressed(body),
+                    ..
+                }) => {
+                    assert!(d.len() <= 1168, "fits the session's frame limit");
+                    Some(unpack(&body))
+                }
+                _ => None,
+            },
+        )
+        .collect();
+    let unpacked = settings_packet(&inner).expect("settings arrive compressed");
+    assert_eq!(unpacked, settings, "and decompress to the same bytes");
+    let wire = got
+        .iter()
+        .filter(|d| d.first() == Some(&ext::TYPE))
+        .map(Vec::len)
+        .min()
+        .unwrap_or(0);
+    assert!(
+        wire * 2 < settings.len(),
+        "compressed {wire} of {}",
+        settings.len()
+    );
+    // Positions are never compressed.
+    assert!(inner.iter().all(|p| p[0] != oss_proto::s2c::kind::POSITION));
+}
+
+#[test]
+fn compressed_data_from_a_granted_client_is_handled_and_the_reply_compressed() {
+    let dir = temp_zone(&base_files());
+    let mut h = H::new(&dir);
+    let p = h.login("echo-tester");
+    h.frame(p, caps(vec![]));
+    h.packets(p);
+    let payload = chatter(1100);
+    let inner = Frame::data(0, payload.clone())
+        .encode(Via::Sized)
+        .expect("encode");
+    h.frame(p, c2s_compressed(&inner));
+    let got = ext_frames(&h.packets(p));
+    let [
+        Frame {
+            message: Message::Compressed(body),
+            ..
+        },
+    ] = &got[..]
+    else {
+        panic!("expected the echo as one COMPRESSED frame, got {got:?}");
+    };
+    let mut back = payload;
+    back.reverse();
+    let echo = Frame::decode(&unpack(body), Via::Sized).expect("inner frame");
+    assert_eq!(echo, Frame::data(0, back));
+}
+
+#[test]
+fn compression_off_or_not_offered_changes_nothing() {
+    let mut files = base_files();
+    files[0] = (
+        "conf/global.conf",
+        b"[Packs]\nOptional = example.voice-menu 1.0.0\n[Extensions]\nCompress = 0\n",
+    );
+    let dir = temp_zone(&files);
+    let mut h = H::new(&dir);
+    let p = h.login("plain-tester");
+    h.frame(p, caps(vec![]));
+    let got = ext_frames(&h.packets(p));
+    let [
+        Frame {
+            message: Message::CapsAck(ack),
+            ..
+        },
+    ] = &got[..]
+    else {
+        panic!("expected CAPS_ACK, got {got:?}");
+    };
+    assert!(ack.caps.compress.is_empty(), "not granted");
+    h.go(p, None);
+    let got = h.packets(p);
+    assert!(settings_packet(&got).is_some(), "settings go plain");
+    // COMPRESSED from a client without the grant is ignored.
+    let inner = Frame::data(0, chatter(1100))
+        .encode(Via::Sized)
+        .expect("encode");
+    h.frame(p, c2s_compressed(&inner));
+    assert!(ext_frames(&h.packets(p)).is_empty());
+}
+
+#[test]
+fn hostile_compressed_frames_are_dropped_and_the_zone_carries_on() {
+    let dir = temp_zone(&base_files());
+    let mut h = H::new(&dir);
+    let p = h.login("bomb-tester");
+    h.frame(p, caps(vec![]));
+    h.packets(p);
+    // An RLE bomb: 9 blocks of 128 KiB (1152 KiB) from 47 bytes, claiming 1 MiB.
+    let mut bomb = vec![ext::compression::ZSTD];
+    bomb.extend_from_slice(&(1u32 << 20).to_le_bytes());
+    bomb.extend_from_slice(&compress::ZSTD_MAGIC);
+    bomb.extend_from_slice(&[0x00, 0x38]);
+    for i in 0..9u32 {
+        let hdr = ((128u32 * 1024) << 3) | (1 << 1) | u32::from(i == 8);
+        bomb.extend_from_slice(&hdr.to_le_bytes()[..3]);
+        bomb.push(0);
+    }
+    let inner = Frame::data(0, chatter(1100))
+        .encode(Via::Sized)
+        .expect("encode");
+    let Message::Compressed(good) = c2s_compressed(&inner).message else {
+        unreachable!()
+    };
+    let truncated = good[..good.len() - 7].to_vec();
+    let mut oversize = good.clone();
+    oversize[1..5].copy_from_slice(&(17u32 << 20).to_le_bytes());
+    for body in [
+        bomb,
+        truncated,
+        oversize,
+        vec![0x01],
+        vec![0x02, 0, 0, 0, 0],
+    ] {
+        h.frame(p, Frame::control(Message::Compressed(body)));
+        assert!(
+            ext_frames(&h.packets(p)).is_empty(),
+            "dropped, nothing echoed"
+        );
+    }
+    // the session still works
+    h.frame(p, c2s_compressed(&inner));
+    assert_eq!(ext_frames(&h.packets(p)).len(), 1);
 }

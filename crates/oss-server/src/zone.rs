@@ -8,6 +8,7 @@ use crate::arena::{ArenaId, Arenas};
 use crate::commands::{CommandFn, Commands, Invocation};
 use crate::config::{ConfigManager, ZoneDir};
 use crate::module::{ModuleCatalog, ModuleManager};
+use crate::modules::extension;
 use crate::net::{Outbox, SendFlags};
 use crate::player::{PlayerId, Players};
 use crate::registry::{Event, Owner, Registry, Resources, Scope};
@@ -155,6 +156,13 @@ impl Zone {
             }
             return;
         }
+        if extension::worth_compressing(data, flags)
+            && let Some(limit) = extension::compress_limit(self, to)
+            && let Some(frame) = extension::compressed_frame(data).filter(|f| f.len() <= limit)
+        {
+            self.outbox.send(to, &frame, flags);
+            return;
+        }
         self.outbox.send(to, data, flags);
     }
 
@@ -165,6 +173,27 @@ impl Zone {
         data: &[u8],
         flags: SendFlags,
     ) {
+        if extension::worth_compressing(data, flags) {
+            // Recipients holding the `compress` grant get the frame, made once,
+            // when it fits their frame limit; everyone else gets the packet.
+            let mut frame: Option<Option<Vec<u8>>> = None;
+            let mut plain = Vec::new();
+            for p in to {
+                let fits = extension::compress_limit(self, p).and_then(|limit| {
+                    frame
+                        .get_or_insert_with(|| extension::compressed_frame(data))
+                        .as_ref()
+                        .filter(|f| f.len() <= limit)
+                });
+                match fits {
+                    Some(f) => self.outbox.send(p, f, flags),
+                    None => plain.push(p),
+                }
+            }
+            let Zone { outbox, text, .. } = self;
+            send_split(outbox, text, plain, data, flags);
+            return;
+        }
         let Zone { outbox, text, .. } = self;
         send_split(outbox, text, to, data, flags);
     }
