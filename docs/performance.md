@@ -268,7 +268,7 @@ A `POS_EXT` record waits for the tick's flush, up to 10 ms. The original `0x28` 
 | after every inbound packet | 10.89% | 1,286,000 (×16) | 43.1 MB |
 | after every 8 inbound packets | 8.49% | 442,000 | 32.1 MB |
 
-The transport pays for every frame, and OpenSec for every byte. Sixteen times the frames is far more than 5 ms on movement is worth.
+The transport pays for every frame, and OpenSec for every byte. Its latency was not measured: the cost alone ruled it out. Sixteen times the frames is far more than the 5 ms average wait on movement is worth.
 
 **2. Weapons at once, movement at the tick.** An update carrying a weapon was encoded once and sent at once, one record to a frame per recipient. Movement kept the tick. A client drops a movement record older than one it already holds, so movement queued before a shot and delivered after it was harmless. Same scenario, which fires a bullet on every fifth position, a heavy fight. The zone figures are three interleaved pairs, medians, load average 3.5–4.5. The transport figures come from oss-core's harness at the same traffic: `--position-ms 50 --fanout 128 --batch 20:13:480`, plus `--batch-full 23` for the weapon records, which were 23% of the records. Three runs of 30 s each, medians.
 
@@ -288,9 +288,9 @@ The gain, from the oss-client latency audit harness (`scripts/latency-audit.sh`,
 | 100 ms ±20, 1% loss | zone hold, weapon update | 6/14/16 | 0/0/13 |
 | 100 ms ±20, 1% loss | weapon: fired → drawn | 133/151/155 | 133/152/166 |
 
-The zone hold is the audit's `zone receives → zone sends`, split by whether the update carried a weapon. A weapon left the zone 6–9 ms sooner at the median. End to end, that showed at 0 ms but not at 100 ms, where the client's frame pickup and its 17 ms jitter buffer absorb a change this size. Each cell is one run of about 250 shots.
+The zone hold is the audit's `zone receives → zone sends`, split by whether the update carried a weapon. A weapon left the zone 6–9 ms sooner at the median. End to end, that showed at 0 ms but not at 100 ms, where the client's frame pickup and its 17 ms jitter buffer absorb a change this size. Each cell is one run of about 250 shots, so the p99s rest on two or three shots each. Those p99s were worse, not better (26 → 34 ms and 155 → 166 ms), and the movement hold at 0 ms moved from 5/7/7 to 7/8/9 with the tick's phase. None of these settles a direction either way.
 
-**Decision.** 4.6 times the frames and at least +0.75 points of transport CPU, for a gain the client absorbs on a real link, is not worth it. The code is on the branch of the closed [#51](https://github.com/subspace-foundation/oss-server/pull/51). A gain on the client side, such as a shorter jitter buffer for weapon updates, would have to come first before the zone's few milliseconds could show.
+**Decision.** 4.6 times the frames and at least +0.75 points of transport CPU, for a gain that showed only on a 0 ms link in one run, is not worth it. The code is on the branch of the closed [#51](https://github.com/subspace-foundation/oss-server/pull/51). A gain on the client side, such as a shorter jitter buffer for weapon updates, would have to come first before the zone's few milliseconds could show.
 
 ## Against the 20% budget
 
