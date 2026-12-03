@@ -101,6 +101,29 @@ impl H {
     /// for `None`), enters the arena, takes ship 1 and sends a position at
     /// `x`.
     fn join(&mut self, name: &str, offer: Option<u8>, x: i16) -> PlayerId {
+        let p = self.enter(name, offer);
+        self.zone.handle_packet(p, &[c2s::kind::SET_SHIP, 0]);
+        self.tick(10);
+        assert!(!self.zone.players.get(p).expect("player").ship.is_spec());
+        let t = self.t as u32;
+        self.pos(p, t, |c| c.x = x);
+        self.tick(1);
+        p
+    }
+
+    /// Joins as a spectator, as [`H::join`] does, and spectates `target`.
+    fn watch(&mut self, name: &str, offer: Option<u8>, target: PlayerId) -> PlayerId {
+        let p = self.enter(name, offer);
+        let [lo, hi] = target.0.to_le_bytes();
+        self.zone
+            .handle_packet(p, &[c2s::kind::SPEC_REQUEST, lo, hi]);
+        self.tick(2);
+        p
+    }
+
+    /// Logs in, offers `position_rate` = `offer` and enters the arena, in a
+    /// spectator ship.
+    fn enter(&mut self, name: &str, offer: Option<u8>) -> PlayerId {
         let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
         let mut buf = Vec::new();
         Login {
@@ -141,12 +164,6 @@ impl H {
         .encode(&mut buf);
         self.zone.handle_packet(p, &buf);
         self.tick(20);
-        self.zone.handle_packet(p, &[c2s::kind::SET_SHIP, 0]);
-        self.tick(10);
-        assert!(!self.zone.players.get(p).expect("player").ship.is_spec());
-        let t = self.t as u32;
-        self.pos(p, t, |c| c.x = x);
-        self.tick(1);
         p
     }
 
@@ -314,6 +331,97 @@ fn a_fast_sender_s_extra_updates_go_only_to_fast_recipients_that_see_it() {
         (2, 0),
         "radar at the classic cadence"
     );
+}
+
+/// `Extensions:PositionRateRecipients` caps how many fast recipients get a
+/// fast sender's not-due updates: the nearest ones. The rest, and classic
+/// recipients, get one per classic interval.
+#[test]
+fn not_due_updates_go_to_the_nearest_fast_recipients_only() {
+    let mut global = GLOBAL.to_vec();
+    global.extend_from_slice(b"[Extensions]\nPositionRateRecipients = 2\n");
+    let dir = temp_zone(&global);
+    let mut h = H::new(&dir);
+    let sender = h.join("quick-lead", Some(2), 8000);
+    let nearest = h.join("quick-near", Some(2), 8010);
+    let next = h.join("quick-next", Some(2), 8030);
+    let over = h.join("quick-over", Some(2), 8050);
+    let classic = h.join("steady-near", None, 8005);
+    let all = [sender, nearest, next, over, classic];
+    h.tick(5);
+    h.drain(&all);
+
+    let base = h.base();
+    for k in 0..4 {
+        h.pos(sender, base + 5 * k, |_| {});
+        h.tick(5);
+    }
+    assert_eq!(h.got(nearest, sender), (4, 0), "within the cap");
+    assert_eq!(h.got(next, sender), (4, 0), "within the cap");
+    assert_eq!(
+        h.got(over, sender),
+        (2, 0),
+        "over the cap: the classic cadence"
+    );
+    assert_eq!(h.got(classic, sender), (2, 0), "not counted, unchanged");
+}
+
+/// With the cap off (`0`), and with fewer fast recipients than the cap, every
+/// fast recipient that sees the sender gets every update, as before the cap.
+#[test]
+fn no_cap_or_room_under_it_changes_nothing() {
+    for cap in [b"0".as_slice(), b"32"] {
+        let mut global = GLOBAL.to_vec();
+        global.extend_from_slice(b"[Extensions]\nPositionRateRecipients = ");
+        global.extend_from_slice(cap);
+        global.push(b'\n');
+        let dir = temp_zone(&global);
+        let mut h = H::new(&dir);
+        let sender = h.join("quick-solo", Some(2), 8000);
+        let fast: Vec<PlayerId> = (0..4)
+            .map(|k| h.join(&format!("quick-crowd{k}"), Some(2), 8010 + 10 * k))
+            .collect();
+        let classic = h.join("steady-crowd", None, 8005);
+        h.tick(5);
+        h.drain(&fast);
+        h.drain(&[sender, classic]);
+
+        let base = h.base();
+        for k in 0..4 {
+            h.pos(sender, base + 5 * k, |_| {});
+            h.tick(5);
+        }
+        for &p in &fast {
+            assert_eq!(h.got(p, sender), (4, 0));
+        }
+        assert_eq!(h.got(classic, sender), (2, 0));
+    }
+}
+
+/// A spectator of the fast sender gets every update and is not counted
+/// against the cap.
+#[test]
+fn a_spectator_of_the_sender_is_not_capped() {
+    let mut global = GLOBAL.to_vec();
+    global.extend_from_slice(b"[Extensions]\nPositionRateRecipients = 1\n");
+    let dir = temp_zone(&global);
+    let mut h = H::new(&dir);
+    let sender = h.join("quick-star", Some(2), 8000);
+    let nearest = h.join("quick-close", Some(2), 8010);
+    let over = h.join("quick-further", Some(2), 8020);
+    let fan = h.watch("quick-fan", Some(2), sender);
+    let all = [sender, nearest, over, fan];
+    h.tick(5);
+    h.drain(&all);
+
+    let base = h.base();
+    for k in 0..4 {
+        h.pos(sender, base + 5 * k, |_| {});
+        h.tick(5);
+    }
+    assert_eq!(h.got(fan, sender), (4, 0), "spectating it");
+    assert_eq!(h.got(nearest, sender), (4, 0), "the one under the cap");
+    assert_eq!(h.got(over, sender), (2, 0));
 }
 
 /// Weapons are never thinned.

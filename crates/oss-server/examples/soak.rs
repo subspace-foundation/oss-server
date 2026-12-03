@@ -48,7 +48,7 @@ use oss_proto::s2c::{self, ChatBody};
 use oss_proto::wire::FixedStr;
 
 use oss_server::modules::core as core_mod;
-use oss_server::modules::extension::PositionRate;
+use oss_server::modules::extension::{PositionRate, PositionRateRecipients};
 use oss_server::player::{ClientKind, PlayerId, PlayerStatus};
 use oss_server::prng::Prng;
 use oss_server::runtime::ServerBuilder;
@@ -130,6 +130,10 @@ Game-logic load harness for oss-server (no network transport).
   --position-rate D    players offer position_rate with a delay of D ticks;
                        granted ones send that often (the zone grants at least
                        Extensions:PositionDelay, default 5)
+  --position-rate-recipients N
+                       Extensions:PositionRateRecipients for the run: at most
+                       N fast recipients per not-due update (0 = no cap;
+                       default: the zone's, 32)
   --position-rate-share PCT
                        with --position-rate, the share of players that offer
                        it (default 100); the rest stay classic
@@ -165,6 +169,7 @@ struct Opts {
     compare: bool,
     position_rate: Option<u8>,
     position_rate_share: u32,
+    position_rate_recipients: Option<u16>,
     compare_rate: bool,
     position_age: bool,
 }
@@ -190,6 +195,7 @@ fn parse() -> Result<Opts, String> {
         compare: false,
         position_rate: None,
         position_rate_share: 100,
+        position_rate_recipients: None,
         compare_rate: false,
         position_age: false,
     };
@@ -216,6 +222,9 @@ fn parse() -> Result<Opts, String> {
             "--position-rate" => o.position_rate = Some(num(val()?)?.clamp(1, 100) as u8),
             "--position-rate-share" => o.position_rate_share = num(val()?)?.min(100) as u32,
             "--compare-rate" => o.compare_rate = true,
+            "--position-rate-recipients" => {
+                o.position_rate_recipients = Some(num(val()?)?.min(u64::from(u16::MAX)) as u16);
+            }
             "--position-age" => o.position_age = true,
             "--max-cpu" => {
                 let v = val()?;
@@ -881,6 +890,9 @@ fn run(o: &Opts) -> Option<RunResult> {
         }
     };
     zone.set_now(Ticks(0));
+    if let Some(n) = o.position_rate_recipients {
+        zone.res.insert(PositionRateRecipients(n));
+    }
     let mut h = H {
         zone,
         rng: Prng::new(o.seed),

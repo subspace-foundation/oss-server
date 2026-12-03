@@ -54,8 +54,11 @@
 //! client's offer when that is longer. A granted player is marked with
 //! [`PositionRate`]; it sends positions that often, and the `game` module
 //! passes the extra ones only to recipients that also hold the grant and see
-//! the player on screen (spec page `position-rate`). The settings packet, and
-//! so `Misc:SendPositionDelay` for every other client, is unchanged.
+//! the player on screen (spec page `position-rate`), at most
+//! `Extensions:PositionRateRecipients` of them per update, the nearest
+//! (default [`DEFAULT_POSITION_RATE_RECIPIENTS`]; 0 = no cap, see
+//! [`PositionRateRecipients`]). The settings packet, and so
+//! `Misc:SendPositionDelay` for every other client, is unchanged.
 //!
 //! `max_datagram` is granted when the client offers it and
 //! `Extensions:MaxDatagram` in `global.conf` is above 0 (default
@@ -341,6 +344,17 @@ pub struct PositionsExt {
 
 /// `Extensions:PositionDelay` when it is not set: 20 positions a second.
 pub const DEFAULT_POSITION_DELAY: u8 = 5;
+
+/// `Extensions:PositionRateRecipients` when it is not set.
+pub const DEFAULT_POSITION_RATE_RECIPIENTS: u16 = 32;
+
+/// `Extensions:PositionRateRecipients`, a zone resource: the most granted
+/// recipients a fast sender's not-due update goes to, the nearest that have it
+/// on screen; 0 = no cap. Spectators of the sender and players attached to it
+/// are not counted and always get every update. Recipients over the cap get
+/// the sender at the classic cadence, as recipients without the grant do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PositionRateRecipients(pub u16);
 
 /// Marks a player whose `CAPS_ACK` granted `position_rate`: its client sends
 /// a position every `delay` ticks, and the `game` module thins those for
@@ -792,6 +806,15 @@ pub struct ExtensionModule;
 impl Module for ExtensionModule {
     fn load(&self, zone: &mut Zone, me: Owner) -> Result<(), ModuleError> {
         let global = zone.cfg.global().clone();
+        zone.res.insert(PositionRateRecipients(
+            global
+                .get_int(
+                    "Extensions",
+                    "PositionRateRecipients",
+                    i32::from(DEFAULT_POSITION_RATE_RECIPIENTS),
+                )
+                .clamp(0, i32::from(u16::MAX)) as u16,
+        ));
         zone.res.insert(Catalog {
             dir: PathBuf::from(global.get("Packs", "Directory").unwrap_or(DEFAULT_PACK_DIR)),
             positions_ext: global.get_int("Extensions", "PositionsExt", 1) != 0,
