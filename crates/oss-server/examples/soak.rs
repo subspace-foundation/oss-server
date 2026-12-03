@@ -218,6 +218,7 @@ struct Totals {
     /// `POS_EXT` frames out, and the records in them
     posext_out: u64,
     posext_records: u64,
+    posext_bytes: u64,
     position_bytes_out: u64,
     ticks: u64,
     tick_max_ns: u64,
@@ -345,8 +346,8 @@ impl H {
             oss_server::timers::run_due(zone);
             // what a transport would do with the outbox
             let out = zone.take_outbox();
-            // 0x28/0x05, 0x39/0x3A, bytes, POS_EXT frames, POS_EXT records
-            let mut pos = [0u64; 5];
+            // 0x28/0x05, 0x39/0x3A, bytes, POS_EXT frames, records, bytes
+            let mut pos = [0u64; 6];
             let counted = out.items().iter().fold((0u64, 0u64), |(n, b), i| {
                 let d = out.bytes(i);
                 match d.first().copied() {
@@ -364,6 +365,7 @@ impl H {
                         pos[3] += 1;
                         pos[4] += u64::from(d.get(ext::HEADER_LEN + 4).copied().unwrap_or(0));
                         pos[2] += d.len() as u64;
+                        pos[5] += d.len() as u64;
                     }
                     _ => {}
                 }
@@ -382,6 +384,7 @@ impl H {
             self.tot.position_bytes_out += pos[2];
             self.tot.posext_out += pos[3];
             self.tot.posext_records += pos[4];
+            self.tot.posext_bytes += pos[5];
             self.tot.ticks += 1;
             self.tot.tick_max_ns = self.tot.tick_max_ns.max(ns);
             if ns > 10_000_000 {
@@ -468,6 +471,11 @@ fn main() -> std::process::ExitCode {
             );
         }
     }
+    // a POS_EXT run that sent no POS_EXT measured the original packets
+    if results.iter().any(|r| r.pos_ext_missing) {
+        eprintln!("FAILED: players offered positions_ext but no POS_EXT frame was sent");
+        return std::process::ExitCode::FAILURE;
+    }
     // a run nobody played in measures nothing, and would pass any CPU gate
     if results.iter().any(|r| r.in_ships == 0) {
         eprintln!("FAILED: no player was in a ship at the end; the run measured an empty zone");
@@ -486,6 +494,8 @@ fn main() -> std::process::ExitCode {
 /// What one run measured, for the comparison.
 struct RunResult {
     cpu: f64,
+    /// players offered positions_ext, yet no `POS_EXT` frame went out
+    pos_ext_missing: bool,
     allocs: f64,
     in_ships: usize,
     packets: f64,
@@ -757,7 +767,7 @@ fn run(o: &Opts) -> Option<RunResult> {
                 h.tot.posext_out as f64 / secs,
                 h.tot.posext_records as f64 / secs,
                 recs / h.tot.posext_out as f64,
-                h.tot.position_bytes_out as f64 / h.tot.posext_out as f64
+                h.tot.posext_bytes as f64 / h.tot.posext_out as f64
             );
         }
         println!("zone allocations      {allocs_per_s:>10.1} /s");
@@ -776,6 +786,7 @@ fn run(o: &Opts) -> Option<RunResult> {
     }
     Some(RunResult {
         cpu,
+        pos_ext_missing: h.offered_pos_ext > 0 && h.tot.posext_out == 0,
         allocs: allocs_per_s,
         in_ships,
         packets: h.tot.packets_out as f64 / secs,
