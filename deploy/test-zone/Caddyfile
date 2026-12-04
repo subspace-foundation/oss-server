@@ -1,0 +1,17 @@
+# The browser page for the test zone at https://test.example.org/play/ (EDIT the
+# host name and the folder). Caddy gets the certificate by itself; the gateway
+# uses the same one. From subspace-browser-client's examples/Caddyfile.
+test.example.org {
+	handle_path /play/* {
+		root * /var/www/oss-test-zone/play
+		file_server
+		# the game is ~8 MB of WebAssembly; compressed it is ~2-3 MB
+		encode zstd gzip
+		@wasm path *.wasm
+		header @wasm Content-Type application/wasm
+		# config.json and build.json change without their names changing
+		@fresh path /config.json /build.json
+		header @fresh Cache-Control no-cache
+	}
+	redir /play /play/ 308
+}

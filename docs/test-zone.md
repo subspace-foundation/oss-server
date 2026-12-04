@@ -1,0 +1,180 @@
+# Test zone runbook
+
+This is how to run the Open SubSpace template as a public test zone. It covers the
+vanilla zone, the three example packs, and a browser page for players who don't
+install a client. Everything it needs is in [`deploy/test-zone/`](../deploy/test-zone):
+
+| File | What it is |
+|---|---|
+| `prepare-zone.sh` | Writes the zone directory. It takes the bundled zone, puts it on its own port, offers the pack zips you give it and writes the extension settings out. |
+| `oss-test-zone.service` | The zone as a systemd service. It has its own user and directory, `/var/lib/oss-test-zone`. |
+| `gateway/` | The browser gateway. It carries a WebTransport session from the page to the zone's UDP port. It is copied from [subspace-browser-client](https://github.com/subspace-foundation/subspace-browser-client) 0.1.0 and lightly edited (see the top of `gateway.py`). |
+| `fetch-play.sh`, `play/config.json` | Fetch the browser client's page (its release, checked against a pinned SHA-256) and the config it starts from. |
+| `Caddyfile` | Serves the page over HTTPS. |
+| `local-test.sh` | Runs all of it on one machine, before any deploy. |
+
+Nothing in the kit starts by itself, and nothing in it names a real host. The examples use
+`test.example.org`; put your own host name in the places marked EDIT.
+
+## Ports
+
+These are chosen so the kit sits beside a zone already on the default ports:
+
+| Port | What |
+|---|---|
+| UDP 5400 | the game (desktop clients, and the gateway's side) |
+| UDP 5401 | pings and population (always the game port + 1) |
+| TCP 5400 | the chat protocol (`chatnet`); leave it closed in the firewall unless you want chat bots |
+| UDP 4543 | the browser gateway (WebTransport) |
+| TCP 443 | the page (Caddy) |
+
+Open UDP 5400, 5401 and 4543 in the host firewall *and* in the provider's firewall. They
+are UDP, not TCP.
+
+## Try it locally first
+
+You need an oss-server checkout (with oss-core beside it at `oss-core.rev`), an oss-client
+checkout for the packs and the clients, Python 3.10 or newer, and desktop Chrome or Edge.
+
+```sh
+cargo build --release -p oss-server                 # in oss-server
+cargo build --release -p oss-bot -p oss-client      # in oss-client
+deploy/test-zone/local-test.sh --packs ../oss-client/examples \
+    --bot ../oss-client/target/release/oss-bot
+```
+
+It starts the zone on `127.0.0.1:5400` and the gateway on UDP 4543 with a self-signed
+certificate. It also serves the page on <http://localhost:8000/play/>, with `config.json`
+pointed at both and carrying the certificate's hash. A bot then checks that it can log in,
+reach the arena and get every pack. Then:
+
+The script prints the zone password; any name logs in with it.
+
+- **Desktop:** `oss-client --server 127.0.0.1:5400 --name <name> --password <zone password>`.
+  The client offers its extensions, gets the three packs (Esc, then P lists them) and
+  flies with extended positions (F12's net graph shows `POS_EXT`).
+- **Browser:** open <http://localhost:8000/play/>, type a name and the zone password, and
+  press Enter.
+
+Ctrl-C stops all of it. `--seconds 30` checks and stops on its own instead.
+
+## Install
+
+These steps are for a Linux server with systemd, as root. **Run them only when the owner
+says to deploy.**
+
+**1. The binary.** Build it where oss-core sits beside oss-server, at the commit in
+`oss-core.rev`:
+
+```sh
+cargo build --release -p oss-server
+install -D -m 0755 target/release/oss-server /opt/oss-test-zone/bin/oss-server
+```
+
+**2. The user and the zone.** Run these from the oss-server checkout, with an oss-client
+checkout beside it for the packs:
+
+```sh
+useradd --system --home-dir /var/lib/oss-test-zone --shell /usr/sbin/nologin oss-test-zone
+install -d -m 0750 -o oss-test-zone -g oss-test-zone /var/lib/oss-test-zone
+deploy/test-zone/prepare-zone.sh --server /opt/oss-test-zone/bin/oss-server \
+    --packs ../oss-client/examples /var/lib/oss-test-zone/zone
+chown -R oss-test-zone:oss-test-zone /var/lib/oss-test-zone
+```
+
+The zone has these settings:
+
+- **Logins:** as in the bundled zone. On its first start, the zone makes one zone password,
+  logs it (`journalctl -u oss-test-zone | grep password=`) and keeps it in
+  `conf/passwd.conf` as `ZonePassword`. Players log in with any name and that password, so
+  publish it beside the address. It doesn't authenticate anyone, so nobody gets a staff
+  group from it. For staff, list a name in `[Users]` (its password hash comes from `?passwd`)
+  and give it a group in `conf/staff.conf`. Don't set `AllowAnyLogin` on a public zone: the
+  zone warns against it at every start. For real accounts, run the bundled `oss-biller`
+  with registration (see `[Billing]` in `conf/global.conf`).
+- **Packs:** all three example packs are offered as optional, and none is required, so
+  classic clients play too.
+- **Extensions:** POS_EXT, position_rate (with its cap of 32 fast recipients), max_datagram
+  and compress are on, at oss-server's defaults. They are written out under `[Extensions]`
+  so you can turn any of them off.
+- **Directory:** the zone announces itself to no directory server.
+
+**3. The zone service.**
+
+```sh
+cp deploy/test-zone/oss-test-zone.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now oss-test-zone
+```
+
+**4. The page.** Install Caddy, put `deploy/test-zone/Caddyfile` in `/etc/caddy/Caddyfile`
+(or add its block) with your host name, and run:
+
+```sh
+deploy/test-zone/fetch-play.sh /var/www/oss-test-zone/play
+```
+
+Edit `/var/www/oss-test-zone/play/config.json`: set `zone` to `<host>:5400` and `gateway` to
+`https://<host>:4543/play/transport`. Leave `certHash` empty. Then reload Caddy with
+`systemctl reload caddy`. Caddy gets the certificate itself.
+
+**5. The gateway.**
+
+```sh
+install -d /opt/oss-test-zone/gateway
+cp deploy/test-zone/gateway/gateway.py deploy/test-zone/gateway/requirements.txt /opt/oss-test-zone/gateway/
+python3 -m venv /opt/oss-test-zone/gateway/.venv
+/opt/oss-test-zone/gateway/.venv/bin/pip install -r /opt/oss-test-zone/gateway/requirements.txt
+cp deploy/test-zone/gateway/oss-test-zone-gateway.service /etc/systemd/system/
+```
+
+Edit the unit's two EDIT lines: the page's origin (`https://<host>`) and the path of Caddy's
+certificate for that host. Then run:
+
+```sh
+systemctl daemon-reload
+systemctl enable --now oss-test-zone-gateway
+```
+
+The gateway reads the certificate when it starts. Restart it after Caddy renews the
+certificate, which Caddy does about every 60 days.
+
+## Run it
+
+| To | Run |
+|---|---|
+| start | `systemctl start oss-test-zone oss-test-zone-gateway` |
+| stop | `systemctl stop oss-test-zone-gateway oss-test-zone` |
+| restart the zone | `systemctl restart oss-test-zone` (players are disconnected and reconnect) |
+| see the state | `systemctl status oss-test-zone oss-test-zone-gateway` |
+| logs | `journalctl -u oss-test-zone -f`, `journalctl -u oss-test-zone-gateway -f` |
+
+**Update the zone:** pull and build as in step 1, `install` the new binary over the old one,
+then `systemctl restart oss-test-zone`. The zone directory (settings, scores, the zone's
+OpenSec key in `data/`) is kept.
+
+**Update a pack:** copy its zip to `/var/lib/oss-test-zone/zone/packs/<pack id>-<version>.zip`,
+put the new version in `[Packs] Optional` in `conf/global.conf`, and restart the zone.
+
+**Update the browser page:** change `VERSION` and `SHA256` in `fetch-play.sh` to the new
+release, then run it again. Your `config.json` is kept.
+
+## How players connect
+
+Every player needs the zone password (see *Install*, step 2).
+
+- **Desktop:** an Open SubSpace client connects to `<host>:5400`. Continuum and other
+  classic clients can connect to the same address and play without the packs.
+- **Browser:** players open `https://<host>/play/` in desktop Chrome or Edge, which need
+  WebGPU and WebTransport. The page is the browser build of the classic-protocol client,
+  so browser players play without the packs and extensions for now.
+
+Every browser player reaches the zone from the gateway's address (`127.0.0.1` here). IP bans
+and per-IP limits therefore treat them all as one player.
+
+## Remove it
+
+Run `systemctl disable --now oss-test-zone-gateway oss-test-zone`, remove the two units, and
+remove `/opt/oss-test-zone`. `/var/lib/oss-test-zone` holds the zone's data, and
+`/var/www/oss-test-zone` the page. Keep both until you are sure they aren't needed, since
+deleting them can't be undone.

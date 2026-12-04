@@ -1,0 +1,58 @@
+# The browser gateway for the test zone: WebTransport on UDP 4543, relayed to
+# the zone's game port on this machine. Edit the two EDIT lines (the page's
+# origin, and the certificate of the gateway's host name), then:
+#
+#   sudo cp deploy/test-zone/gateway/oss-test-zone-gateway.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now oss-test-zone-gateway
+#
+# docs/test-zone.md says how to install gateway.py and its venv in /opt/oss-test-zone.
+[Unit]
+Description=Open SubSpace test zone browser gateway (WebTransport)
+Documentation=https://github.com/subspace-foundation/oss-server/blob/main/docs/test-zone.md
+After=network-online.target oss-test-zone.service
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+NoNewPrivileges=yes
+# The certificate's files are read as root and handed to the service, so the
+# gateway's own user needs no access to them. Restart it after a renewal.
+# EDIT: the certificate for the gateway's host name: here, the one Caddy keeps
+# for the page (deploy/test-zone/Caddyfile).
+LoadCredential=cert.pem:/var/lib/caddy/.local/share/caddy/certificates/acme-v02.api.letsencrypt.org-directory/test.example.org/test.example.org.crt
+LoadCredential=key.pem:/var/lib/caddy/.local/share/caddy/certificates/acme-v02.api.letsencrypt.org-directory/test.example.org/test.example.org.key
+Environment=GATEWAY_ZONE=127.0.0.1:5400
+Environment=GATEWAY_BIND=0.0.0.0
+Environment=GATEWAY_PORT=4543
+# EDIT: the origin of the page that hosts the browser client.
+Environment=GATEWAY_ORIGIN=https://test.example.org
+ExecStart=/opt/oss-test-zone/gateway/.venv/bin/python -u /opt/oss-test-zone/gateway/gateway.py \
+  --cert %d/cert.pem --key %d/key.pem
+Restart=on-failure
+
+# It faces the internet: it writes nothing, needs no capabilities (4543 is above
+# 1024) and only UDP and name resolution.
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
