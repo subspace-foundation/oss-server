@@ -8,6 +8,9 @@ operator needs to use either of them.
 Neither of them starts or enables anything. Both finish by telling you the
 commands to run.
 
+To host the template as a public test zone, with the example packs and a
+browser page beside it, see [the test zone runbook](test-zone.md).
+
 ## What the server actually needs
 
 Short version: **nothing, until you give it a zone directory.** `oss-server`
