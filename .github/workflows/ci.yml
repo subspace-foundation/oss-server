@@ -6,6 +6,10 @@ on:
     # commit instead. Remove once PR events run again.
     branches: [main, "t/**"]
   pull_request:
+  # Push events for merges to main are not reliably delivered for this fork,
+  # so a main commit may have no run. Start one with
+  # `gh workflow run ci.yml --ref main`.
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
