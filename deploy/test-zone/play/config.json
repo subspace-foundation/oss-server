@@ -1,0 +1,16 @@
+{
+  "name": "Open SubSpace test zone",
+  "blurb": "The Open SubSpace template zone, in your browser. No download, no install.",
+  "zone": "test.example.org:5400",
+  "gateway": "https://test.example.org:4543/play/transport",
+  "certHash": "",
+  "security": "vie",
+  "checksum": "auto",
+  "arena": "",
+  "links": {
+    "register": "",
+    "forgot": "",
+    "website": ""
+  },
+  "logUrl": ""
+}

@@ -1,0 +1,54 @@
+# The test zone as a systemd service, beside any other zone on the machine: its
+# own unit, user, directory and port (UDP 5400 game, 5401 ping, TCP 5400 chat).
+# docs/test-zone.md says how to install it; nothing here starts by itself.
+#
+#   sudo cp deploy/test-zone/oss-test-zone.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now oss-test-zone
+
+[Unit]
+Description=Open SubSpace test zone
+Documentation=https://github.com/subspace-foundation/oss-server/blob/main/docs/test-zone.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=oss-test-zone
+Group=oss-test-zone
+WorkingDirectory=/var/lib/oss-test-zone
+ExecStart=/opt/oss-test-zone/bin/oss-server --zone /var/lib/oss-test-zone/zone
+Restart=always
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+
+# As install.sh's unit: the zone directory is all it writes, and its ports are
+# above 1024, so it needs no capabilities.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/oss-test-zone
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

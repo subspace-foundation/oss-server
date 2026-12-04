@@ -8,3 +8,6 @@ CLAUDE.local.md
 *.bm2
 *.wa2
 /zone/data/
+
+# the test zone gateway, run in place
+__pycache__/
