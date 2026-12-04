@@ -7,8 +7,9 @@ variable (GATEWAY_ZONE, GATEWAY_ORIGIN, ...), as a systemd unit passes them.
 
 Copied from subspace-browser-client 0.1.0 (gateway/gateway.py, GPL-2.0-or-later,
 https://github.com/subspace-foundation/subspace-browser-client) for the test
-zone kit, and edited: --zone is required (it no longer falls back to port 5000,
-which may be another zone on the same machine), and the default port is 4543.
+zone kit. Changed 2026-12-04 by the Open SubSpace contributors: --zone is
+required (it no longer falls back to port 5000, which may be another zone on
+the same machine), and the default port is 4543.
 """
 
 import argparse

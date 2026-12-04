@@ -49,7 +49,7 @@ case $port in
 '' | *[!0-9]*) die "--port: expected a number, not $port" ;;
 esac
 [ "$port" -ge 1024 ] && [ "$port" -le 65534 ] || die "--port: 1024 to 65534"
-case $name in *[\;\[\]]*) die "--name: no ; [ or ] (they mean something in a .conf file)" ;; esac
+case $name in *[\;\[\]\\]* | '') die "--name: not empty, and no ; [ ] or \\" ;; esac
 command -v "$server" >/dev/null 2>&1 || [ -x "$server" ] || die "no oss-server at $server (use --server)"
 [ -e "$zone/conf/global.conf" ] && die "$zone already holds a zone; move it aside to make a new one"
 
@@ -97,7 +97,7 @@ set_key() {
 			if (!done) { print ""; print "[" section "]"; print key " = " value }
 		}' "$conf" >"$tmp"
 	mv "$tmp" "$conf"
-	grep -q "^$key = $value\$" "$conf" || die "could not set $section:$key in $conf"
+	grep -qxF "$key = $value" "$conf" || die "could not set $section:$key in $conf"
 }
 
 set_key "$conf" Listen Port "$port"

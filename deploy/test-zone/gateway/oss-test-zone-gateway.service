@@ -29,10 +29,30 @@ Environment=GATEWAY_ORIGIN=https://test.example.org
 ExecStart=/opt/oss-test-zone/gateway/.venv/bin/python -u /opt/oss-test-zone/gateway/gateway.py \
   --cert %d/cert.pem --key %d/key.pem
 Restart=on-failure
+
+# It faces the internet: it writes nothing, needs no capabilities (4543 is above
+# 1024) and only UDP and name resolution.
+CapabilityBoundingSet=
+AmbientCapabilities=
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target
