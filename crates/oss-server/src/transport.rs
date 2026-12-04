@@ -51,6 +51,23 @@ use crate::player::{ClientKind, PlayerId};
 use crate::registry::Owner;
 use crate::zone::Zone;
 
+/// The `oss-net` delivery options for a zone packet. Only a packet that is
+/// both reliable and urgent asks for more than `reliable`: `oss-net` repeats it
+/// once shortly after the first send unless it is acked (a kill message, a
+/// brick). Unreliable packets are sent exactly as before, whatever their
+/// `urgent` and `droppable` flags say.
+fn net_flags(f: crate::net::SendFlags) -> oss_net::SendFlags {
+    oss_net::SendFlags {
+        reliable: f.reliable,
+        priority: if f.reliable && f.urgent {
+            oss_net::Priority::Urgent
+        } else {
+            oss_net::Priority::Normal
+        },
+        droppable: false,
+    }
+}
+
 /// Mechanisms registered by modules, each with the module that registered it,
 /// added to the built-in ones when the transport is built.
 #[derive(Default)]
@@ -395,7 +412,9 @@ impl Transport for SubspaceTransport {
         let mut touched: std::collections::HashSet<Endpoint> = std::collections::HashSet::new();
         for item in out.items() {
             if let Some(addr) = self.addrs.get(&item.to)
-                && self.server.send(addr, out.bytes(item), item.flags.reliable)
+                && self
+                    .server
+                    .send_with(addr, out.bytes(item), net_flags(item.flags))
             {
                 touched.insert(*addr);
             }
@@ -868,6 +887,64 @@ mod tests {
                 t.offer(datagram),
                 *expected,
                 "{what}: through the transport"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reliable_urgent_packet_is_repeated_by_oss_net() {
+        use crate::net::SendFlags as Z;
+        use oss_net::{Connection, VieClientHandshake};
+        assert_eq!(net_flags(Z::RELIABLE), oss_net::SendFlags::RELIABLE);
+        assert_eq!(net_flags(Z::UNRELIABLE), oss_net::SendFlags::UNRELIABLE);
+        let mut weapon = Z::DROPPABLE;
+        weapon.urgent = true;
+        assert_eq!(
+            net_flags(weapon),
+            oss_net::SendFlags::UNRELIABLE,
+            "unreliable packets are sent as before"
+        );
+
+        // A connected client that hears nothing more: within 30 ms, well
+        // inside the first timeout, an urgent kill has gone out twice and a
+        // plain reliable once.
+        let mut server: Server<u32> = Server::new(Config::server());
+        server.add_acceptor(Box::new(NullAcceptor));
+        let mut client = Connection::client(
+            Config::client(),
+            Box::new(VieClientHandshake::unencrypted()),
+            0,
+        );
+        let mut now = 0;
+        while !(client.is_connected() && server.len() == 1) {
+            assert!(now < 5_000, "never connected");
+            client.tick(now);
+            while let Some(d) = client.poll_transmit() {
+                server.handle_datagram(now, 1, &d);
+            }
+            server.tick(now);
+            while let Some((_, d)) = server.poll_transmit() {
+                client.handle_datagram(now, &d);
+            }
+            now += 10;
+        }
+        for (flags, repeats) in [(Z::RELIABLE, 0), (Z::RELIABLE_URGENT, 1)] {
+            let stats = |s: &Server<u32>| s.connection(&1).unwrap().stats();
+            let before = stats(&server);
+            assert!(server.send_with(&1, &[0x06, 1, 0, 2, 0, 0, 0, 0], net_flags(flags)));
+            for _ in 0..4 {
+                server.tick(now);
+                while server.poll_transmit().is_some() {}
+                now += 10;
+            }
+            let after = stats(&server);
+            assert_eq!(
+                (
+                    after.urgent_repeats - before.urgent_repeats,
+                    after.retransmits - before.retransmits
+                ),
+                (repeats, 0),
+                "{flags:?}"
             );
         }
     }

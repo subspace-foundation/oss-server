@@ -2041,7 +2041,7 @@ fn on_death(zone: &mut Zone, pid: PlayerId, pkt: &[u8]) {
         flags,
     }
     .encode(&mut buf);
-    zone.send_to_arena(arena, None, &buf, SendFlags::RELIABLE);
+    zone.send_to_arena(arena, None, &buf, SendFlags::RELIABLE_URGENT);
     zone.fire(&KillAnnounced {
         arena,
         killer,
