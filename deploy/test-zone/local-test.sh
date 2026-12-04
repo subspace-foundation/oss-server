@@ -9,6 +9,7 @@
 #   --bot PATH      oss-bot, from oss-client (default: none, no bot check)
 #   --seconds N     check and stop after N seconds (default: run until Ctrl-C)
 #   --port N        the zone's game port    (default 5400)
+#   --ship-visual V passed to prepare-zone.sh (see its --help); may be repeated
 #   workdir         where the zone, page, certificate and logs go
 #                   (default $TMPDIR/oss-test-zone, the zone made afresh each run)
 #
@@ -39,6 +40,7 @@ port=5400
 gw_port=4543
 web_port=8000
 work=
+visuals=()
 while [ $# -gt 0 ]; do
 	case $1 in
 	--packs) packs=${2:?--packs needs a folder}; shift ;;
@@ -46,6 +48,7 @@ while [ $# -gt 0 ]; do
 	--bot) bot=${2:?--bot needs a path}; shift ;;
 	--seconds) seconds=${2:?--seconds needs a number}; shift ;;
 	--port) port=${2:?--port needs a number}; shift ;;
+	--ship-visual) visuals+=(--ship-visual "${2:?--ship-visual needs a value}"); shift ;;
 	-h | --help) usage; exit 0 ;;
 	-*) die "unknown option $1 (see --help)" ;;
 	*) work=$1 ;;
@@ -79,7 +82,8 @@ wait_for() {
 
 say "zone on 127.0.0.1:$port (in $work/zone)"
 rm -rf "$work/zone"
-"$here/prepare-zone.sh" --server "$server" --packs "$packs" --port "$port" "$work/zone"
+"$here/prepare-zone.sh" --server "$server" --packs "$packs" --port "$port" \
+	"${visuals[@]+"${visuals[@]}"}" "$work/zone"
 "$server" --zone "$work/zone" --bind "127.0.0.1:$port" >"$work/zone.log" 2>&1 &
 zone_pid=$!
 pids+=("$zone_pid")

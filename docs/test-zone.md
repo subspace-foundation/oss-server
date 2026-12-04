@@ -99,6 +99,14 @@ The zone has these settings:
   so you can turn any of them off.
 - **Command discovery:** the bundled `modules.conf` loads `cmdlist`, so a client that offers
   `commands` can ask for the commands its player may use. Take `cmdlist` out to turn it off.
+- **Ship visuals:** the bundled `modules.conf` loads `shipvisual`, which tells clients that
+  offer `ship_visual` (spec page `ship-visual`) about a ship's radius and pack sprite. It does
+  nothing until an arena has a `[ShipVisual]` section. To show one bigger ship, pass
+  `--ship-visual "Javelin 28 example.big-ship:1"` to `prepare-zone.sh` (or `local-test.sh`):
+  it writes `[ShipVisual] JavelinRadius` and `JavelinSheet`, and the same `[Javelin] Radius`,
+  in `arenas/(default)/arena.conf`. Every Javelin then collides at 28 pixels, and clients
+  holding the `example.big-ship` pack (in oss-client's `examples/`) draw its ship sheet 1. Clients without the pack draw
+  the stock Javelin; classic clients also use the 28-pixel radius, from the settings.
 - **Directory:** the zone announces itself to no directory server.
 
 **3. The zone service.**

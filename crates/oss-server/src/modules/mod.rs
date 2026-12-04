@@ -45,6 +45,7 @@ pub mod playercmd;
 pub mod points_goal;
 pub mod redirect;
 pub mod security;
+pub mod shipvisual;
 pub mod staffcmd;
 pub mod stats;
 pub mod turf_reward;
@@ -173,6 +174,7 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("arenaperm", &[], || arenaperm::ArenaPermModule);
     c.register("extension", &[], || extension::ExtensionModule);
     c.register("cmdlist", &[], || cmdlist::CmdListModule);
+    c.register("shipvisual", &[], || shipvisual::ShipVisualModule);
     c.register("voice", &[], || voice::VoiceModule);
     c.register("fg_turf", &["<py> fg_turf"], || fg_turf::FgTurfModule);
     c.register("jackpot", &["scoring:jackpot"], || jackpot::JackpotModule);
