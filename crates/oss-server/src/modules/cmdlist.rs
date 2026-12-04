@@ -6,7 +6,8 @@
 //! `cmd_<name>` lets it type the command in public (targets `none` and
 //! `arena`), `privcmd_<name>` send it to a player or a team (`player`,
 //! `team`). The fields come from the command's help ([`CommandInfo`]); a
-//! command whose help names no targets is listed for public chat only.
+//! command whose help names no targets is listed for public chat only, so not
+//! at all to a player who holds only its `privcmd_<name>`.
 //!
 //! Each player who has asked is checked once a second. When their arena,
 //! their group or the registered commands changed, the list is built again,

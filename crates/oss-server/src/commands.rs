@@ -160,6 +160,11 @@ impl Commands {
         self.generation += 1;
     }
 
+    /// Handlers registered, for every name and arena.
+    fn len(&self) -> usize {
+        self.map.values().map(Vec::len).sum()
+    }
+
     /// Goes up whenever a command is added or removed.
     pub fn generation(&self) -> u64 {
         self.generation
@@ -217,20 +222,26 @@ impl Commands {
         if self.default.as_ref().is_some_and(|(o, _)| *o == owner) {
             self.default = None;
         }
+        let before = self.len();
         for v in self.map.values_mut() {
             v.retain(|c| c.owner != owner);
         }
         self.map.retain(|_, v| !v.is_empty());
-        self.generation += 1;
+        if self.len() != before {
+            self.generation += 1;
+        }
     }
 
     /// Removes what `owner` registered for `arena`.
     pub fn remove_owner_in_arena(&mut self, owner: Owner, arena: ArenaId) {
+        let before = self.len();
         for v in self.map.values_mut() {
             v.retain(|c| !(c.owner == owner && c.arena == Some(arena)));
         }
         self.map.retain(|_, v| !v.is_empty());
-        self.generation += 1;
+        if self.len() != before {
+            self.generation += 1;
+        }
     }
 }
 
@@ -276,5 +287,10 @@ mod tests {
         c.remove_owner(Owner(1));
         assert!(c.generation() > g);
         assert_eq!(c.iter().count(), 0);
+        // Removing nothing changes nothing.
+        let g = c.generation();
+        c.remove_owner(Owner(2));
+        c.remove_owner_in_arena(Owner(2), ArenaId(0));
+        assert_eq!(c.generation(), g);
     }
 }
