@@ -643,6 +643,7 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
     );
     let grant_compress = caps.caps.compress.contains(&compression::ZSTD)
         && zone.res.get::<Catalog>().is_some_and(|c| c.compress);
+    let grant_commands = caps.caps.commands && zone.res.get::<CommandDiscovery>().is_some();
     let mut ack = CapsAck {
         ext_protocol: caps.ext_protocol.min(ext::PROTO),
         caps: Capabilities {
@@ -654,6 +655,7 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
             } else {
                 Vec::new()
             },
+            commands: grant_commands,
             ..Capabilities::default()
         },
         packs: packs
@@ -711,6 +713,9 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
             p.ext.insert(Compress {
                 max_frame: grant.max_frame,
             });
+        }
+        if grant_commands {
+            p.ext.insert(CommandsGranted);
         }
     }
     // reliable, and queued before any POS_EXT, so the grant arrives first.
@@ -838,12 +843,94 @@ fn on_ext_frame(zone: &mut Zone, player: PlayerId, pkt: &[u8], via: Via) {
         Message::PackWant { sha256 } => on_pack_want(zone, player, sha256),
         Message::Data(payload) => on_data(zone, player, frame.pack_idx, payload),
         Message::Compressed(body) => on_compressed(zone, player, &body),
+        Message::CmdListReq(body) => on_cmd_list_req(zone, player, &body),
         // server-to-client messages sent the wrong way are ignored
         _ => {}
     }
 }
 
+/// A zone resource: a module that answers `CMD_LIST_REQ` is loaded (the
+/// `cmdlist` module inserts it), so `commands` is granted to clients that
+/// offer it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandDiscovery;
+
+/// Marks a player whose `CAPS_ACK` granted `commands`. Inserted when that
+/// `CAPS_ACK` is sent, removed with the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandsGranted;
+
+/// A `CMD_LIST_REQ` from a client granted `commands`, for the module that
+/// answers it (`cmdlist`).
+#[derive(Debug, Clone)]
+pub struct CommandListRequest {
+    /// Sender.
+    pub player: PlayerId,
+    /// The sender's arena, if any.
+    pub arena: Option<ArenaId>,
+    /// The revision the client holds, 0 for none.
+    pub held: u32,
+}
+
+impl Event for CommandListRequest {
+    fn arena(&self) -> Option<ArenaId> {
+        self.arena
+    }
+}
+
+fn on_cmd_list_req(zone: &mut Zone, player: PlayerId, body: &[u8]) {
+    let Some(p) = zone.players.get(player) else {
+        return;
+    };
+    if p.ext.get::<CommandsGranted>().is_none() {
+        tracing::debug!(target: "extension", pid = player.0, "CMD_LIST_REQ without the grant dropped");
+        return;
+    }
+    let held = match ext::commands::decode_req(body) {
+        Ok(h) => h,
+        Err(e) => {
+            tracing::debug!(target: "extension", pid = player.0, code = e.code(), "CMD_LIST_REQ dropped: {e}");
+            return;
+        }
+    };
+    let ev = CommandListRequest {
+        player,
+        arena: p.arena,
+        held,
+    };
+    zone.fire(&ev);
+}
+
 // ---- for other modules ------------------------------------------------------
+
+/// Sends a control message to `player`, reliably: as a datagram when it fits
+/// the session's frame limit, else in a sized transfer (a long frame when the
+/// body needs it). Returns false, sending nothing, if the player has no
+/// extension session or the message can't be encoded.
+pub fn send_control(zone: &mut Zone, player: PlayerId, message: Message) -> bool {
+    if zone
+        .players
+        .get(player)
+        .and_then(|p| p.ext.get::<Session>())
+        .is_none()
+    {
+        return false;
+    }
+    let mut frame = Frame::control(message);
+    if let Ok(bytes) = frame.encode(datagram_via(zone, player)) {
+        zone.send(player, &bytes, SendFlags::RELIABLE);
+        return true;
+    }
+    for long in [false, true] {
+        frame.long = long;
+        if let Ok(bytes) = frame.encode(Via::Sized) {
+            zone.send_sized(player, Arc::from(bytes));
+            return true;
+        }
+    }
+    tracing::warn!(target: "extension", pid = player.0, msg = frame.message.msg(), "control message can't be encoded");
+    false
+}
 
 /// Sends a pack's `DATA` to `player` on that player's `pack_idx` for
 /// `pack_id`. Returns false, sending nothing, if the player has no extension
@@ -963,6 +1050,7 @@ impl Module for ExtensionModule {
                 p.ext.remove::<PositionsExt>();
                 p.ext.remove::<PositionRate>();
                 p.ext.remove::<Compress>();
+                p.ext.remove::<CommandsGranted>();
             }
         }
     }

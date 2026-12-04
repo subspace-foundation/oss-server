@@ -18,6 +18,7 @@ pub mod capman;
 pub mod chat;
 pub mod chatnet;
 pub mod clientset;
+pub mod cmdlist;
 pub mod cmdman;
 pub mod core;
 pub mod directory;
@@ -171,6 +172,7 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("sendfile", &[], || filetrans::SendFileModule);
     c.register("arenaperm", &[], || arenaperm::ArenaPermModule);
     c.register("extension", &[], || extension::ExtensionModule);
+    c.register("cmdlist", &[], || cmdlist::CmdListModule);
     c.register("voice", &[], || voice::VoiceModule);
     c.register("fg_turf", &["<py> fg_turf"], || fg_turf::FgTurfModule);
     c.register("jackpot", &["scoring:jackpot"], || jackpot::JackpotModule);

@@ -43,6 +43,77 @@ pub struct Invocation<'a> {
 /// A command handler.
 pub type CommandFn = Arc<dyn Fn(&mut Zone, &Invocation<'_>) + Send + Sync>;
 
+/// What a command's help says about it, in the fields of command discovery
+/// (spec page `commands`): read from the ASSS-style help text a module gives
+/// when registering it ([`CommandInfo::from_help`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommandInfo {
+    /// The `Module:` line: the module it belongs to.
+    pub category: String,
+    /// The `Targets:` line as `oss_proto::ext::commands::targets` bits (`freq`
+    /// is a team); 0 when the help doesn't say.
+    pub targets: u8,
+    /// The `Args:` line, empty for `none`.
+    pub args: String,
+    /// The description's first line.
+    pub summary: String,
+    /// The whole description, empty when it says no more than the summary.
+    pub help: String,
+}
+
+impl CommandInfo {
+    /// Reads ASSS-style help: leading `Module:`, `Targets:` and `Args:` lines
+    /// (any of them, in any order), then the description.
+    pub fn from_help(help: Option<&str>) -> Self {
+        use oss_proto::ext::commands::targets;
+        let mut info = Self::default();
+        let Some(text) = help else {
+            return info;
+        };
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let mut rest = text.as_str();
+        loop {
+            let (line, tail) = rest.split_once('\n').unwrap_or((rest, ""));
+            let Some((key, value)) = line.split_once(':') else {
+                break;
+            };
+            let value = value.trim();
+            match key.trim().to_ascii_lowercase().as_str() {
+                "module" => info.category = value.to_owned(),
+                "args" => {
+                    info.args = if value.eq_ignore_ascii_case("none") {
+                        String::new()
+                    } else {
+                        value.to_owned()
+                    }
+                }
+                "targets" => {
+                    for word in value.split(|c: char| !c.is_ascii_alphabetic()) {
+                        info.targets |= match word.to_ascii_lowercase().as_str() {
+                            "none" => targets::NONE,
+                            "player" => targets::PLAYER,
+                            "freq" | "team" => targets::TEAM,
+                            "arena" => targets::ARENA,
+                            _ => 0,
+                        };
+                    }
+                }
+                _ => break,
+            }
+            rest = tail;
+        }
+        let description = rest.trim();
+        let summary = description.lines().next().unwrap_or("").trim();
+        info.summary = summary.to_owned();
+        info.help = if description == summary {
+            String::new()
+        } else {
+            description.to_owned()
+        };
+        info
+    }
+}
+
 /// A registered command.
 #[derive(Clone)]
 pub struct Command {
@@ -54,6 +125,8 @@ pub struct Command {
     pub handler: CommandFn,
     /// Help text for `?help`.
     pub help: Option<Arc<str>>,
+    /// The help, read into command discovery's fields.
+    pub info: Arc<CommandInfo>,
 }
 
 /// All registered commands.
@@ -61,6 +134,7 @@ pub struct Command {
 pub struct Commands {
     map: HashMap<String, Vec<Command>>,
     default: Option<(Owner, CommandFn)>,
+    generation: u64,
 }
 
 impl Commands {
@@ -81,7 +155,21 @@ impl Commands {
                 arena,
                 handler,
                 help: help.map(Arc::from),
+                info: Arc::new(CommandInfo::from_help(help)),
             });
+        self.generation += 1;
+    }
+
+    /// Goes up whenever a command is added or removed.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Every registered command, by name (lowercased), for every arena.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Command)> {
+        self.map
+            .iter()
+            .flat_map(|(name, v)| v.iter().map(move |c| (name.as_str(), c)))
     }
 
     /// Handlers that apply to `name` for a player in `arena`: global ones and
@@ -133,6 +221,7 @@ impl Commands {
             v.retain(|c| c.owner != owner);
         }
         self.map.retain(|_, v| !v.is_empty());
+        self.generation += 1;
     }
 
     /// Removes what `owner` registered for `arena`.
@@ -141,5 +230,51 @@ impl Commands {
             v.retain(|c| !(c.owner == owner && c.arena == Some(arena)));
         }
         self.map.retain(|_, v| !v.is_empty());
+        self.generation += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oss_proto::ext::commands::targets;
+
+    #[test]
+    fn reads_asss_help() {
+        let i = CommandInfo::from_help(Some(
+            "Module: auth_ban\nTargets: player or freq\nArgs: [-i] <reason>\nBans the player.\nAnd kicks them.\n",
+        ));
+        assert_eq!(i.category, "auth_ban");
+        assert_eq!(i.targets, targets::PLAYER | targets::TEAM);
+        assert_eq!(i.args, "[-i] <reason>");
+        assert_eq!(i.summary, "Bans the player.");
+        assert_eq!(i.help, "Bans the player.\nAnd kicks them.");
+
+        let i = CommandInfo::from_help(Some("Targets: none\nArgs: none\nLists the bans.\n"));
+        assert_eq!(
+            (i.targets, i.args.as_str(), i.help.as_str()),
+            (targets::NONE, "", "")
+        );
+        assert_eq!(i.summary, "Lists the bans.");
+
+        let i = CommandInfo::from_help(Some("Just text: with a colon.\nMore."));
+        assert_eq!(
+            (i.targets, i.summary.as_str()),
+            (0, "Just text: with a colon.")
+        );
+        assert_eq!(CommandInfo::from_help(None), CommandInfo::default());
+    }
+
+    #[test]
+    fn generation_moves_on_add_and_remove() {
+        let mut c = Commands::default();
+        let g = c.generation();
+        c.add(Owner(1), "Find", None, None, Arc::new(|_, _| {}));
+        assert!(c.generation() > g);
+        assert_eq!(c.iter().map(|(n, _)| n).collect::<Vec<_>>(), ["find"]);
+        let g = c.generation();
+        c.remove_owner(Owner(1));
+        assert!(c.generation() > g);
+        assert_eq!(c.iter().count(), 0);
     }
 }
