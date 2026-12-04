@@ -21,7 +21,9 @@ pub struct SendFlags {
     pub reliable: bool,
     /// May be dropped under bandwidth pressure (e.g. far-away positions).
     pub droppable: bool,
-    /// Send ahead of normal traffic.
+    /// Send ahead of normal traffic. A reliable packet marked urgent is
+    /// instead repeated once by `oss-net` shortly after the first send,
+    /// unless it is acked by then (see [`SendFlags::RELIABLE_URGENT`]).
     pub urgent: bool,
 }
 
@@ -37,6 +39,14 @@ impl SendFlags {
         reliable: true,
         droppable: false,
         urgent: false,
+    };
+    /// Reliable and urgent: `oss-net` repeats it once shortly after the first
+    /// send unless it is acked, so one lost datagram does not cost a whole
+    /// retransmission timeout. For rare packets drawn on arrival (a kill).
+    pub const RELIABLE_URGENT: SendFlags = SendFlags {
+        reliable: true,
+        droppable: false,
+        urgent: true,
     };
     /// Unreliable and droppable.
     pub const DROPPABLE: SendFlags = SendFlags {
