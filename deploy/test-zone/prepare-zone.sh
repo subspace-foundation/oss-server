@@ -9,6 +9,10 @@
 #                   (each <name>.zip with a manifest.toml inside; all optional)
 #   --port N        the game port           (default 5400; N+1 answers pings)
 #   --name TEXT     the zone's name         (default "Open SubSpace test zone")
+#   --ship-visual "SHIP RADIUS [PACK:SHEET]"
+#                   give a ship a radius in pixels (1-1024) and, optionally, a
+#                   ship sheet from an offered pack, in the default arena; for
+#                   example "Javelin 28 example.big-ship:1". May be repeated.
 #
 # It refuses a <zone-dir> that already holds a zone (conf/global.conf), so it
 # never overwrites a running zone's settings, passwords or data: to re-make
@@ -22,6 +26,8 @@
 #   [Packs] Directory/Optional every zip in --packs, offered, none required
 #   [Extensions]               PositionsExt, PositionDelay, PositionRateRecipients,
 #                              MaxDatagram and Compress, written out at their defaults
+# and, with --ship-visual, in arenas/(default)/arena.conf:
+#   [ShipVisual] <Ship>Radius/<Ship>Sheet, and [<Ship>] Radius when 255 or less
 set -euo pipefail
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; }
@@ -32,12 +38,14 @@ packs=
 port=5400
 name="Open SubSpace test zone"
 zone=
+visuals=()
 while [ $# -gt 0 ]; do
 	case $1 in
 	--server) server=${2:?--server needs a path}; shift ;;
 	--packs) packs=${2:?--packs needs a folder}; shift ;;
 	--port) port=${2:?--port needs a number}; shift ;;
 	--name) name=${2:?--name needs a text}; shift ;;
+	--ship-visual) visuals+=("${2:?--ship-visual needs \"SHIP RADIUS [PACK:SHEET]\"}"); shift ;;
 	-h | --help) usage; exit 0 ;;
 	-*) die "unknown option $1 (see --help)" ;;
 	*) [ -z "$zone" ] || die "one zone directory only"; zone=$1 ;;
@@ -50,6 +58,15 @@ case $port in
 esac
 [ "$port" -ge 1024 ] && [ "$port" -le 65534 ] || die "--port: 1024 to 65534"
 case $name in *[\;\[\]\\]* | '') die "--name: not empty, and no ; [ ] or \\" ;; esac
+ships=" Warbird Javelin Spider Leviathan Terrier Weasel Lancaster Shark "
+for v in "${visuals[@]+"${visuals[@]}"}"; do
+	read -r v_ship v_radius v_sheet v_extra <<<"$v"
+	case $ships in *" $v_ship "*) ;; *) die "--ship-visual: no ship ${v_ship:-given} (one of$ships)" ;; esac
+	case $v_radius in '' | *[!0-9]*) die "--ship-visual: radius 1 to 1024, not ${v_radius:-nothing}" ;; esac
+	[ "$v_radius" -ge 1 ] && [ "$v_radius" -le 1024 ] || die "--ship-visual: radius 1 to 1024, not $v_radius"
+	case $v_sheet in '' | [a-z0-9]*:[0-9]*) ;; *) die "--ship-visual: sheet as <pack id>:<sheet id>, not $v_sheet" ;; esac
+	[ -z "$v_extra" ] || die "--ship-visual: SHIP RADIUS [PACK:SHEET], not $v"
+done
 command -v "$server" >/dev/null 2>&1 || [ -x "$server" ] || die "no oss-server at $server (use --server)"
 [ -e "$zone/conf/global.conf" ] && die "$zone already holds a zone; move it aside to make a new one"
 
@@ -113,6 +130,24 @@ set_key "$conf" Extensions PositionDelay 5
 set_key "$conf" Extensions PositionRateRecipients 32
 set_key "$conf" Extensions MaxDatagram 1200
 set_key "$conf" Extensions Compress 1
+
+arena_conf="$zone/arenas/(default)/arena.conf"
+for v in "${visuals[@]+"${visuals[@]}"}"; do
+	read -r v_ship v_radius v_sheet <<<"$v"
+	[ -f "$arena_conf" ] || die "oss-server --init-zone wrote no $arena_conf"
+	set_key "$arena_conf" ShipVisual "${v_ship}Radius" "$v_radius"
+	if [ -n "$v_sheet" ]; then
+		set_key "$arena_conf" ShipVisual "${v_ship}Sheet" "$v_sheet"
+		case ", $offered," in
+		*", ${v_sheet%%:*} "*) ;;
+		*) echo "prepare-zone: warning: ${v_sheet%%:*} is not offered (--packs); $v_ship is drawn stock" >&2 ;;
+		esac
+	fi
+	# The ship's own Radius too, so classic clients and the player's own
+	# settings agree with everyone else (the settings packet holds 0-255).
+	[ "$v_radius" -gt 255 ] || set_key "$arena_conf" "$v_ship" Radius "$v_radius"
+	echo "prepare-zone: $v_ship has radius $v_radius${v_sheet:+ and sheet $v_sheet}"
+done
 
 echo "prepare-zone: wrote $zone (game port $port, ping $((port + 1)))"
 [ -z "$offered" ] || echo "prepare-zone: offers $offered"

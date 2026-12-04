@@ -1,0 +1,418 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "ship-visual",
+  "spec_version": "0.1.0",
+  "description": "Which SHIP_VISUAL frames a server sends, and to whom.",
+  "cases": [
+    {
+      "id": "fanout-sprite-per-recipient",
+      "description": "The sprite goes only to holders of its pack, each with its own pack_idx; ungranted players get nothing; ascending recipients.",
+      "section": "server-rules",
+      "op": "fanout",
+      "input": {
+        "subject": {
+          "pid": 3,
+          "ship": 4,
+          "radius_px": 48,
+          "sprite": {
+            "pack": "example.hulls",
+            "sprite_id": 7
+          }
+        },
+        "players": [
+          {
+            "pid": 3,
+            "granted": true,
+            "packs": {
+              "example.shop": 0,
+              "example.hulls": 2
+            }
+          },
+          {
+            "pid": 1,
+            "granted": true,
+            "packs": {
+              "example.hulls": 0
+            }
+          },
+          {
+            "pid": 2,
+            "granted": false,
+            "packs": {}
+          },
+          {
+            "pid": 4,
+            "granted": true,
+            "packs": {
+              "example.shop": 1
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "to": 1,
+              "frame_hex": "40011200ffff0a0003003000040107000000"
+            },
+            {
+              "to": 3,
+              "frame_hex": "40011200ffff0a0003003000040107000200"
+            },
+            {
+              "to": 4,
+              "frame_hex": "40011200ffff0600030030000400"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "fanout-radius-only",
+      "description": "No sprite: every granted player, the subject included, gets the same frame.",
+      "section": "server-rules",
+      "op": "fanout",
+      "input": {
+        "subject": {
+          "pid": 1,
+          "ship": 0,
+          "radius_px": 30,
+          "sprite": null
+        },
+        "players": [
+          {
+            "pid": 3,
+            "granted": true,
+            "packs": {
+              "example.shop": 0,
+              "example.hulls": 2
+            }
+          },
+          {
+            "pid": 1,
+            "granted": true,
+            "packs": {
+              "example.hulls": 0
+            }
+          },
+          {
+            "pid": 2,
+            "granted": false,
+            "packs": {}
+          },
+          {
+            "pid": 4,
+            "granted": true,
+            "packs": {
+              "example.shop": 1
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "to": 1,
+              "frame_hex": "40011200ffff060001001e000000"
+            },
+            {
+              "to": 3,
+              "frame_hex": "40011200ffff060001001e000000"
+            },
+            {
+              "to": 4,
+              "frame_hex": "40011200ffff060001001e000000"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "fanout-reset",
+      "description": "Returning to stock: radius 0 and no sprite.",
+      "section": "server-rules",
+      "op": "fanout",
+      "input": {
+        "subject": {
+          "pid": 1,
+          "ship": 0,
+          "radius_px": 0,
+          "sprite": null
+        },
+        "players": [
+          {
+            "pid": 3,
+            "granted": true,
+            "packs": {
+              "example.shop": 0,
+              "example.hulls": 2
+            }
+          },
+          {
+            "pid": 1,
+            "granted": true,
+            "packs": {
+              "example.hulls": 0
+            }
+          },
+          {
+            "pid": 2,
+            "granted": false,
+            "packs": {}
+          },
+          {
+            "pid": 4,
+            "granted": true,
+            "packs": {
+              "example.shop": 1
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "to": 1,
+              "frame_hex": "40011200ffff0600010000000000"
+            },
+            {
+              "to": 3,
+              "frame_hex": "40011200ffff0600010000000000"
+            },
+            {
+              "to": 4,
+              "frame_hex": "40011200ffff0600010000000000"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "fanout-spectator",
+      "description": "A spectator subject gives no frames.",
+      "section": "server-rules",
+      "op": "fanout",
+      "input": {
+        "subject": {
+          "pid": 1,
+          "ship": 8,
+          "radius_px": 0,
+          "sprite": null
+        },
+        "players": [
+          {
+            "pid": 3,
+            "granted": true,
+            "packs": {
+              "example.shop": 0,
+              "example.hulls": 2
+            }
+          },
+          {
+            "pid": 1,
+            "granted": true,
+            "packs": {
+              "example.hulls": 0
+            }
+          },
+          {
+            "pid": 2,
+            "granted": false,
+            "packs": {}
+          },
+          {
+            "pid": 4,
+            "granted": true,
+            "packs": {
+              "example.shop": 1
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "frames": []
+        }
+      }
+    },
+    {
+      "id": "fanout-nobody-granted",
+      "description": "No granted players, no frames.",
+      "section": "server-rules",
+      "op": "fanout",
+      "input": {
+        "subject": {
+          "pid": 2,
+          "ship": 1,
+          "radius_px": 40,
+          "sprite": null
+        },
+        "players": [
+          {
+            "pid": 2,
+            "granted": false,
+            "packs": {}
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "frames": []
+        }
+      }
+    },
+    {
+      "id": "fanout-radius-too-large",
+      "description": "A radius above 1024 is refused.",
+      "section": "errors",
+      "op": "fanout",
+      "input": {
+        "subject": {
+          "pid": 1,
+          "ship": 0,
+          "radius_px": 1025,
+          "sprite": null
+        },
+        "players": [
+          {
+            "pid": 3,
+            "granted": true,
+            "packs": {
+              "example.shop": 0,
+              "example.hulls": 2
+            }
+          },
+          {
+            "pid": 1,
+            "granted": true,
+            "packs": {
+              "example.hulls": 0
+            }
+          },
+          {
+            "pid": 2,
+            "granted": false,
+            "packs": {}
+          },
+          {
+            "pid": 4,
+            "granted": true,
+            "packs": {
+              "example.shop": 1
+            }
+          }
+        ]
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "fanout-ship-too-large",
+      "description": "Ship 9 does not exist.",
+      "section": "errors",
+      "op": "fanout",
+      "input": {
+        "subject": {
+          "pid": 1,
+          "ship": 9,
+          "radius_px": 20,
+          "sprite": null
+        },
+        "players": [
+          {
+            "pid": 3,
+            "granted": true,
+            "packs": {
+              "example.shop": 0,
+              "example.hulls": 2
+            }
+          },
+          {
+            "pid": 1,
+            "granted": true,
+            "packs": {
+              "example.hulls": 0
+            }
+          },
+          {
+            "pid": 2,
+            "granted": false,
+            "packs": {}
+          },
+          {
+            "pid": 4,
+            "granted": true,
+            "packs": {
+              "example.shop": 1
+            }
+          }
+        ]
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "fanout-sprite-zero",
+      "description": "Sprite id 0 is refused.",
+      "section": "errors",
+      "op": "fanout",
+      "input": {
+        "subject": {
+          "pid": 1,
+          "ship": 0,
+          "radius_px": 20,
+          "sprite": {
+            "pack": "example.hulls",
+            "sprite_id": 0
+          }
+        },
+        "players": [
+          {
+            "pid": 3,
+            "granted": true,
+            "packs": {
+              "example.shop": 0,
+              "example.hulls": 2
+            }
+          },
+          {
+            "pid": 1,
+            "granted": true,
+            "packs": {
+              "example.hulls": 0
+            }
+          },
+          {
+            "pid": 2,
+            "granted": false,
+            "packs": {}
+          },
+          {
+            "pid": 4,
+            "granted": true,
+            "packs": {
+              "example.shop": 1
+            }
+          }
+        ]
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}

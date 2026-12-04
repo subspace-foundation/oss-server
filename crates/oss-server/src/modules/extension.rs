@@ -82,6 +82,11 @@
 //! decompressed and its packet handled as if it had arrived reliably. Without
 //! the grant it is ignored, and a hostile one is dropped.
 //!
+//! `commands` is granted when the client offers it and the `cmdlist` module
+//! is loaded ([`CommandDiscovery`]); `ship_visual` when the client offers it
+//! and the `shipvisual` module is loaded ([`ShipVisuals`]). A player granted
+//! `ship_visual` is marked with [`ShipVisualGranted`].
+//!
 //! Nothing else the client offers is granted yet.
 //!
 //! # Pack data
@@ -644,6 +649,7 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
     let grant_compress = caps.caps.compress.contains(&compression::ZSTD)
         && zone.res.get::<Catalog>().is_some_and(|c| c.compress);
     let grant_commands = caps.caps.commands && zone.res.get::<CommandDiscovery>().is_some();
+    let grant_ship_visual = caps.caps.ship_visual && zone.res.get::<ShipVisuals>().is_some();
     let mut ack = CapsAck {
         ext_protocol: caps.ext_protocol.min(ext::PROTO),
         caps: Capabilities {
@@ -656,6 +662,7 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
                 Vec::new()
             },
             commands: grant_commands,
+            ship_visual: grant_ship_visual,
             ..Capabilities::default()
         },
         packs: packs
@@ -716,6 +723,9 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         }
         if grant_commands {
             p.ext.insert(CommandsGranted);
+        }
+        if grant_ship_visual {
+            p.ext.insert(ShipVisualGranted);
         }
     }
     // reliable, and queued before any POS_EXT, so the grant arrives first.
@@ -860,6 +870,17 @@ pub struct CommandDiscovery;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommandsGranted;
 
+/// A zone resource: a module that sends `SHIP_VISUAL` is loaded (the
+/// `shipvisual` module inserts it), so `ship_visual` is granted to clients
+/// that offer it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShipVisuals;
+
+/// Marks a player whose `CAPS_ACK` granted `ship_visual`. Inserted when that
+/// `CAPS_ACK` is sent, removed with the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShipVisualGranted;
+
 /// A `CMD_LIST_REQ` from a client granted `commands`, for the module that
 /// answers it (`cmdlist`).
 #[derive(Debug, Clone)]
@@ -959,6 +980,16 @@ pub fn send_data(zone: &mut Zone, player: PlayerId, pack_id: &str, payload: &[u8
     }
 }
 
+/// `player`'s `pack_idx` for `pack_id`, if it holds (or was sent) that pack.
+pub fn held_pack_idx(zone: &Zone, player: PlayerId, pack_id: &str) -> Option<u16> {
+    let s = zone.players.get(player)?.ext.get::<Session>()?;
+    let idx = s
+        .offered
+        .iter()
+        .position(|p| p.pack_id == pack_id && s.has(&p.sha256))?;
+    u16::try_from(idx).ok()
+}
+
 /// Whether `player` completed the handshake and holds (or was sent) `pack_id`.
 pub fn has_pack(zone: &Zone, player: PlayerId, pack_id: &str) -> bool {
     zone.players
@@ -1051,6 +1082,7 @@ impl Module for ExtensionModule {
                 p.ext.remove::<PositionRate>();
                 p.ext.remove::<Compress>();
                 p.ext.remove::<CommandsGranted>();
+                p.ext.remove::<ShipVisualGranted>();
             }
         }
     }
