@@ -17,7 +17,10 @@ use super::capman::Capabilities;
 /// Longest command name ASSS accepts.
 const MAX_NAME: usize = 30;
 
-fn allowed(
+/// Whether `player` may run `cmd` aimed the way `prefix` says (`cmd`,
+/// `privcmd`, or `rprivcmd` with the `remote` arena): the check [`command`]
+/// makes. Without a capability manager everything is allowed.
+pub fn allowed(
     zone: &mut Zone,
     player: PlayerId,
     cmd: &str,

@@ -97,6 +97,8 @@ The zone has these settings:
 - **Extensions:** POS_EXT, position_rate (with its cap of 32 fast recipients), max_datagram
   and compress are on, at oss-server's defaults. They are written out under `[Extensions]`
   so you can turn any of them off.
+- **Command discovery:** the bundled `modules.conf` loads `cmdlist`, so a client that offers
+  `commands` can ask for the commands its player may use. Take `cmdlist` out to turn it off.
 - **Directory:** the zone announces itself to no directory server.
 
 **3. The zone service.**
