@@ -9,7 +9,9 @@ Copied from subspace-browser-client 0.1.0 (gateway/gateway.py, GPL-2.0-or-later,
 https://github.com/subspace-foundation/subspace-browser-client) for the test
 zone kit. Changed 2026-12-04 by the Open SubSpace contributors: --zone is
 required (it no longer falls back to port 5000, which may be another zone on
-the same machine), and the default port is 4543.
+the same machine), and the default port is 4543. Changed 2026-12-05: datagrams
+up to 1024 bytes (oss-net's relay::MAX_DATAGRAM) instead of 520, so OpenSec's
+larger datagrams pass too.
 """
 
 import argparse
@@ -29,7 +31,9 @@ from aioquic.h3.events import DatagramReceived, HeadersReceived
 from aioquic.quic.configuration import QuicConfiguration
 from aioquic.quic.events import ConnectionTerminated, ProtocolNegotiated, StreamReset
 
-MAX_PACKET = 520
+# The largest SubSpace datagram carried, each way: oss-core's oss_net::relay::MAX_DATAGRAM.
+# The browser client (oss-client web/transport.mjs) uses the same limit.
+MAX_PACKET = 1024
 MAX_SESSIONS = 64
 IDLE_SECONDS = 45
 PACKETS_PER_SECOND = 250
