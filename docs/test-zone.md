@@ -9,7 +9,7 @@ install a client. Everything it needs is in [`deploy/test-zone/`](../deploy/test
 | `prepare-zone.sh` | Writes the zone directory. It takes the bundled zone, puts it on its own port, offers the pack zips you give it and writes the extension settings out. |
 | `oss-test-zone.service` | The zone as a systemd service. It has its own user and directory, `/var/lib/oss-test-zone`. |
 | `gateway/` | The browser gateway. It carries a WebTransport session from the page to the zone's UDP port. It is copied from [subspace-browser-client](https://github.com/subspace-foundation/subspace-browser-client) 0.1.0 and lightly edited (see the top of `gateway.py`). |
-| `fetch-play.sh`, `play/config.json` | Fetch the browser client's page (its release, checked against a pinned SHA-256) and the config it starts from. |
+| `fetch-play.sh`, `play/config.json` | The config the page starts from, and a fallback page: the classic-protocol browser client's release, checked against a pinned SHA-256. The page to use is oss-client's own browser build (`web/build.sh`; step 4). |
 | `Caddyfile` | Serves the page over HTTPS. |
 | `local-test.sh` | Runs all of it on one machine, before any deploy. |
 
@@ -121,8 +121,13 @@ systemctl enable --now oss-test-zone
 (or add its block) with your host name, and run:
 
 ```sh
-deploy/test-zone/fetch-play.sh /var/www/oss-test-zone/play
+web/build.sh /var/www/oss-test-zone/play     # in an oss-client checkout (see its web/README.md)
 ```
+
+That is oss-client's own browser build. It needs Rust's `wasm32-unknown-unknown` target and
+`wasm-bindgen-cli`; build it on any machine and copy the folder. Without them,
+`deploy/test-zone/fetch-play.sh /var/www/oss-test-zone/play` fetches an older page instead: the
+classic-protocol client's release, checked against a pinned SHA-256.
 
 Edit `/var/www/oss-test-zone/play/config.json`: set `zone` to `<host>:5400` and `gateway` to
 `https://<host>:4543/play/transport`. Leave `certHash` empty. Then reload Caddy with
@@ -166,8 +171,9 @@ OpenSec key in `data/`) is kept.
 **Update a pack:** copy its zip to `/var/lib/oss-test-zone/zone/packs/<pack id>-<version>.zip`,
 put the new version in `[Packs] Optional` in `conf/global.conf`, and restart the zone.
 
-**Update the browser page:** change `VERSION` and `SHA256` in `fetch-play.sh` to the new
-release, then run it again. Your `config.json` is kept.
+**Update the browser page:** run oss-client's `web/build.sh` into the page folder again
+(or, for the fallback page, change `VERSION` and `SHA256` in `fetch-play.sh` and run it).
+Your `config.json` is kept.
 
 ## How players connect
 
@@ -175,9 +181,13 @@ Every player needs the zone password (see *Install*, step 2).
 
 - **Desktop:** an Open SubSpace client connects to `<host>:5400`. Continuum and other
   classic clients can connect to the same address and play without the packs.
-- **Browser:** players open `https://<host>/play/` in desktop Chrome or Edge, which need
-  WebGPU and WebTransport. The page is the browser build of the classic-protocol client,
-  so browser players play without the packs and extensions for now.
+- **Browser:** players open `https://<host>/play/` in desktop Chrome, Edge or Firefox
+  (WebTransport, and WebGPU or WebGL2). oss-client's browser build loads the zone's packs
+  without their scripts and has no sound yet, so packs that are only graphics or settings
+  (Big Ship, Lighting) work there and scripted ones do not. (The fallback page is the
+  classic-protocol client: no packs or extensions.)
+- The gateway carries datagrams of up to 1024 bytes each way, oss-net's
+  `relay::MAX_DATAGRAM`, so both VIE and OpenSec fit.
 
 Every browser player reaches the zone from the gateway's address (`127.0.0.1` here). IP bans
 and per-IP limits therefore treat them all as one player.
