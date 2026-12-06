@@ -483,20 +483,35 @@ fn guessing_and_idling_are_cut_short() {
     assert!(ws_recv(&mut idle).is_none());
     assert!(t.elapsed() < Duration::from_secs(4));
 
-    // ChatClientsPerIp = 2: a third from one address gets 429, another address still fits
-    let a1 = ws_open(web, page, host, Some("203.0.113.30")).expect("first");
-    let a2 = ws_open(web, page, host, Some("203.0.113.30")).expect("second");
+    // ChatClientsPerIp = 2: a third from one address gets 429, another address still fits.
+    // Each socket logs in at once, so the 1 s login deadline never frees a slot meanwhile.
+    let logged_in = |mut ws, name: &str| {
+        ws_send(&mut ws, &format!("LOGIN:1;web:{name}:pw"));
+        assert_eq!(ws_wait(&mut ws, "LOGIN"), format!("LOGINOK:{name}"));
+        ws
+    };
+    let a1 = logged_in(
+        ws_open(web, page, host, Some("203.0.113.30")).expect("first"),
+        "erin",
+    );
+    let a2 = logged_in(
+        ws_open(web, page, host, Some("203.0.113.30")).expect("second"),
+        "frank",
+    );
     assert_eq!(
         ws_open(web, page, host, Some("203.0.113.30")).err(),
         Some(429)
     );
-    let b1 = ws_open(web, page, host, Some("203.0.113.31")).expect("another address");
+    let b1 = logged_in(
+        ws_open(web, page, host, Some("203.0.113.31")).expect("another address"),
+        "gina",
+    );
     // closing one gives that address its slot back, and only the one
     drop(a1);
     let end = Instant::now() + Duration::from_secs(5);
     let a3 = loop {
         match ws_open(web, page, host, Some("203.0.113.30")) {
-            Ok(ws) => break ws,
+            Ok(ws) => break logged_in(ws, "hank"),
             Err(code) => assert!(
                 code == 429 && Instant::now() < end,
                 "the address's slot was not given back ({code})"
