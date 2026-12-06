@@ -1,0 +1,695 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "zone-link",
+  "spec_version": "0.1.0",
+  "description": "Parsing frames as a receiver does.",
+  "cases": [
+    {
+      "id": "hello-linked",
+      "description": "A linked zone's hello.",
+      "section": "hello-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"hello\",\"protocol\":1,\"software\":{\"name\":\"example-server\",\"version\":\"1.2.0\"},\"ops\":[\"zone_info\",\"list_arenas\",\"get_settings\",\"get_map\",\"list_files\"],\"scopes\":[\"read\"],\"zone_id\":\"z_4f2a\"}"
+      },
+      "expect": {
+        "ok": {
+          "type": "hello",
+          "protocol": 1,
+          "software": {
+            "name": "example-server",
+            "version": "1.2.0"
+          },
+          "ops": [
+            "zone_info",
+            "list_arenas",
+            "get_settings",
+            "get_map",
+            "list_files"
+          ],
+          "scopes": [
+            "read"
+          ],
+          "zone_id": "z_4f2a"
+        }
+      }
+    },
+    {
+      "id": "hello-claim",
+      "description": "A hello claiming with a code typed in game.",
+      "section": "hello-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"hello\",\"protocol\":1,\"software\":{\"name\":\"example-server\",\"version\":\"1.2.0\"},\"ops\":[\"zone_info\",\"list_arenas\",\"get_settings\",\"get_map\",\"list_files\"],\"scopes\":[\"read\"],\"claim\":{\"code\":\"7KQ2M9XD\",\"name\":\"Pilot One\"}}"
+      },
+      "expect": {
+        "ok": {
+          "type": "hello",
+          "protocol": 1,
+          "software": {
+            "name": "example-server",
+            "version": "1.2.0"
+          },
+          "ops": [
+            "zone_info",
+            "list_arenas",
+            "get_settings",
+            "get_map",
+            "list_files"
+          ],
+          "scopes": [
+            "read"
+          ],
+          "claim": {
+            "code": "7KQ2M9XD",
+            "name": "Pilot One"
+          }
+        }
+      }
+    },
+    {
+      "id": "hello-claim-from-config",
+      "description": "A claim from configuration has a null name.",
+      "section": "hello-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"hello\",\"protocol\":1,\"software\":{\"name\":\"example-server\",\"version\":\"1.2.0\"},\"ops\":[\"zone_info\",\"list_arenas\",\"get_settings\",\"get_map\",\"list_files\"],\"scopes\":[\"read\"],\"claim\":{\"code\":\"7KQ2M9XD\",\"name\":null}}"
+      },
+      "expect": {
+        "ok": {
+          "type": "hello",
+          "protocol": 1,
+          "software": {
+            "name": "example-server",
+            "version": "1.2.0"
+          },
+          "ops": [
+            "zone_info",
+            "list_arenas",
+            "get_settings",
+            "get_map",
+            "list_files"
+          ],
+          "scopes": [
+            "read"
+          ],
+          "claim": {
+            "code": "7KQ2M9XD",
+            "name": null
+          }
+        }
+      }
+    },
+    {
+      "id": "hello-both",
+      "description": "zone_id and claim together are refused.",
+      "section": "hello-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"hello\",\"protocol\":1,\"software\":{\"name\":\"example-server\",\"version\":\"1.2.0\"},\"ops\":[\"zone_info\",\"list_arenas\",\"get_settings\",\"get_map\",\"list_files\"],\"scopes\":[\"read\"],\"zone_id\":\"z_4f2a\",\"claim\":{\"code\":\"7KQ2M9XD\",\"name\":\"Pilot One\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hello-neither",
+      "description": "A hello with neither zone_id nor claim is refused.",
+      "section": "hello-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"hello\",\"protocol\":1,\"software\":{\"name\":\"example-server\",\"version\":\"1.2.0\"},\"ops\":[\"zone_info\",\"list_arenas\",\"get_settings\",\"get_map\",\"list_files\"],\"scopes\":[\"read\"]}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hello-protocol-string",
+      "description": "protocol must be an integer.",
+      "section": "hello-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"hello\",\"protocol\":\"1\",\"software\":{\"name\":\"example-server\",\"version\":\"1.2.0\"},\"ops\":[\"zone_info\",\"list_arenas\",\"get_settings\",\"get_map\",\"list_files\"],\"scopes\":[\"read\"],\"zone_id\":\"z_4f2a\"}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "challenge",
+      "description": "A challenge.",
+      "section": "challenge-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"challenge\",\"nonce\":\"a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3\"}"
+      },
+      "expect": {
+        "ok": {
+          "type": "challenge",
+          "nonce": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
+        }
+      }
+    },
+    {
+      "id": "challenge-upper-hex",
+      "description": "The nonce must be lower-case hex.",
+      "section": "challenge-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"challenge\",\"nonce\":\"A3A3A3A3A3A3A3A3A3A3A3A3A3A3A3A3A3A3A3A3A3A3A3A3A3A3A3A3A3A3A3A3\"}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "challenge-short-nonce",
+      "description": "A nonce of 31 bytes is refused.",
+      "section": "challenge-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"challenge\",\"nonce\":\"a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3\"}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "auth",
+      "description": "An auth frame.",
+      "section": "auth-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"auth\",\"proof\":\"9bfee93db6833b1c6210981c5799d613f751640aece3261c3ce0679b32713a4c\"}"
+      },
+      "expect": {
+        "ok": {
+          "type": "auth",
+          "proof": "9bfee93db6833b1c6210981c5799d613f751640aece3261c3ce0679b32713a4c"
+        }
+      }
+    },
+    {
+      "id": "welcome",
+      "description": "A welcome binding the claimer.",
+      "section": "welcome-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"welcome\",\"zone_id\":\"z_4f2a\",\"secret\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\",\"binding\":\"b_01\"}"
+      },
+      "expect": {
+        "ok": {
+          "type": "welcome",
+          "zone_id": "z_4f2a",
+          "secret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "binding": "b_01"
+        }
+      }
+    },
+    {
+      "id": "welcome-no-binding",
+      "description": "A welcome after a claim from configuration.",
+      "section": "welcome-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"welcome\",\"zone_id\":\"z_4f2a\",\"secret\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\",\"binding\":null}"
+      },
+      "expect": {
+        "ok": {
+          "type": "welcome",
+          "zone_id": "z_4f2a",
+          "secret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "binding": null
+        }
+      }
+    },
+    {
+      "id": "ready",
+      "description": "A ready frame.",
+      "section": "ready-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"ready\",\"zone_id\":\"z_4f2a\"}"
+      },
+      "expect": {
+        "ok": {
+          "type": "ready",
+          "zone_id": "z_4f2a"
+        }
+      }
+    },
+    {
+      "id": "bind",
+      "description": "A bind frame.",
+      "section": "bind-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"bind\",\"ref\":\"r1\",\"code\":\"7KQ2M9XD\",\"name\":\"Pilot Two\"}"
+      },
+      "expect": {
+        "ok": {
+          "type": "bind",
+          "ref": "r1",
+          "code": "7KQ2M9XD",
+          "name": "Pilot Two"
+        }
+      }
+    },
+    {
+      "id": "bind-long-name",
+      "description": "A 25-character name is refused.",
+      "section": "bind-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"bind\",\"ref\":\"r1\",\"code\":\"7KQ2M9XD\",\"name\":\"xxxxxxxxxxxxxxxxxxxxxxxxx\"}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bind-control-name",
+      "description": "A name with a control character is refused.",
+      "section": "bind-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"bind\",\"ref\":\"r1\",\"code\":\"7KQ2M9XD\",\"name\":\"Pilot\\nTwo\"}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "bound",
+      "description": "A bound frame.",
+      "section": "bound-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"bound\",\"ref\":\"r1\",\"binding\":\"b_02\"}"
+      },
+      "expect": {
+        "ok": {
+          "type": "bound",
+          "ref": "r1",
+          "binding": "b_02"
+        }
+      }
+    },
+    {
+      "id": "bind-failed",
+      "description": "A bind_failed frame.",
+      "section": "bind_failed-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"bind_failed\",\"ref\":\"r1\",\"error\":{\"code\":\"expired_code\",\"message\":\"That code has expired.\"}}"
+      },
+      "expect": {
+        "ok": {
+          "type": "bind_failed",
+          "ref": "r1",
+          "error": {
+            "code": "expired_code",
+            "message": "That code has expired."
+          }
+        }
+      }
+    },
+    {
+      "id": "unbind",
+      "description": "An unbind frame.",
+      "section": "unbind-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"unbind\",\"binding\":\"b_02\"}"
+      },
+      "expect": {
+        "ok": {
+          "type": "unbind",
+          "binding": "b_02"
+        }
+      }
+    },
+    {
+      "id": "unlink",
+      "description": "An unlink frame.",
+      "section": "unlink-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"unlink\"}"
+      },
+      "expect": {
+        "ok": {
+          "type": "unlink"
+        }
+      }
+    },
+    {
+      "id": "revoked",
+      "description": "A revoked frame.",
+      "section": "revoked-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"revoked\"}"
+      },
+      "expect": {
+        "ok": {
+          "type": "revoked"
+        }
+      }
+    },
+    {
+      "id": "error",
+      "description": "An error frame.",
+      "section": "error-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"error\",\"error\":{\"code\":\"unauthorized\",\"message\":\"Wrong proof.\"}}"
+      },
+      "expect": {
+        "ok": {
+          "type": "error",
+          "error": {
+            "code": "unauthorized",
+            "message": "Wrong proof."
+          }
+        }
+      }
+    },
+    {
+      "id": "req",
+      "description": "A request with arguments.",
+      "section": "req-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"req\",\"id\":\"q-1\",\"op\":\"get_settings\",\"binding\":\"b_01\",\"args\":{\"arena\":\"duel\"}}"
+      },
+      "expect": {
+        "ok": {
+          "type": "req",
+          "id": "q-1",
+          "op": "get_settings",
+          "binding": "b_01",
+          "args": {
+            "arena": "duel"
+          }
+        }
+      }
+    },
+    {
+      "id": "req-no-args",
+      "description": "args defaults to an empty object.",
+      "section": "req-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"req\",\"id\":\"q-2\",\"op\":\"zone_info\",\"binding\":\"b_01\"}"
+      },
+      "expect": {
+        "ok": {
+          "type": "req",
+          "id": "q-2",
+          "op": "zone_info",
+          "binding": "b_01",
+          "args": {}
+        }
+      }
+    },
+    {
+      "id": "req-unknown-members",
+      "description": "Members a page does not define are dropped.",
+      "section": "frames",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"req\",\"id\":\"q-3\",\"op\":\"zone_info\",\"binding\":\"b_01\",\"priority\":9,\"args\":{}}"
+      },
+      "expect": {
+        "ok": {
+          "type": "req",
+          "id": "q-3",
+          "op": "zone_info",
+          "binding": "b_01",
+          "args": {}
+        }
+      }
+    },
+    {
+      "id": "req-args-array",
+      "description": "args must be an object.",
+      "section": "req-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"req\",\"id\":\"q-4\",\"op\":\"zone_info\",\"binding\":\"b_01\",\"args\":[]}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "req-bad-id",
+      "description": "An id with a slash is refused.",
+      "section": "frames",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"req\",\"id\":\"q/5\",\"op\":\"zone_info\",\"binding\":\"b_01\"}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "req-long-id",
+      "description": "An id of 65 characters is refused.",
+      "section": "frames",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"req\",\"id\":\"qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\",\"op\":\"zone_info\",\"binding\":\"b_01\"}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "req-missing-binding",
+      "description": "A request with no binding is refused.",
+      "section": "req-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"req\",\"id\":\"q-6\",\"op\":\"zone_info\"}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "res-ok",
+      "description": "A successful answer.",
+      "section": "res-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"res\",\"id\":\"q-1\",\"ok\":{\"players\":3}}"
+      },
+      "expect": {
+        "ok": {
+          "type": "res",
+          "id": "q-1",
+          "ok": {
+            "players": 3
+          }
+        }
+      }
+    },
+    {
+      "id": "res-error",
+      "description": "A refused answer.",
+      "section": "res-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"res\",\"id\":\"q-1\",\"error\":{\"code\":\"forbidden\",\"message\":\"Not yours.\"}}"
+      },
+      "expect": {
+        "ok": {
+          "type": "res",
+          "id": "q-1",
+          "error": {
+            "code": "forbidden",
+            "message": "Not yours."
+          }
+        }
+      }
+    },
+    {
+      "id": "res-both",
+      "description": "ok and error together are refused.",
+      "section": "res-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"res\",\"id\":\"q-1\",\"ok\":{},\"error\":{\"code\":\"internal\",\"message\":\"x\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "res-error-no-code",
+      "description": "An error object needs a code.",
+      "section": "error-objects",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"res\",\"id\":\"q-1\",\"error\":{\"message\":\"x\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "unknown-type",
+      "description": "A type this page does not define.",
+      "section": "frames",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"teleport\",\"x\":1}"
+      },
+      "expect": {
+        "error": "unknown_type"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "no-type",
+      "description": "An object without type.",
+      "section": "frames",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"id\":\"q-1\"}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "not-object",
+      "description": "A JSON array is not a frame.",
+      "section": "frames",
+      "op": "parse_frame",
+      "input": {
+        "text": "[1,2,3]"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "not-json",
+      "description": "Text that is not JSON.",
+      "section": "frames",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"ready\","
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "oversize",
+      "description": "A frame over the limit is refused before parsing.",
+      "section": "transport",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"unlink\",\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}",
+        "max_bytes": 32
+      },
+      "expect": {
+        "error": "oversize"
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "at-limit",
+      "description": "A frame exactly at the limit is parsed.",
+      "section": "transport",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"unlink\",\"p\":\"xxxxxxx\"}",
+        "max_bytes": 31
+      },
+      "expect": {
+        "ok": {
+          "type": "unlink"
+        }
+      }
+    },
+    {
+      "id": "oversize-counts-bytes",
+      "description": "The limit counts UTF-8 bytes, not characters.",
+      "section": "transport",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"unlink\",\"p\":\"ééééééééé\"}",
+        "max_bytes": 33
+      },
+      "expect": {
+        "error": "oversize"
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}

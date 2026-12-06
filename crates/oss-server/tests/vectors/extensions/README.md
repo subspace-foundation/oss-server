@@ -14,3 +14,7 @@ check the same cases; `tests/extension.rs` checks the case count.
   which `oss_server::modules::extension::parse_packs_setting` implements.
 
 The frame codec's own vectors run in oss-core (`oss-proto`).
+- `zone-link/` (copied from the spec branch adding zone-link 0.1.0, draft):
+  `parse_frame`, `normalize_code`, `auth_proof` and `answer`, which
+  `oss_server::modules::zonelink::{proto, ops}` implement;
+  `tests/zonelink_vectors.rs` runs them and checks the case counts.

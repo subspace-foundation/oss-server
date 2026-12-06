@@ -42,6 +42,19 @@ pub trait Capabilities: Send + Sync {
     ) -> bool;
     /// Does the global group of `name` have `cap`?
     fn has_capability_by_name(&self, zone: &mut Zone, name: &str, cap: &str) -> bool;
+    /// Would `name` have `cap` in arenas with base name `arena_base` (the
+    /// group the staff list gives that name there, or else their global
+    /// group)? Needs no player to be connected. The default ignores the arena.
+    fn has_capability_by_name_in_arena(
+        &self,
+        zone: &mut Zone,
+        name: &str,
+        arena_base: &str,
+        cap: &str,
+    ) -> bool {
+        let _ = arena_base;
+        self.has_capability_by_name(zone, name, cap)
+    }
     /// Is `a` in a group higher than `b`'s (`higher_than_<group>`)?
     fn higher_than(&self, zone: &mut Zone, a: PlayerId, b: PlayerId) -> bool;
 }
@@ -185,6 +198,24 @@ impl Capabilities for CapMan {
             .1
             .and_then(|s| s.get(GLOBAL_SECTION, name).map(str::to_owned))
             .unwrap_or_else(|| DEFAULT_GROUP.to_owned());
+        group_has(zone, &group, cap)
+    }
+
+    fn has_capability_by_name_in_arena(
+        &self,
+        zone: &mut Zone,
+        name: &str,
+        arena_base: &str,
+        cap: &str,
+    ) -> bool {
+        let staff = files(zone).1;
+        let group = staff
+            .as_ref()
+            .and_then(|s| {
+                s.get(arena_base, name)
+                    .or_else(|| s.get(GLOBAL_SECTION, name))
+            })
+            .map_or_else(|| DEFAULT_GROUP.to_owned(), str::to_owned);
         group_has(zone, &group, cap)
     }
 

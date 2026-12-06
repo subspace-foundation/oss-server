@@ -1,0 +1,253 @@
+//! [`ZoneView`] over the running zone: runs on the game thread.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use super::ops::{ArenaSummary, FileData, MapFile, ZoneView};
+use crate::config::ConfigFile;
+use crate::config::search::{LVL_SEARCH_PATH, LVZ_SEARCH_PATH, is_valid_path};
+use crate::modules::capman::Capabilities;
+use crate::zone::Zone;
+
+/// The running zone, with the link's bindings.
+pub struct LiveZone<'a> {
+    /// The zone.
+    pub zone: &'a mut Zone,
+    /// Binding id → player name.
+    pub bindings: &'a BTreeMap<String, String>,
+}
+
+/// Where an arena's files are: its base name and configuration.
+struct ArenaFiles {
+    basename: String,
+    cfg: Arc<ConfigFile>,
+}
+
+fn file_name(p: &std::path::Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+impl LiveZone<'_> {
+    fn live(&self, name: &str) -> Option<crate::arena::ArenaId> {
+        self.zone
+            .arenas
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case(name))
+            .map(|a| a.id)
+    }
+
+    /// An arena with its own configuration folder (not a template folder).
+    fn has_folder(&self, name: &str) -> bool {
+        is_valid_path(name)
+            && !name.starts_with('(')
+            && self
+                .zone
+                .cfg
+                .source()
+                .find("arenas/%b/arena.conf", &[('b', name)])
+                .is_some()
+    }
+
+    fn folders(&self) -> Vec<String> {
+        let Some(dir) = &self.zone.dir else {
+            return Vec::new();
+        };
+        let Ok(rd) = std::fs::read_dir(dir.root().join("arenas")) else {
+            return Vec::new();
+        };
+        rd.filter_map(Result::ok)
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| (1..=15).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .map(|n| n.to_ascii_lowercase())
+            .filter(|n| self.has_folder(n))
+            .collect()
+    }
+
+    fn files(&mut self, name: &str) -> Option<ArenaFiles> {
+        if let Some(id) = self.live(name) {
+            let a = self.zone.arenas.get(id)?;
+            return Some(ArenaFiles {
+                basename: a.basename.clone(),
+                cfg: a.cfg.clone(),
+            });
+        }
+        if !self.has_folder(name) {
+            return None;
+        }
+        let cfg = self.zone.cfg.open_arena(name).ok()?;
+        Some(ArenaFiles {
+            basename: name.to_owned(),
+            cfg,
+        })
+    }
+
+    /// `mapnewsdl::map_path` for an arena that may not be running.
+    fn find(&self, f: &ArenaFiles, name: Option<&str>) -> Option<PathBuf> {
+        let name = name
+            .map(str::to_owned)
+            .or_else(|| f.cfg.get("General", "Map").map(str::to_owned));
+        let is_lvl = name.as_deref().is_some_and(|n| n.ends_with(".lvl"));
+        let mut repls = vec![('b', f.basename.as_str())];
+        if let Some(n) = name.as_deref() {
+            if !is_valid_path(n) {
+                return None;
+            }
+            repls.push(('m', n));
+        }
+        let path = if is_lvl {
+            LVL_SEARCH_PATH
+        } else {
+            LVZ_SEARCH_PATH
+        };
+        self.zone.cfg.source().find(path, &repls)
+    }
+
+    fn size(&self, p: &std::path::Path) -> Option<u64> {
+        std::fs::metadata(p)
+            .map(|m| m.len())
+            .ok()
+            .or_else(|| self.zone.cfg.source().read(p).map(|d| d.len() as u64))
+    }
+
+    fn read_map(&mut self, name: &str, max: u64) -> MapFile {
+        let Some(f) = self.files(name) else {
+            return MapFile::None;
+        };
+        let Some(p) = self.find(&f, None) else {
+            return MapFile::None;
+        };
+        if self.size(&p).is_none_or(|s| s > max) {
+            return if self.size(&p).is_some() {
+                MapFile::TooLarge
+            } else {
+                MapFile::None
+            };
+        }
+        match self.zone.cfg.source().read(&p) {
+            Some(data) => MapFile::File(FileData {
+                name: file_name(&p),
+                data,
+            }),
+            None => MapFile::None,
+        }
+    }
+}
+
+impl ZoneView for LiveZone<'_> {
+    fn zone_name(&mut self) -> String {
+        self.zone
+            .cfg
+            .global()
+            .get("Directory", "Name")
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    fn players(&mut self) -> usize {
+        self.zone.players.iter().count()
+    }
+
+    fn binding(&mut self, id: &str) -> Option<String> {
+        self.bindings.get(id).cloned()
+    }
+
+    fn arenas(&mut self) -> Vec<ArenaSummary> {
+        let mut names: BTreeMap<String, (bool, usize)> = BTreeMap::new();
+        for n in self.folders() {
+            names.insert(n, (false, 0));
+        }
+        let live: Vec<(String, crate::arena::ArenaId)> = self
+            .zone
+            .arenas
+            .iter()
+            .filter(|a| (1..=15).contains(&a.name.len()))
+            .filter(|a| a.name.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .map(|a| (a.name.to_ascii_lowercase(), a.id))
+            .collect();
+        for (n, id) in live {
+            names.insert(n, (true, self.zone.players.in_arena(id).count()));
+        }
+        names
+            .into_iter()
+            .map(|(name, (live, players))| {
+                let map = match self.read_map(&name, super::ops::MAX_MAP) {
+                    MapFile::File(f) => Some(f),
+                    _ => None,
+                };
+                ArenaSummary {
+                    name,
+                    live,
+                    players,
+                    map,
+                }
+            })
+            .collect()
+    }
+
+    fn arena_exists(&mut self, arena: &str) -> bool {
+        self.live(arena).is_some() || self.has_folder(arena)
+    }
+
+    fn has_cap(&mut self, player: &str, arena: Option<&str>, cap: &str) -> bool {
+        let Some(cm) = self.zone.iface::<dyn Capabilities>() else {
+            // without a capability manager nothing is granted over the link
+            return false;
+        };
+        match arena {
+            None => cm.has_capability_by_name(self.zone, player, cap),
+            Some(a) => {
+                let base = self
+                    .files(a)
+                    .map_or_else(|| crate::arena::basename(a), |f| f.basename);
+                cm.has_capability_by_name_in_arena(self.zone, player, &base, cap)
+            }
+        }
+    }
+
+    fn settings(&mut self, arena: &str) -> Vec<(String, String, String)> {
+        let Some(f) = self.files(arena) else {
+            return Vec::new();
+        };
+        f.cfg
+            .iter()
+            .filter_map(|(k, v)| {
+                let (s, k) = k.split_once(':')?;
+                Some((s.to_owned(), k.to_owned(), v.to_owned()))
+            })
+            .collect()
+    }
+
+    fn map(&mut self, arena: &str, max: u64) -> MapFile {
+        self.read_map(arena, max)
+    }
+
+    fn level_files(&mut self, arena: &str) -> Vec<(String, Option<Vec<u8>>)> {
+        let Some(f) = self.files(arena) else {
+            return Vec::new();
+        };
+        let list = f
+            .cfg
+            .get("General", "LevelFiles")
+            .or_else(|| f.cfg.get("Misc", "LevelFiles"))
+            .map(str::to_owned)
+            .unwrap_or_default();
+        list.split([',', ':', ' '])
+            .filter(|s| !s.is_empty())
+            .take(crate::modules::mapnewsdl::MAX_LVZ_FILES)
+            .map(|item| {
+                let name = item.strip_prefix('+').unwrap_or(item);
+                let shown = std::path::Path::new(name)
+                    .file_name()
+                    .map_or_else(|| name.to_owned(), |n| n.to_string_lossy().into_owned());
+                let data = self
+                    .find(&f, Some(name))
+                    .filter(|p| self.size(p).is_some_and(|s| s <= super::ops::MAX_MAP * 8))
+                    .and_then(|p| self.zone.cfg.source().read(&p));
+                (shown, data)
+            })
+            .collect()
+    }
+}
