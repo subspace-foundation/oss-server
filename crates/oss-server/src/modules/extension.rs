@@ -990,6 +990,34 @@ pub fn held_pack_idx(zone: &Zone, player: PlayerId, pack_id: &str) -> Option<u16
     u16::try_from(idx).ok()
 }
 
+/// The SHA-256 of the `pack_id` archive `player` holds (or was sent), if
+/// any: the archive's identity, for a module that reads the archive itself.
+pub fn held_pack_sha256(zone: &Zone, player: PlayerId, pack_id: &str) -> Option<[u8; 32]> {
+    let s = zone.players.get(player)?.ext.get::<Session>()?;
+    s.offered
+        .iter()
+        .find(|p| p.pack_id == pack_id && s.has(&p.sha256))
+        .map(|p| p.sha256)
+}
+
+/// The bytes of the catalog's archive whose SHA-256 is `sha256`, read again
+/// from the zone's pack folder and checked against that hash. A module that
+/// needs a file from a pack it serves (the `voice` module's phrase table)
+/// reads it this way, and caches what it makes of it by hash.
+pub fn read_pack_archive(zone: &Zone, sha256: &[u8; 32]) -> Option<Vec<u8>> {
+    let c = zone.res.get::<Catalog>()?;
+    let (p, _) = c.packs.iter().find(|(p, _)| p.sha256 == *sha256)?;
+    let [a, b, d] = p.version;
+    let path = c.dir.join(format!("{}-{a}.{b}.{d}.zip", p.pack_id));
+    let zip = zone.cfg.source().read(&path)?;
+    let got: [u8; 32] = Sha256::digest(&zip).into();
+    if got != *sha256 {
+        tracing::warn!(target: "extension", file = %path.display(), "pack archive changed on disk since the zone loaded it");
+        return None;
+    }
+    Some(zip)
+}
+
 /// Whether `player` completed the handshake and holds (or was sent) `pack_id`.
 pub fn has_pack(zone: &Zone, player: PlayerId, pack_id: &str) -> bool {
     zone.players

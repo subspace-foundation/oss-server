@@ -495,6 +495,49 @@ fn fire(
     });
 }
 
+/// Sends `text` as `p`'s own public chat (`team` false) or team chat
+/// (`team` true), as if typed, except that `p` receives the line too and it
+/// is never a command. It obeys the same rules: `None`, and nothing sent, if
+/// `p` is not playing in an arena or may not send that kind of chat now
+/// (its chat mask, the arena's `Chat:RestrictChat`); otherwise the line
+/// counts against flood control, goes through the obscenity filter, fires
+/// [`ChatMessage`], and the players it went to are returned, `p` included.
+/// The `voice` module speaks for a player this way.
+pub fn say_as(zone: &mut Zone, p: PlayerId, team: bool, text: &str) -> Option<Vec<PlayerId>> {
+    let pl = zone.players.get(p)?;
+    let (Some(arena), PlayerStatus::Playing) = (pl.arena, pl.status) else {
+        return None;
+    };
+    let freq = pl.freq;
+    let (kind, mask) = if team {
+        (chat_type::FREQ, mask_type::FREQ)
+    } else {
+        (chat_type::PUBLIC, mask_type::PUB)
+    };
+    if !allowed(zone, p, mask) {
+        return None;
+    }
+    let to: Vec<PlayerId> = zone
+        .players
+        .in_arena(arena)
+        .filter(|o| !team || o.freq == freq)
+        .map(|o| o.id)
+        .collect();
+    reply(zone, &to, kind, 0, p.0 as i16, text);
+    fire(
+        zone,
+        p,
+        Some(arena),
+        kind,
+        0,
+        None,
+        team.then_some(freq),
+        text,
+    );
+    check_flood(zone, p);
+    Some(to)
+}
+
 /// The `chat` module.
 pub struct ChatModule;
 
