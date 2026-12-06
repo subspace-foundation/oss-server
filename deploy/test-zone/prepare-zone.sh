@@ -29,6 +29,8 @@
 #   [Packs] Directory/Optional every zip in --packs, offered, none required
 #   [Extensions]               PositionsExt, PositionDelay, PositionRateRecipients,
 #                              MaxDatagram and Compress, written out at their defaults
+#   [WebStatus] Listen         127.0.0.1:5480, the address the kit's Caddyfile serves
+#                              at /play/api/ (and webstatus in conf/modules.conf)
 # and, with --ship-visual, in arenas/(default)/arena.conf:
 #   [ShipVisual] <Ship>Radius/<Ship>Sheet, and [<Ship>] Radius when 255 or less
 set -euo pipefail
@@ -135,6 +137,12 @@ set_key "$conf" Extensions PositionDelay 5
 set_key "$conf" Extensions PositionRateRecipients 32
 set_key "$conf" Extensions MaxDatagram 1200
 set_key "$conf" Extensions Compress 1
+# webstatus: arenas, players and public chat for the browser page, read-only,
+# on loopback; Caddy serves it at /play/api/ (see docs/webstatus.md)
+set_key "$conf" WebStatus Listen 127.0.0.1:5480
+modules=$zone/conf/modules.conf
+[ -f "$modules" ] || die "oss-server --init-zone wrote no $modules"
+grep -qx 'webstatus' "$modules" || printf '\n;; prepare-zone.sh: the browser page reads this at /play/api/\nwebstatus\n' >>"$modules"
 
 arena_conf="$zone/arenas/(default)/arena.conf"
 for v in "${visuals[@]+"${visuals[@]}"}"; do

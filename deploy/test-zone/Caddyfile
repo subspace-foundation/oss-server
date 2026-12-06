@@ -2,6 +2,13 @@
 # host name and the folder). Caddy gets the certificate by itself; the gateway
 # uses the same one. From subspace-browser-client's examples/Caddyfile.
 test.example.org {
+	# the zone's webstatus module (arenas, players, public chat; read-only
+	# JSON): prepare-zone.sh turns it on at this address. Caddy tries the
+	# longer path first, so this wins over /play/* below.
+	handle_path /play/api/* {
+		reverse_proxy 127.0.0.1:5480
+		header Cache-Control no-store
+	}
 	handle_path /play/* {
 		root * /var/www/oss-test-zone/play
 		file_server
