@@ -9,12 +9,17 @@ use oss_server::config::MemSource;
 use oss_server::runtime::{RunningServer, ServerBuilder};
 
 fn start(global: &str, with_module: bool) -> RunningServer {
+    start_with(
+        global,
+        "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n",
+        with_module,
+    )
+}
+
+fn start_with(global: &str, passwd: &str, with_module: bool) -> RunningServer {
     let src = MemSource::new([
         ("conf/global.conf", global),
-        (
-            "conf/passwd.conf",
-            "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n",
-        ),
+        ("conf/passwd.conf", passwd),
         ("conf/groupdef.conf", "[default]\ncmd_go = 1\n"),
         ("conf/staff.conf", ""),
         ("arenas/(default)/arena.conf", "[Team]\nDesiredTeams = 2\n"),
@@ -347,10 +352,16 @@ fn chat_over_a_websocket() {
     assert_eq!(ws_open(web, None, host, None).err(), Some(403));
 
     let mut bob = Chatter::new(chat, "bob", "");
-    let mut ws = ws_open(web, page, host, Some("198.51.100.9, 203.0.113.7")).expect("upgrade");
+    let mut ws = ws_open(
+        web,
+        page,
+        host,
+        Some("198.51.100.8\r\nX-Forwarded-For: 198.51.100.9, 203.0.113.7"),
+    )
+    .expect("upgrade");
     ws_send(&mut ws, "LOGIN:1;web:carol:pw");
     assert_eq!(ws_wait(&mut ws, "LOGIN"), "LOGINOK:carol");
-    // the zone saw the browser's address (the proxy's last entry) before the login
+    // the zone saw the browser's address (the last header's last entry: the proxy's) before the login
     let (tx, rx) = std::sync::mpsc::channel();
     server.handle().run(move |z| {
         let p = z.players.iter().find(|p| p.name == "carol");
@@ -425,5 +436,61 @@ fn the_bridge_is_off_unless_asked_and_origins_can_be_listed() {
         .err(),
         Some(403)
     );
+    assert!(server.stop().is_some());
+}
+
+#[test]
+fn guessing_and_idling_are_cut_short() {
+    let server = start_with(
+        &format!(
+            "{}ChatLoginSeconds = 1\nChatClientsPerIp = 2\n",
+            BRIDGE.replace("ChatClients = 2", "ChatClients = 10")
+        ),
+        "[General]\nAllowUnknown = yes\nRegisterUnknown = yes\n",
+        true,
+    );
+    let web = server.webstatus_addr().expect("webstatus is on");
+    let page = Some("https://zone.example.org");
+    let host = "zone.example.org";
+
+    // dave registers by logging in once (an open zone keeps the first password)
+    let mut ws = ws_open(web, page, host, Some("198.51.100.20")).expect("upgrade");
+    ws_send(&mut ws, "LOGIN:1;web:dave:right");
+    assert_eq!(ws_wait(&mut ws, "LOGIN"), "LOGINOK:dave");
+    drop(ws);
+
+    // three wrong passwords and the socket is closed
+    let mut ws = ws_open(web, page, host, Some("198.51.100.21")).expect("upgrade");
+    let mut refusals = 0;
+    for _ in 0..5 {
+        ws_send(&mut ws, "LOGIN:1;web:dave:wrong");
+        match ws_recv(&mut ws) {
+            Some(l) if l.starts_with("LOGINBAD:") => refusals += 1,
+            Some(other) => panic!("unexpected {other}"),
+            None => break,
+        }
+    }
+    assert!(ws_recv(&mut ws).is_none(), "closed after the refusals");
+    assert_eq!(refusals, 3, "closed after the third refusal");
+
+    // a socket that never logs in is closed after ChatLoginSeconds
+    let mut idle = ws_open(web, page, host, Some("198.51.100.22")).expect("upgrade");
+    let t = Instant::now();
+    assert_eq!(
+        ws_recv(&mut idle).as_deref(),
+        Some("LOGINBAD:Not logged in in time.")
+    );
+    assert!(ws_recv(&mut idle).is_none());
+    assert!(t.elapsed() < Duration::from_secs(4));
+
+    // ChatClientsPerIp = 2: a third from one address gets 429, another address still fits
+    let a1 = ws_open(web, page, host, Some("203.0.113.30")).expect("first");
+    let a2 = ws_open(web, page, host, Some("203.0.113.30")).expect("second");
+    assert_eq!(
+        ws_open(web, page, host, Some("203.0.113.30")).err(),
+        Some(429)
+    );
+    let b1 = ws_open(web, page, host, Some("203.0.113.31")).expect("another address");
+    drop((a1, a2, b1));
     assert!(server.stop().is_some());
 }

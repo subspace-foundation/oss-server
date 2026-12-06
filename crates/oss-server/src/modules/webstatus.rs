@@ -33,7 +33,11 @@
 //!   address (the last `X-Forwarded-For` entry, which the web server in
 //!   front sets) is what the zone sees, before the login, so IP bans hold.
 //!   The request's `Origin` must be one of `[WebStatus] Origins`, or, with
-//!   none listed, the same host as the request; others get 403.
+//!   none listed, `https://` on the same host as the request (`http://` only
+//!   for `localhost`); others get 403. Against guessing passwords and
+//!   holding slots, a socket is closed after [`MAX_BAD_LOGINS`] refused
+//!   logins, or when it has not logged in within `ChatLoginSeconds`, and one
+//!   address may hold at most `ChatClientsPerIp` sockets (429 past it).
 //!
 //! Only public arena chat (`chat_type` PUBLIC and PUBLIC_MACRO) is kept: never
 //! team, private, staff or channel messages, and never commands (the chat
@@ -53,11 +57,15 @@
 //!   the request's own host only.
 //! - `[WebStatus] ChatClients`: `/chat/ws` connections open at once (default
 //!   20, 1 to 1000); past it, 503.
+//! - `[WebStatus] ChatClientsPerIp`: of those, from one address (default 3,
+//!   1 to 100); past it, 429.
+//! - `[WebStatus] ChatLoginSeconds`: how long a socket may stay open without
+//!   logging in (default 10, 1 to 120).
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -75,6 +83,8 @@ use crate::zone::Zone;
 
 /// Lines kept per arena when `[WebStatus] ChatLines` is not set.
 pub const DEFAULT_CHAT_LINES: usize = 50;
+/// Refused logins after which `/chat/ws` closes the socket.
+pub const MAX_BAD_LOGINS: u32 = 3;
 /// The most `[WebStatus] ChatLines` may keep.
 pub const MAX_CHAT_LINES: usize = 500;
 /// Arenas whose lines are kept at once; past this, lines of arenas that no
@@ -93,6 +103,10 @@ pub struct WebStatusConfig {
     pub origins: Vec<String>,
     /// `/chat/ws` connections open at once.
     pub chat_clients: usize,
+    /// `/chat/ws` connections open at once from one address.
+    pub chat_clients_per_ip: usize,
+    /// How long a `/chat/ws` socket may stay open without logging in.
+    pub chat_login: Duration,
 }
 
 impl WebStatusConfig {
@@ -127,6 +141,11 @@ impl WebStatusConfig {
             chat_bridge: g.get_int("WebStatus", "ChatBridge", 0) != 0,
             origins,
             chat_clients: g.get_int("WebStatus", "ChatClients", 20).clamp(1, 1000) as usize,
+            chat_clients_per_ip: g.get_int("WebStatus", "ChatClientsPerIp", 3).clamp(1, 100)
+                as usize,
+            chat_login: Duration::from_secs(
+                g.get_int("WebStatus", "ChatLoginSeconds", 10).clamp(1, 120) as u64,
+            ),
         })
     }
 }
@@ -276,6 +295,11 @@ struct Bridge {
     origins: Vec<String>,
     max: usize,
     open: AtomicUsize,
+    per_ip_max: usize,
+    per_ip: Mutex<HashMap<IpAddr, usize>>,
+    login: Duration,
+    /// a bad X-Forwarded-For has been logged (once is enough)
+    warned_forwarded: AtomicBool,
 }
 
 /// Builds the router (served by the runtime on `[WebStatus] Listen`, with
@@ -286,6 +310,10 @@ pub fn router(handle: ZoneHandle, cfg: &WebStatusConfig) -> Router {
             origins: cfg.origins.clone(),
             max: cfg.chat_clients,
             open: AtomicUsize::new(0),
+            per_ip_max: cfg.chat_clients_per_ip,
+            per_ip: Mutex::new(HashMap::new()),
+            login: cfg.chat_login,
+            warned_forwarded: AtomicBool::new(false),
         })
     });
     Router::new()
@@ -415,8 +443,19 @@ async fn chat(
 
 // ---- /chat/ws: the chat protocol over a WebSocket ------------------------------
 
-/// True when `origin` may open `/chat/ws`: listed, or (with none listed) the
-/// same host as the request's `host`.
+/// True for `localhost`, `127.0.0.1` and `[::1]` with or without a port.
+fn is_local_host(host_port: &str) -> bool {
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// True when `origin` may open `/chat/ws`: listed, or (with none listed)
+/// `https://` on the same host as the request's `host` (`http://` only for a
+/// local host, for trying a zone on one machine).
 pub fn origin_allowed(origin: Option<&str>, host: Option<&str>, allowed: &[String]) -> bool {
     let Some(origin) = origin.map(|o| o.trim().trim_end_matches('/').to_ascii_lowercase()) else {
         return false;
@@ -424,30 +463,72 @@ pub fn origin_allowed(origin: Option<&str>, host: Option<&str>, allowed: &[Strin
     if !allowed.is_empty() {
         return allowed.contains(&origin);
     }
-    let Some(origin_host) = origin
-        .strip_prefix("https://")
-        .or_else(|| origin.strip_prefix("http://"))
-    else {
-        return false;
+    let origin_host = match origin.strip_prefix("https://") {
+        Some(h) => h,
+        None => match origin.strip_prefix("http://") {
+            Some(h) if is_local_host(h) => h,
+            _ => return false,
+        },
     };
     host.is_some_and(|h| !h.is_empty() && h.trim().eq_ignore_ascii_case(origin_host))
 }
 
-/// The browser's address: the last `X-Forwarded-For` entry (the one the web
-/// server in front added), else the peer's.
-pub fn client_ip(forwarded_for: Option<&str>, peer: IpAddr) -> IpAddr {
-    forwarded_for
-        .and_then(|f| f.rsplit(',').next())
-        .and_then(|ip| ip.trim().parse().ok())
-        .unwrap_or(peer)
+/// The browser's address, from the last `X-Forwarded-For` header's last
+/// entry (the one the web server in front added), else the peer's. The
+/// second value is true when there was such a header but it could not be
+/// read (the peer's address is used then).
+pub fn client_ip(last_forwarded_for: Option<&str>, peer: IpAddr) -> (IpAddr, bool) {
+    let Some(f) = last_forwarded_for else {
+        return (peer, false);
+    };
+    match f
+        .rsplit(',')
+        .next()
+        .map(str::trim)
+        .and_then(|ip| ip.parse().ok())
+    {
+        Some(ip) => (ip, false),
+        None => (peer, true),
+    }
 }
 
-/// Gives back a `/chat/ws` slot when dropped.
-struct Slot(Arc<Bridge>);
+/// A `/chat/ws` connection's place, given back when dropped.
+struct Slot(Arc<Bridge>, IpAddr);
+
+impl Slot {
+    /// Takes a place for `ip`, or says why not.
+    fn take(bridge: Arc<Bridge>, ip: IpAddr) -> Result<Self, (StatusCode, &'static str)> {
+        let Ok(mut per_ip) = bridge.per_ip.lock() else {
+            return Err((StatusCode::SERVICE_UNAVAILABLE, "try again"));
+        };
+        let mine = per_ip.get(&ip).copied().unwrap_or(0);
+        if mine >= bridge.per_ip_max {
+            return Err((
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many chat connections from your address",
+            ));
+        }
+        if bridge.open.load(Ordering::SeqCst) >= bridge.max {
+            return Err((StatusCode::SERVICE_UNAVAILABLE, "too many chat connections"));
+        }
+        bridge.open.fetch_add(1, Ordering::SeqCst);
+        per_ip.insert(ip, mine + 1);
+        drop(per_ip);
+        Ok(Self(bridge, ip))
+    }
+}
 
 impl Drop for Slot {
     fn drop(&mut self) {
         self.0.open.fetch_sub(1, Ordering::SeqCst);
+        if let Ok(mut per_ip) = self.0.per_ip.lock()
+            && let Some(n) = per_ip.get_mut(&self.1)
+        {
+            *n -= 1;
+            if *n == 0 {
+                per_ip.remove(&self.1);
+            }
+        }
     }
 }
 
@@ -464,15 +545,20 @@ async fn chat_ws(
     if !origin_allowed(text(header::ORIGIN), text(header::HOST), &bridge.origins) {
         return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
     }
-    if bridge.open.fetch_add(1, Ordering::SeqCst) >= bridge.max {
-        bridge.open.fetch_sub(1, Ordering::SeqCst);
-        return (StatusCode::SERVICE_UNAVAILABLE, "too many chat connections").into_response();
+    let last_forwarded = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .next_back()
+        .map(|v| v.to_str().unwrap_or(""));
+    let (ip, unreadable) = client_ip(last_forwarded, peer.ip());
+    if unreadable && !bridge.warned_forwarded.swap(true, Ordering::Relaxed) {
+        tracing::warn!(target: "webstatus", "chat bridge: an X-Forwarded-For header could not be read; using the peer's address (logged once)");
     }
-    let slot = Slot(bridge);
-    let ip = client_ip(
-        headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()),
-        peer.ip(),
-    );
+    let login = bridge.login;
+    let slot = match Slot::take(bridge, ip) {
+        Ok(s) => s,
+        Err(e) => return e.into_response(),
+    };
     let chat = match on_zone(&st, |z| crate::modules::chatnet::local_addr(z)).await {
         Ok(Some(a)) => a,
         _ => {
@@ -485,9 +571,10 @@ async fn chat_ws(
     };
     let handle = st.handle.clone();
     ws.max_message_size(crate::modules::chatnet::MAX_LINE + 2)
+        .max_frame_size(crate::modules::chatnet::MAX_LINE + 2)
         .on_upgrade(move |socket| async move {
             let _slot = slot;
-            run_bridge(socket, chat, ip, handle).await;
+            run_bridge(socket, chat, ip, handle, login).await;
         })
 }
 
@@ -518,7 +605,13 @@ async fn claim_address(handle: &ZoneHandle, local: SocketAddr, ip: IpAddr) -> bo
     false
 }
 
-async fn run_bridge(mut socket: WebSocket, chat: SocketAddr, ip: IpAddr, handle: ZoneHandle) {
+async fn run_bridge(
+    mut socket: WebSocket,
+    chat: SocketAddr,
+    ip: IpAddr,
+    handle: ZoneHandle,
+    login: Duration,
+) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let Ok(tcp) = tokio::net::TcpStream::connect(chat).await else {
         return;
@@ -534,8 +627,18 @@ async fn run_bridge(mut socket: WebSocket, chat: SocketAddr, ip: IpAddr, handle:
     let (rd, mut wr) = tcp.into_split();
     let mut rd = BufReader::new(rd);
     let mut line = Vec::new();
+    let mut logged_in = false;
+    let mut refused = 0u32;
+    let deadline = tokio::time::sleep(login);
+    tokio::pin!(deadline);
     loop {
         tokio::select! {
+            () = &mut deadline, if !logged_in => {
+                let _ = socket
+                    .send(Message::Text("LOGINBAD:Not logged in in time.".into()))
+                    .await;
+                break;
+            }
             n = rd.read_until(b'\n', &mut line) => {
                 match n {
                     Ok(0) | Err(_) => break,
@@ -545,8 +648,16 @@ async fn run_bridge(mut socket: WebSocket, chat: SocketAddr, ip: IpAddr, handle:
                         }
                         let text = crate::config::latin1(&line);
                         line.clear();
+                        let bad = text.starts_with("LOGINBAD:");
+                        logged_in |= text.starts_with("LOGINOK:");
                         if socket.send(Message::Text(text.into())).await.is_err() {
                             break;
+                        }
+                        if bad {
+                            refused += 1;
+                            if refused >= MAX_BAD_LOGINS {
+                                break;
+                            }
                         }
                     }
                 }
@@ -646,6 +757,32 @@ mod tests {
             None,
             &none
         ));
+        // the same host over plain http only on this machine
+        assert!(!origin_allowed(
+            Some("http://zone.example.org"),
+            host,
+            &none
+        ));
+        assert!(origin_allowed(
+            Some("http://localhost:8000"),
+            Some("localhost:8000"),
+            &none
+        ));
+        assert!(origin_allowed(
+            Some("http://127.0.0.1:8000"),
+            Some("127.0.0.1:8000"),
+            &none
+        ));
+        assert!(origin_allowed(
+            Some("http://[::1]:8000"),
+            Some("[::1]:8000"),
+            &none
+        ));
+        assert!(!origin_allowed(
+            Some("http://localhost.example.org"),
+            Some("localhost.example.org"),
+            &none
+        ));
         let listed = vec!["https://zone.example.org".to_owned()];
         assert!(origin_allowed(
             Some("https://zone.example.org"),
@@ -662,17 +799,16 @@ mod tests {
     #[test]
     fn forwarded_address() {
         let peer: IpAddr = [127, 0, 0, 1].into();
-        assert_eq!(client_ip(None, peer), peer);
-        assert_eq!(
-            client_ip(Some("203.0.113.7"), peer),
-            IpAddr::from([203, 0, 113, 7])
-        );
+        let far = IpAddr::from([203, 0, 113, 7]);
+        assert_eq!(client_ip(None, peer), (peer, false));
+        assert_eq!(client_ip(Some("203.0.113.7"), peer), (far, false));
         assert_eq!(
             client_ip(Some("198.51.100.1, 203.0.113.7"), peer),
-            IpAddr::from([203, 0, 113, 7]),
+            (far, false),
             "the last entry is the one the proxy added"
         );
-        assert_eq!(client_ip(Some("junk"), peer), peer);
+        assert_eq!(client_ip(Some("junk"), peer), (peer, true));
+        assert_eq!(client_ip(Some(""), peer), (peer, true));
     }
 
     #[test]

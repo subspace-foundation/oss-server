@@ -72,11 +72,27 @@ to the zone's chat port and back:
 The page is an ordinary chat client: it logs in through the zone's own login check, so a page
 login is the same name and password as in the game. It sits in the arena as a spectator, and the
 zone's flood control and bans apply. The zone records the browser's address before the login
-(the last `X-Forwarded-For` entry, which the web server in front sets), so an IP ban holds on
-the web too. A message containing a line break closes the connection.
+(the last entry of the last `X-Forwarded-For` header, which the web server in front sets), so an
+IP ban holds on the web too. Caddy's `reverse_proxy` sets that header to the address it was
+connected from. If a CDN or another proxy sits in front of Caddy, that address is the proxy's, and
+every chatter shares it (and its limits) unless Caddy is told to trust the proxy: set
+[`trusted_proxies`](https://caddyserver.com/docs/caddyfile/options#trusted-proxies) to the proxy's
+ranges, and Caddy then passes the browser's address on. A header that can't be read is logged once,
+and the peer's address is used instead.
+
+Against password guessing and held slots:
+- a socket is closed after 3 refused logins (`LOGINBAD`);
+- a socket that has not logged in within `ChatLoginSeconds` is sent `LOGINBAD:Not logged in in
+  time.` and closed;
+- one address may hold at most `ChatClientsPerIp` sockets.
+
+A message containing a line break closes the connection, and a frame or message longer than the
+chat protocol's longest line is refused before it is read.
 
 | Setting | |
 |---|---|
 | `ChatBridge` | 1 turns `/chat/ws` on (default 0: it answers 404). |
-| `Origins` | The page origins that may connect, separated by spaces or commas, e.g. `https://zone.example.org`. Unset: only a page on the same host as the request (`Origin` matches `Host`). Others get 403. |
+| `Origins` | The page origins that may connect, separated by spaces or commas, e.g. `https://zone.example.org`. Unset: only an `https://` page on the same host as the request (`Origin` matches `Host`); plain `http://` only for `localhost`. Others get 403. |
 | `ChatClients` | Connections open at once, default 20 (1 to 1000). Past it, 503. |
+| `ChatClientsPerIp` | Of those, from one address, default 3 (1 to 100). Past it, 429. |
+| `ChatLoginSeconds` | How long a connection may stay open without logging in, default 10 (1 to 120). |
