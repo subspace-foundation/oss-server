@@ -34,7 +34,8 @@ NAME=$name PASSWORD=$password python3 -I -c '
 import hashlib, os
 name, pw = os.environ["NAME"], os.environ["PASSWORD"]
 buf = bytearray(56)
-n = name.lower().encode("latin-1")[:23]
+# ASCII-only lowercasing, as hash_password in the server (to_ascii_lowercase)
+n = bytes(b + 32 if 65 <= b <= 90 else b for b in name.encode("latin-1"))[:23]
 p = pw.encode("latin-1")[:31]
 buf[:len(n)] = n
 buf[24:24 + len(p)] = p

@@ -60,6 +60,8 @@ run "$Z"; check "staff listed in either form of [Users] are enough" '[ $? = 0 ]'
 run; check "no zone folder is an error" '[ $? = 2 ]'
 check "passwd-hash.sh prints the line ?passwd would (a hash the server accepted in a play test)" \
 	'[ "$(echo sysop-local-pw | bash "$here/passwd-hash.sh" Sysop)" = "users:Sysop = b27bd307ab49b3365f95b529241101f0" ]'
+check "passwd-hash.sh lowercases ASCII only, as the server does (É stays É)" \
+	'[ "$(echo pw | bash "$here/passwd-hash.sh" "Ébc")" = "users:Ébc = $(python3 -I -c "import hashlib; b = bytearray(56); n = \"Ébc\".encode(\"latin-1\"); b[:len(n)] = n; b[24:26] = b\"pw\"; print(hashlib.md5(bytes(b)).hexdigest())")" ]'
 check "passwd-hash.sh refuses a trailing space and an empty password" \
 	'! echo pw | bash "$here/passwd-hash.sh" "Sysop " 2>/dev/null && ! echo | bash "$here/passwd-hash.sh" Sysop 2>/dev/null'
 run "$T/nothing"; check "a folder with no passwd.conf is an error" '[ $? = 2 ]'

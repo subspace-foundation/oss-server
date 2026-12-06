@@ -46,8 +46,7 @@
 //!   name `passwd.conf` would not read back as itself (a trailing space,
 //!   which the parser trims, would land on another name's entry); and any
 //!   name `staff.conf` gives a group, so staff are registered by hand (a
-//!   hash in `[Users]`, or `?set_local_password` by an authenticated
-//!   sysop). With a zone password set it does nothing: the zone password
+//!   hash in `[Users]`; `deploy/test-zone/passwd-hash.sh` prints one). With a zone password set it does nothing: the zone password
 //!   decides. It wins over `AllowAnyLogin`: with both, names are kept.
 //!
 //! If neither key is set, [`AuthFileModule::post_load`] generates a zone
@@ -384,7 +383,7 @@ fn registration_refused(zone: &mut Zone, name: &str, pass: &str) -> Option<(u8, 
         ));
     }
     if is_staff_name(zone, name) {
-        tracing::warn!(target: "auth_file", name = %name, "a staff.conf name with no [Users] entry tried to log in on an open zone; give it a password (deploy/test-zone/passwd-hash.sh, or ?set_local_password)");
+        tracing::warn!(target: "auth_file", name = %name, "a staff.conf name with no [Users] entry tried to log in on an open zone; give it a [Users] entry (deploy/test-zone/passwd-hash.sh prints one)");
         return Some((
             auth_code::NO_PERMISSION,
             "This name belongs to the zone's staff.",

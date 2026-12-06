@@ -19,8 +19,8 @@
 # staff name (the server refuses it, so nobody else can take it), which
 # would leave that staff member unable to log in. Give each one a password
 # first: append the line deploy/test-zone/passwd-hash.sh <name> prints to
-# passwd.conf, or have an authenticated sysop run ?set_local_password on
-# them while they are logged in. Or take the name out of staff.conf.
+# passwd.conf (see docs/test-zone.md for ?set_local_password and its
+# catch). Or take the name out of staff.conf.
 # (It reads staff.conf itself, not its #include files; the server checks
 # those too.)
 set -euo pipefail
@@ -92,7 +92,7 @@ fi
 
 if [ -f "$staff" ]; then
 	missing=$(comm -23 <(entries "$staff" '*' | sort -u) <(entries "$passwd" users | sort -u))
-	[ -z "$missing" ] || die "staff.conf names with no [Users] entry in passwd.conf, which anyone could register once the zone is open: $(tr '\n' ' ' <<<"$missing")(an open zone never registers a staff name, so each needs a password first: append the line deploy/test-zone/passwd-hash.sh <name> prints to passwd.conf, or have an authenticated sysop run ?set_local_password on them; or take the name out of staff.conf)"
+	[ -z "$missing" ] || die "staff.conf names with no [Users] entry in passwd.conf, which anyone could register once the zone is open: $(tr '\n' ' ' <<<"$missing")(an open zone never registers a staff name, so each needs a password first: append the line deploy/test-zone/passwd-hash.sh <name> prints to passwd.conf; or take the name out of staff.conf)"
 fi
 
 if is_open; then

@@ -89,8 +89,8 @@ The zone has these settings:
   logs it (`journalctl -u oss-test-zone | grep password=`) and keeps it in
   `conf/passwd.conf` as `ZonePassword`. Players log in with any name and that password, so
   publish it beside the address. It doesn't authenticate anyone, so nobody gets a staff
-  group from it. For staff, list a name in `[Users]` (its password hash comes from `?passwd`)
-  and give it a group in `conf/staff.conf`. Don't set `AllowAnyLogin` on a public zone: the
+  group from it. For staff, list a name in `[Users]` (append the line
+  `deploy/test-zone/passwd-hash.sh <name>` prints) and give it a group in `conf/staff.conf`. Don't set `AllowAnyLogin` on a public zone: the
   zone warns against it at every start. For real accounts, run the bundled `oss-biller`
   with registration (see `[Billing]` in `conf/global.conf`).
 - **An open zone:** `prepare-zone.sh --open`, or `deploy/test-zone/open-zone.sh <zone dir>`
@@ -102,8 +102,10 @@ The zone has these settings:
   empty password or a name ending in a space; it refuses those logins instead. So the script
   refuses while `staff.conf` names someone with no `[Users]` entry, who could not log in
   afterwards. Give them a password first: append the line `deploy/test-zone/passwd-hash.sh <name>`
-  prints to `conf/passwd.conf`, or have an authenticated sysop run `?set_local_password` on them
-  while they are logged in (`?passwd` needs the player to be authenticated already). Passwords are kept as ASSS's `passwd.conf` keeps them (an unsalted MD5),
+  prints to `conf/passwd.conf` (`?passwd` can't do it: it needs the player to be authenticated
+  already). If you use `?set_local_password` instead, know that it stores the password the player logged in
+  with: on a zone with a zone password that is the zone password, so the staff member must type
+  `?passwd <their own>` right after, or anyone who knows the zone password can log in as them. Passwords are kept as ASSS's `passwd.conf` keeps them (an unsalted MD5),
   so a zone that wants stronger storage runs `oss-biller --registration auto` instead.
   `open-zone.sh --check <zone dir>` says whether a zone is open.
 - **Packs:** all three example packs are offered as optional, and none is required, so
