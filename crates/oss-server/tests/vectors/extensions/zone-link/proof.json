@@ -1,0 +1,56 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "zone-link",
+  "spec_version": "0.1.0",
+  "description": "The HMAC-SHA256 proof a linked zone sends in auth.",
+  "cases": [
+    {
+      "id": "proof-example",
+      "description": "The proof over an invented secret, zone id and nonce.",
+      "section": "the-proof",
+      "op": "auth_proof",
+      "input": {
+        "secret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "zone_id": "z_4f2a",
+        "nonce": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
+      },
+      "expect": {
+        "ok": {
+          "proof": "9bfee93db6833b1c6210981c5799d613f751640aece3261c3ce0679b32713a4c"
+        }
+      }
+    },
+    {
+      "id": "proof-other-zone",
+      "description": "The zone id is part of the message: another id gives another proof.",
+      "section": "the-proof",
+      "op": "auth_proof",
+      "input": {
+        "secret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "zone_id": "z_4f2b",
+        "nonce": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
+      },
+      "expect": {
+        "ok": {
+          "proof": "ecf7c11f4310d732a1a15adbaa3c77bb54710229d43bb972bc945bab8f5398c3"
+        }
+      }
+    },
+    {
+      "id": "proof-second-secret",
+      "description": "A second secret and nonce.",
+      "section": "the-proof",
+      "op": "auth_proof",
+      "input": {
+        "secret": "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f",
+        "zone_id": "Zone-7_x",
+        "nonce": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      },
+      "expect": {
+        "ok": {
+          "proof": "48f7e0ebdbb0c49695f0ed13c926ab69da1a898a7c4a9999839a55af1167c649"
+        }
+      }
+    }
+  ]
+}
