@@ -2,7 +2,8 @@
 
 `webstatus` lets a zone's web page show the arenas, who is in them and what is said in public,
 without speaking the game protocol. It is read-only JSON over HTTP, and it is off unless you turn
-it on.
+it on. With `ChatBridge` on, the page can also talk, through the zone's own chat protocol (see
+[Talking from the page](#talking-from-the-page)).
 
 ## Turning it on
 
@@ -35,7 +36,8 @@ none). They are kept in memory only.
 
 ## Endpoints
 
-All `GET`, all JSON, all `Cache-Control: no-store`. Nothing else is routed.
+All `GET`, all JSON, all `Cache-Control: no-store`. Apart from `/chat/ws` (below), nothing else is
+routed.
 
 | Request | Answer |
 |---|---|
@@ -54,3 +56,27 @@ treat a missing or unknown `kind` as public chat.
   private, remote, channel and staff messages never are, and neither are commands. With the
   `obscene` module loaded, lines are filtered as they are for a player who has the filter on.
 - **No player ids, squads, addresses or client types.** Only names, ships and frequencies.
+
+## Talking from the page
+
+With `[WebStatus] ChatBridge = 1` (and the `chatnet` module loaded), `GET /chat/ws` is a
+WebSocket that carries the zone's chat protocol (ASSS's ChatNet), one line per text message,
+to the zone's chat port and back:
+
+```
+→ LOGIN:1;my-page:<name>:<password>     ← LOGINOK:<name>   (or LOGINBAD:<reason>)
+→ GO:                                    ← INARENA:0:<freq>, PLAYER:..., ENTERING:..., LEAVING:...
+→ SEND:PUB:hello                         ← MSG:PUB:<name>:<text>, MSG:ARENA:<text>, ...
+```
+
+The page is an ordinary chat client: it logs in through the zone's own login check, so a page
+login is the same name and password as in the game. It sits in the arena as a spectator, and the
+zone's flood control and bans apply. The zone records the browser's address before the login
+(the last `X-Forwarded-For` entry, which the web server in front sets), so an IP ban holds on
+the web too. A message containing a line break closes the connection.
+
+| Setting | |
+|---|---|
+| `ChatBridge` | 1 turns `/chat/ws` on (default 0: it answers 404). |
+| `Origins` | The page origins that may connect, separated by spaces or commas, e.g. `https://zone.example.org`. Unset: only a page on the same host as the request (`Origin` matches `Host`). Others get 403. |
+| `ChatClients` | Connections open at once, default 20 (1 to 1000). Past it, 503. |

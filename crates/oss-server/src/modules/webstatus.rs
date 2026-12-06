@@ -24,6 +24,17 @@
 //!   `after` on the next call. `kind` is `"pub"`; `at` is milliseconds since
 //!   1970.
 //!
+//! - `GET /chat/ws` (only with `[WebStatus] ChatBridge = 1`): a WebSocket that
+//!   carries the zone's own chat protocol (see [`chatnet`](super::chatnet)),
+//!   one line per text message, to the zone's chat port and back. The page
+//!   logs in with `LOGIN:1;<client>:<name>:<password>`, enters with
+//!   `GO:<arena>` and talks with `SEND:PUB:<text>`; the zone's login check,
+//!   flood control and bans apply as to any chat client. The browser's
+//!   address (the last `X-Forwarded-For` entry, which the web server in
+//!   front sets) is what the zone sees, before the login, so IP bans hold.
+//!   The request's `Origin` must be one of `[WebStatus] Origins`, or, with
+//!   none listed, the same host as the request; others get 403.
+//!
 //! Only public arena chat (`chat_type` PUBLIC and PUBLIC_MACRO) is kept: never
 //! team, private, staff or channel messages, and never commands (the chat
 //! module does not report those as chat). With the `obscene` module loaded,
@@ -35,13 +46,23 @@
 //!   A non-loopback address is refused (logged; the module stays off).
 //! - `[WebStatus] ChatLines`: lines kept per arena (default 50, at most 500;
 //!   0 keeps none, and `/chat` always answers with no lines).
+//! - `[WebStatus] ChatBridge`: 1 turns on `/chat/ws` (default 0). It needs the
+//!   `chatnet` module.
+//! - `[WebStatus] Origins`: the page origins allowed to open `/chat/ws`,
+//!   separated by spaces or commas (e.g. `https://zone.example.org`). Unset:
+//!   the request's own host only.
+//! - `[WebStatus] ChatClients`: `/chat/ws` connections open at once (default
+//!   20, 1 to 1000); past it, 503.
 
 use std::collections::{HashMap, VecDeque};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::extract::{Query, State};
-use axum::http::{StatusCode, header};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -65,6 +86,13 @@ const MAX_ARENAS: usize = 256;
 pub struct WebStatusConfig {
     /// Where to listen (a loopback address).
     pub listen: SocketAddr,
+    /// `/chat/ws` is on.
+    pub chat_bridge: bool,
+    /// Origins allowed to open `/chat/ws` (lower case, no trailing `/`);
+    /// empty: the request's own host.
+    pub origins: Vec<String>,
+    /// `/chat/ws` connections open at once.
+    pub chat_clients: usize,
 }
 
 impl WebStatusConfig {
@@ -86,7 +114,20 @@ impl WebStatusConfig {
             tracing::error!(target: "webstatus", "WebStatus:Listen must be a loopback address (put a web server in front of it); webstatus is off");
             return None;
         }
-        Some(Self { listen })
+        let g = zone.cfg.global();
+        let origins = g
+            .get("WebStatus", "Origins")
+            .unwrap_or_default()
+            .split([' ', ',', '\t'])
+            .map(|o| o.trim().trim_end_matches('/').to_ascii_lowercase())
+            .filter(|o| !o.is_empty())
+            .collect();
+        Some(Self {
+            listen,
+            chat_bridge: g.get_int("WebStatus", "ChatBridge", 0) != 0,
+            origins,
+            chat_clients: g.get_int("WebStatus", "ChatClients", 20).clamp(1, 1000) as usize,
+        })
     }
 }
 
@@ -228,15 +269,31 @@ impl Module for WebStatusModule {
 #[derive(Clone)]
 struct WebState {
     handle: ZoneHandle,
+    bridge: Option<Arc<Bridge>>,
 }
 
-/// Builds the router (served by the runtime on `[WebStatus] Listen`).
-pub fn router(handle: ZoneHandle) -> Router {
+struct Bridge {
+    origins: Vec<String>,
+    max: usize,
+    open: AtomicUsize,
+}
+
+/// Builds the router (served by the runtime on `[WebStatus] Listen`, with
+/// the peer address as [`ConnectInfo`]).
+pub fn router(handle: ZoneHandle, cfg: &WebStatusConfig) -> Router {
+    let bridge = cfg.chat_bridge.then(|| {
+        Arc::new(Bridge {
+            origins: cfg.origins.clone(),
+            max: cfg.chat_clients,
+            open: AtomicUsize::new(0),
+        })
+    });
     Router::new()
         .route("/arenas", get(arenas))
         .route("/players", get(players))
         .route("/chat", get(chat))
-        .with_state(WebState { handle })
+        .route("/chat/ws", get(chat_ws))
+        .with_state(WebState { handle, bridge })
 }
 
 async fn on_zone<T: Send + 'static>(
@@ -356,6 +413,166 @@ async fn chat(
     Ok(fresh(page))
 }
 
+// ---- /chat/ws: the chat protocol over a WebSocket ------------------------------
+
+/// True when `origin` may open `/chat/ws`: listed, or (with none listed) the
+/// same host as the request's `host`.
+pub fn origin_allowed(origin: Option<&str>, host: Option<&str>, allowed: &[String]) -> bool {
+    let Some(origin) = origin.map(|o| o.trim().trim_end_matches('/').to_ascii_lowercase()) else {
+        return false;
+    };
+    if !allowed.is_empty() {
+        return allowed.contains(&origin);
+    }
+    let Some(origin_host) = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    host.is_some_and(|h| !h.is_empty() && h.trim().eq_ignore_ascii_case(origin_host))
+}
+
+/// The browser's address: the last `X-Forwarded-For` entry (the one the web
+/// server in front added), else the peer's.
+pub fn client_ip(forwarded_for: Option<&str>, peer: IpAddr) -> IpAddr {
+    forwarded_for
+        .and_then(|f| f.rsplit(',').next())
+        .and_then(|ip| ip.trim().parse().ok())
+        .unwrap_or(peer)
+}
+
+/// Gives back a `/chat/ws` slot when dropped.
+struct Slot(Arc<Bridge>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.open.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+async fn chat_ws(
+    State(st): State<WebState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let Some(bridge) = st.bridge.clone() else {
+        return (StatusCode::NOT_FOUND, "the chat bridge is off").into_response();
+    };
+    let text = |h: header::HeaderName| headers.get(h).and_then(|v| v.to_str().ok());
+    if !origin_allowed(text(header::ORIGIN), text(header::HOST), &bridge.origins) {
+        return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
+    }
+    if bridge.open.fetch_add(1, Ordering::SeqCst) >= bridge.max {
+        bridge.open.fetch_sub(1, Ordering::SeqCst);
+        return (StatusCode::SERVICE_UNAVAILABLE, "too many chat connections").into_response();
+    }
+    let slot = Slot(bridge);
+    let ip = client_ip(
+        headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()),
+        peer.ip(),
+    );
+    let chat = match on_zone(&st, |z| crate::modules::chatnet::local_addr(z)).await {
+        Ok(Some(a)) => a,
+        _ => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the zone's chat port is not open",
+            )
+                .into_response();
+        }
+    };
+    let handle = st.handle.clone();
+    ws.max_message_size(crate::modules::chatnet::MAX_LINE + 2)
+        .on_upgrade(move |socket| async move {
+            let _slot = slot;
+            run_bridge(socket, chat, ip, handle).await;
+        })
+}
+
+/// Has the zone record `ip` as the address of the chat player connected
+/// from `local` (our end of the TCP connection). Waits for chatnet to
+/// accept it (it does each tick), up to about two seconds.
+async fn claim_address(handle: &ZoneHandle, local: SocketAddr, ip: IpAddr) -> bool {
+    for _ in 0..200 {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if !handle.run(move |z| {
+            let found = z
+                .players
+                .iter_mut()
+                .find(|p| p.kind == crate::player::ClientKind::Chat && p.addr == Some(local));
+            let ok = found.is_some_and(|p| {
+                p.addr = Some(SocketAddr::new(ip, 0));
+                true
+            });
+            let _ = tx.send(ok);
+        }) {
+            return false;
+        }
+        if rx.await.unwrap_or(false) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+async fn run_bridge(mut socket: WebSocket, chat: SocketAddr, ip: IpAddr, handle: ZoneHandle) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let Ok(tcp) = tokio::net::TcpStream::connect(chat).await else {
+        return;
+    };
+    let _ = tcp.set_nodelay(true);
+    let Ok(local) = tcp.local_addr() else {
+        return;
+    };
+    if !claim_address(&handle, local, ip).await {
+        tracing::warn!(target: "webstatus", "chat bridge: the zone did not take the connection");
+        return;
+    }
+    let (rd, mut wr) = tcp.into_split();
+    let mut rd = BufReader::new(rd);
+    let mut line = Vec::new();
+    loop {
+        tokio::select! {
+            n = rd.read_until(b'\n', &mut line) => {
+                match n {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        while matches!(line.last(), Some(b'\n' | b'\r')) {
+                            line.pop();
+                        }
+                        let text = crate::config::latin1(&line);
+                        line.clear();
+                        if socket.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            msg = socket.recv() => match msg {
+                Some(Ok(Message::Text(t))) => {
+                    let t = t.as_str().trim_end_matches(['\r', '\n']);
+                    // one line per message: an embedded line break would be a second line
+                    if t.contains(['\r', '\n']) || t.len() > crate::modules::chatnet::MAX_LINE {
+                        break;
+                    }
+                    let mut out = crate::config::to_latin1(t);
+                    out.push(b'\n');
+                    if wr.write_all(&out).await.is_err() {
+                        break;
+                    }
+                }
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                _ => break,
+            },
+        }
+    }
+    let _ = wr.shutdown().await;
+    let _ = socket.send(Message::Close(None)).await;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -405,6 +622,57 @@ mod tests {
         log.push("new", "x", "t", |a| a == "a0");
         assert_eq!(log.since("new", 0).0.len(), 1);
         assert_eq!(log.arenas.len(), 2);
+    }
+
+    #[test]
+    fn origins() {
+        let none: Vec<String> = Vec::new();
+        let host = Some("zone.example.org");
+        assert!(origin_allowed(
+            Some("https://zone.example.org"),
+            host,
+            &none
+        ));
+        assert!(origin_allowed(
+            Some("HTTPS://Zone.Example.org/"),
+            host,
+            &none
+        ));
+        assert!(!origin_allowed(Some("https://evil.example"), host, &none));
+        assert!(!origin_allowed(None, host, &none));
+        assert!(!origin_allowed(Some("null"), host, &none));
+        assert!(!origin_allowed(
+            Some("https://zone.example.org"),
+            None,
+            &none
+        ));
+        let listed = vec!["https://zone.example.org".to_owned()];
+        assert!(origin_allowed(
+            Some("https://zone.example.org"),
+            Some("127.0.0.1:5480"),
+            &listed
+        ));
+        assert!(!origin_allowed(
+            Some("http://zone.example.org"),
+            host,
+            &listed
+        ));
+    }
+
+    #[test]
+    fn forwarded_address() {
+        let peer: IpAddr = [127, 0, 0, 1].into();
+        assert_eq!(client_ip(None, peer), peer);
+        assert_eq!(
+            client_ip(Some("203.0.113.7"), peer),
+            IpAddr::from([203, 0, 113, 7])
+        );
+        assert_eq!(
+            client_ip(Some("198.51.100.1, 203.0.113.7"), peer),
+            IpAddr::from([203, 0, 113, 7]),
+            "the last entry is the one the proxy added"
+        );
+        assert_eq!(client_ip(Some("junk"), peer), peer);
     }
 
     #[test]

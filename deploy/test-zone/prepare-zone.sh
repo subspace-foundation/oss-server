@@ -31,6 +31,8 @@
 #                              MaxDatagram and Compress, written out at their defaults
 #   [WebStatus] Listen         127.0.0.1:5480, the address the kit's Caddyfile serves
 #                              at /play/api/ (and webstatus in conf/modules.conf)
+#   [WebStatus] ChatBridge     1: the page can talk through /play/api/chat/ws, from
+#                              its own host only
 # and, with --ship-visual, in arenas/(default)/arena.conf:
 #   [ShipVisual] <Ship>Radius/<Ship>Sheet, and [<Ship>] Radius when 255 or less
 set -euo pipefail
@@ -140,6 +142,7 @@ set_key "$conf" Extensions Compress 1
 # webstatus: arenas, players and public chat for the browser page, read-only,
 # on loopback; Caddy serves it at /play/api/ (see docs/webstatus.md)
 set_key "$conf" WebStatus Listen 127.0.0.1:5480
+set_key "$conf" WebStatus ChatBridge 1
 modules=$zone/conf/modules.conf
 [ -f "$modules" ] || die "oss-server --init-zone wrote no $modules"
 grep -qx 'webstatus' "$modules" || printf '\n;; prepare-zone.sh: the browser page reads this at /play/api/\nwebstatus\n' >>"$modules"

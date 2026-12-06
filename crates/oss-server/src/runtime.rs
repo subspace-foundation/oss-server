@@ -597,7 +597,8 @@ impl ServerBuilder {
                     Ok(l) => {
                         web_addr = l.local_addr().ok();
                         tracing::info!(target: "webstatus", addr = ?web_addr, "webstatus listening");
-                        let app = crate::modules::webstatus::router(handle.clone());
+                        let app = crate::modules::webstatus::router(handle.clone(), &cfg)
+                            .into_make_service_with_connect_info::<SocketAddr>();
                         tasks.push(tokio::spawn(async move {
                             if let Err(e) = axum::serve(l, app).await {
                                 tracing::error!(target: "webstatus", "webstatus stopped: {e}");

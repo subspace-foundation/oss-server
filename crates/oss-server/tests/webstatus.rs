@@ -244,3 +244,186 @@ fn off_unless_loaded_and_on_loopback() {
     // nor is it in the default module set
     assert!(!oss_server::modules::DEFAULT_MODULES.contains(&"webstatus"));
 }
+
+// ---- /chat/ws: the chat protocol over a WebSocket ----------------------------
+
+/// Opens `/chat/ws` by hand; `Err(status)` when the upgrade is refused.
+fn ws_open(
+    addr: SocketAddr,
+    origin: Option<&str>,
+    host: &str,
+    forwarded: Option<&str>,
+) -> Result<TcpStream, u16> {
+    let mut s = TcpStream::connect(addr).expect("connect");
+    s.set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("timeout");
+    let origin = origin.map_or(String::new(), |o| format!("Origin: {o}\r\n"));
+    let fwd = forwarded.map_or(String::new(), |f| format!("X-Forwarded-For: {f}\r\n"));
+    let req = format!(
+        "GET /chat/ws HTTP/1.1\r\nHost: {host}\r\n{origin}{fwd}Upgrade: websocket\r\n\
+         Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    );
+    s.write_all(req.as_bytes()).expect("write");
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if s.read_exact(&mut b).is_err() {
+            break;
+        }
+        head.push(b[0]);
+    }
+    let head = String::from_utf8_lossy(&head);
+    let code: u16 = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0);
+    if code == 101 { Ok(s) } else { Err(code) }
+}
+
+/// Sends one masked text frame (clients must mask).
+fn ws_send(s: &mut TcpStream, text: &str) {
+    let mask = [0x12u8, 0x34, 0x56, 0x78];
+    let p = text.as_bytes();
+    let mut f = vec![0x81u8];
+    if p.len() < 126 {
+        f.push(0x80 | p.len() as u8);
+    } else {
+        f.push(0x80 | 126);
+        f.extend_from_slice(&(p.len() as u16).to_be_bytes());
+    }
+    f.extend_from_slice(&mask);
+    f.extend(p.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+    s.write_all(&f).expect("send frame");
+}
+
+/// The next text frame's payload; `None` on a close frame or a closed socket.
+fn ws_recv(s: &mut TcpStream) -> Option<String> {
+    let mut h = [0u8; 2];
+    s.read_exact(&mut h).ok()?;
+    let len = match h[1] & 0x7F {
+        126 => {
+            let mut l = [0u8; 2];
+            s.read_exact(&mut l).ok()?;
+            usize::from(u16::from_be_bytes(l))
+        }
+        n => usize::from(n),
+    };
+    let mut body = vec![0u8; len];
+    s.read_exact(&mut body).ok()?;
+    match h[0] & 0x0F {
+        0x1 => String::from_utf8(body).ok(),
+        0x8 => None,
+        _ => ws_recv(s),
+    }
+}
+
+fn ws_wait(s: &mut TcpStream, prefix: &str) -> String {
+    loop {
+        let line = ws_recv(s).unwrap_or_else(|| panic!("closed waiting for {prefix}"));
+        if line.starts_with(prefix) {
+            return line;
+        }
+    }
+}
+
+const BRIDGE: &str = "[Net]\nChatListen = 127.0.0.1:0\nChatMessageDelay = 0\n\
+                      [WebStatus]\nListen = 127.0.0.1:0\nChatBridge = 1\nChatClients = 2\n";
+
+#[test]
+fn chat_over_a_websocket() {
+    let server = start(BRIDGE, true);
+    let web = server.webstatus_addr().expect("webstatus is on");
+    let chat = chat_addr(&server);
+    let host = "zone.example.org";
+    let page = Some("https://zone.example.org");
+
+    // a page of another site, or no Origin at all, is refused
+    assert_eq!(
+        ws_open(web, Some("https://evil.example"), host, None).err(),
+        Some(403)
+    );
+    assert_eq!(ws_open(web, None, host, None).err(), Some(403));
+
+    let mut bob = Chatter::new(chat, "bob", "");
+    let mut ws = ws_open(web, page, host, Some("198.51.100.9, 203.0.113.7")).expect("upgrade");
+    ws_send(&mut ws, "LOGIN:1;web:carol:pw");
+    assert_eq!(ws_wait(&mut ws, "LOGIN"), "LOGINOK:carol");
+    // the zone saw the browser's address (the proxy's last entry) before the login
+    let (tx, rx) = std::sync::mpsc::channel();
+    server.handle().run(move |z| {
+        let p = z.players.iter().find(|p| p.name == "carol");
+        let _ = tx.send(p.and_then(|p| p.addr).map(|a| a.ip()));
+    });
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5)).expect("zone"),
+        Some(std::net::IpAddr::from([203, 0, 113, 7]))
+    );
+    ws_send(&mut ws, "GO:");
+    ws_wait(&mut ws, "INARENA:");
+    bob.wait("ENTERING:carol");
+
+    // web to game and back, through the zone's own chat
+    ws_send(&mut ws, "SEND:PUB:hello from the web");
+    bob.wait("MSG:PUB:carol:hello from the web");
+    bob.send("SEND:PUB:hi carol");
+    assert_eq!(ws_wait(&mut ws, "MSG:"), "MSG:PUB:bob:hi carol");
+    let v = until(web, "/chat?arena=0", |v| texts(v).len() >= 2);
+    assert_eq!(texts(&v), ["hello from the web", "hi carol"]);
+
+    // ChatClients = 2: a second fits, a third is turned away
+    let second = ws_open(web, page, host, None).expect("second");
+    assert_eq!(ws_open(web, page, host, None).err(), Some(503));
+    drop(second);
+
+    // a message with a line break in it would be two lines: the bridge closes instead
+    ws_send(&mut ws, "SEND:PUB:one\nSEND:PUB:two");
+    assert_eq!(ws_recv(&mut ws), None);
+    bob.wait("LEAVING:carol");
+    // and the slot is free again
+    let end = Instant::now() + Duration::from_secs(5);
+    while ws_open(web, page, host, None).is_err() {
+        assert!(Instant::now() < end, "slots were not given back");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    drop(bob);
+    assert!(server.stop().is_some());
+}
+
+#[test]
+fn the_bridge_is_off_unless_asked_and_origins_can_be_listed() {
+    let server = start(CONF, true);
+    let web = server.webstatus_addr().expect("webstatus is on");
+    assert_eq!(
+        ws_open(
+            web,
+            Some("https://zone.example.org"),
+            "zone.example.org",
+            None
+        )
+        .err(),
+        Some(404)
+    );
+    assert!(server.stop().is_some());
+
+    let server = start(
+        &format!("{BRIDGE}Origins = https://page.example.org, https://other.example.org/\n"),
+        true,
+    );
+    let web = server.webstatus_addr().expect("webstatus is on");
+    // listed origins are allowed whatever the Host; the request's own host no longer is
+    assert!(ws_open(web, Some("https://other.example.org"), "127.0.0.1", None).is_ok());
+    assert_eq!(
+        ws_open(
+            web,
+            Some("https://zone.example.org"),
+            "zone.example.org",
+            None
+        )
+        .err(),
+        Some(403)
+    );
+    assert!(server.stop().is_some());
+}
