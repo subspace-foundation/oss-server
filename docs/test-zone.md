@@ -48,7 +48,8 @@ certificate. It also serves the page on <http://localhost:8000/play/>, with `con
 pointed at both and carrying the certificate's hash. A bot then checks that it can log in,
 reach the arena and get every pack. Then:
 
-The script prints the zone password; any name logs in with it.
+The script prints the zone password; any name logs in with it. With `--open` the zone is open
+(see *An open zone* below): a new name logs in with any password and keeps it.
 
 - **Desktop:** `oss-client --server 127.0.0.1:5400 --name <name> --password <zone password>`.
   The client offers its extensions, gets the three packs (Esc, then P lists them) and
