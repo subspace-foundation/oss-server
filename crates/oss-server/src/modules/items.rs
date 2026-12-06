@@ -57,7 +57,12 @@
 //! ```
 //!
 //! Per arena, `Items:SafeZoneOnly = 1` allows buying and selling only in a
-//! safe zone (default 0: anywhere).
+//! safe zone (default 0: anywhere). The safe-zone bit is the one the client
+//! reports in its position packets, so it is trusted as sent; a modified
+//! client can claim it.
+//!
+//! The module doesn't check that an item's `Sell` is at most its `Buy`. Keep
+//! it so, or players can make money by buying and selling the same item.
 //!
 //! Written from the `shop` spec page; no other shop implementation's code or
 //! data was used.
@@ -443,6 +448,22 @@ pub fn catalog_from_config(cfg: &crate::config::ConfigFile) -> (Catalog, Vec<Str
         });
     }
     (cat, warnings)
+}
+
+/// Items players hold that are not in `catalog`, as `(item_id, stacks)`:
+/// left behind when an item is taken out of the catalogue.
+pub fn withdrawn_items(zone: &Zone, catalog: &Catalog) -> Vec<(u16, u64)> {
+    let held = persist::with_db(zone, |db| {
+        let mut q = db.prepare("SELECT item_id, COUNT(*) FROM items_hull GROUP BY item_id")?;
+        let rows = q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+    })
+    .and_then(Result::ok)
+    .unwrap_or_default();
+    held.into_iter()
+        .filter_map(|(id, n)| Some((u16::try_from(id).ok()?, u64::try_from(n).ok()?)))
+        .filter(|(id, _)| catalog.item(*id).is_none())
+        .collect()
 }
 
 // ---- helpers ------------------------------------------------------------------
@@ -862,7 +883,12 @@ fn run_request(
     if let Some(ShopMessage::Result(res)) = out.send.first_mut() {
         res.message = text;
     }
-    if from_pack && let Some(first) = out.send.first().cloned() {
+    // A failed save is transient: a retry of the same request must be judged
+    // again, not answered from the replay cache.
+    if from_pack
+        && st != status::REFUSED
+        && let Some(first) = out.send.first().cloned()
+    {
         let w = wallet_mut(zone, player)?;
         w.recent.push_back((now, request, first));
         while w.recent.len() > REPLAY_MEMORY {
@@ -960,10 +986,16 @@ fn on_connect(zone: &mut Zone, player: PlayerId) {
                 reason: "start",
                 item: (0, 0),
             };
-            if let Some(Err(e)) = persist::with_db(zone, |db| write(db, &change)) {
-                tracing::warn!(target: "items", pid = player.0, "new wallet not stored: {e}");
+            // Money only exists with its ledger row: if the new wallet can't
+            // be stored, the player gets no wallet this session (the shop
+            // refuses them) and the next login tries again.
+            match persist::with_db(zone, |db| write(db, &change)) {
+                Some(Ok(())) => (start, Default::default()),
+                other => {
+                    tracing::warn!(target: "items", pid = player.0, "new wallet not stored: {other:?}");
+                    return;
+                }
             }
-            (start, Default::default())
         }
         other => {
             // No wallet: the shop refuses this player rather than guess.
@@ -1302,6 +1334,9 @@ impl Module for ItemsModule {
             catalog_msg,
         };
         tracing::info!(target: "items", items = shop.catalog.items.len(), catalog_id = shop.catalog.catalog_id, pack = %shop.pack, "catalogue loaded");
+        for (item_id, stacks) in withdrawn_items(zone, &shop.catalog) {
+            tracing::warn!(target: "items", item_id, stacks, "players hold an item the catalogue no longer has; it has no effect and can't be sold");
+        }
         zone.res.insert(shop);
         zone.on::<PlayerAction>(me, Scope::Global, on_player_action);
         zone.on::<ShipFreqChange>(me, Scope::Global, on_ship_change);

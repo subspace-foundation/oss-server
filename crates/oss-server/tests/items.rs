@@ -922,3 +922,84 @@ fn the_default_zone_sample_catalogue_loads_whole() {
         "bigger than a datagram frame: it goes in a sized transfer"
     );
 }
+
+/// Runs SQL on the zone's persist database (to make saves fail and recover).
+fn sql(h: &H, stmt: &str) {
+    oss_server::modules::persist::with_db(&h.zone, |db| db.execute_batch(stmt))
+        .expect("persist loaded")
+        .expect("statement");
+}
+
+#[test]
+fn a_failed_save_is_refused_and_a_retry_is_judged_again() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, None);
+    h.take(p);
+    // Saves fail while the ledger table is away.
+    sql(&h, "ALTER TABLE items_ledger RENAME TO items_ledger_away");
+    let buy = ShopMessage::Buy {
+        req: 5,
+        item_id: 1,
+        count: 1,
+    };
+    h.data(p, &buy);
+    let got = h.take(p);
+    assert_eq!(got.shop.len(), 1);
+    assert_eq!(status_of(&got.shop[0]), status::REFUSED);
+    assert!(got.settings.is_empty());
+    assert_eq!(h.money(p), 1000, "nothing changed");
+    assert!(items::hull(&h.zone, p, 0).is_empty());
+    // The same request, retried once the database works, is applied: the
+    // refusal was not cached as its answer.
+    sql(&h, "ALTER TABLE items_ledger_away RENAME TO items_ledger");
+    h.data(p, &buy);
+    let got = h.take(p);
+    assert_eq!(status_of(&got.shop[0]), status::OK);
+    assert_eq!(h.money(p), 700);
+    // and now it is cached: a further replay is answered, not applied
+    h.data(p, &buy);
+    assert_eq!(status_of(&h.take(p).shop[0]), status::OK);
+    assert_eq!(h.money(p), 700);
+}
+
+#[test]
+fn no_start_money_without_its_ledger_row() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    sql(&h, "ALTER TABLE items_ledger RENAME TO items_ledger_away");
+    let p = h.join("alpha-pilot", false, None);
+    assert_eq!(
+        items::money(&h.zone, p),
+        None,
+        "no wallet when it can't be stored"
+    );
+    h.command(p, "?money");
+    assert_eq!(
+        h.take(p).chat,
+        vec!["The shop is not available to you right now.".to_string()]
+    );
+    sql(&h, "ALTER TABLE items_ledger_away RENAME TO items_ledger");
+    assert!(items::ledger(&h.zone, "alpha-pilot", 10).is_empty());
+    // The next player, with the database working, gets money and its row.
+    let q = h.join("beta-pilot", false, None);
+    assert_eq!(h.money(q), 1000);
+    let led = items::ledger(&h.zone, "beta-pilot", 10);
+    assert_eq!(led.len(), 1);
+    assert_eq!(
+        (led[0].delta, led[0].balance, led[0].reason.as_str()),
+        (1000, 1000, "start")
+    );
+}
+
+#[test]
+fn items_taken_out_of_the_catalogue_are_reported() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, None);
+    h.buy(p, 1, 1);
+    let (mut cat, _) = items::catalog_from_config(h.zone.cfg.global());
+    assert!(items::withdrawn_items(&h.zone, &cat).is_empty());
+    cat.items.retain(|i| i.item_id != 1);
+    assert_eq!(items::withdrawn_items(&h.zone, &cat), vec![(1, 1)]);
+}
