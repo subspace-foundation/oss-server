@@ -10,6 +10,8 @@
 #   --seconds N     check and stop after N seconds (default: run until Ctrl-C)
 #   --port N        the zone's game port    (default 5400)
 #   --ship-visual V passed to prepare-zone.sh (see its --help); may be repeated
+#   --open          an open zone (prepare-zone.sh --open): any new name, any
+#                   password, kept from then on; no zone password
 #   workdir         where the zone, page, certificate and logs go
 #                   (default $TMPDIR/oss-test-zone, the zone made afresh each run)
 #
@@ -24,6 +26,7 @@
 # WebTransport (desktop Chrome or Edge), and connect a desktop client with
 #   oss-client --server 127.0.0.1:<port> --name <name> --password <zone password>
 # The zone password is the one the zone made on its first start; this prints it.
+# With --open there is none: a new name logs in with any password and keeps it.
 set -euo pipefail
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; }
@@ -41,6 +44,7 @@ gw_port=4543
 web_port=8000
 work=
 visuals=()
+open_arg=()
 while [ $# -gt 0 ]; do
 	case $1 in
 	--packs) packs=${2:?--packs needs a folder}; shift ;;
@@ -49,6 +53,7 @@ while [ $# -gt 0 ]; do
 	--seconds) seconds=${2:?--seconds needs a number}; shift ;;
 	--port) port=${2:?--port needs a number}; shift ;;
 	--ship-visual) visuals+=(--ship-visual "${2:?--ship-visual needs a value}"); shift ;;
+	--open) open_arg=(--open) ;;
 	-h | --help) usage; exit 0 ;;
 	-*) die "unknown option $1 (see --help)" ;;
 	*) work=$1 ;;
@@ -83,14 +88,24 @@ wait_for() {
 say "zone on 127.0.0.1:$port (in $work/zone)"
 rm -rf "$work/zone"
 "$here/prepare-zone.sh" --server "$server" --packs "$packs" --port "$port" \
-	"${visuals[@]+"${visuals[@]}"}" "$work/zone"
+	"${visuals[@]+"${visuals[@]}"}" "${open_arg[@]+"${open_arg[@]}"}" "$work/zone"
 "$server" --zone "$work/zone" --bind "127.0.0.1:$port" >"$work/zone.log" 2>&1 &
 zone_pid=$!
 pids+=("$zone_pid")
 wait_for "$work/zone.log" "listening" "the zone" "$zone_pid"
-# The zone made its zone password at start and keeps it in conf/passwd.conf.
+# The zone made its zone password at start and keeps it in conf/passwd.conf;
+# an open zone has none, and the bot registers its name with a password of its own.
 password=$(sed -n 's/^\(General:\)\{0,1\}ZonePassword *= *//p' "$work/zone/conf/passwd.conf" | tail -n 1)
-[ -n "$password" ] || die "no zone password in $work/zone/conf/passwd.conf (see $work/zone.log)"
+if [ ${#open_arg[@]} -gt 0 ]; then
+	[ -z "$password" ] || die "--open, but the zone made a zone password (see $work/zone/conf/passwd.conf)"
+	password=kit-bot
+	logins="Any new name, with any password (the zone keeps it for that name):"
+	login_pw="<your password>"
+else
+	[ -n "$password" ] || die "no zone password in $work/zone/conf/passwd.conf (see $work/zone.log)"
+	logins="Any name, with the zone password $password:"
+	login_pw=$password
+fi
 
 say "gateway on UDP 127.0.0.1:$gw_port"
 venv=$work/venv
@@ -142,8 +157,8 @@ fi
 
 cat <<EOF
 
-The test zone is up (logs in $work). Any name, with the zone password $password:
-  desktop   oss-client --server 127.0.0.1:$port --name <name> --password $password
+The test zone is up (logs in $work). $logins
+  desktop   oss-client --server 127.0.0.1:$port --name <name> --password $login_pw
   browser   http://localhost:$web_port/play/   (desktop Chrome or Edge)
 EOF
 if [ -n "$seconds" ]; then

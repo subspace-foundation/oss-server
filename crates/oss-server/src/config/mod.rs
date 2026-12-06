@@ -22,6 +22,20 @@ use std::time::SystemTime;
 pub use app::{ConfSource, Preprocessor};
 pub use file::{ConfigFile, config_int, strtol32};
 
+/// The line [`ConfigManager::set`] appends for a permanent setting.
+fn setting_line(section: &str, key: &str, value: &str) -> String {
+    let esc = |s: &str| s.replace('\\', "\\\\").replace('=', "\\=");
+    format!("{} = {}\n", esc(&format!("{section}:{key}")), esc(value))
+}
+
+/// Whether a permanent [`ConfigManager::set`] of `section:key` would read back,
+/// after a restart, as that same key with that value. A key with trailing
+/// whitespace, for one, would not: the parser trims it, so the line would land
+/// on a different key (and could override it).
+pub fn reads_back(section: &str, key: &str, value: &str) -> bool {
+    ConfigFile::from_text(&setting_line(section, key, value)).get(section, key) == Some(value)
+}
+
 /// Decodes bytes as Latin-1 (every byte maps to the code point of the same value).
 pub fn latin1(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| char::from(b)).collect()
@@ -277,20 +291,18 @@ impl ConfigManager {
         }
         c.file = updated.clone();
         if permanent {
-            let esc = |s: &str| s.replace('\\', "\\\\").replace('=', "\\=");
             let mut text = String::new();
             if let Some(i) = info {
                 text.push_str(&format!("; {i}\n"));
             }
-            text.push_str(&format!(
-                "{} = {}\n\n",
-                esc(&format!("{section}:{key}")),
-                esc(value)
-            ));
+            text.push_str(&setting_line(section, key, value));
+            text.push('\n');
             match self.source.append(&path, &to_latin1(&text)) {
                 Ok(_) => c.stamps = stamps(self.source.as_ref(), updated.sources()),
                 Err(e) => {
-                    tracing::warn!(target: "config", file = %path.display(), "failed to write setting: {e}");
+                    // Loud on purpose: the setting holds for this run only and
+                    // is gone at the next start (a registered name, a ?passwd).
+                    tracing::error!(target: "config", file = %path.display(), setting = %format!("{section}:{key}"), "COULD NOT SAVE a setting; it lasts until the zone restarts and is then lost: {e}");
                 }
             }
         }

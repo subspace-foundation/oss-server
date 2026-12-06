@@ -106,6 +106,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: test-zone kit (open-zone.sh)
+        if: runner.os == 'Linux'
+        run: bash deploy/test-zone/test-open-zone.sh
 
   # docs.rs builds every crate with all features; broken or ambiguous
   # intra-doc links fail here rather than render wrongly there.

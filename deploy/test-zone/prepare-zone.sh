@@ -13,14 +13,17 @@
 #                   give a ship a radius in pixels (1-1024) and, optionally, a
 #                   ship sheet from an offered pack, in the default arena; for
 #                   example "Javelin 28 example.big-ship:1". May be repeated.
+#   --open          an open zone: any new name logs in, and the password it
+#                   first uses becomes its own (open-zone.sh; RegisterUnknown)
 #
 # It refuses a <zone-dir> that already holds a zone (conf/global.conf), so it
 # never overwrites a running zone's settings, passwords or data: to re-make
 # one, move the old directory aside first. It needs unzip.
 #
 # What it changes in the bundled zone, all in conf/global.conf (logins stay as
-# the bundled zone has them: on its first start the zone makes one zone
-# password, logs it and keeps it in conf/passwd.conf; see docs/test-zone.md):
+# the bundled zone has them unless --open: on its first start the zone makes
+# one zone password, logs it and keeps it in conf/passwd.conf; see
+# docs/test-zone.md):
 #   [Listen] Port              the game port
 #   [Directory] Name           the zone's name (it announces itself to no directory)
 #   [Packs] Directory/Optional every zip in --packs, offered, none required
@@ -39,6 +42,7 @@ port=5400
 name="Open SubSpace test zone"
 zone=
 visuals=()
+open=0
 while [ $# -gt 0 ]; do
 	case $1 in
 	--server) server=${2:?--server needs a path}; shift ;;
@@ -46,6 +50,7 @@ while [ $# -gt 0 ]; do
 	--port) port=${2:?--port needs a number}; shift ;;
 	--name) name=${2:?--name needs a text}; shift ;;
 	--ship-visual) visuals+=("${2:?--ship-visual needs \"SHIP RADIUS [PACK:SHEET]\"}"); shift ;;
+	--open) open=1 ;;
 	-h | --help) usage; exit 0 ;;
 	-*) die "unknown option $1 (see --help)" ;;
 	*) [ -z "$zone" ] || die "one zone directory only"; zone=$1 ;;
@@ -148,6 +153,8 @@ for v in "${visuals[@]+"${visuals[@]}"}"; do
 	[ "$v_radius" -gt 255 ] || set_key "$arena_conf" "$v_ship" Radius "$v_radius"
 	echo "prepare-zone: $v_ship has radius $v_radius${v_sheet:+ and sheet $v_sheet}"
 done
+
+[ "$open" = 0 ] || bash "$(dirname "$0")/open-zone.sh" "$zone"
 
 echo "prepare-zone: wrote $zone (game port $port, ping $((port + 1)))"
 [ -z "$offered" ] || echo "prepare-zone: offers $offered"

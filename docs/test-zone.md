@@ -48,7 +48,8 @@ certificate. It also serves the page on <http://localhost:8000/play/>, with `con
 pointed at both and carrying the certificate's hash. A bot then checks that it can log in,
 reach the arena and get every pack. Then:
 
-The script prints the zone password; any name logs in with it.
+The script prints the zone password; any name logs in with it. With `--open` the zone is open
+(see *An open zone* below): a new name logs in with any password and keeps it.
 
 - **Desktop:** `oss-client --server 127.0.0.1:5400 --name <name> --password <zone password>`.
   The client offers its extensions, gets the three packs (Esc, then P lists them) and
@@ -88,10 +89,25 @@ The zone has these settings:
   logs it (`journalctl -u oss-test-zone | grep password=`) and keeps it in
   `conf/passwd.conf` as `ZonePassword`. Players log in with any name and that password, so
   publish it beside the address. It doesn't authenticate anyone, so nobody gets a staff
-  group from it. For staff, list a name in `[Users]` (its password hash comes from `?passwd`)
-  and give it a group in `conf/staff.conf`. Don't set `AllowAnyLogin` on a public zone: the
+  group from it. For staff, list a name in `[Users]` (append the line
+  `deploy/test-zone/passwd-hash.sh <name>` prints) and give it a group in `conf/staff.conf`. Don't set `AllowAnyLogin` on a public zone: the
   zone warns against it at every start. For real accounts, run the bundled `oss-biller`
   with registration (see `[Billing]` in `conf/global.conf`).
+- **An open zone:** `prepare-zone.sh --open`, or `deploy/test-zone/open-zone.sh <zone dir>`
+  on a zone that already exists (then restart it), removes the zone password and sets
+  `RegisterUnknown = yes` in `conf/passwd.conf`. Anyone then picks a name and a password and
+  plays. The first login under a new name writes that password into `[Users]`, so from then
+  on the name needs it, as on a zone with accounts. Names already in `[Users]` keep their own
+  passwords, and the zone's data stays as it was. The zone never registers a staff name, an
+  empty password or a name ending in a space; it refuses those logins instead. So the script
+  refuses while `staff.conf` names someone with no `[Users]` entry, who could not log in
+  afterwards. Give them a password first: append the line `deploy/test-zone/passwd-hash.sh <name>`
+  prints to `conf/passwd.conf` (`?passwd` can't do it: it needs the player to be authenticated
+  already). If you use `?set_local_password` instead, know that it stores the password the player logged in
+  with: on a zone with a zone password that is the zone password, so the staff member must type
+  `?passwd <their own>` right after, or anyone who knows the zone password can log in as them. Passwords are kept as ASSS's `passwd.conf` keeps them (an unsalted MD5),
+  so a zone that wants stronger storage runs `oss-biller --registration auto` instead.
+  `open-zone.sh --check <zone dir>` says whether a zone is open.
 - **Packs:** all three example packs are offered as optional, and none is required, so
   classic clients play too.
 - **Extensions:** POS_EXT, position_rate (with its cap of 32 fast recipients), max_datagram
@@ -177,7 +193,8 @@ Your `config.json` is kept.
 
 ## How players connect
 
-Every player needs the zone password (see *Install*, step 2).
+Every player needs the zone password (see *Install*, step 2), unless the zone is open: then
+players pick any name and a password, and keep the name with that password.
 
 - **Desktop:** an Open SubSpace client connects to `<host>:5400`. Continuum and other
   classic clients can connect to the same address and play without the packs.
