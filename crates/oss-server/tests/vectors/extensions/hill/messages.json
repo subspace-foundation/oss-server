@@ -1,0 +1,935 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "hill",
+  "spec_version": "0.1.0",
+  "description": "Decoding and encoding every hill message, worked examples first, then the errors.",
+  "cases": [
+    {
+      "id": "decode-state-worked-example",
+      "description": "STATE: ring at 7936,6752 radius 160, held by freq 1, freq 0 halfway to taking it, contested; target 300, two rows.",
+      "section": "state-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11001f601aa0000100000080012c010201005a0000002800"
+      },
+      "expect": {
+        "ok": {
+          "msg": "state",
+          "x": 7936,
+          "y": 6752,
+          "radius": 160,
+          "owner": 1,
+          "capturing": 0,
+          "progress": 128,
+          "contested": true,
+          "paused": false,
+          "target": 300,
+          "scores": [
+            {
+              "freq": 1,
+              "score": 90
+            },
+            {
+              "freq": 0,
+              "score": 40
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-state-worked-example",
+      "description": "STATE: ring at 7936,6752 radius 160, held by freq 1, freq 0 halfway to taking it, contested; target 300, two rows.",
+      "section": "state-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "state",
+          "x": 7936,
+          "y": 6752,
+          "radius": 160,
+          "owner": 1,
+          "capturing": 0,
+          "progress": 128,
+          "contested": true,
+          "paused": false,
+          "target": 300,
+          "scores": [
+            {
+              "freq": 1,
+              "score": 90
+            },
+            {
+              "freq": 0,
+              "score": 40
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "11001f601aa0000100000080012c010201005a0000002800"
+        }
+      }
+    },
+    {
+      "id": "decode-state-idle",
+      "description": "STATE for a fresh round: nobody holds or takes the ring, no scores.",
+      "section": "state-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11002000208000ffffffff00002c0100"
+      },
+      "expect": {
+        "ok": {
+          "msg": "state",
+          "x": 8192,
+          "y": 8192,
+          "radius": 128,
+          "owner": null,
+          "capturing": null,
+          "progress": 0,
+          "contested": false,
+          "paused": false,
+          "target": 300,
+          "scores": []
+        }
+      }
+    },
+    {
+      "id": "encode-state-idle",
+      "description": "STATE for a fresh round: nobody holds or takes the ring, no scores.",
+      "section": "state-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "state",
+          "x": 8192,
+          "y": 8192,
+          "radius": 128,
+          "owner": null,
+          "capturing": null,
+          "progress": 0,
+          "contested": false,
+          "paused": false,
+          "target": 300,
+          "scores": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "11002000208000ffffffff00002c0100"
+        }
+      }
+    },
+    {
+      "id": "decode-state-paused",
+      "description": "STATE between rounds: freq 2 won at 300.",
+      "section": "state-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "110020002080000200ffff00022c010202002c0105001e00"
+      },
+      "expect": {
+        "ok": {
+          "msg": "state",
+          "x": 8192,
+          "y": 8192,
+          "radius": 128,
+          "owner": 2,
+          "capturing": null,
+          "progress": 0,
+          "contested": false,
+          "paused": true,
+          "target": 300,
+          "scores": [
+            {
+              "freq": 2,
+              "score": 300
+            },
+            {
+              "freq": 5,
+              "score": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-state-paused",
+      "description": "STATE between rounds: freq 2 won at 300.",
+      "section": "state-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "state",
+          "x": 8192,
+          "y": 8192,
+          "radius": 128,
+          "owner": 2,
+          "capturing": null,
+          "progress": 0,
+          "contested": false,
+          "paused": true,
+          "target": 300,
+          "scores": [
+            {
+              "freq": 2,
+              "score": 300
+            },
+            {
+              "freq": 5,
+              "score": 30
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "110020002080000200ffff00022c010202002c0105001e00"
+        }
+      }
+    },
+    {
+      "id": "decode-state-largest",
+      "description": "STATE at the limits: corner 16383,16383, radius 4096, freq 9999, progress 255, both flags, target 65535, eight rows.",
+      "section": "state-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11ff3fff3f00100f270e27ff03ffff080f27ffff0e27feff0d27fdff0c27fcff0b27fbff0a27faff0927f9ff0827f8ff"
+      },
+      "expect": {
+        "ok": {
+          "msg": "state",
+          "x": 16383,
+          "y": 16383,
+          "radius": 4096,
+          "owner": 9999,
+          "capturing": 9998,
+          "progress": 255,
+          "contested": true,
+          "paused": true,
+          "target": 65535,
+          "scores": [
+            {
+              "freq": 9999,
+              "score": 65535
+            },
+            {
+              "freq": 9998,
+              "score": 65534
+            },
+            {
+              "freq": 9997,
+              "score": 65533
+            },
+            {
+              "freq": 9996,
+              "score": 65532
+            },
+            {
+              "freq": 9995,
+              "score": 65531
+            },
+            {
+              "freq": 9994,
+              "score": 65530
+            },
+            {
+              "freq": 9993,
+              "score": 65529
+            },
+            {
+              "freq": 9992,
+              "score": 65528
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-state-largest",
+      "description": "STATE at the limits: corner 16383,16383, radius 4096, freq 9999, progress 255, both flags, target 65535, eight rows.",
+      "section": "state-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "state",
+          "x": 16383,
+          "y": 16383,
+          "radius": 4096,
+          "owner": 9999,
+          "capturing": 9998,
+          "progress": 255,
+          "contested": true,
+          "paused": true,
+          "target": 65535,
+          "scores": [
+            {
+              "freq": 9999,
+              "score": 65535
+            },
+            {
+              "freq": 9998,
+              "score": 65534
+            },
+            {
+              "freq": 9997,
+              "score": 65533
+            },
+            {
+              "freq": 9996,
+              "score": 65532
+            },
+            {
+              "freq": 9995,
+              "score": 65531
+            },
+            {
+              "freq": 9994,
+              "score": 65530
+            },
+            {
+              "freq": 9993,
+              "score": 65529
+            },
+            {
+              "freq": 9992,
+              "score": 65528
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "11ff3fff3f00100f270e27ff03ffff080f27ffff0e27feff0d27fdff0c27fcff0b27fbff0a27faff0927f9ff0827f8ff"
+        }
+      }
+    },
+    {
+      "id": "decode-state-equal-scores",
+      "description": "Rows with equal scores may come in either order.",
+      "section": "state-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "110020002080000000ffff000064000203000a0001000a00"
+      },
+      "expect": {
+        "ok": {
+          "msg": "state",
+          "x": 8192,
+          "y": 8192,
+          "radius": 128,
+          "owner": 0,
+          "capturing": null,
+          "progress": 0,
+          "contested": false,
+          "paused": false,
+          "target": 100,
+          "scores": [
+            {
+              "freq": 3,
+              "score": 10
+            },
+            {
+              "freq": 1,
+              "score": 10
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-state-equal-scores",
+      "description": "Rows with equal scores may come in either order.",
+      "section": "state-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "state",
+          "x": 8192,
+          "y": 8192,
+          "radius": 128,
+          "owner": 0,
+          "capturing": null,
+          "progress": 0,
+          "contested": false,
+          "paused": false,
+          "target": 100,
+          "scores": [
+            {
+              "freq": 3,
+              "score": 10
+            },
+            {
+              "freq": 1,
+              "score": 10
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "110020002080000000ffff000064000203000a0001000a00"
+        }
+      }
+    },
+    {
+      "id": "decode-event-taken-worked-example",
+      "description": "EVENT: freq 3 took the ring.",
+      "section": "event-s2c-0x12",
+      "op": "decode",
+      "input": {
+        "payload_hex": "12010300"
+      },
+      "expect": {
+        "ok": {
+          "msg": "event",
+          "kind": "taken",
+          "freq": 3
+        }
+      }
+    },
+    {
+      "id": "encode-event-taken-worked-example",
+      "description": "EVENT: freq 3 took the ring.",
+      "section": "event-s2c-0x12",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "event",
+          "kind": "taken",
+          "freq": 3
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "12010300"
+        }
+      }
+    },
+    {
+      "id": "decode-event-won",
+      "description": "EVENT: freq 0 won the round.",
+      "section": "event-s2c-0x12",
+      "op": "decode",
+      "input": {
+        "payload_hex": "12020000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "event",
+          "kind": "won",
+          "freq": 0
+        }
+      }
+    },
+    {
+      "id": "encode-event-won",
+      "description": "EVENT: freq 0 won the round.",
+      "section": "event-s2c-0x12",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "event",
+          "kind": "won",
+          "freq": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "12020000"
+        }
+      }
+    },
+    {
+      "id": "decode-event-round-worked-example",
+      "description": "EVENT: a new round starts.",
+      "section": "event-s2c-0x12",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1203ffff"
+      },
+      "expect": {
+        "ok": {
+          "msg": "event",
+          "kind": "round",
+          "freq": null
+        }
+      }
+    },
+    {
+      "id": "encode-event-round-worked-example",
+      "description": "EVENT: a new round starts.",
+      "section": "event-s2c-0x12",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "event",
+          "kind": "round",
+          "freq": null
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "1203ffff"
+        }
+      }
+    },
+    {
+      "id": "decode-trailing-bytes-ignored",
+      "description": "Bytes after the last field are ignored.",
+      "section": "event-s2c-0x12",
+      "op": "decode",
+      "input": {
+        "payload_hex": "12010300abcd"
+      },
+      "expect": {
+        "ok": {
+          "msg": "event",
+          "kind": "taken",
+          "freq": 3
+        }
+      }
+    },
+    {
+      "id": "decode-state-trailing-bytes-ignored",
+      "description": "Bytes after the last row are ignored.",
+      "section": "state-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11001f601aa0000100000080012c010201005a0000002800ff"
+      },
+      "expect": {
+        "ok": {
+          "msg": "state",
+          "x": 7936,
+          "y": 6752,
+          "radius": 160,
+          "owner": 1,
+          "capturing": 0,
+          "progress": 128,
+          "contested": true,
+          "paused": false,
+          "target": 300,
+          "scores": [
+            {
+              "freq": 1,
+              "score": 90
+            },
+            {
+              "freq": 0,
+              "score": 40
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "decode-empty",
+      "description": "An empty payload is truncated.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": ""
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unknown-type",
+      "description": "An unknown first byte is unknown_msg.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "01"
+      },
+      "expect": {
+        "error": "unknown_msg"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-client-type",
+      "description": "0x10 is not a hill message either: there are no client messages.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "10"
+      },
+      "expect": {
+        "error": "unknown_msg"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-short",
+      "description": "STATE cut off before count.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11001f601aa0000100000080012c01"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-rows-short",
+      "description": "STATE whose count promises two rows but holds one.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11001f601aa0000100000080012c010201005a00"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-event-short",
+      "description": "EVENT cut off inside freq.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "120103"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-x-too-large",
+      "description": "x of 16384 is off the map.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "110040601aa0000100000080012c010201005a0000002800"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-radius-zero",
+      "description": "A radius of 0.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11001f601a00000100000080012c010201005a0000002800"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-radius-too-large",
+      "description": "A radius of 4097.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11001f601a01100100000080012c010201005a0000002800"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-owner-10000",
+      "description": "An owner freq of 10000 is neither a freq nor none.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11001f601aa0001027000080012c010201005a0000002800"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-progress-without-capturing",
+      "description": "progress above 0 with no capturing freq.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11001f601aa0000100ffff80012c010201005a0000002800"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-unknown-flag",
+      "description": "Flag bit 2 is not defined.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11001f601aa0000100000080052c010201005a0000002800"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-target-zero",
+      "description": "A target of 0.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11001f601aa00001000000800100000201005a0000002800"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-nine-rows",
+      "description": "More than 8 rows.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11001f601aa0000100000080012c0109000009000100080002000700030006000400050005000400060003000700020008000100"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-row-freq-none",
+      "description": "0xFFFF is not a freq in a score row.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11001f601aa0000100000080012c0102ffff5a0000002800"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-rows-out-of-order",
+      "description": "Rows must run highest score first.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11001f601aa0000100000080012c01020000280001005a00"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-row-freq-twice",
+      "description": "A freq may have only one row.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11001f601aa0000100000080012c010201005a0001002800"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-event-kind-zero",
+      "description": "EVENT kind 0.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "12000300"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-event-kind-four",
+      "description": "EVENT kind 4.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "12040300"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-event-taken-by-none",
+      "description": "EVENT taken needs a freq.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1201ffff"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-event-round-with-freq",
+      "description": "EVENT round carries no freq.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "12030100"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-too-many-rows",
+      "description": "Encoding refuses nine score rows.",
+      "section": "errors",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "state",
+          "x": 8192,
+          "y": 8192,
+          "radius": 128,
+          "owner": null,
+          "capturing": null,
+          "progress": 0,
+          "contested": false,
+          "paused": false,
+          "target": 300,
+          "scores": [
+            {
+              "freq": 0,
+              "score": 9
+            },
+            {
+              "freq": 1,
+              "score": 8
+            },
+            {
+              "freq": 2,
+              "score": 7
+            },
+            {
+              "freq": 3,
+              "score": 6
+            },
+            {
+              "freq": 4,
+              "score": 5
+            },
+            {
+              "freq": 5,
+              "score": 4
+            },
+            {
+              "freq": 6,
+              "score": 3
+            },
+            {
+              "freq": 7,
+              "score": 2
+            },
+            {
+              "freq": 8,
+              "score": 1
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-progress-without-capturing",
+      "description": "Encoding refuses progress with no capturing freq.",
+      "section": "errors",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "state",
+          "x": 8192,
+          "y": 8192,
+          "radius": 128,
+          "owner": null,
+          "capturing": null,
+          "progress": 10,
+          "contested": false,
+          "paused": false,
+          "target": 300,
+          "scores": []
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}

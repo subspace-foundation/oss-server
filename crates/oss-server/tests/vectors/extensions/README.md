@@ -18,3 +18,6 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `parse_frame`, `normalize_code`, `auth_proof` and `answer`, which
   `oss_server::modules::zonelink::{proto, ops}` implement;
   `tests/zonelink_vectors.rs` runs them and checks the case counts.
+- `hill/messages.json` (copied from the spec branch adding hill 0.1.0, draft):
+  `decode` and `encode`, which `oss_server::modules::hill::codec` implements;
+  `tests/hill.rs` runs them and checks the case count.
