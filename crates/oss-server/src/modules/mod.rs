@@ -32,6 +32,7 @@ pub mod freqowners;
 pub mod game;
 pub mod game_timer;
 pub mod hill;
+pub mod items;
 pub mod jackpot;
 pub mod koth;
 pub mod lagdata;
@@ -182,6 +183,7 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("shipvisual", &[], || shipvisual::ShipVisualModule);
     c.register("voice", &[], || voice::VoiceModule);
     c.register("hill", &[], || hill::HillModule);
+    c.register("items", &[], || items::ItemsModule);
     c.register("fg_turf", &["<py> fg_turf"], || fg_turf::FgTurfModule);
     c.register("jackpot", &["scoring:jackpot"], || jackpot::JackpotModule);
     c.register("points_flag", &["scoring:points_flag"], || {

@@ -110,6 +110,13 @@ pub fn unregister_player_data(zone: &mut Zone, owner: Owner) {
     }
 }
 
+/// Runs `f` on the zone's persist database, for a module that keeps its own
+/// tables beside the player data (create them with `IF NOT EXISTS`). `None`
+/// if `persist` is not loaded.
+pub fn with_db<R>(zone: &Zone, f: impl FnOnce(&Connection) -> R) -> Option<R> {
+    zone.res.get::<Db>().map(|db| f(&db.0))
+}
+
 const GLOBAL_GROUP: &str = "(global)";
 
 /// ASSS `INTERVAL_IS_SHARED`: these intervals are shared by the arenas of

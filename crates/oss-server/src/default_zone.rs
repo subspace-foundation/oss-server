@@ -74,6 +74,10 @@ pub const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../../zone/conf/groupdef.dir/sysop"),
     ),
     (
+        "conf/items.conf",
+        include_bytes!("../../../zone/conf/items.conf"),
+    ),
+    (
         "conf/modules.conf",
         include_bytes!("../../../zone/conf/modules.conf"),
     ),
