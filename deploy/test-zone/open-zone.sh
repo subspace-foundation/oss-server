@@ -15,10 +15,14 @@
 #
 # It refuses, changing nothing, a zone with AllowUnknown = no (only listed
 # names may enter; opening it is a different decision) and a zone with a
-# staff.conf name that has no [Users] entry: on an open zone the first person
-# to log in under such a name would register it and get its staff group.
-# Give each one a password first (the player logs in and types ?passwd, or
-# add a hash to [Users]), or take it out of staff.conf.
+# staff.conf name that has no [Users] entry: an open zone never registers a
+# staff name (the server refuses it, so nobody else can take it), which
+# would leave that staff member unable to log in. Give each one a password
+# first: append the line deploy/test-zone/passwd-hash.sh <name> prints to
+# passwd.conf, or have an authenticated sysop run ?set_local_password on
+# them while they are logged in. Or take the name out of staff.conf.
+# (It reads staff.conf itself, not its #include files; the server checks
+# those too.)
 set -euo pipefail
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; }
@@ -49,7 +53,11 @@ entries() {
 		/^[ \t]*[;#]/ || !/=/ { if ($0 ~ /^\[/) { s = $0; gsub(/^\[[ \t]*|[ \t]*\].*$/, "", s); sec = tolower(s) } ; next }
 		{
 			k = $0; sub(/[ \t]*=.*$/, "", k); sub(/^[ \t]+/, "", k); k = tolower(k)
-			if (want == "*") { n = index(k, ":"); if (n) k = substr(k, n + 1); print k; next }
+			if (want == "*") {
+				n = index(k, ":"); s2 = n ? substr(k, 1, n - 1) : sec
+				if (s2 == "grouppasswords") next
+				if (n) k = substr(k, n + 1); print k; next
+			}
 			if (index(k, want ":") == 1) { print substr(k, length(want) + 2); next }
 			if (sec == want && index(k, ":") == 0) print k
 		}' "$1"
@@ -84,7 +92,7 @@ fi
 
 if [ -f "$staff" ]; then
 	missing=$(comm -23 <(entries "$staff" '*' | sort -u) <(entries "$passwd" users | sort -u))
-	[ -z "$missing" ] || die "staff.conf names with no [Users] entry in passwd.conf, which anyone could register once the zone is open: $(tr '\n' ' ' <<<"$missing")(each needs a password first: ?passwd)"
+	[ -z "$missing" ] || die "staff.conf names with no [Users] entry in passwd.conf, which anyone could register once the zone is open: $(tr '\n' ' ' <<<"$missing")(an open zone never registers a staff name, so each needs a password first: append the line deploy/test-zone/passwd-hash.sh <name> prints to passwd.conf, or have an authenticated sysop run ?set_local_password on them; or take the name out of staff.conf)"
 fi
 
 if is_open; then

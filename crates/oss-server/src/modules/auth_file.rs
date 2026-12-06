@@ -42,10 +42,13 @@
 //!   then on that name needs that password. This is what a public zone with
 //!   a user database does, without running a biller. The first login is
 //!   **not** authenticated (nothing was checked yet); later ones are, as for
-//!   any listed name. So every name in `staff.conf` must be in `[Users]`
-//!   before a zone is opened this way, or the first person to log in under
-//!   it registers it and gets its staff group from the second login on.
-//!   With a zone password set it does nothing: the zone password decides.
+//!   any listed name. Refused rather than registered: an empty password; a
+//!   name `passwd.conf` would not read back as itself (a trailing space,
+//!   which the parser trims, would land on another name's entry); and any
+//!   name `staff.conf` gives a group, so staff are registered by hand (a
+//!   hash in `[Users]`, or `?set_local_password` by an authenticated
+//!   sysop). With a zone password set it does nothing: the zone password
+//!   decides. It wins over `AllowAnyLogin`: with both, names are kept.
 //!
 //! If neither key is set, [`AuthFileModule::post_load`] generates a zone
 //! password, prints it once and installs it -- writing it into
@@ -64,7 +67,7 @@ use md5::{Digest, Md5};
 use crate::commands::{Invocation, Target};
 use crate::config::to_latin1;
 use crate::module::{Module, ModuleError};
-use crate::player::PlayerId;
+use crate::player::{ClientKind, PlayerId};
 use crate::registry::{Owner, Scope};
 use crate::zone::Zone;
 
@@ -244,21 +247,29 @@ fn close_open_login(zone: &mut Zone) {
         return;
     }
 
-    if policy.allow_any_login || file.get_int("General", "AllowAnyLogin", 0) != 0 {
-        tracing::warn!(
-            target: "auth_file",
-            "ANY NAME WITH ANY PASSWORD can log in to this zone: AllowAnyLogin is set. Nobody is authenticated, so nobody gets a staff group, but every name on this zone is a name anyone may claim. Remove it before this zone is reachable from anywhere you do not control."
-        );
-        return;
-    }
-
+    // RegisterUnknown wins over AllowAnyLogin (and --insecure-allow-any-login):
+    // with both, new names are registered and kept, so names are not up for
+    // grabs and the any-login warning would be wrong.
     if file.get_int("General", "AllowUnknown", 1) != 0
         && zone_password(&file).is_none()
         && registers_unknown(&file)
     {
         tracing::info!(
             target: "auth_file",
-            "open zone: RegisterUnknown is set, so a new name logs in with any password and keeps it in conf/passwd.conf; listed names need their own"
+            "open zone: RegisterUnknown is set, so a new name logs in with any password and keeps it in conf/passwd.conf; listed names need their own{}",
+            if policy.allow_any_login || file.get_int("General", "AllowAnyLogin", 0) != 0 {
+                " (AllowAnyLogin is set too, and RegisterUnknown wins: names are kept)"
+            } else {
+                ""
+            }
+        );
+        return;
+    }
+
+    if policy.allow_any_login || file.get_int("General", "AllowAnyLogin", 0) != 0 {
+        tracing::warn!(
+            target: "auth_file",
+            "ANY NAME WITH ANY PASSWORD can log in to this zone: AllowAnyLogin is set. Nobody is authenticated, so nobody gets a staff group, but every name on this zone is a name anyone may claim. Remove it before this zone is reachable from anywhere you do not control."
         );
         return;
     }
@@ -331,18 +342,81 @@ impl Auth for AuthFile {
                     // An open zone that keeps names: this name is new, so it
                     // is let in and its password recorded. Not authenticated
                     // yet -- nothing was checked -- so no staff group today.
-                    zone.cfg.set(
-                        f,
-                        "users",
-                        &name,
-                        &hash,
-                        Some("registered on first login (RegisterUnknown)"),
-                        true,
-                    );
+                    match registration_refused(zone, &name, &pass) {
+                        Some((code, text)) => {
+                            tracing::info!(target: "auth_file", name = %name, "not registered: {text}");
+                            refuse(zone, player, &mut ad, code, text);
+                        }
+                        None => {
+                            zone.cfg.set(
+                                f,
+                                "users",
+                                &name,
+                                &hash,
+                                Some("registered on first login (RegisterUnknown)"),
+                                true,
+                            );
+                        }
+                    }
                 }
             }
         }
         auth_done(zone, player, ad);
+    }
+}
+
+/// Why an unlisted name may not be registered on an open zone, if it may not:
+/// the login code and the text a Continuum or chat client is shown.
+fn registration_refused(zone: &mut Zone, name: &str, pass: &str) -> Option<(u8, &'static str)> {
+    // A name the file would read back as a different one (trailing spaces,
+    // which the parser trims) would land on that other name's entry at the
+    // next start and replace its password.
+    if !crate::config::reads_back("users", name, &hash_password(name, pass)) {
+        return Some((
+            auth_code::BAD_NAME,
+            "This name can't be registered here: take the spaces off its end.",
+        ));
+    }
+    if pass.is_empty() {
+        return Some((
+            auth_code::BAD_PASSWORD,
+            "Choose a password: on this zone a new name keeps the password it first logs in with.",
+        ));
+    }
+    if is_staff_name(zone, name) {
+        tracing::warn!(target: "auth_file", name = %name, "a staff.conf name with no [Users] entry tried to log in on an open zone; give it a password (deploy/test-zone/passwd-hash.sh, or ?set_local_password)");
+        return Some((
+            auth_code::NO_PERMISSION,
+            "This name belongs to the zone's staff.",
+        ));
+    }
+    None
+}
+
+/// Whether `staff.conf` (with its includes) gives `name` a group in any
+/// section. `[GroupPasswords]` holds group names, not players, and is skipped.
+fn is_staff_name(zone: &mut Zone, name: &str) -> bool {
+    let Some(staff) = zone.cfg.open(None, "staff.conf").ok() else {
+        return false;
+    };
+    staff.iter().any(|(key, _)| {
+        key.rsplit_once(':').is_some_and(|(section, k)| {
+            k.eq_ignore_ascii_case(name) && !section.eq_ignore_ascii_case("GroupPasswords")
+        })
+    })
+}
+
+/// Fails a login with `code`, or with `text` for a client that can show one.
+fn refuse(zone: &mut Zone, player: PlayerId, ad: &mut AuthData, code: u8, text: &str) {
+    let shows_text = zone
+        .players
+        .get(player)
+        .is_some_and(|p| matches!(p.kind, ClientKind::Continuum | ClientKind::Chat));
+    if shows_text {
+        ad.code = auth_code::CUSTOM_TEXT;
+        ad.custom_text = text.to_owned();
+    } else {
+        ad.code = code;
     }
 }
 

@@ -50,14 +50,18 @@ Z=$(zone closed '[General]\nAllowUnknown = no\n[Users]\n')
 cp "$Z/conf/passwd.conf" "$T/before"
 run "$Z"; check "refuses AllowUnknown = no, changing nothing" '[ $? = 2 ] && grep -q "AllowUnknown = no" "$T/out" && cmp -s "$Z/conf/passwd.conf" "$T/before"'
 
-Z=$(zone squat '[General]\nAllowUnknown = yes\nZonePassword = x\n[Users]\nboss = 0123456789abcdef0123456789abcdef\n' '[(global)]\nboss = sysop\n[somearena]\nHelper = mod\n(global):Late = smod\n')
+Z=$(zone squat '[General]\nAllowUnknown = yes\nZonePassword = x\n[Users]\nboss = 0123456789abcdef0123456789abcdef\n' '[(global)]\nboss = sysop\n[somearena]\nHelper = mod\n(global):Late = smod\n[GroupPasswords]\nsmod = grouppw\n')
 cp "$Z/conf/passwd.conf" "$T/before"
 run "$Z"; check "refuses staff names with no [Users] entry, naming them, changing nothing" \
-	'[ $? = 2 ] && grep -q "helper" "$T/out" && grep -q "late" "$T/out" && ! grep -q "boss" "$T/out" && cmp -s "$Z/conf/passwd.conf" "$T/before"'
+	'[ $? = 2 ] && grep -q "helper" "$T/out" && grep -q "late" "$T/out" && ! grep -q "boss" "$T/out" && ! grep -q "smod " "$T/out" && grep -q "passwd-hash.sh" "$T/out" && cmp -s "$Z/conf/passwd.conf" "$T/before"'
 printf 'Users:Helper = any\nusers:late = 0123456789abcdef0123456789abcdef\n' >>"$Z/conf/passwd.conf"
 run "$Z"; check "staff listed in either form of [Users] are enough" '[ $? = 0 ]'
 
 run; check "no zone folder is an error" '[ $? = 2 ]'
+check "passwd-hash.sh prints the line ?passwd would (a hash the server accepted in a play test)" \
+	'[ "$(echo sysop-local-pw | bash "$here/passwd-hash.sh" Sysop)" = "users:Sysop = b27bd307ab49b3365f95b529241101f0" ]'
+check "passwd-hash.sh refuses a trailing space and an empty password" \
+	'! echo pw | bash "$here/passwd-hash.sh" "Sysop " 2>/dev/null && ! echo | bash "$here/passwd-hash.sh" Sysop 2>/dev/null'
 run "$T/nothing"; check "a folder with no passwd.conf is an error" '[ $? = 2 ]'
 
 printf '%d tests, %d failed\n' "$n" "$fails"

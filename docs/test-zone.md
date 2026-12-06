@@ -98,9 +98,12 @@ The zone has these settings:
   `RegisterUnknown = yes` in `conf/passwd.conf`. Anyone then picks a name and a password and
   plays. The first login under a new name writes that password into `[Users]`, so from then
   on the name needs it, as on a zone with accounts. Names already in `[Users]` keep their own
-  passwords, and the zone's data stays as it was. The script refuses while `staff.conf`
-  names someone with no `[Users]` entry, because the first person to log in under that name
-  would register it. Passwords are kept as ASSS's `passwd.conf` keeps them (an unsalted MD5),
+  passwords, and the zone's data stays as it was. The zone never registers a staff name, an
+  empty password or a name ending in a space; it refuses those logins instead. So the script
+  refuses while `staff.conf` names someone with no `[Users]` entry, who could not log in
+  afterwards. Give them a password first: append the line `deploy/test-zone/passwd-hash.sh <name>`
+  prints to `conf/passwd.conf`, or have an authenticated sysop run `?set_local_password` on them
+  while they are logged in (`?passwd` needs the player to be authenticated already). Passwords are kept as ASSS's `passwd.conf` keeps them (an unsalted MD5),
   so a zone that wants stronger storage runs `oss-biller --registration auto` instead.
   `open-zone.sh --check <zone dir>` says whether a zone is open.
 - **Packs:** all three example packs are offered as optional, and none is required, so
