@@ -633,3 +633,61 @@ fn bots_leave_an_arena_with_no_other_player() {
         "nobody left: stopped"
     );
 }
+
+/// The real launcher hands the pass over in the environment, never on the
+/// command line (which any local user can list), and an arena whose name
+/// starts with `-` reaches the program as `--arena`'s value.
+#[cfg(unix)]
+#[test]
+fn the_pass_goes_in_the_environment_not_on_the_command_line() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp_zone(false, "");
+    let out = dir.0.join("seen.txt");
+    let script = dir.0.join("fake-bot.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n{{ for a in \"$@\"; do printf 'arg %s\\n' \"$a\"; done; printf 'env %s\\n' \"${}\"; }} > '{}'\n",
+            bots::PASS_ENV,
+            out.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let launch = Launch {
+        server: "127.0.0.1:5000".parse().unwrap(),
+        name: "Kestrel".into(),
+        password: "invented-pass-0123".into(),
+        arena: "-x".into(),
+        ship: 3,
+        behaviour: Behaviour::Idle,
+    };
+    let args = bots::launch_args(&launch);
+    assert!(
+        !args.iter().any(|a| a.contains("invented-pass")),
+        "{args:?}"
+    );
+    assert!(!args.iter().any(|a| a == "--password"), "{args:?}");
+    let at = args.iter().position(|a| a == "--arena").unwrap();
+    assert_eq!(args[at + 1], "-x");
+
+    let mut launcher = bots::ProgramLauncher { program: script };
+    let mut child = launcher.start(&launch).expect("the script starts");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while child.running() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let seen = std::fs::read_to_string(&out).expect("the script ran");
+    let lines: Vec<&str> = seen.lines().collect();
+    assert!(lines.contains(&"env invented-pass-0123"), "{seen}");
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.starts_with("arg") && l.contains("invented-pass")),
+        "{seen}"
+    );
+    let at = lines.iter().position(|l| *l == "arg --arena").unwrap();
+    assert_eq!(lines[at + 1], "arg -x");
+}

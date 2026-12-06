@@ -23,7 +23,9 @@
 //! (`Bots:Program`, global; default `oss-bot` beside the server's own
 //! executable) as a headless client of this zone (`Bots:Server`, global;
 //! default 127.0.0.1 and the first listening port). It logs in under the
-//! bot's name with a one-time pass the module made, which the module's
+//! bot's name with a one-time pass the module made, handed to it in the
+//! [`PASS_ENV`] environment variable rather than on its command line (which
+//! any local user can list), and which the module's
 //! [`Auth`] wrapper takes once, within `Bots:PassSeconds` (default 30),
 //! and never as an authenticated login, so a bot has no staff group. While
 //! the bot exists every other login under its name is refused. Once in the
@@ -109,6 +111,11 @@ const SWEEP: u64 = 100;
 const PASS_LEN: usize = 24;
 const PASS_ALPHABET: &[u8; 32] = b"abcdefghjkmnpqrstuvwxyz23456789Q";
 
+/// The environment variable that carries a bot's one-time pass to the bot
+/// program (oss-bot reads it when it has no `--password`). A process's
+/// environment, unlike its command line, is only readable by its own user.
+pub const PASS_ENV: &str = "OSS_BOT_PASSWORD";
+
 /// What a launcher needs to start one bot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launch {
@@ -169,21 +176,7 @@ impl Drop for Child {
 impl Launcher for ProgramLauncher {
     fn start(&mut self, l: &Launch) -> Result<Box<dyn BotProcess>, String> {
         let mut cmd = std::process::Command::new(&self.program);
-        cmd.arg("--server")
-            .arg(l.server.to_string())
-            .arg("--name")
-            .arg(&l.name)
-            .arg("--password")
-            .arg(&l.password)
-            .arg("--arena")
-            .arg(&l.arena)
-            .arg("--ship")
-            .arg(l.ship.to_string())
-            .arg("--no-extensions");
-        match l.behaviour {
-            Behaviour::Idle => cmd.args(["--manoeuvre", "stationary"]),
-            Behaviour::Roam => cmd.arg("--fly"),
-        };
+        cmd.args(launch_args(l)).env(PASS_ENV, &l.password);
         cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
@@ -191,6 +184,32 @@ impl Launcher for ProgramLauncher {
             .map(|c| Box::new(Child(c)) as Box<dyn BotProcess>)
             .map_err(|e| format!("{}: {e}", self.program.display()))
     }
+}
+
+/// The bot program's arguments. The pass is not among them (see
+/// [`PASS_ENV`]). Every value follows its flag as one separate argument,
+/// which oss-bot takes as given, so a value that starts with `-` (an arena
+/// named `-x`) is still a value and never read as a flag.
+pub fn launch_args(l: &Launch) -> Vec<String> {
+    let mut a: Vec<String> = [
+        "--server",
+        &l.server.to_string(),
+        "--name",
+        &l.name,
+        "--arena",
+        &l.arena,
+        "--ship",
+        &l.ship.to_string(),
+        "--no-extensions",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    match l.behaviour {
+        Behaviour::Idle => a.extend(["--manoeuvre".into(), "stationary".into()]),
+        Behaviour::Roam => a.push("--fly".into()),
+    }
+    a
 }
 
 /// Marks a player who is one of this module's bots.
