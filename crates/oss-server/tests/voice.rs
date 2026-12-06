@@ -297,7 +297,8 @@ fn an_invalid_clip_is_nacked_to_the_requester_and_never_broadcast() {
     assert_eq!(
         h.voice_msgs(alpha),
         vec![VoiceMessage::Nack {
-            reason: NACK_INVALID_CLIP
+            reason: NACK_INVALID_CLIP,
+            seconds: None,
         }]
     );
     assert!(h.ext_frames(beta).is_empty());
