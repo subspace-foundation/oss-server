@@ -134,7 +134,9 @@ systemctl enable --now oss-test-zone
 ```
 
 **4. The page.** Install Caddy, put `deploy/test-zone/Caddyfile` in `/etc/caddy/Caddyfile`
-(or add its block) with your host name, and run:
+(or add its block) with your host name. The block also serves the zone's `webstatus` (arenas,
+players and public chat, read-only) at `/play/api/`; `prepare-zone.sh` turns it on, and
+[webstatus.md](webstatus.md) has the details. Then run:
 
 ```sh
 web/build.sh /var/www/oss-test-zone/play     # in an oss-client checkout (see its web/README.md)

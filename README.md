@@ -126,6 +126,10 @@ live state; `POST /api/message`, `/api/players/{pid}/kick`, `/api/reload` and
 `/api/modules/{name}` act on it; `GET /api/events` is a WebSocket stream of logins, arena
 changes, kills, public chat and anti-cheat findings. Logs are `tracing`, plain or `--json`.
 
+For a zone's public website there is `webstatus`, which is separate from the admin API. It is a
+read-only, loopback-only JSON view of the arenas, their players and the last public chat lines,
+and it is off by default ([docs/webstatus.md](docs/webstatus.md)).
+
 ### A local user database
 
 `oss-biller` is a small SSC-compatible billing server backed by SQLite, for private and test

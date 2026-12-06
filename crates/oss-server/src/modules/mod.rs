@@ -51,6 +51,7 @@ pub mod stats;
 pub mod turf_reward;
 pub mod voice;
 pub mod watchdamage;
+pub mod webstatus;
 pub mod zonelink;
 
 use crate::module::ModuleCatalog;
@@ -115,6 +116,7 @@ pub fn builtin_catalog() -> ModuleCatalog {
     // the lifecycle module load when modules.conf lists it.
     c.register("core", &[], || core::CoreModule);
     c.register("admin", &[], || crate::admin::AdminModule);
+    c.register("webstatus", &[], || webstatus::WebStatusModule);
     c.register("zonelink", &[], || zonelink::ZoneLinkModule);
     c.register("arenaman", &[], || arenaman::ArenaManModule);
     c.register("capman", &[], || capman::CapManModule);

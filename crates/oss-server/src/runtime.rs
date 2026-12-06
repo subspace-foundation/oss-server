@@ -478,6 +478,16 @@ impl ServerBuilder {
             .res
             .get::<crate::admin::AdminEvents>()
             .map(|e| e.0.clone());
+        // webstatus: only with the module loaded and [WebStatus] Listen set
+        let web_cfg = if zone
+            .res
+            .get::<crate::modules::webstatus::WebChatLog>()
+            .is_some()
+        {
+            crate::modules::webstatus::WebStatusConfig::from_zone(&zone)
+        } else {
+            None
+        };
 
         let transport = match self.transport.take() {
             Some(f) => f(&mut zone),
@@ -581,9 +591,28 @@ impl ServerBuilder {
                     }
                 }
             }
-            Ok::<_, std::io::Error>((tasks, admin_addr))
+            let mut web_addr = None;
+            if let Some(cfg) = web_cfg {
+                match tokio::net::TcpListener::bind(cfg.listen).await {
+                    Ok(l) => {
+                        web_addr = l.local_addr().ok();
+                        tracing::info!(target: "webstatus", addr = ?web_addr, "webstatus listening");
+                        let app = crate::modules::webstatus::router(handle.clone(), &cfg)
+                            .into_make_service_with_connect_info::<SocketAddr>();
+                        tasks.push(tokio::spawn(async move {
+                            if let Err(e) = axum::serve(l, app).await {
+                                tracing::error!(target: "webstatus", "webstatus stopped: {e}");
+                            }
+                        }));
+                    }
+                    Err(e) => {
+                        tracing::error!(target: "webstatus", "can't listen on {}: {e}", cfg.listen);
+                    }
+                }
+            }
+            Ok::<_, std::io::Error>((tasks, admin_addr, web_addr))
         })?;
-        let (tasks, admin_addr) = tasks;
+        let (tasks, admin_addr, web_addr) = tasks;
         Ok(RunningServer {
             rt,
             handle,
@@ -593,6 +622,7 @@ impl ServerBuilder {
             game_addr,
             ping_addr,
             admin_addr,
+            web_addr,
             listen_addrs,
         })
     }
@@ -608,6 +638,7 @@ pub struct RunningServer {
     game_addr: SocketAddr,
     ping_addr: SocketAddr,
     admin_addr: Option<SocketAddr>,
+    web_addr: Option<SocketAddr>,
     listen_addrs: Vec<SocketAddr>,
 }
 
@@ -630,6 +661,12 @@ impl RunningServer {
     /// The admin API's address, if it is enabled.
     pub fn admin_addr(&self) -> Option<SocketAddr> {
         self.admin_addr
+    }
+
+    /// The `webstatus` address, if it is enabled (module loaded and
+    /// `[WebStatus] Listen` set).
+    pub fn webstatus_addr(&self) -> Option<SocketAddr> {
+        self.web_addr
     }
 
     /// A handle for running closures on the game thread.
