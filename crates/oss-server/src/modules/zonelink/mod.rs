@@ -201,15 +201,23 @@ fn c_link(zone: &mut Zone, inv: &Invocation<'_>) {
         )
     };
     if arg.is_empty() {
+        // the zone id, the bound count and the last error are for operators
+        let details = has_cap(zone, p, ops::CAP_LINK);
         let state = match &status {
             Status::Unlinked => "not linked".to_owned(),
             Status::Connecting => "connecting".to_owned(),
             Status::Ready => "connected".to_owned(),
-            Status::Retrying(why) => format!("reconnecting ({why})"),
+            Status::Retrying(why) if details => format!("reconnecting ({why})"),
+            Status::Retrying(_) => "reconnecting".to_owned(),
             Status::Revoked => "revoked by the site".to_owned(),
         };
         let text = match linked {
-            Some(id) => format!("Zone link: zone {id}, {state}, {bound} player(s) bound."),
+            Some(id) if details => {
+                format!("Zone link: zone {id}, {state}, {bound} player(s) bound.")
+            }
+            Some(_) => format!(
+                "Zone link: {state}. Get a code on the site, then type ?link <code> to link yourself."
+            ),
             None => format!("Zone link: {state}. Get a code on the site, then type ?link <code>."),
         };
         tell(zone, p, &text);

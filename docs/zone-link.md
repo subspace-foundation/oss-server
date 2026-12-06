@@ -36,6 +36,10 @@ server. It implements the `zone-link` 0.1.0 spec of
    - **in configuration:** put the code in `[ZoneLink] Claim` and restart. That
      links the zone with nobody bound yet.
 
+   Once linked, **remove the `Claim` line** from `global.conf`. A used code is
+   worthless to anyone else, but a stale line misleads the next operator, and
+   if the link is ever revoked the zone would try the dead code again.
+
 `?link` alone says how the link stands.
 
 ## Players
@@ -69,7 +73,10 @@ Keep passwords and tokens out of arena configuration: `get_settings` sends it.
 
 - `?unlink`: the zone tells the site and forgets the link (deletes the state file).
 - `?unlink <name>`: removes that player's bindings.
-- The site can revoke the link; the zone then forgets it and stops dialling.
+- The site can revoke the link, or reject the zone's proof (`unauthorized`,
+  for example after the site lost or reset its records). Either way the zone
+  forgets the link, logs an error under `zonelink`, and stops dialling until it
+  is linked again with a new code.
 
 ## Where things are kept
 
@@ -83,5 +90,16 @@ target with the player, the operation, the arena and the outcome.
 
 Frames up to 4 MiB, maps up to 2 MiB, 8 requests in progress at once. When the
 site can't be reached the zone tries again after 1 s, doubling to 5 minutes.
-Files are read on the game thread; listing arenas reads every arena's map to
-hash it, which is fine for zones with tens of arenas.
+
+## Known limits
+
+- **Reads run on the game thread.** Maps and level files are read, and hashed,
+  inside the game loop; listing arenas reads every arena's map. That is fine
+  for zones with tens of arenas and maps of a few hundred kilobytes, but a zone
+  with many large arenas will feel a hitch on each `list_arenas`. Moving reads
+  off the game thread, with a cache, is planned with the write operations.
+- **The state file** is written to a temporary file, flushed and renamed over
+  the old one, but the folder itself is not flushed, so a power cut right after
+  linking can lose the new link (link again with a new code). On Windows the
+  file gets the folder's default permissions, not owner-only: keep the zone
+  folder private there.

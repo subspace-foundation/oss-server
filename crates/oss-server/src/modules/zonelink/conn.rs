@@ -72,43 +72,42 @@ fn jitter(secs: u64) -> Duration {
     Duration::from_millis(ms - ms / 4 + off)
 }
 
+/// The connector for a URL's scheme: TLS for `wss`, plain only for `ws`
+/// (which [`check_url`] allows only to a loopback host). A `wss` URL never
+/// gets a plain connector: if TLS can't be set up, dialling fails.
+pub(crate) fn connector_for(scheme: Option<&str>) -> Result<tokio_tungstenite::Connector, String> {
+    match scheme {
+        Some("wss") => tls().map(|c| tokio_tungstenite::Connector::Rustls(Arc::new(c))),
+        Some("ws") => Ok(tokio_tungstenite::Connector::Plain),
+        _ => Err("the site's URL is not ws:// or wss://".into()),
+    }
+}
+
 // rustls marks the ring provider deprecated because it has no post-quantum
 // key exchange; the alternative provider needs cmake and a C toolchain to
 // build, which the server's build doesn't otherwise need.
 #[allow(deprecated)]
-fn tls() -> tokio_tungstenite::Connector {
+fn tls() -> Result<rustls::ClientConfig, String> {
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
-    match rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    {
-        Ok(b) => tokio_tungstenite::Connector::Rustls(Arc::new(
-            b.with_root_certificates(roots).with_no_client_auth(),
-        )),
-        Err(e) => {
-            tracing::error!(target: "zonelink", "TLS setup failed: {e}");
-            tokio_tungstenite::Connector::Plain
-        }
-    }
+    rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .map(|b| b.with_root_certificates(roots).with_no_client_auth())
+        .map_err(|e| format!("TLS setup failed: {e}"))
 }
 
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn dial(url: &str) -> Result<Ws, String> {
+pub(crate) async fn dial(url: &str) -> Result<Ws, String> {
     let mut req = url.into_client_request().map_err(|e| e.to_string())?;
     req.headers_mut().insert(
         "Sec-WebSocket-Protocol",
         HeaderValue::from_static(proto::SUBPROTOCOL),
     );
-    let connector = if req.uri().scheme_str() == Some("wss") {
-        tls()
-    } else {
-        tokio_tungstenite::Connector::Plain
-    };
+    check_url(url)?;
+    let connector = connector_for(req.uri().scheme_str())?;
     let cfg = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
         .max_message_size(Some(proto::MAX_FRAME))
         .max_frame_size(Some(proto::MAX_FRAME));
@@ -194,9 +193,20 @@ pub async fn run(
             continue;
         }
         set_status(&shared, Status::Connecting);
-        let started = Instant::now();
+        let mut ready_at: Option<Instant> = None;
         let end = match dial(&cfg.site).await {
-            Ok(ws) => session(ws, &cfg, &shared, &handle, &mut ctl, &mut claim).await,
+            Ok(ws) => {
+                session(
+                    ws,
+                    &cfg,
+                    &shared,
+                    &handle,
+                    &mut ctl,
+                    &mut claim,
+                    &mut ready_at,
+                )
+                .await
+            }
             Err(e) => End::Retry(e),
         };
         match end {
@@ -215,7 +225,9 @@ pub async fn run(
                 }
                 tracing::warn!(target: "zonelink", "link down: {why}; retrying in about {backoff} s");
                 set_status(&shared, Status::Retrying(why));
-                if started.elapsed() >= Duration::from_secs(60) {
+                // back to the shortest wait only after a connection that
+                // was ready for a minute
+                if ready_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(60)) {
                     backoff = 1;
                 }
                 let wait = sleep(jitter(backoff));
@@ -256,6 +268,7 @@ async fn session(
     handle: &ZoneHandle,
     ctl: &mut mpsc::UnboundedReceiver<Ctl>,
     claim: &mut Option<(String, Option<(PlayerId, String)>)>,
+    ready_at: &mut Option<Instant>,
 ) -> End {
     let stored = lock(shared).stored.clone();
     let hello = Frame::Hello {
@@ -309,7 +322,7 @@ async fn session(
     .unwrap_or_else(|_| Err("the handshake timed out".to_owned()));
     match ready {
         Err(e) if e == "revoked" => {
-            tracing::warn!(target: "zonelink", "the site revoked this zone's link");
+            tracing::error!(target: "zonelink", "THE SITE REVOKED THIS ZONE'S LINK: the link is forgotten and the zone will not dial again");
             forget(cfg, shared);
             set_status(shared, Status::Revoked);
             return End::Unlinked;
@@ -329,8 +342,9 @@ async fn session(
                 return End::Unlinked;
             }
             if code == "unauthorized" {
-                // the site no longer knows this zone: same as revoked
-                tracing::warn!(target: "zonelink", "the site doesn't accept this zone's proof; unlinking");
+                // the site no longer knows this zone or its secret: the spec
+                // treats this like revoked (spec zone-link, "Handshake")
+                tracing::error!(target: "zonelink", "THE SITE REJECTED THIS ZONE'S PROOF (unauthorized): the link is forgotten and the zone will not dial again; link it anew with a code from the site");
                 forget(cfg, shared);
                 set_status(shared, Status::Revoked);
                 return End::Unlinked;
@@ -369,6 +383,7 @@ async fn session(
         Ok(None) => {}
     }
     set_status(shared, Status::Ready);
+    *ready_at = Some(Instant::now());
     tracing::info!(target: "zonelink", "link ready");
 
     // ---- requests
@@ -438,7 +453,7 @@ async fn session(
                         }
                     }
                     Frame::Revoked => {
-                        tracing::warn!(target: "zonelink", "the site revoked this zone's link");
+                        tracing::error!(target: "zonelink", "THE SITE REVOKED THIS ZONE'S LINK: the link is forgotten and the zone will not dial again");
                         forget(cfg, shared);
                         set_status(shared, Status::Revoked);
                         return End::Unlinked;
@@ -546,5 +561,80 @@ fn dispatch(
             ok: None,
             error: Some(ErrorObj::new("internal", "The zone is shutting down.")),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wss_never_gets_a_plain_connector() {
+        assert!(matches!(
+            connector_for(Some("wss")),
+            Ok(tokio_tungstenite::Connector::Rustls(_))
+        ));
+        assert!(matches!(
+            connector_for(Some("ws")),
+            Ok(tokio_tungstenite::Connector::Plain)
+        ));
+        assert!(connector_for(Some("http")).is_err());
+        assert!(connector_for(None).is_err());
+    }
+
+    #[test]
+    fn urls() {
+        assert!(check_url("wss://site.example/link/v1").is_ok());
+        assert!(check_url("ws://127.0.0.1:9000/link/v1").is_ok());
+        assert!(check_url("ws://[::1]:9000/link/v1").is_ok());
+        assert!(check_url("ws://localhost/link/v1").is_ok());
+        assert!(
+            check_url("ws://site.example/link/v1").is_err(),
+            "plain ws to a remote host"
+        );
+        assert!(check_url("ws://10.0.0.1/link/v1").is_err());
+        assert!(check_url("https://site.example/link/v1").is_err());
+        assert!(check_url("not a url").is_err());
+    }
+
+    /// A `wss` dial to something that isn't a TLS server: the first bytes it
+    /// sends are a TLS record, never the HTTP upgrade in clear, and the dial
+    /// fails (the same path a bad certificate or host name takes).
+    #[test]
+    fn wss_sends_nothing_in_clear() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        rt.block_on(async {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let port = l.local_addr().expect("addr").port();
+            let peer = tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let (mut s, _) = l.accept().await.expect("accept");
+                let mut first = [0u8; 5];
+                s.read_exact(&mut first).await.expect("read");
+                // answer like a plain HTTP server, which no TLS client accepts
+                let _ = s.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
+                first
+            });
+            let r = dial(&format!("wss://localhost:{port}/link/v1")).await;
+            assert!(r.is_err(), "a TLS dial to a plain server must fail");
+            let first = peer.await.expect("peer");
+            assert_eq!(first[0], 0x16, "a TLS handshake record, not {first:?}");
+            assert_ne!(&first[..3], b"GET");
+        });
+    }
+
+    #[test]
+    fn plain_ws_to_a_remote_host_is_refused_before_dialling() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        let r = rt.block_on(dial("ws://192.0.2.1:9/link/v1"));
+        assert!(r.is_err_and(|e| e.contains("wss://")));
     }
 }
