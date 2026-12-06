@@ -491,6 +491,23 @@ fn guessing_and_idling_are_cut_short() {
         Some(429)
     );
     let b1 = ws_open(web, page, host, Some("203.0.113.31")).expect("another address");
-    drop((a1, a2, b1));
+    // closing one gives that address its slot back, and only the one
+    drop(a1);
+    let end = Instant::now() + Duration::from_secs(5);
+    let a3 = loop {
+        match ws_open(web, page, host, Some("203.0.113.30")) {
+            Ok(ws) => break ws,
+            Err(code) => assert!(
+                code == 429 && Instant::now() < end,
+                "the address's slot was not given back ({code})"
+            ),
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(
+        ws_open(web, page, host, Some("203.0.113.30")).err(),
+        Some(429)
+    );
+    drop((a2, a3, b1));
     assert!(server.stop().is_some());
 }
