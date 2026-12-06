@@ -1,0 +1,231 @@
+//! Answering a zone-link request: authorization in the spec's order and the
+//! read-only operations, over a [`ZoneView`] so the conformance vectors can
+//! drive it with a model zone.
+
+use base64::Engine;
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use super::proto::{ErrorObj, Frame, hex};
+
+/// The operations of zone-link 0.1.0, all in scope `read`.
+pub const OPS: &[&str] = &[
+    "zone_info",
+    "list_arenas",
+    "get_settings",
+    "get_map",
+    "list_files",
+];
+/// The scope this version defines.
+pub const SCOPE_READ: &str = "read";
+/// Most requests in progress per connection.
+pub const MAX_IN_FLIGHT: usize = 8;
+/// Largest map `get_map` sends.
+pub const MAX_MAP: u64 = 2 * 1024 * 1024;
+/// Gives a binding's player every arena.
+pub const CAP_ZONE: &str = "zonelink_zone";
+/// Gives a binding's player one arena (granted by their group there).
+pub const CAP_ARENA: &str = "zonelink_arena";
+/// Links and unlinks the zone.
+pub const CAP_LINK: &str = "zonelink_link";
+
+/// A file the zone holds: its name and bytes.
+pub struct FileData {
+    /// File name without folders.
+    pub name: String,
+    /// Contents.
+    pub data: Vec<u8>,
+}
+
+/// An arena's map file as [`ZoneView::map`] finds it.
+pub enum MapFile {
+    /// The arena has none.
+    None,
+    /// Larger than the limit; not read.
+    TooLarge,
+    /// The file.
+    File(FileData),
+}
+
+/// One arena as `list_arenas` shows it.
+pub struct ArenaSummary {
+    /// Lower-case name.
+    pub name: String,
+    /// Running now.
+    pub live: bool,
+    /// Players in it.
+    pub players: usize,
+    /// Its map file, if any.
+    pub map: Option<FileData>,
+}
+
+/// What [`answer`] needs to know about a zone.
+pub trait ZoneView {
+    /// The zone's advertised name.
+    fn zone_name(&mut self) -> String;
+    /// Players connected.
+    fn players(&mut self) -> usize;
+    /// The player name of a binding.
+    fn binding(&mut self, id: &str) -> Option<String>;
+    /// Every arena that exists, any order.
+    fn arenas(&mut self) -> Vec<ArenaSummary>;
+    /// Whether `arena` (lower case, valid) exists.
+    fn arena_exists(&mut self, arena: &str) -> bool;
+    /// Whether `player` has `cap` in their group for `arena`, or globally
+    /// when `arena` is `None`.
+    fn has_cap(&mut self, player: &str, arena: Option<&str>, cap: &str) -> bool;
+    /// The arena's settings as `(section, key, value)`.
+    fn settings(&mut self, arena: &str) -> Vec<(String, String, String)>;
+    /// The arena's map file, read only when it is at most `max` bytes.
+    fn map(&mut self, arena: &str, max: u64) -> MapFile;
+    /// The arena's level files in order, `None` data when missing.
+    fn level_files(&mut self, arena: &str) -> Vec<(String, Option<Vec<u8>>)>;
+}
+
+/// Whether `player` passes the arena check for `arena`.
+pub fn may_edit(view: &mut dyn ZoneView, player: &str, arena: &str) -> bool {
+    view.has_cap(player, None, CAP_ZONE) || view.has_cap(player, Some(arena), CAP_ARENA)
+}
+
+/// An arena name argument: 1–15 ASCII letters and digits, lower-cased.
+pub fn arena_arg(args: &Map<String, Value>) -> Option<String> {
+    let s = args.get("arena")?.as_str()?;
+    ((1..=15).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then(|| s.to_ascii_lowercase())
+}
+
+/// Settings never sent (nor, later, written).
+pub fn denied(section: &str, key: &str) -> bool {
+    section.eq_ignore_ascii_case("modules")
+        || (section.eq_ignore_ascii_case("general")
+            && ["map", "levelfiles", "scoregroup", "needcap"]
+                .iter()
+                .any(|k| key.eq_ignore_ascii_case(k)))
+        || (section.eq_ignore_ascii_case("misc") && key.eq_ignore_ascii_case("levelfiles"))
+}
+
+fn file_info(name: &str, data: &[u8]) -> Value {
+    json!({"name": name, "size": data.len(), "sha256": hex(&Sha256::digest(data))})
+}
+
+#[allow(clippy::too_many_arguments)]
+/// The `res` frame for `req`. `software` is what `hello` sent; `in_flight`
+/// counts the requests already in progress.
+pub fn answer(
+    view: &mut dyn ZoneView,
+    software: &super::proto::Software,
+    scopes: &[String],
+    in_flight: usize,
+    id: &str,
+    op: &str,
+    binding: &str,
+    args: &Map<String, Value>,
+) -> Frame {
+    let fail = |code: &str, msg: &str| Frame::Res {
+        id: id.to_owned(),
+        ok: None,
+        error: Some(ErrorObj::new(code, msg)),
+    };
+    if !OPS.contains(&op) {
+        return fail("unknown_op", "This zone does not offer that operation.");
+    }
+    if !scopes.iter().any(|s| s == SCOPE_READ) {
+        return fail("scope_denied", "This zone does not allow reading.");
+    }
+    let Some(player) = view.binding(binding) else {
+        return fail("unknown_binding", "This zone has no such binding.");
+    };
+    let arena = if matches!(op, "get_settings" | "get_map" | "list_files") {
+        let Some(a) = arena_arg(args) else {
+            return fail("bad_request", "Give an arena name: letters and digits.");
+        };
+        if !view.arena_exists(&a) {
+            return fail("not_found", "No such arena.");
+        }
+        if !may_edit(view, &player, &a) {
+            return fail("forbidden", "You may not open this arena.");
+        }
+        a
+    } else {
+        String::new()
+    };
+    if in_flight >= MAX_IN_FLIGHT {
+        return fail("busy", "Too many requests at once; try again.");
+    }
+    let ok = match op {
+        "zone_info" => json!({
+            "name": view.zone_name(),
+            "software": software,
+            "protocol": super::proto::PROTOCOL,
+            "ops": OPS,
+            "scopes": scopes,
+            "players": view.players(),
+        }),
+        "list_arenas" => {
+            let mut arenas = view.arenas();
+            arenas.sort_by(|a, b| a.name.cmp(&b.name));
+            let list: Vec<Value> = arenas
+                .iter()
+                .map(|a| {
+                    json!({
+                        "name": a.name,
+                        "live": a.live,
+                        "players": if a.live { a.players } else { 0 },
+                        "may_edit": may_edit(view, &player, &a.name),
+                        "map": a.map.as_ref().map(|m| file_info(&m.name, &m.data)),
+                    })
+                })
+                .collect();
+            json!({ "arenas": list })
+        }
+        "get_settings" => {
+            let mut s: Vec<_> = view
+                .settings(&arena)
+                .into_iter()
+                .filter(|(sec, key, _)| !denied(sec, key))
+                .collect();
+            s.sort_by_cached_key(|(sec, key, _)| {
+                (sec.to_ascii_lowercase(), key.to_ascii_lowercase())
+            });
+            let s: Vec<Value> = s
+                .into_iter()
+                .map(
+                    |(section, key, value)| json!({"section": section, "key": key, "value": value}),
+                )
+                .collect();
+            json!({"arena": arena, "settings": s})
+        }
+        "get_map" => match view.map(&arena, MAX_MAP) {
+            MapFile::None => json!({"arena": arena, "map": null}),
+            MapFile::TooLarge => {
+                return fail("too_large", "The map is over 2 MiB.");
+            }
+            MapFile::File(f) => {
+                let mut m = file_info(&f.name, &f.data);
+                m["data"] = base64::engine::general_purpose::STANDARD
+                    .encode(&f.data)
+                    .into();
+                json!({"arena": arena, "map": m})
+            }
+        },
+        _ => {
+            let files: Vec<Value> = view
+                .level_files(&arena)
+                .into_iter()
+                .map(|(name, data)| match data {
+                    Some(d) => file_info(&name, &d),
+                    None => json!({"name": name, "size": null, "sha256": null}),
+                })
+                .collect();
+            json!({"arena": arena, "files": files})
+        }
+    };
+    Frame::Res {
+        id: id.to_owned(),
+        ok: match ok {
+            Value::Object(m) => Some(m),
+            _ => Some(Map::new()),
+        },
+        error: None,
+    }
+}

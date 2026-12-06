@@ -73,3 +73,6 @@ cmd_packetloss
 cmd_zone
 cmd_find
 
+
+; zone link: ?link <code> binds a logged-in player (it refuses everyone else)
+cmd_link

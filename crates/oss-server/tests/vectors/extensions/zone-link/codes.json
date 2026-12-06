@@ -1,0 +1,155 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "zone-link",
+  "spec_version": "0.1.0",
+  "description": "Putting codes in normal form.",
+  "cases": [
+    {
+      "id": "canonical",
+      "description": "A code already in normal form is unchanged.",
+      "section": "codes",
+      "op": "normalize_code",
+      "input": {
+        "code": "7KQ2M9XD"
+      },
+      "expect": {
+        "ok": {
+          "code": "7KQ2M9XD"
+        }
+      }
+    },
+    {
+      "id": "hyphen",
+      "description": "The hyphen between the two groups is removed.",
+      "section": "codes",
+      "op": "normalize_code",
+      "input": {
+        "code": "7KQ2-M9XD"
+      },
+      "expect": {
+        "ok": {
+          "code": "7KQ2M9XD"
+        }
+      }
+    },
+    {
+      "id": "lower-case-and-spaces",
+      "description": "Lower case and spaces are accepted.",
+      "section": "codes",
+      "op": "normalize_code",
+      "input": {
+        "code": " 7kq2 m9xd "
+      },
+      "expect": {
+        "ok": {
+          "code": "7KQ2M9XD"
+        }
+      }
+    },
+    {
+      "id": "look-alikes",
+      "description": "O becomes 0; I and L become 1.",
+      "section": "codes",
+      "op": "normalize_code",
+      "input": {
+        "code": "OIL2-oil3"
+      },
+      "expect": {
+        "ok": {
+          "code": "01120113"
+        }
+      }
+    },
+    {
+      "id": "too-short",
+      "description": "Seven characters are refused.",
+      "section": "codes",
+      "op": "normalize_code",
+      "input": {
+        "code": "7KQ2-M9X"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "too-long",
+      "description": "Nine characters are refused.",
+      "section": "codes",
+      "op": "normalize_code",
+      "input": {
+        "code": "7KQ2-M9XDA"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "letter-u",
+      "description": "U is not in the alphabet.",
+      "section": "codes",
+      "op": "normalize_code",
+      "input": {
+        "code": "7KQ2-M9XU"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "punctuation",
+      "description": "Other punctuation is not removed, so the code is refused.",
+      "section": "codes",
+      "op": "normalize_code",
+      "input": {
+        "code": "7KQ2.M9XD"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "empty",
+      "description": "An empty code is refused.",
+      "section": "codes",
+      "op": "normalize_code",
+      "input": {
+        "code": ""
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "non-ascii",
+      "description": "A full-width digit is not a digit.",
+      "section": "codes",
+      "op": "normalize_code",
+      "input": {
+        "code": "７KQ2M9XD"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    }
+  ]
+}

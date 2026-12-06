@@ -24,6 +24,14 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 axum = { version = "0.8", features = ["ws"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# zonelink: the outbound WebSocket to the creator site, TLS with ring and the
+# webpki roots (no system TLS library), and the HMAC proof
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+webpki-roots = "1"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+hmac = "0.12"
+base64 = "0.22"
 
 [dev-dependencies]
 oss-biller = { path = "../oss-biller" }
