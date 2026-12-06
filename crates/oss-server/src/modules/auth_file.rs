@@ -23,7 +23,7 @@
 //! keeps it, but it is no longer what an unconfigured zone does, because an
 //! unconfigured zone is now something a stranger can reach in one command.
 //!
-//! Two keys, neither of which exists in ASSS, decide what happens to an
+//! Three keys, none of which exists in ASSS, decide what happens to an
 //! unlisted name when `AllowUnknown` is on:
 //!
 //! - **`[General] ZonePassword`** -- one shared secret for the whole zone.
@@ -36,6 +36,16 @@
 //!   any name, any password, no zone password. Also reachable as
 //!   `--insecure-allow-any-login`. A zone in this state logs a warning at
 //!   every start.
+//! - **`[General] RegisterUnknown`** -- an open zone where names are kept:
+//!   with no zone password, an unlisted name is let in and the password it
+//!   logged in with is written into `[Users]` (as `?passwd` would), so from
+//!   then on that name needs that password. This is what a public zone with
+//!   a user database does, without running a biller. The first login is
+//!   **not** authenticated (nothing was checked yet); later ones are, as for
+//!   any listed name. So every name in `staff.conf` must be in `[Users]`
+//!   before a zone is opened this way, or the first person to log in under
+//!   it registers it and gets its staff group from the second login on.
+//!   With a zone password set it does nothing: the zone password decides.
 //!
 //! If neither key is set, [`AuthFileModule::post_load`] generates a zone
 //! password, prints it once and installs it -- writing it into
@@ -134,7 +144,16 @@ fn generate_zone_password() -> String {
 /// hundred-and-first name in with any password, so a populated `[Users]`
 /// does not close this door and must not be read as though it does.
 fn accepts_any_login(file: &crate::config::ConfigFile) -> bool {
-    file.get_int("General", "AllowUnknown", 1) != 0 && zone_password(file).is_none()
+    file.get_int("General", "AllowUnknown", 1) != 0
+        && zone_password(file).is_none()
+        && !registers_unknown(file)
+}
+
+/// Whether an unlisted name is registered with the password it first logs in
+/// with (`[General] RegisterUnknown`, default off). Only consulted when there
+/// is no zone password.
+fn registers_unknown(file: &crate::config::ConfigFile) -> bool {
+    file.get_int("General", "RegisterUnknown", 0) != 0
 }
 
 /// The configured zone password, if there is a non-empty one.
@@ -233,6 +252,17 @@ fn close_open_login(zone: &mut Zone) {
         return;
     }
 
+    if file.get_int("General", "AllowUnknown", 1) != 0
+        && zone_password(&file).is_none()
+        && registers_unknown(&file)
+    {
+        tracing::info!(
+            target: "auth_file",
+            "open zone: RegisterUnknown is set, so a new name logs in with any password and keeps it in conf/passwd.conf; listed names need their own"
+        );
+        return;
+    }
+
     if !accepts_any_login(&file) {
         return;
     }
@@ -297,6 +327,18 @@ impl Auth for AuthFile {
                     if pass != zp {
                         ad.code = auth_code::BAD_PASSWORD;
                     }
+                } else if let Some(f) = file.as_ref().filter(|f| registers_unknown(f)) {
+                    // An open zone that keeps names: this name is new, so it
+                    // is let in and its password recorded. Not authenticated
+                    // yet -- nothing was checked -- so no staff group today.
+                    zone.cfg.set(
+                        f,
+                        "users",
+                        &name,
+                        &hash,
+                        Some("registered on first login (RegisterUnknown)"),
+                        true,
+                    );
                 }
             }
         }

@@ -493,3 +493,99 @@ fn a_down_biller_admits_anyone_under_a_caret_and_the_local_keys_do_not_apply() {
         "and they are not authenticated, so they get no staff group"
     );
 }
+
+// ---------------------------------------------------------------------------
+// RegisterUnknown: an open zone that keeps names
+// ---------------------------------------------------------------------------
+
+const OPEN: &str = "[General]\nAllowUnknown = yes\nRegisterUnknown = yes\n[Users]\n";
+
+/// A new name gets in with whatever password it brings, and nothing is
+/// generated: the zone is open on purpose.
+#[test]
+fn register_unknown_lets_a_new_name_in_and_generates_nothing() {
+    let mut h = H::new(OPEN);
+    assert_eq!(h.zone_password(), None, "no zone password generated");
+    let (p, code) = h.login("newcomer", "mine");
+    assert!(auth_code::is_ok(code), "code {code}");
+    assert!(
+        !h.zone.players.get(p).expect("player").authenticated,
+        "the registering login checked nothing, so it is not authenticated"
+    );
+}
+
+/// The name is kept: the next login needs the same password, whatever case
+/// the name is typed in, and that login is authenticated.
+#[test]
+fn register_unknown_keeps_the_name_for_its_first_password() {
+    let mut h = H::new(OPEN);
+    assert!(auth_code::is_ok(h.login("Newcomer", "mine").1));
+    let users = h.zone.cfg.open(None, "passwd.conf").expect("passwd");
+    assert_eq!(
+        users.get("users", "newcomer"),
+        Some(hash_password("Newcomer", "mine").as_str())
+    );
+    assert_eq!(h.login("newcomer", "guess").1, auth_code::BAD_PASSWORD);
+    let (p, code) = h.login("NEWCOMER", "mine");
+    assert!(auth_code::is_ok(code), "code {code}");
+    assert!(h.zone.players.get(p).expect("player").authenticated);
+}
+
+/// Staff listed in `[Users]` keep their own password and their group; their
+/// names cannot be registered by somebody else.
+#[test]
+fn register_unknown_leaves_listed_staff_alone() {
+    let passwd = format!("{OPEN}boss = {}\n", hash_password("boss", "sekrit"));
+    let mut h = H::with_staff(&passwd, "[(global)]\nboss = mod\n", |b| b);
+    assert_eq!(h.login("boss", "anything").1, auth_code::BAD_PASSWORD);
+    let (p, code) = h.login("boss", "sekrit");
+    assert!(auth_code::is_ok(code), "code {code}");
+    assert!(h.zone.players.get(p).expect("player").authenticated);
+}
+
+/// A zone password still decides when one is set: RegisterUnknown only opens
+/// a zone that has none, and records nothing.
+#[test]
+fn register_unknown_does_nothing_beside_a_zone_password() {
+    let mut h = H::new(
+        "[General]\nAllowUnknown = yes\nRegisterUnknown = yes\nZonePassword = hunter2\n[Users]\n",
+    );
+    assert_eq!(h.login("someone", "mine").1, auth_code::BAD_PASSWORD);
+    assert!(auth_code::is_ok(h.login("someone", "hunter2").1));
+    let users = h.zone.cfg.open(None, "passwd.conf").expect("passwd");
+    assert_eq!(users.get("users", "someone"), None);
+}
+
+/// `AllowUnknown = no` still wins: nobody new gets in, nobody is registered.
+#[test]
+fn register_unknown_does_not_override_allow_unknown_no() {
+    let mut h = H::new("[General]\nAllowUnknown = no\nRegisterUnknown = yes\n[Users]\n");
+    assert_eq!(h.login("someone", "mine").1, auth_code::NO_PERMISSION2);
+}
+
+/// What a real zone directory does across a restart: the registration is
+/// written to `conf/passwd.conf` and holds when the zone starts again.
+#[test]
+fn register_unknown_survives_a_restart() {
+    let dir = std::env::temp_dir().join(format!("oss-register-unknown-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    oss_server::default_zone::write_to(&dir).expect("zone dir");
+    std::fs::write(dir.join("conf/passwd.conf"), OPEN).expect("passwd");
+    let start = || H {
+        zone: ServerBuilder::new(&dir).build_zone().expect("zone"),
+        lo: Loopback::default(),
+        t: 0,
+    };
+    let mut h = start();
+    assert!(auth_code::is_ok(h.login("keeper", "first").1));
+    drop(h);
+    let text = std::fs::read_to_string(dir.join("conf/passwd.conf")).expect("read");
+    assert!(
+        !text.contains("ZonePassword"),
+        "no zone password written:\n{text}"
+    );
+    let mut h = start();
+    assert_eq!(h.login("keeper", "second").1, auth_code::BAD_PASSWORD);
+    assert!(auth_code::is_ok(h.login("keeper", "first").1));
+    let _ = std::fs::remove_dir_all(&dir);
+}

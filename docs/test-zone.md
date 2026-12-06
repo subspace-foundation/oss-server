@@ -92,6 +92,16 @@ The zone has these settings:
   and give it a group in `conf/staff.conf`. Don't set `AllowAnyLogin` on a public zone: the
   zone warns against it at every start. For real accounts, run the bundled `oss-biller`
   with registration (see `[Billing]` in `conf/global.conf`).
+- **An open zone:** `prepare-zone.sh --open`, or `deploy/test-zone/open-zone.sh <zone dir>`
+  on a zone that already exists (then restart it), removes the zone password and sets
+  `RegisterUnknown = yes` in `conf/passwd.conf`. Anyone then picks a name and a password and
+  plays. The first login under a new name writes that password into `[Users]`, so from then
+  on the name needs it, as on a zone with accounts. Names already in `[Users]` keep their own
+  passwords, and the zone's data stays as it was. The script refuses while `staff.conf`
+  names someone with no `[Users]` entry, because the first person to log in under that name
+  would register it. Passwords are kept as ASSS's `passwd.conf` keeps them (an unsalted MD5),
+  so a zone that wants stronger storage runs `oss-biller --registration auto` instead.
+  `open-zone.sh --check <zone dir>` says whether a zone is open.
 - **Packs:** all three example packs are offered as optional, and none is required, so
   classic clients play too.
 - **Extensions:** POS_EXT, position_rate (with its cap of 32 fast recipients), max_datagram
@@ -177,7 +187,8 @@ Your `config.json` is kept.
 
 ## How players connect
 
-Every player needs the zone password (see *Install*, step 2).
+Every player needs the zone password (see *Install*, step 2), unless the zone is open: then
+players pick any name and a password, and keep the name with that password.
 
 - **Desktop:** an Open SubSpace client connects to `<host>:5400`. Continuum and other
   classic clients can connect to the same address and play without the packs.
