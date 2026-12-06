@@ -12,6 +12,7 @@ pub mod balls;
 pub mod banners;
 pub mod bans;
 pub mod billing_ssc;
+pub mod bots;
 pub mod bricks;
 pub mod buy;
 pub mod capman;
@@ -182,6 +183,7 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("shipvisual", &[], || shipvisual::ShipVisualModule);
     c.register("voice", &[], || voice::VoiceModule);
     c.register("hill", &[], || hill::HillModule);
+    c.register("bots", &[], || bots::BotsModule);
     c.register("fg_turf", &["<py> fg_turf"], || fg_turf::FgTurfModule);
     c.register("jackpot", &["scoring:jackpot"], || jackpot::JackpotModule);
     c.register("points_flag", &["scoring:points_flag"], || {

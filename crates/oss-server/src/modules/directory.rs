@@ -98,7 +98,8 @@ fn servers(zone: &Zone) -> Vec<SocketAddr> {
     out
 }
 
-/// Players counted in the registration: everyone playing except fakes, or
+/// Players counted in the registration: everyone playing except fakes and
+/// bots, or
 /// for a virtual server those in arenas named after it (ASSS
 /// `GetLDPopulation`).
 pub fn population(zone: &Zone, connect_as: Option<&str>) -> u16 {
@@ -106,6 +107,8 @@ pub fn population(zone: &Zone, connect_as: Option<&str>) -> u16 {
         .players
         .iter()
         .filter(|p| p.status == PlayerStatus::Playing && p.kind != ClientKind::Fake)
+        // a bot started by the `bots` module is not population either
+        .filter(|p| p.ext.get::<super::bots::BotMark>().is_none())
         .filter(|p| match connect_as {
             None => true,
             Some(c) => p
