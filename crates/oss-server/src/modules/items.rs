@@ -1,0 +1,1454 @@
+//! `items`: money, per-hull item inventories and a shop (spec page `shop`,
+//! 0.1.0 draft).
+//!
+//! Every player has money (a u32) and, for each of the eight ships, a hull
+//! holding items from the zone's catalogue. An item may change its hull's
+//! ship settings ("energy +150"); the change reaches its owner alone, through
+//! the ordinary per-player settings packet. Because each hull's changes are
+//! applied to that ship's own settings, they hold through death and ship
+//! changes without being sent again.
+//!
+//! Players with the shop pack (`Items:Pack`, default [`DEFAULT_PACK`]) talk
+//! to the module with the page's `DATA` messages; everyone else, Continuum
+//! included, uses the chat commands `?buy`, `?sell`, `?money`, `?shop`,
+//! `?iteminfo` and `?shipitems`. Both go through the page's request rules
+//! ([`shop::handle`]), so both are refused for the same reasons.
+//!
+//! **Storage.** Money, hulls and a ledger of every money change live in the
+//! `persist` module's SQLite database, in their own tables. Each change is
+//! written there before it is applied, in one transaction, so a restart or a
+//! crash loses nothing and never applies half a purchase. `persist` must be
+//! loaded first.
+//!
+//! **Abuse.** Requests from one player are limited to `Items:Burst` within
+//! `Items:Window` ticks; a request over the limit is answered `busy`, and one
+//! over twice the limit is dropped unanswered. A pack request that repeats
+//! the `req`, action, item and count of one answered in the last
+//! [`REPLAY_TICKS`] is answered with the first answer again and not applied
+//! a second time. Shop messages meant for clients are dropped when a client
+//! sends them. Nothing here disconnects anyone.
+//!
+//! **Arenas.** Load the module zone-wide and attach it to the arenas where
+//! the shop runs (`Modules:AttachModules`). Money and hulls are zone-wide;
+//! the shop, its commands and the items' effects are only in attached
+//! arenas. Don't attach `buy` (points for prizes) to the same arena: both
+//! answer `?buy`.
+//!
+//! **The catalogue** is read from the global configuration when the module
+//! loads:
+//!
+//! ```ini
+//! [Items]
+//! Pack = example.shop      ; the shop pack this module serves
+//! StartMoney = 1000        ; a new player's money
+//! Burst = 8                ; requests per window
+//! Window = 100             ; ticks
+//! Category1 = Hull         ; category ids 1-255 and names
+//!
+//! [Item1]                  ; item ids 1-65535
+//! Name = Capacitor Cell
+//! Description = Stores more energy.
+//! Category = 1
+//! Buy = 400                ; 0: not for sale
+//! Sell = 200               ; 0: cannot be sold
+//! Ships = all              ; or ship names / numbers 1-8, space separated
+//! Max = 4                  ; most a hull holds
+//! Props = energy:150       ; key:delta, space separated; see EFFECTS
+//! ```
+//!
+//! Per arena, `Items:SafeZoneOnly = 1` allows buying and selling only in a
+//! safe zone (default 0: anywhere).
+//!
+//! Written from the `shop` spec page; no other shop implementation's code or
+//! data was used.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+
+use oss_proto::ext::shop::{
+    self, Catalog, Category, Item, Prop, Ready, Request, ShopMessage, ShopPlayer, Stack, status,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::arena::ArenaId;
+use crate::clientset::{OverrideKey, names::SHIP_NAMES};
+use crate::commands::Invocation;
+use crate::module::{Module, ModuleError};
+use crate::player::PlayerId;
+use crate::registry::{Owner, Scope};
+use crate::time::Ticks;
+use crate::zone::Zone;
+
+use super::arenaman::SendSettings;
+use super::chat::message;
+use super::clientset::ClientSettings;
+use super::core::{Action, PlayerAction};
+use super::extension::{self, ExtensionData};
+use super::game::ShipFreqChange;
+use super::persist;
+
+/// The pack served when `Items:Pack` is not set: the spec's reference pack.
+pub const DEFAULT_PACK: &str = "example.shop";
+/// A new player's money when `Items:StartMoney` is not set.
+pub const DEFAULT_START_MONEY: u32 = 1000;
+/// Requests per window when `Items:Burst` is not set.
+pub const DEFAULT_BURST: u32 = 8;
+/// The window in ticks when `Items:Window` is not set.
+pub const DEFAULT_WINDOW: u64 = 100;
+/// How long a pack request is remembered for replay checks (10 s).
+pub const REPLAY_TICKS: u64 = 1000;
+/// How many recent pack requests are remembered per player.
+pub const REPLAY_MEMORY: usize = 32;
+/// The spec's minimum gap between answered `CATALOG_REQ`s (10 s).
+pub const CATALOG_REQ_TICKS: u64 = 1000;
+/// ASSS's safe-zone status bit.
+const SAFE_ZONE: u8 = 0x20;
+
+/// What an item prop changes: the prop key and the ship settings (in the
+/// ship's own section) it adds its delta to.
+pub const EFFECTS: &[(&str, &[&str])] = &[
+    ("energy", &["InitialEnergy", "MaximumEnergy"]),
+    ("recharge", &["InitialRecharge", "MaximumRecharge"]),
+    ("thrust", &["InitialThrust", "MaximumThrust"]),
+    ("speed", &["InitialSpeed", "MaximumSpeed"]),
+    ("rotation", &["InitialRotation", "MaximumRotation"]),
+    ("guns", &["InitialGuns", "MaxGuns"]),
+    ("bombs", &["InitialBombs", "MaxBombs"]),
+    ("repel", &["InitialRepel", "RepelMax"]),
+    ("burst", &["InitialBurst", "BurstMax"]),
+    ("decoy", &["InitialDecoy", "DecoyMax"]),
+    ("rocket", &["InitialRocket", "RocketMax"]),
+    ("brick", &["InitialBrick", "BrickMax"]),
+];
+
+/// The settings a prop key changes, or `None` for a key with no effect.
+pub fn effect_settings(key: &str) -> Option<&'static [&'static str]> {
+    EFFECTS.iter().find(|(k, _)| *k == key).map(|(_, s)| *s)
+}
+
+// ---- zone state -------------------------------------------------------------
+
+/// The module's zone-wide state.
+struct Shop {
+    me: Owner,
+    pack: String,
+    catalog: Arc<Catalog>,
+    /// The encoded `CATALOG`.
+    catalog_msg: Arc<[u8]>,
+    start_money: u32,
+    burst: u32,
+    window: u64,
+}
+
+/// One player's money, hulls and request history.
+#[derive(Default)]
+struct Wallet {
+    /// The name the rows are stored under (lower case).
+    key: String,
+    money: u32,
+    /// Items per ship, ascending `item_id`.
+    hulls: [Vec<Stack>; 8],
+    cooldowns: Vec<Ready>,
+    /// Override keys this module set, and their values.
+    applied: Vec<(OverrideKey, i32)>,
+    /// Requests counted in the current window.
+    window_start: Option<Ticks>,
+    in_window: u32,
+    /// Recent pack requests and their answers.
+    recent: VecDeque<(Ticks, Request, ShopMessage)>,
+    last_catalog_req: Option<Ticks>,
+}
+
+/// One row of the money ledger.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LedgerEntry {
+    /// Unix seconds.
+    pub at: i64,
+    /// The change (negative for spending).
+    pub delta: i64,
+    /// Money afterwards.
+    pub balance: u32,
+    /// `start`, `buy`, `sell`, or what [`add_money`] was given.
+    pub reason: String,
+    /// The item bought or sold, 0 for none.
+    pub item_id: u16,
+    /// How many.
+    pub count: u16,
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS items_wallet (
+    name TEXT PRIMARY KEY NOT NULL, money INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS items_hull (
+    name TEXT NOT NULL, ship INTEGER NOT NULL, item_id INTEGER NOT NULL, count INTEGER NOT NULL,
+    PRIMARY KEY (name, ship, item_id));
+CREATE TABLE IF NOT EXISTS items_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, name TEXT NOT NULL,
+    delta INTEGER NOT NULL, balance INTEGER NOT NULL, reason TEXT NOT NULL,
+    item_id INTEGER NOT NULL, count INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS items_ledger_name ON items_ledger (name, id);
+";
+
+/// What one change writes: money afterwards, the hull rows that change, and
+/// the ledger row if money moved.
+struct Change<'a> {
+    key: &'a str,
+    money: u32,
+    delta: i64,
+    ship: u8,
+    hull: Option<(u16, u16)>,
+    reason: &'a str,
+    item: (u16, u16),
+}
+
+fn write(db: &Connection, c: &Change<'_>) -> rusqlite::Result<()> {
+    let tx = db.unchecked_transaction()?;
+    tx.execute(
+        "INSERT INTO items_wallet (name, money) VALUES (?1, ?2)
+         ON CONFLICT (name) DO UPDATE SET money = excluded.money",
+        params![c.key, i64::from(c.money)],
+    )?;
+    if let Some((item_id, count)) = c.hull {
+        if count == 0 {
+            tx.execute(
+                "DELETE FROM items_hull WHERE name = ?1 AND ship = ?2 AND item_id = ?3",
+                params![c.key, c.ship, item_id],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO items_hull (name, ship, item_id, count) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (name, ship, item_id) DO UPDATE SET count = excluded.count",
+                params![c.key, c.ship, item_id, count],
+            )?;
+        }
+    }
+    if c.delta != 0 || c.reason == "start" {
+        tx.execute(
+            "INSERT INTO items_ledger (at, name, delta, balance, reason, item_id, count)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                unix_now(),
+                c.key,
+                c.delta,
+                i64::from(c.money),
+                c.reason,
+                c.item.0,
+                c.item.1
+            ],
+        )?;
+    }
+    tx.commit()
+}
+
+/// Reads a player's stored money and hulls; `None` if there is no row.
+fn read(db: &Connection, key: &str) -> rusqlite::Result<Option<(u32, [Vec<Stack>; 8])>> {
+    let money: Option<i64> = db
+        .query_row(
+            "SELECT money FROM items_wallet WHERE name = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(money) = money else {
+        return Ok(None);
+    };
+    let mut hulls: [Vec<Stack>; 8] = Default::default();
+    let mut q = db.prepare(
+        "SELECT ship, item_id, count FROM items_hull WHERE name = ?1 ORDER BY ship, item_id",
+    )?;
+    let rows = q.query_map(params![key], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (ship, item_id, count) = row?;
+        // Rows this module did not write are skipped, not trusted.
+        let (Ok(ship), Ok(item_id), Ok(count)) = (
+            usize::try_from(ship),
+            u16::try_from(item_id),
+            u16::try_from(count),
+        ) else {
+            continue;
+        };
+        if ship < 8 && item_id != 0 && count != 0 {
+            hulls[ship].push(Stack { item_id, count });
+        }
+    }
+    Ok(Some((
+        u32::try_from(money.max(0)).unwrap_or(u32::MAX),
+        hulls,
+    )))
+}
+
+/// The ledger of the player stored under `name`, newest first, at most
+/// `limit` rows.
+pub fn ledger(zone: &Zone, name: &str, limit: usize) -> Vec<LedgerEntry> {
+    let key = name.to_ascii_lowercase();
+    persist::with_db(zone, |db| {
+        let mut q = db.prepare(
+            "SELECT at, delta, balance, reason, item_id, count FROM items_ledger
+             WHERE name = ?1 ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = q.query_map(
+            params![key, i64::try_from(limit).unwrap_or(i64::MAX)],
+            |r| {
+                Ok(LedgerEntry {
+                    at: r.get(0)?,
+                    delta: r.get(1)?,
+                    balance: u32::try_from(r.get::<_, i64>(2)?).unwrap_or(0),
+                    reason: r.get(3)?,
+                    item_id: u16::try_from(r.get::<_, i64>(4)?).unwrap_or(0),
+                    count: u16::try_from(r.get::<_, i64>(5)?).unwrap_or(0),
+                })
+            },
+        )?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+    })
+    .and_then(Result::ok)
+    .unwrap_or_default()
+}
+
+// ---- catalogue ----------------------------------------------------------------
+
+fn parse_ships(s: &str) -> Option<u8> {
+    let mut mask = 0u8;
+    for w in s.split_whitespace() {
+        if w.eq_ignore_ascii_case("all") {
+            mask = 0xFF;
+        } else if let Some(i) = SHIP_NAMES.iter().position(|n| n.eq_ignore_ascii_case(w)) {
+            mask |= 1 << i;
+        } else {
+            match w.parse::<u8>() {
+                Ok(n @ 1..=8) => mask |= 1 << (n - 1),
+                _ => return None,
+            }
+        }
+    }
+    (mask != 0).then_some(mask)
+}
+
+fn parse_props(s: &str) -> Option<Vec<Prop>> {
+    s.split_whitespace()
+        .map(|w| {
+            let (k, d) = w.split_once(':')?;
+            Some(Prop {
+                key: k.to_ascii_lowercase(),
+                delta: d.parse().ok()?,
+            })
+        })
+        .collect()
+}
+
+/// The catalogue in a zone's global configuration (see the module
+/// documentation for its shape). Items that don't parse are left out and
+/// reported in the returned warnings; the catalogue id is a hash of the
+/// rest, so it changes whenever they do.
+pub fn catalog_from_config(cfg: &crate::config::ConfigFile) -> (Catalog, Vec<String>) {
+    let mut warnings = Vec::new();
+    let mut categories: Vec<Category> = Vec::new();
+    let mut item_ids: Vec<u16> = Vec::new();
+    for (full, value) in cfg.iter() {
+        let Some((section, key)) = full.split_once(':') else {
+            continue;
+        };
+        if section.eq_ignore_ascii_case("Items")
+            && let Some(n) = key
+                .get(..8)
+                .filter(|p| p.eq_ignore_ascii_case("Category"))
+                .and_then(|_| key[8..].parse::<u8>().ok())
+                .filter(|n| *n != 0)
+        {
+            let name = value.trim();
+            if (1..=32).contains(&name.len()) && !categories.iter().any(|c| c.category_id == n) {
+                categories.push(Category {
+                    category_id: n,
+                    name: name.to_owned(),
+                });
+            } else {
+                warnings.push(format!("Items:{key}: a name of 1-32 bytes, once"));
+            }
+        } else if let Some(n) = section
+            .get(..4)
+            .filter(|p| p.eq_ignore_ascii_case("Item"))
+            .and_then(|_| section[4..].parse::<u16>().ok())
+            .filter(|n| *n != 0)
+            && !item_ids.contains(&n)
+        {
+            item_ids.push(n);
+        }
+    }
+    categories.sort_by_key(|c| c.category_id);
+    item_ids.sort_unstable();
+    let mut items = Vec::new();
+    for id in item_ids {
+        let sec = format!("Item{id}");
+        let get = |k: &str| cfg.get(&sec, k).map(str::trim);
+        let item = (|| {
+            let name = get("Name").filter(|n| (1..=32).contains(&n.len()))?;
+            let category_id = get("Category")?.parse::<u8>().ok()?;
+            categories.iter().find(|c| c.category_id == category_id)?;
+            let props = parse_props(get("Props").unwrap_or(""))?;
+            if props.len() > usize::from(shop::MAX_PROPS)
+                || props.iter().any(|p| effect_settings(&p.key).is_none())
+            {
+                return None;
+            }
+            Some(Item {
+                item_id: id,
+                category_id,
+                name: name.to_owned(),
+                description: get("Description").unwrap_or("").to_owned(),
+                buy_price: u32::try_from(cfg.get_int(&sec, "Buy", 0)).ok()?,
+                sell_price: u32::try_from(cfg.get_int(&sec, "Sell", 0)).ok()?,
+                ships: parse_ships(get("Ships").unwrap_or("all"))?,
+                max_count: u16::try_from(cfg.get_int(&sec, "Max", 1))
+                    .ok()
+                    .filter(|m| *m != 0)?,
+                usable: false,
+                consumed: false,
+                cooldown: 0,
+                props,
+            })
+        })();
+        match item {
+            Some(i) if i.description.len() <= 255 => items.push(i),
+            _ => warnings.push(format!(
+                "[{sec}] left out: needs Name (1-32 bytes), a defined Category, Buy/Sell >= 0, \
+                 Ships, Max 1-65535 and Props of known keys"
+            )),
+        }
+    }
+    if items.len() > usize::from(shop::MAX_ITEMS) {
+        warnings.push(format!("only the first {} items are used", shop::MAX_ITEMS));
+        items.truncate(usize::from(shop::MAX_ITEMS));
+    }
+    let mut cat = Catalog {
+        catalog_id: 0,
+        categories,
+        items,
+    };
+    // FNV-1a over the encoding with id 0.
+    if let Ok(bytes) = ShopMessage::Catalog(cat.clone()).encode() {
+        cat.catalog_id = bytes.iter().fold(0x811c_9dc5u32, |h, b| {
+            (h ^ u32::from(*b)).wrapping_mul(0x0100_0193)
+        });
+    }
+    (cat, warnings)
+}
+
+// ---- helpers ------------------------------------------------------------------
+
+fn shop(zone: &Zone) -> Option<&Shop> {
+    zone.res.get::<Shop>()
+}
+
+/// True if the shop runs in `arena` (the module is attached there).
+pub fn runs_in(zone: &Zone, arena: ArenaId) -> bool {
+    shop(zone).is_some_and(|s| {
+        zone.arenas
+            .get(arena)
+            .is_some_and(|a| a.attached.contains(&s.me))
+    })
+}
+
+fn wallet(zone: &Zone, player: PlayerId) -> Option<&Wallet> {
+    zone.players.get(player)?.ext.get::<Wallet>()
+}
+
+fn wallet_mut(zone: &mut Zone, player: PlayerId) -> Option<&mut Wallet> {
+    zone.players.get_mut(player)?.ext.get_mut::<Wallet>()
+}
+
+/// A player's money, if they are logged in.
+pub fn money(zone: &Zone, player: PlayerId) -> Option<u32> {
+    wallet(zone, player).map(|w| w.money)
+}
+
+/// What hull `ship` (0-7) of `player` holds, ascending `item_id`.
+pub fn hull(zone: &Zone, player: PlayerId, ship: u8) -> Vec<Stack> {
+    wallet(zone, player)
+        .and_then(|w| w.hulls.get(usize::from(ship)).cloned())
+        .unwrap_or_default()
+}
+
+fn shop_player(zone: &Zone, player: PlayerId) -> Option<ShopPlayer> {
+    let p = zone.players.get(player)?;
+    let w = p.ext.get::<Wallet>()?;
+    let ship = p.ship.0.min(shop::SPECTATOR);
+    Some(ShopPlayer {
+        money: w.money,
+        ship,
+        items: w.hulls.get(usize::from(ship)).cloned().unwrap_or_default(),
+        cooldowns: w.cooldowns.clone(),
+    })
+}
+
+fn holds_pack(zone: &Zone, player: PlayerId) -> Option<String> {
+    let pack = shop(zone)?.pack.clone();
+    extension::has_pack(zone, player, &pack).then_some(pack)
+}
+
+fn send_msg(zone: &mut Zone, player: PlayerId, pack: &str, m: &ShopMessage) {
+    match m.encode() {
+        Ok(b) => {
+            extension::send_data(zone, player, pack, &b);
+        }
+        Err(e) => {
+            tracing::warn!(target: "items", pid = player.0, "can't encode a shop message: {e}");
+        }
+    }
+}
+
+fn inventory_msg(zone: &Zone, player: PlayerId) -> Option<ShopMessage> {
+    let p = shop_player(zone, player)?;
+    Some(ShopMessage::Inventory(shop::Inventory {
+        money: p.money,
+        ship: p.ship,
+        items: if p.ship == shop::SPECTATOR {
+            Vec::new()
+        } else {
+            p.items
+        },
+    }))
+}
+
+/// Sends `INVENTORY` to a player holding the pack in an arena where the
+/// shop runs (after money or items changed for another reason).
+pub fn send_inventory(zone: &mut Zone, player: PlayerId) {
+    let Some(arena) = zone.players.get(player).and_then(|p| p.arena) else {
+        return;
+    };
+    if !runs_in(zone, arena) {
+        return;
+    }
+    if let (Some(pack), Some(inv)) = (holds_pack(zone, player), inventory_msg(zone, player)) {
+        send_msg(zone, player, &pack, &inv);
+    }
+}
+
+fn send_cooldowns(zone: &mut Zone, player: PlayerId, pack: &str) {
+    let now = zone.now().0;
+    let Some(w) = wallet(zone, player) else {
+        return;
+    };
+    let msgs: Vec<ShopMessage> = w
+        .cooldowns
+        .iter()
+        .filter(|c| c.ready_at > now)
+        .map(|c| ShopMessage::Cooldown {
+            item_id: c.item_id,
+            remaining: u32::try_from(c.ready_at - now).unwrap_or(u32::MAX),
+        })
+        .collect();
+    for m in msgs {
+        send_msg(zone, player, pack, &m);
+    }
+}
+
+/// `CATALOG`, `INVENTORY` and running cooldowns, for a pack holder entering
+/// a shop arena.
+fn send_all(zone: &mut Zone, player: PlayerId) {
+    let Some(pack) = holds_pack(zone, player) else {
+        return;
+    };
+    if let Some(cat) = shop(zone).map(|s| s.catalog_msg.clone()) {
+        extension::send_data(zone, player, &pack, &cat);
+    }
+    if let Some(inv) = inventory_msg(zone, player) {
+        send_msg(zone, player, &pack, &inv);
+    }
+    send_cooldowns(zone, player, &pack);
+}
+
+/// Adds `delta` to a player's money (negative takes it away), saturating at
+/// 0 and `u32::MAX`, records it in the ledger with `reason`, and sends the
+/// pack holder `INVENTORY`. Returns the new money, or `None` if the player
+/// has no wallet or the change could not be stored (nothing changes then).
+pub fn add_money(zone: &mut Zone, player: PlayerId, delta: i64, reason: &str) -> Option<u32> {
+    let w = wallet(zone, player)?;
+    let money = u32::try_from((i64::from(w.money) + delta).clamp(0, i64::from(u32::MAX)))
+        .unwrap_or(u32::MAX);
+    let change = Change {
+        key: &w.key,
+        money,
+        delta: i64::from(money) - i64::from(w.money),
+        ship: 0,
+        hull: None,
+        reason,
+        item: (0, 0),
+    };
+    match persist::with_db(zone, |db| write(db, &change)) {
+        Some(Ok(())) => {}
+        other => {
+            tracing::warn!(target: "items", pid = player.0, "money change not stored: {other:?}");
+            return None;
+        }
+    }
+    wallet_mut(zone, player)?.money = money;
+    send_inventory(zone, player);
+    Some(money)
+}
+
+// ---- effects ----------------------------------------------------------------
+
+/// The overrides a player's hulls call for: every ship's settings changed
+/// by the items in that ship's hull, as `(key, value)`, given the arena's
+/// values (`base`).
+fn wanted_overrides(
+    catalog: &Catalog,
+    hulls: &[Vec<Stack>; 8],
+    base: &dyn Fn(OverrideKey) -> u32,
+) -> Vec<(OverrideKey, i32)> {
+    let mut out = Vec::new();
+    for (ship, items) in hulls.iter().enumerate() {
+        let mut sums: HashMap<&str, i64> = HashMap::new();
+        for s in items {
+            let Some(item) = catalog.item(s.item_id) else {
+                continue;
+            };
+            for p in &item.props {
+                *sums.entry(p.key.as_str()).or_default() += i64::from(p.delta) * i64::from(s.count);
+            }
+        }
+        let mut keys: Vec<_> = sums.into_iter().filter(|(_, d)| *d != 0).collect();
+        keys.sort_unstable();
+        for (prop, delta) in keys {
+            for name in effect_settings(prop).unwrap_or(&[]) {
+                let Some(key) = OverrideKey::lookup(SHIP_NAMES[ship], name) else {
+                    continue;
+                };
+                let max = if key.len() >= 31 {
+                    i64::from(i32::MAX)
+                } else {
+                    (1i64 << key.len()) - 1
+                };
+                let v = (i64::from(base(key)) + delta).clamp(0, max);
+                out.push((key, i32::try_from(v).unwrap_or(i32::MAX)));
+            }
+        }
+    }
+    out
+}
+
+/// Sets a player's item overrides for the arena they are in (none outside a
+/// shop arena). Returns true if they changed; the caller sends the settings.
+fn apply_effects(zone: &mut Zone, player: PlayerId) -> bool {
+    let Some(cs) = zone.iface::<dyn ClientSettings>() else {
+        return false;
+    };
+    let Some(old) = wallet(zone, player).map(|w| w.applied.clone()) else {
+        return false;
+    };
+    let in_shop = zone
+        .players
+        .get(player)
+        .and_then(|p| p.arena)
+        .is_some_and(|a| runs_in(zone, a));
+    for (key, _) in &old {
+        cs.player_unoverride(zone, player, *key);
+    }
+    let new = match (in_shop, cs.effective(zone, player), shop(zone)) {
+        (true, Some(block), Some(s)) => {
+            let hulls = wallet(zone, player)
+                .map(|w| w.hulls.clone())
+                .unwrap_or_default();
+            wanted_overrides(&s.catalog, &hulls, &|k| block.get(k))
+        }
+        _ => Vec::new(),
+    };
+    for (key, value) in &new {
+        cs.player_override(zone, player, *key, *value);
+    }
+    let changed = new != old;
+    if let Some(w) = wallet_mut(zone, player) {
+        w.applied = new;
+    }
+    changed
+}
+
+fn send_settings(zone: &mut Zone, player: PlayerId) {
+    if let Some(ss) = zone.iface::<dyn SendSettings>() {
+        ss.send_settings(zone, player);
+    }
+}
+
+// ---- requests ---------------------------------------------------------------
+
+/// What the rate limit says about one more request.
+#[derive(Debug, PartialEq, Eq)]
+enum Rate {
+    Ok,
+    Busy,
+    Drop,
+}
+
+fn take_slot(zone: &mut Zone, player: PlayerId) -> Rate {
+    let now = zone.now();
+    let Some((burst, window)) = shop(zone).map(|s| (s.burst, s.window)) else {
+        return Rate::Drop;
+    };
+    let Some(w) = wallet_mut(zone, player) else {
+        return Rate::Drop;
+    };
+    if w.window_start.is_none_or(|t| now.since(t) >= window) {
+        w.window_start = Some(now);
+        w.in_window = 0;
+    }
+    w.in_window = w.in_window.saturating_add(1);
+    if w.in_window <= burst {
+        Rate::Ok
+    } else if w.in_window <= burst.saturating_mul(2) {
+        Rate::Busy
+    } else {
+        Rate::Drop
+    }
+}
+
+fn allowed_here(zone: &Zone, player: PlayerId, arena: ArenaId) -> bool {
+    let safe_only = zone
+        .arenas
+        .get(arena)
+        .is_some_and(|a| a.cfg.get_int("Items", "SafeZoneOnly", 0) != 0);
+    !safe_only
+        || zone
+            .players
+            .get(player)
+            .is_some_and(|p| p.pos.status & SAFE_ZONE != 0)
+}
+
+/// The sentence a player reads for an answer.
+fn explain(
+    zone: &Zone,
+    player: PlayerId,
+    request: &Request,
+    st: u8,
+    before: &ShopPlayer,
+) -> String {
+    let (_, action, item_id) = request.parts();
+    let item = shop(zone).and_then(|s| s.catalog.item(item_id).cloned());
+    let name = item.as_ref().map_or("that item", |i| i.name.as_str());
+    let after = money(zone, player).unwrap_or(before.money);
+    match (st, request) {
+        (status::OK, Request::Buy { count, .. }) => format!(
+            "Bought {count} x {name} for {}. You have {after}.",
+            before.money - after
+        ),
+        (status::OK, Request::Sell { count, .. }) => format!(
+            "Sold {count} x {name} for {}. You have {after}.",
+            after - before.money
+        ),
+        (status::OK, Request::Use { .. }) => format!("Used {name}."),
+        (status::UNKNOWN_ITEM, _) => "There is no such item.".into(),
+        (status::NOT_FOR_SALE, Request::Sell { .. }) => format!("{name} cannot be sold."),
+        (status::NOT_FOR_SALE, _) => format!("{name} is not for sale."),
+        (status::WRONG_SHIP, _) if before.ship >= shop::SPECTATOR => {
+            "Get in a ship first: items belong to a ship's hull.".into()
+        }
+        (status::WRONG_SHIP, _) => format!("Your ship cannot carry {name}."),
+        (status::NOT_HERE, _) => "You can only buy and sell in a safe zone.".into(),
+        (status::MAX_COUNT, _) => format!(
+            "Your hull holds at most {} x {name}.",
+            item.as_ref().map_or(0, |i| i.max_count)
+        ),
+        (status::NO_MONEY, Request::Buy { count, .. }) => format!(
+            "That costs {}; you have {}.",
+            u64::from(item.as_ref().map_or(0, |i| i.buy_price)) * u64::from(*count),
+            before.money
+        ),
+        (status::NOT_OWNED, Request::Sell { .. }) => {
+            format!("Your hull holds {} x {name}.", before.count(item_id))
+        }
+        (status::NOT_OWNED, _) => format!("Your hull holds no {name}."),
+        (status::NOT_USABLE, _) => format!("{name} cannot be used."),
+        (status::COOLDOWN, _) => format!("{name} is not ready yet."),
+        (status::BUSY, _) => "Too many requests; try again in a moment.".into(),
+        _ => format!("Your {} was refused.", action.name()),
+    }
+}
+
+/// Runs one request through the rules, stores and applies it, and returns
+/// what to send (`RESULT` with its message first). `None`: drop it
+/// unanswered.
+fn run_request(
+    zone: &mut Zone,
+    player: PlayerId,
+    arena: ArenaId,
+    request: Request,
+    from_pack: bool,
+) -> Option<Vec<ShopMessage>> {
+    let now = zone.now();
+    match take_slot(zone, player) {
+        Rate::Ok => {}
+        Rate::Busy => {
+            let before = shop_player(zone, player)?;
+            let mut r = request.result(status::BUSY);
+            if let ShopMessage::Result(res) = &mut r {
+                res.message = explain(zone, player, &request, status::BUSY, &before);
+            }
+            return Some(vec![r]);
+        }
+        Rate::Drop => return None,
+    }
+    if from_pack {
+        let w = wallet_mut(zone, player)?;
+        while w
+            .recent
+            .front()
+            .is_some_and(|(t, ..)| now.since(*t) >= REPLAY_TICKS)
+        {
+            w.recent.pop_front();
+        }
+        if let Some((_, _, answer)) = w.recent.iter().find(|(_, r, _)| *r == request) {
+            tracing::debug!(target: "items", pid = player.0, ?request, "repeated request answered again, not applied");
+            return Some(vec![answer.clone()]);
+        }
+    }
+    let before = shop_player(zone, player)?;
+    let catalog = shop(zone)?.catalog.clone();
+    let here = allowed_here(zone, player, arena);
+    let mut out = shop::handle(&catalog, &before, here, now.0, &request);
+    let mut st = out.status;
+    if st == status::OK {
+        let (_, _, item_id) = request.parts();
+        let key = wallet(zone, player)?.key.clone();
+        let reason = match request {
+            Request::Buy { .. } => "buy",
+            Request::Sell { .. } => "sell",
+            Request::Use { .. } => "use",
+        };
+        let count = match request {
+            Request::Buy { count, .. } | Request::Sell { count, .. } => count,
+            Request::Use { .. } => 1,
+        };
+        let change = Change {
+            key: &key,
+            money: out.player.money,
+            delta: i64::from(out.player.money) - i64::from(before.money),
+            ship: before.ship,
+            hull: Some((item_id, out.player.count(item_id))),
+            reason,
+            item: (item_id, count),
+        };
+        match persist::with_db(zone, |db| write(db, &change)) {
+            Some(Ok(())) => {
+                let w = wallet_mut(zone, player)?;
+                w.money = out.player.money;
+                if let Some(h) = w.hulls.get_mut(usize::from(before.ship)) {
+                    *h = out.player.items.clone();
+                }
+                w.cooldowns = out.player.cooldowns.clone();
+            }
+            other => {
+                tracing::warn!(target: "items", pid = player.0, "request not stored: {other:?}");
+                st = status::REFUSED;
+                out.send = vec![request.result(st)];
+            }
+        }
+    }
+    let text = if st == status::REFUSED {
+        "The shop could not save that; nothing changed.".to_owned()
+    } else {
+        explain(zone, player, &request, st, &before)
+    };
+    if let Some(ShopMessage::Result(res)) = out.send.first_mut() {
+        res.message = text;
+    }
+    if from_pack && let Some(first) = out.send.first().cloned() {
+        let w = wallet_mut(zone, player)?;
+        w.recent.push_back((now, request, first));
+        while w.recent.len() > REPLAY_MEMORY {
+            w.recent.pop_front();
+        }
+    }
+    Some(out.send)
+}
+
+/// After a request: sends `send` (pack holders) and the settings packet if
+/// the effects changed.
+fn finish(zone: &mut Zone, player: PlayerId, send: &[ShopMessage], pack: Option<&str>) {
+    if let Some(pack) = pack {
+        for m in send {
+            send_msg(zone, player, pack, m);
+        }
+    }
+    let ok = matches!(send.first(), Some(ShopMessage::Result(r)) if r.status == status::OK);
+    if ok && apply_effects(zone, player) {
+        send_settings(zone, player);
+    }
+}
+
+fn on_data(zone: &mut Zone, ev: &ExtensionData) {
+    let Some(pack) = shop(zone).map(|s| s.pack.clone()) else {
+        return;
+    };
+    if ev.pack_id != pack {
+        return;
+    }
+    let player = ev.player;
+    let msg = match ShopMessage::decode(&ev.payload) {
+        Ok(m) if m.is_c2s() => m,
+        Ok(_) => {
+            tracing::debug!(target: "items", pid = player.0, "client sent a server's shop message; dropped");
+            return;
+        }
+        Err(e) => {
+            tracing::debug!(target: "items", pid = player.0, code = e.code(), "shop payload dropped: {e}");
+            return;
+        }
+    };
+    let Some(arena) = ev
+        .arena
+        .filter(|&a| zone.players.get(player).is_some_and(|p| p.is_playing_in(a)))
+        .filter(|&a| runs_in(zone, a))
+    else {
+        return;
+    };
+    if !extension::has_pack(zone, player, &pack) || wallet(zone, player).is_none() {
+        return;
+    }
+    if msg == ShopMessage::CatalogReq {
+        let now = zone.now();
+        let w = wallet_mut(zone, player);
+        let Some(w) = w else { return };
+        if w.last_catalog_req
+            .is_some_and(|t| now.since(t) < CATALOG_REQ_TICKS)
+        {
+            return;
+        }
+        w.last_catalog_req = Some(now);
+        send_all(zone, player);
+        return;
+    }
+    let Some(request) = Request::from_message(&msg) else {
+        return;
+    };
+    if let Some(send) = run_request(zone, player, arena, request, true) {
+        finish(zone, player, &send, Some(&pack));
+    }
+}
+
+// ---- players ------------------------------------------------------------------
+
+fn on_connect(zone: &mut Zone, player: PlayerId) {
+    let Some(key) = zone
+        .players
+        .get(player)
+        .map(|p| p.name.to_ascii_lowercase())
+    else {
+        return;
+    };
+    let start = shop(zone).map_or(DEFAULT_START_MONEY, |s| s.start_money);
+    let stored = persist::with_db(zone, |db| read(db, &key));
+    let (money, hulls) = match stored {
+        Some(Ok(Some(found))) => found,
+        Some(Ok(None)) => {
+            let change = Change {
+                key: &key,
+                money: start,
+                delta: i64::from(start),
+                ship: 0,
+                hull: None,
+                reason: "start",
+                item: (0, 0),
+            };
+            if let Some(Err(e)) = persist::with_db(zone, |db| write(db, &change)) {
+                tracing::warn!(target: "items", pid = player.0, "new wallet not stored: {e}");
+            }
+            (start, Default::default())
+        }
+        other => {
+            // No wallet: the shop refuses this player rather than guess.
+            tracing::warn!(target: "items", pid = player.0, "wallet not read: {other:?}");
+            return;
+        }
+    };
+    if let Some(p) = zone.players.get_mut(player) {
+        p.ext.insert(Wallet {
+            key,
+            money,
+            hulls,
+            ..Default::default()
+        });
+    }
+}
+
+fn on_player_action(zone: &mut Zone, ev: &PlayerAction) {
+    match ev.action {
+        Action::Connect => on_connect(zone, ev.player),
+        Action::Disconnect => {
+            if let Some(p) = zone.players.get_mut(ev.player) {
+                p.ext.remove::<Wallet>();
+            }
+        }
+        Action::EnterArena => {
+            if ev.arena.is_some_and(|a| runs_in(zone, a)) {
+                if apply_effects(zone, ev.player) {
+                    send_settings(zone, ev.player);
+                }
+                send_all(zone, ev.player);
+            }
+        }
+        Action::LeaveArena => {
+            // clientset drops the overrides with the arena.
+            if let Some(w) = wallet_mut(zone, ev.player) {
+                w.applied.clear();
+            }
+        }
+        Action::PreEnterArena => {}
+    }
+}
+
+fn on_ship_change(zone: &mut Zone, ev: &ShipFreqChange) {
+    if ev.ship_change && runs_in(zone, ev.arena) {
+        send_inventory(zone, ev.player);
+        if let Some(pack) = holds_pack(zone, ev.player) {
+            send_cooldowns(zone, ev.player, &pack);
+        }
+    }
+}
+
+// ---- chat commands ----------------------------------------------------------------
+
+/// The item a player typed: its id, or its name (case-insensitive, whole or
+/// a part only one item's name contains).
+fn find_item(catalog: &Catalog, text: &str) -> Option<u16> {
+    let t = text.trim();
+    if let Ok(id) = t.parse::<u16>() {
+        return Some(id);
+    }
+    let lower = t.to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    if let Some(i) = catalog
+        .items
+        .iter()
+        .find(|i| i.name.eq_ignore_ascii_case(t))
+    {
+        return Some(i.item_id);
+    }
+    let mut hits = catalog
+        .items
+        .iter()
+        .filter(|i| i.name.to_ascii_lowercase().contains(&lower));
+    match (hits.next(), hits.next()) {
+        (Some(i), None) => Some(i.item_id),
+        _ => None,
+    }
+}
+
+/// `<item> [count]`.
+fn item_and_count(catalog: &Catalog, params: &str) -> Option<(u16, u16)> {
+    let params = params.trim();
+    if let Some((head, last)) = params.rsplit_once(' ')
+        && let Ok(n) = last.parse::<u16>()
+        && find_item(catalog, head).is_some()
+    {
+        return Some((find_item(catalog, head)?, n));
+    }
+    Some((find_item(catalog, params)?, 1))
+}
+
+fn c_trade(zone: &mut Zone, inv: &Invocation<'_>, buy: bool) {
+    let me = inv.sender;
+    let Some(arena) = inv.arena else { return };
+    let Some(catalog) = shop(zone).map(|s| s.catalog.clone()) else {
+        return;
+    };
+    if wallet(zone, me).is_none() {
+        message(zone, me, "The shop is not available to you right now.");
+        return;
+    }
+    if inv.params.trim().is_empty() {
+        let verb = if buy { "buy" } else { "sell" };
+        message(
+            zone,
+            me,
+            &format!("Usage: ?{verb} <item name or id> [count]. ?shop lists the items."),
+        );
+        return;
+    }
+    let Some((item_id, count)) = item_and_count(&catalog, inv.params) else {
+        message(
+            zone,
+            me,
+            "There is no such item (or more than one matches).",
+        );
+        return;
+    };
+    if count == 0 {
+        message(zone, me, "The count must be 1 or more.");
+        return;
+    }
+    let request = if buy {
+        Request::Buy {
+            req: 0,
+            item_id,
+            count,
+        }
+    } else {
+        Request::Sell {
+            req: 0,
+            item_id,
+            count,
+        }
+    };
+    let Some(send) = run_request(zone, me, arena, request, false) else {
+        return;
+    };
+    if let Some(ShopMessage::Result(r)) = send.first() {
+        message(zone, me, &r.message);
+    }
+    // A pack holder's window stays current whichever way they bought.
+    let pack = holds_pack(zone, me);
+    let rest: Vec<ShopMessage> = send.into_iter().skip(1).collect();
+    if let Some(pack) = &pack {
+        for m in &rest {
+            send_msg(zone, me, pack, m);
+        }
+    }
+    let ok = !rest.is_empty();
+    if ok && apply_effects(zone, me) {
+        send_settings(zone, me);
+    }
+}
+
+fn ships_text(mask: u8) -> String {
+    if mask == 0xFF {
+        return "all ships".into();
+    }
+    SHIP_NAMES
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| mask & (1 << i) != 0)
+        .map(|(_, n)| *n)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn props_text(props: &[Prop]) -> String {
+    props
+        .iter()
+        .map(|p| format!("{} {:+}", p.key, p.delta))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn c_shop(zone: &mut Zone, inv: &Invocation<'_>) {
+    let me = inv.sender;
+    let Some(catalog) = shop(zone).map(|s| s.catalog.clone()) else {
+        return;
+    };
+    let current = shop_player(zone, me);
+    if catalog.items.is_empty() {
+        message(zone, me, "The shop has nothing for sale.");
+        return;
+    }
+    for c in &catalog.categories {
+        let items: Vec<&Item> = catalog
+            .items
+            .iter()
+            .filter(|i| i.category_id == c.category_id)
+            .collect();
+        if items.is_empty() {
+            continue;
+        }
+        message(zone, me, &format!("{}:", c.name));
+        for i in items {
+            let have = current.as_ref().map_or(0, |p| p.count(i.item_id));
+            let fits = current.as_ref().is_some_and(|p| i.fits(p.ship));
+            message(
+                zone,
+                me,
+                &format!(
+                    "{:>4} {:<20} buy {:>6} sell {:>6}  {have}/{}{}  {}",
+                    i.item_id,
+                    i.name,
+                    i.buy_price,
+                    i.sell_price,
+                    i.max_count,
+                    if fits { "" } else { " (not this ship)" },
+                    props_text(&i.props)
+                ),
+            );
+        }
+    }
+}
+
+fn c_money(zone: &mut Zone, inv: &Invocation<'_>) {
+    let me = inv.sender;
+    match money(zone, me) {
+        Some(m) => message(zone, me, &format!("You have {m}.")),
+        None => message(zone, me, "The shop is not available to you right now."),
+    }
+}
+
+fn c_iteminfo(zone: &mut Zone, inv: &Invocation<'_>) {
+    let me = inv.sender;
+    let Some(catalog) = shop(zone).map(|s| s.catalog.clone()) else {
+        return;
+    };
+    let Some(item) = find_item(&catalog, inv.params).and_then(|id| catalog.item(id)) else {
+        message(
+            zone,
+            me,
+            "There is no such item (or more than one matches).",
+        );
+        return;
+    };
+    message(zone, me, &format!("{} (item {})", item.name, item.item_id));
+    if !item.description.is_empty() {
+        message(zone, me, &item.description);
+    }
+    message(
+        zone,
+        me,
+        &format!(
+            "Buy {}, sell {}, at most {} per hull, for {}.",
+            item.buy_price,
+            item.sell_price,
+            item.max_count,
+            ships_text(item.ships)
+        ),
+    );
+    if !item.props.is_empty() {
+        message(zone, me, &format!("Effects: {}.", props_text(&item.props)));
+    }
+}
+
+fn c_shipitems(zone: &mut Zone, inv: &Invocation<'_>) {
+    let me = inv.sender;
+    let Some(catalog) = shop(zone).map(|s| s.catalog.clone()) else {
+        return;
+    };
+    let Some(p) = shop_player(zone, me) else {
+        message(zone, me, "The shop is not available to you right now.");
+        return;
+    };
+    if p.ship >= shop::SPECTATOR {
+        message(zone, me, "Spectators have no hull.");
+        return;
+    }
+    if p.items.is_empty() {
+        message(
+            zone,
+            me,
+            &format!("Your {} carries no items.", SHIP_NAMES[usize::from(p.ship)]),
+        );
+        return;
+    }
+    message(
+        zone,
+        me,
+        &format!("Your {} carries:", SHIP_NAMES[usize::from(p.ship)]),
+    );
+    for s in &p.items {
+        let name = catalog
+            .item(s.item_id)
+            .map_or("(withdrawn item)", |i| &i.name);
+        message(zone, me, &format!("{:>4} {name} x {}", s.item_id, s.count));
+    }
+}
+
+// ---- module ---------------------------------------------------------------------
+
+/// The `items` module. Load it after `persist` (and `extension`, for the
+/// shop pack); attach it to the arenas where the shop runs.
+pub struct ItemsModule;
+
+impl Module for ItemsModule {
+    fn load(&self, zone: &mut Zone, me: Owner) -> Result<(), ModuleError> {
+        let failed = |reason: String| ModuleError::Failed {
+            module: "items".into(),
+            reason,
+        };
+        match persist::with_db(zone, |db| db.execute_batch(SCHEMA)) {
+            Some(Ok(())) => {}
+            Some(Err(e)) => return Err(failed(format!("creating the tables: {e}"))),
+            None => return Err(failed("load persist first".into())),
+        }
+        let cfg = zone.cfg.global();
+        let (catalog, warnings) = catalog_from_config(cfg);
+        for w in &warnings {
+            tracing::warn!(target: "items", "catalogue: {w}");
+        }
+        let catalog_msg: Arc<[u8]> = ShopMessage::Catalog(catalog.clone())
+            .encode()
+            .map_err(|e| failed(format!("the catalogue can't be encoded: {e}")))?
+            .into();
+        let shop = Shop {
+            me,
+            pack: cfg.get("Items", "Pack").unwrap_or(DEFAULT_PACK).to_owned(),
+            start_money: u32::try_from(cfg.get_int(
+                "Items",
+                "StartMoney",
+                DEFAULT_START_MONEY as i32,
+            ))
+            .unwrap_or(0),
+            burst: u32::try_from(cfg.get_int("Items", "Burst", DEFAULT_BURST as i32).max(1))
+                .unwrap_or(DEFAULT_BURST),
+            window: u64::try_from(cfg.get_int("Items", "Window", DEFAULT_WINDOW as i32).max(1))
+                .unwrap_or(DEFAULT_WINDOW),
+            catalog: Arc::new(catalog),
+            catalog_msg,
+        };
+        tracing::info!(target: "items", items = shop.catalog.items.len(), catalog_id = shop.catalog.catalog_id, pack = %shop.pack, "catalogue loaded");
+        zone.res.insert(shop);
+        zone.on::<PlayerAction>(me, Scope::Global, on_player_action);
+        zone.on::<ShipFreqChange>(me, Scope::Global, on_ship_change);
+        zone.on::<ExtensionData>(me, Scope::Global, on_data);
+        // Players already logged in (the module loaded late) get wallets now.
+        for id in zone.players.ids() {
+            if zone.players.get(id).is_some_and(|p| p.arena.is_some()) {
+                on_connect(zone, id);
+            }
+        }
+        Ok(())
+    }
+
+    fn unload(&self, zone: &mut Zone, _me: Owner) {
+        for id in zone.players.ids() {
+            if let Some(p) = zone.players.get_mut(id) {
+                p.ext.remove::<Wallet>();
+            }
+        }
+        zone.res.remove::<Shop>();
+    }
+
+    fn attach(&self, zone: &mut Zone, me: Owner, arena: ArenaId) -> Result<(), ModuleError> {
+        zone.add_command(
+            me,
+            "buy",
+            Some(arena),
+            Some(
+                "Module: items\nTargets: none\nArgs: <item name or id> [count]\nBuys items for your current ship's hull. ?shop lists them.\n",
+            ),
+            |z, inv| c_trade(z, inv, true),
+        );
+        zone.add_command(
+            me,
+            "sell",
+            Some(arena),
+            Some(
+                "Module: items\nTargets: none\nArgs: <item name or id> [count]\nSells items from your current ship's hull.\n",
+            ),
+            |z, inv| c_trade(z, inv, false),
+        );
+        zone.add_command(
+            me,
+            "shop",
+            Some(arena),
+            Some("Module: items\nTargets: none\nArgs: none\nLists the items for sale, with prices and what your hull holds.\n"),
+            c_shop,
+        );
+        zone.add_command(
+            me,
+            "money",
+            Some(arena),
+            Some("Module: items\nTargets: none\nArgs: none\nShows your money.\n"),
+            c_money,
+        );
+        zone.add_command(
+            me,
+            "iteminfo",
+            Some(arena),
+            Some("Module: items\nTargets: none\nArgs: <item name or id>\nDescribes an item.\n"),
+            c_iteminfo,
+        );
+        zone.add_command(
+            me,
+            "shipitems",
+            Some(arena),
+            Some("Module: items\nTargets: none\nArgs: none\nLists what your current ship's hull holds.\n"),
+            c_shipitems,
+        );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_effect_names_real_settings_for_every_ship() {
+        for (prop, settings) in EFFECTS {
+            for ship in SHIP_NAMES {
+                for s in *settings {
+                    assert!(
+                        OverrideKey::lookup(ship, s).is_some(),
+                        "{prop}: {ship}:{s} is not a client setting"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ships_parse_by_name_number_or_all() {
+        assert_eq!(parse_ships("all"), Some(0xFF));
+        assert_eq!(parse_ships("warbird 2"), Some(0b11));
+        assert_eq!(parse_ships("Shark"), Some(0x80));
+        assert_eq!(parse_ships("9"), None);
+        assert_eq!(parse_ships(""), None);
+    }
+
+    #[test]
+    fn overrides_add_to_the_arena_value_and_stay_in_the_field() {
+        let cat = Catalog {
+            catalog_id: 1,
+            categories: vec![Category {
+                category_id: 1,
+                name: "Hull".into(),
+            }],
+            items: vec![Item {
+                item_id: 1,
+                category_id: 1,
+                name: "Cell".into(),
+                description: String::new(),
+                buy_price: 1,
+                sell_price: 0,
+                ships: 0xFF,
+                max_count: 9,
+                usable: false,
+                consumed: false,
+                cooldown: 0,
+                props: vec![
+                    Prop {
+                        key: "energy".into(),
+                        delta: 100,
+                    },
+                    Prop {
+                        key: "guns".into(),
+                        delta: 5,
+                    },
+                ],
+            }],
+        };
+        let mut hulls: [Vec<Stack>; 8] = Default::default();
+        hulls[1] = vec![Stack {
+            item_id: 1,
+            count: 3,
+        }];
+        let got = wanted_overrides(&cat, &hulls, &|_| 1000);
+        let energy = OverrideKey::lookup("Javelin", "InitialEnergy").unwrap();
+        let guns = OverrideKey::lookup("Javelin", "MaxGuns").unwrap();
+        assert!(got.contains(&(energy, 1300)));
+        // a 2-bit field holds at most 3
+        assert!(got.contains(&(guns, 3)));
+        assert!(
+            got.iter()
+                .all(|(k, _)| *k != OverrideKey::lookup("Warbird", "InitialEnergy").unwrap()),
+            "other hulls are untouched"
+        );
+    }
+}

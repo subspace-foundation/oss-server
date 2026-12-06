@@ -123,6 +123,12 @@ The zone has these settings:
   in `arenas/(default)/arena.conf`. Every Javelin then collides at 28 pixels, and clients
   holding the `example.big-ship` pack (in oss-client's `examples/`) draw its ship sheet 1. Clients without the pack draw
   the stock Javelin; classic clients also use the 28-pixel radius, from the settings.
+- **Items and shop:** the bundled `modules.conf` loads `items` (money, items per ship hull,
+  and a shop; spec page `shop`), with a small sample catalogue in `conf/items.conf`. It does
+  nothing until an arena attaches it: add `items` to `[Modules] AttachModules` in that
+  arena's `arena.conf`. Players there use `?shop`, `?buy`, `?sell`, `?money`, `?iteminfo`
+  and `?shipitems`, or a shop pack (`[Items] Pack`, default `example.shop`). Money and
+  hulls are kept in the persist database.
 - **Directory:** the zone announces itself to no directory server.
 
 **3. The zone service.**

@@ -13,6 +13,12 @@ cmd_scorereset
 cmd_time
 cmd_jackpot
 cmd_buy
+; the items module's shop (cmd_buy is above)
+cmd_sell
+cmd_shop
+cmd_money
+cmd_iteminfo
+cmd_shipitems
 cmd_cheater
 cmd_where
 cmd_zone
