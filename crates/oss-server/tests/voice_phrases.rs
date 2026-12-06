@@ -375,6 +375,35 @@ fn a_burst_silences_the_player_then_lets_them_speak_again() {
     assert_eq!(h.take(beta).1, vec![said(alpha, Scope::Team, 1, "db")]);
 }
 
+/// Refused requests count against the burst too: unknown phrases and lines
+/// the player may not say silence a player as said lines do.
+#[test]
+fn refused_requests_count_against_the_burst() {
+    let zip = archive();
+    let dir = temp_zone(&zip);
+    let mut h = H::new(&dir, &zip);
+    let alpha = h.join("alpha-tester", Some(true), None, 0);
+    let beta = h.join("beta-tester", Some(true), None, 0);
+    chat::set_player_chat_mask(&mut h.zone, alpha, 1 << chat::mask_type::PUB, 0);
+    h.say(alpha, 1, "gx");
+    h.say(alpha, 1, "gh");
+    h.say(alpha, 1, "gx");
+    assert_eq!(
+        h.take(alpha),
+        (
+            vec![],
+            vec![
+                nack(NACK_UNKNOWN_PHRASE, None),
+                nack(NACK_NOT_ALLOWED, None),
+                nack(NACK_UNKNOWN_PHRASE, None),
+            ]
+        )
+    );
+    h.say(alpha, 1, "db");
+    assert_eq!(h.take(alpha), (vec![], vec![nack(NACK_SILENCED, Some(10))]));
+    assert_eq!(h.take(beta), (vec![], vec![]), "the team line was not said");
+}
+
 #[test]
 fn a_player_who_may_not_chat_or_an_arena_with_voice_off_gets_not_allowed() {
     let zip = archive();

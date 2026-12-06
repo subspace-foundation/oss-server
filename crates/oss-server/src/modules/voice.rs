@@ -317,6 +317,18 @@ fn on_say_req(
     voice_id: u8,
     code: voice::Code,
 ) {
+    // Every request counts against the burst, whatever its answer, so asking
+    // for phrases that do not exist or lines the player may not say costs
+    // the server no more than saying lines (spec: the server's rules, 1).
+    let (enabled, burst, window, silence) = line_settings(zone, arena);
+    match take_line(zone, player, burst, window, silence) {
+        Burst::Ok => {}
+        Burst::SilencedNow(s) => {
+            nack(zone, player, pack_id, NACK_SILENCED, Some(s));
+            return;
+        }
+        Burst::Silenced => return,
+    }
     let Some(table) = table(zone, player, pack_id) else {
         return;
     };
@@ -329,7 +341,6 @@ fn on_say_req(
         return;
     };
     let team = phrase.scope == VoiceScope::Team;
-    let (enabled, burst, window, silence) = line_settings(zone, arena);
     let mask = if team {
         chat::mask_type::FREQ
     } else {
@@ -338,14 +349,6 @@ fn on_say_req(
     if !enabled || !chat::allowed(zone, player, mask) {
         nack(zone, player, pack_id, NACK_NOT_ALLOWED, None);
         return;
-    }
-    match take_line(zone, player, burst, window, silence) {
-        Burst::Ok => {}
-        Burst::SilencedNow(s) => {
-            nack(zone, player, pack_id, NACK_SILENCED, Some(s));
-            return;
-        }
-        Burst::Silenced => return,
     }
     let Some(pos) = zone.players.get(player).map(|p| p.pos) else {
         return;
@@ -432,21 +435,37 @@ impl Module for VoiceModule {
 mod tests {
     use super::*;
 
-    /// A zip with one stored file, laid out as the zip format says.
-    fn stored_zip(name: &str, data: &[u8]) -> Vec<u8> {
+    /// A zip with one file, stored (method 0) or deflated (method 8), laid
+    /// out as the zip format says.
+    fn zip_with(name: &str, data: &[u8], method: u16) -> Vec<u8> {
+        let body = if method == 8 {
+            use std::io::Write;
+            let mut e =
+                flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+            e.write_all(data).unwrap();
+            e.finish().unwrap()
+        } else {
+            data.to_vec()
+        };
         let n = (name.len() as u16).to_le_bytes();
+        let m = method.to_le_bytes();
+        let packed = (body.len() as u32).to_le_bytes();
         let len = (data.len() as u32).to_le_bytes();
         let mut z = Vec::new();
-        z.extend_from_slice(b"PK\x03\x04\x14\0\0\0\0\0\0\0\0\0\0\0\0\0");
-        z.extend_from_slice(&len);
+        z.extend_from_slice(b"PK\x03\x04\x14\0\0\0");
+        z.extend_from_slice(&m);
+        z.extend_from_slice(&[0; 8]);
+        z.extend_from_slice(&packed);
         z.extend_from_slice(&len);
         z.extend_from_slice(&n);
         z.extend_from_slice(&[0, 0]);
         z.extend_from_slice(name.as_bytes());
-        z.extend_from_slice(data);
+        z.extend_from_slice(&body);
         let cd = z.len() as u32;
-        z.extend_from_slice(b"PK\x01\x02\x14\0\x14\0\0\0\0\0\0\0\0\0\0\0\0\0");
-        z.extend_from_slice(&len);
+        z.extend_from_slice(b"PK\x01\x02\x14\0\x14\0\0\0");
+        z.extend_from_slice(&m);
+        z.extend_from_slice(&[0; 8]);
+        z.extend_from_slice(&packed);
         z.extend_from_slice(&len);
         z.extend_from_slice(&n);
         z.extend_from_slice(&[0; 12]);
@@ -458,6 +477,41 @@ mod tests {
         z.extend_from_slice(&cd.to_le_bytes());
         z.extend_from_slice(&[0, 0]);
         z
+    }
+
+    fn stored_zip(name: &str, data: &[u8]) -> Vec<u8> {
+        zip_with(name, data, 0)
+    }
+
+    /// A deflated phrase table (what zip tools and oss-pack write) reads
+    /// back as it was.
+    #[test]
+    fn a_deflated_entry_is_inflated() {
+        let table = "voice\t1\tStandard\nmenu\tg\tGlobal\nsay\tgh\tglobal\tHi\tHi!\n".repeat(20);
+        let z = zip_with(PHRASES_PATH, table.as_bytes(), 8);
+        assert!(z.len() < table.len(), "it really is compressed");
+        assert_eq!(
+            zip_entry(&z, PHRASES_PATH).as_deref(),
+            Some(table.as_bytes())
+        );
+    }
+
+    /// A deflated entry that inflates past the table's cap stops one byte
+    /// over it, so the parser refuses it as too long without the server
+    /// inflating the rest.
+    #[test]
+    fn a_deflated_entry_is_inflated_only_to_the_cap() {
+        let big = vec![b'#'; 4 * voice::MAX_TABLE_BYTES];
+        let z = zip_with(PHRASES_PATH, &big, 8);
+        let out = zip_entry(&z, PHRASES_PATH).unwrap();
+        assert_eq!(out.len(), voice::MAX_TABLE_BYTES + 1);
+    }
+
+    /// A method other than stored or deflate is not read.
+    #[test]
+    fn an_unknown_method_is_not_read() {
+        let z = zip_with(PHRASES_PATH, b"voice\t1\tA\n", 12);
+        assert_eq!(zip_entry(&z, PHRASES_PATH), None);
     }
 
     #[test]
