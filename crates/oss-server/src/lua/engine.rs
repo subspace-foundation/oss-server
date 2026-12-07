@@ -128,6 +128,57 @@ impl Engine {
         Step::values(values, effects)
     }
 
+    /// A player touched a flag. Only the module running the flag game is
+    /// asked (`flag.touch`); otherwise the arena's own flag game decides and
+    /// the outcome is `[true]` with no effects.
+    pub fn flag_touch(&mut self, player: Value, flag: Value, now_ms: u64) -> Step {
+        if self.is_running() && self.flag_game().is_some() {
+            self.fire("flag.touch", &[player, flag], now_ms)
+        } else {
+            Step::values(vec![Value::Bool(true)], Vec::new())
+        }
+    }
+
+    /// A player used `?name args`: runs the module's command `name`, if the
+    /// running version added it. The outcome is that of a notice.
+    pub fn command(&mut self, name: &str, from: Value, args: &str, now_ms: u64) -> Step {
+        if !self.is_running() || !self.script.api().commands().contains_key(name) {
+            return Step::values(Vec::new(), Vec::new());
+        }
+        let outcome = self.script.call_function(now_ms, |lua| {
+            let f = super::game::command_fn(lua, name)?;
+            let args = vec![from.to_lua(lua)?, Value::str(args).to_lua(lua)?];
+            Ok((f, MultiValue::from_vec(args)))
+        });
+        let mut s = step(&self.script, outcome);
+        if let Err(f) = &s.result
+            && f.class != ErrorClass::Disabled
+        {
+            s.effects.push(Out::HandlerError(f.class));
+        }
+        s.result = Ok(Vec::new());
+        s
+    }
+
+    /// The commands the running version added, name → help (none when it is
+    /// not running).
+    pub fn commands(&self) -> BTreeMap<String, String> {
+        if self.is_running() {
+            self.script.api().commands()
+        } else {
+            BTreeMap::new()
+        }
+    }
+
+    /// How many flags the running version's flag game has, if it runs one.
+    pub fn flag_game(&self) -> Option<u16> {
+        if self.is_running() {
+            self.script.api().flag_game()
+        } else {
+            None
+        }
+    }
+
     /// Calls a global function (the vectors' `call` step).
     pub fn call(&mut self, name: &str, args: &[Value], now_ms: u64) -> Step {
         let outcome = self.script.call(name, args, now_ms);

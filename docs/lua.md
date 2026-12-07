@@ -67,6 +67,32 @@ commands. They can deny ship and frequency changes through the
 own frequency rules, so a module can only narrow what the zone already
 allows.
 
+## Game modes
+
+Since API 0.3.0 a module can run a game mode: it sees players' positions,
+ships, flags and points, and can set teams and ships, warp, prize and
+reset players, add points, run the arena's flags and balls, add commands and
+read its own settings.
+
+- Positions are in world pixels (a tile is 16 pixels); warps land on the
+  tile that holds the point.
+- `config.get(key)` reads the arena's configuration section named after the
+  module, such as `[ctf]` for the module `ctf`.
+- `command.add(name, help, fn)` adds `?name` in the module's arena. Like any
+  server command, a player needs the capability `cmd_<name>` (or
+  `privcmd_<name>`) to use it, so grant it in `groupdef.conf`, for example
+  `cmd_join = 1` under `[default]`. A name the server already has, such as
+  `go`, can't be added. A reload that drops a command removes it.
+- `flags.take(count)` makes the module the arena's flag game in place of the
+  one the configuration gives. Players may carry any number of flags. When the
+  module stops, its flags are removed and the configured flag game returns.
+- When a carrier is killed, the killer takes the flags, as the game's
+  clients expect: the module hears `flag.drop` with reason `death` and then
+  `flag.pickup` for the killer. For every other reason, the flag lands where
+  the carrier was, as the spec says.
+- `hud.*` calls are checked and counted, but this version only logs the
+  messages; sending them to players arrives with the game HUD host.
+
 ## Tests
 
 `crates/oss-server/tests/lua_vectors.rs` runs the spec's conformance vectors

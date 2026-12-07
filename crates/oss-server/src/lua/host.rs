@@ -44,13 +44,22 @@ use crate::time::TICKS_PER_SECOND;
 use crate::zone::Zone;
 
 use crate::modules::arenaman::{ArenaAction, ArenaActionKind};
+use crate::modules::balls::{self, Ball, BallFire, BallPickup, BallState, Goal};
 use crate::modules::chat::{self, Chat, ChatMessage};
 use crate::modules::core::{Action, PlayerAction};
 use crate::modules::extension::{self, ExtensionData};
-use crate::modules::game::{ChangeAdvisor, Kill};
+use crate::modules::flagcore::{
+    self, CARRY_ALL, Cleanup, FlagGain, FlagGame, FlagInfo, FlagLost, FlagState,
+};
+use crate::modules::game::{ChangeAdvisor, Kill, RegionChange, ShipFreqChange};
+use crate::modules::stats::{Stats, stat};
+use crate::modules::{anticheat, mapdata};
+use crate::net::SendFlags;
+use oss_proto::Packet;
 use oss_proto::common::chat_type;
+use oss_proto::s2c::{PrizeReceive, ShipReset, WarpTo};
 
-use super::api::{Out, PlayerInfo, Shared, Target};
+use super::api::{BallView, FlagView, Out, PlayerInfo, Shared, Target};
 use super::engine::{Engine, Step};
 
 /// `print` lines kept per module for `?luastatus`.
@@ -70,6 +79,12 @@ struct Running {
 #[derive(Default)]
 struct ZoneLua {
     arenas: HashMap<ArenaId, BTreeMap<String, Running>>,
+    /// Players killed and not yet back in play.
+    dead: std::collections::HashSet<PlayerId>,
+    /// The module running each arena's flags, and its flag game.
+    flag_owner: HashMap<ArenaId, (String, Arc<dyn FlagGame>)>,
+    /// The module commands registered for each arena: module → name → help.
+    commands: HashMap<ArenaId, BTreeMap<String, BTreeMap<String, String>>>,
 }
 
 thread_local! {
@@ -78,11 +93,21 @@ thread_local! {
 
 static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
 
-/// This zone's key into the game thread's table.
-struct LuaKey(u64);
+/// This zone's key into the game thread's table, and the `lua` module's
+/// owner id.
+struct LuaKey(u64, Owner);
 
 fn key(zone: &Zone) -> Option<u64> {
     zone.res.get::<LuaKey>().map(|k| k.0)
+}
+
+fn owner(zone: &Zone) -> Option<Owner> {
+    zone.res.get::<LuaKey>().map(|k| k.1)
+}
+
+fn with_zone<R>(zone: &Zone, f: impl FnOnce(&mut ZoneLua) -> R) -> Option<R> {
+    let k = key(zone)?;
+    ZONES.with(|z| z.borrow_mut().get_mut(&k).map(f))
 }
 
 fn now_ms(zone: &Zone) -> u64 {
@@ -217,23 +242,145 @@ fn save_store(r: &Running) {
 }
 
 fn players(zone: &Zone, arena: ArenaId, except: Option<PlayerId>) -> Vec<PlayerInfo> {
+    let dead = with_zone(zone, |zl| zl.dead.clone()).unwrap_or_default();
     let mut v: Vec<PlayerInfo> = zone
         .players
         .in_arena(arena)
         .filter(|p| Some(p.id) != except && p.status == PlayerStatus::Playing)
-        .map(info)
+        .map(|p| {
+            let mut i = info(p);
+            i.alive &= !dead.contains(&p.id);
+            i
+        })
         .collect();
     v.sort_by_key(|p| p.pid);
     v
 }
 
 fn info(p: &crate::player::Player) -> PlayerInfo {
+    let coord = |c: i16| c.clamp(0, 16383) as u16;
     PlayerInfo {
         pid: p.id.0,
         name: p.name.clone(),
         ship: p.ship.0.min(8),
         freq: p.freq,
+        x: coord(p.pos.x),
+        y: coord(p.pos.y),
+        alive: !p.ship.is_spec(),
+        flags: p.flags_carried.max(0) as u16,
+        points: i64::from(p.score.kill_points) + i64::from(p.score.flag_points),
     }
+}
+
+/// Flag `fid` as a module sees it: positions in world pixels.
+fn flag_view(fid: usize, f: &FlagInfo) -> FlagView {
+    let on_map = f.state == FlagState::OnMap;
+    FlagView {
+        id: fid as u16,
+        pos: on_map.then(|| {
+            (
+                (i32::from(f.x) * 16).clamp(0, 16383) as u16,
+                (i32::from(f.y) * 16).clamp(0, 16383) as u16,
+            )
+        }),
+        freq: (f.state != FlagState::None && f.freq >= 0).then_some(f.freq as u16),
+        carrier: f
+            .carrier
+            .filter(|_| f.state == FlagState::Carried)
+            .map(|c| c.0),
+    }
+}
+
+fn ball_view(id: usize, b: &Ball) -> BallView {
+    let coord = |c: i16| c.clamp(0, 16383) as u16;
+    BallView {
+        id: id as u16,
+        x: coord(b.x),
+        y: coord(b.y),
+        carrier: b
+            .carrier
+            .filter(|_| b.state == BallState::Carried)
+            .map(|c| c.0),
+    }
+}
+
+/// What every module of an arena sees of it, gathered once per dispatch.
+struct ArenaView {
+    players: Vec<PlayerInfo>,
+    name: String,
+    flags: Vec<FlagView>,
+    balls: Vec<BallView>,
+    /// The arena's settings, `(section, key, value)`, sections lower-case.
+    cfg: Vec<(String, String, String)>,
+    /// Command names a player in the arena can use.
+    commands: std::collections::BTreeSet<String>,
+    flag_owner: Option<String>,
+}
+
+fn view(zone: &Zone, arena: ArenaId, except: Option<PlayerId>) -> ArenaView {
+    let a = zone.arenas.get(arena);
+    let flags = (0..flagcore::flag_count(zone, arena))
+        .filter_map(|fid| flagcore::get_flag(zone, arena, fid).map(|f| flag_view(fid, &f)))
+        .collect();
+    let balls = balls::balls(zone, arena)
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.state != BallState::None)
+        .map(|(i, b)| ball_view(i, b))
+        .collect();
+    let cfg = a
+        .map(|a| {
+            a.cfg
+                .iter()
+                .filter_map(|(k, v)| {
+                    let (sec, key) = k.split_once(':')?;
+                    Some((sec.to_ascii_lowercase(), key.to_owned(), v.to_owned()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let commands = zone
+        .commands
+        .iter()
+        .filter(|(_, c)| c.arena.is_none() || c.arena == Some(arena))
+        .map(|(n, _)| n.to_owned())
+        .collect();
+    ArenaView {
+        players: players(zone, arena, except),
+        name: a.map(|a| a.name.clone()).unwrap_or_default(),
+        flags,
+        balls,
+        cfg,
+        commands,
+        flag_owner: with_zone(zone, |zl| zl.flag_owner.get(&arena).map(|o| o.0.clone())).flatten(),
+    }
+}
+
+/// Brings a module's view of its arena up to date before a call.
+fn refresh(name: &str, r: &Running, v: &ArenaView) {
+    let own = r.engine.commands();
+    fill(name, &own, &mut r.engine.shared().borrow_mut(), v);
+}
+
+/// Fills a module's view of its arena; `own` are the commands it added.
+fn fill(name: &str, own: &BTreeMap<String, String>, sh: &mut Shared, v: &ArenaView) {
+    sh.players = v.players.clone();
+    sh.arena = v.name.clone();
+    sh.flags = v.flags.clone();
+    sh.balls = v.balls.clone();
+    sh.config = v
+        .cfg
+        .iter()
+        .filter(|(sec, _, _)| sec == name)
+        .map(|(_, k, val)| (k.to_ascii_lowercase(), val.clone()))
+        .collect();
+    sh.taken_commands = v
+        .commands
+        .iter()
+        .filter(|c| !own.contains_key(*c))
+        .cloned()
+        .collect();
+    sh.flags_taken = v.flag_owner.as_deref().is_some_and(|o| o != name);
 }
 
 fn player_value(zone: &Zone, pid: PlayerId) -> Option<Value> {
@@ -256,12 +403,35 @@ fn each(
     arena: ArenaId,
     pack: Option<&str>,
     except: Option<PlayerId>,
+    f: impl FnMut(&mut Engine, u64) -> Step,
+) -> Vec<Vec<Value>> {
+    dispatch(zone, arena, pack, None, except, f)
+}
+
+/// Runs `f` on one module of `arena`; its values, if it runs there.
+fn one(
+    zone: &mut Zone,
+    arena: ArenaId,
+    module: &str,
+    f: impl FnMut(&mut Engine, u64) -> Step,
+) -> Option<Vec<Value>> {
+    dispatch(zone, arena, None, Some(module), None, f)
+        .into_iter()
+        .next()
+}
+
+fn dispatch(
+    zone: &mut Zone,
+    arena: ArenaId,
+    pack: Option<&str>,
+    module: Option<&str>,
+    except: Option<PlayerId>,
     mut f: impl FnMut(&mut Engine, u64) -> Step,
 ) -> Vec<Vec<Value>> {
     let Some(k) = key(zone) else {
         return Vec::new();
     };
-    let list = players(zone, arena, except);
+    let v = view(zone, arena, except);
     let now = now_ms(zone);
     let mut done = Vec::new();
     ZONES.with(|z| {
@@ -273,7 +443,10 @@ fn each(
             if pack.is_some() && r.pack.as_deref() != pack {
                 continue;
             }
-            r.engine.shared().borrow_mut().players = list.clone();
+            if module.is_some_and(|m| m != name) {
+                continue;
+            }
+            refresh(name, r, &v);
             let step = f(&mut r.engine, now);
             done.push(Done {
                 arena,
@@ -367,6 +540,7 @@ fn apply(zone: &mut Zone, d: Done) {
                     c.send_arena_message(zone, d.arena, &text);
                 }
             }
+            out => game_action(zone, d.arena, &d.module, out),
         }
     }
     with_running(zone, d.arena, &d.module, |r| {
@@ -384,6 +558,320 @@ fn apply(zone: &mut Zone, d: Done) {
         {
             r.last_error = Some(format!("disabled: {}: {}", f.class, f.message));
         }
+    });
+    settle(zone, d.arena);
+}
+
+/// A player of the arena, if `pid` is one.
+fn here(zone: &Zone, arena: ArenaId, pid: u16) -> Option<PlayerId> {
+    let p = PlayerId(pid);
+    zone.players
+        .get(p)
+        .is_some_and(|pl| pl.arena == Some(arena))
+        .then_some(p)
+}
+
+fn send_packet<P: Packet>(zone: &mut Zone, to: &[PlayerId], pkt: &P) {
+    let mut buf = Vec::with_capacity(8);
+    pkt.encode(&mut buf);
+    zone.send_many(to.iter().copied(), &buf, SendFlags::RELIABLE);
+}
+
+fn prize(zone: &mut Zone, to: &[PlayerId], prize: i8, count: u8) {
+    send_packet(
+        zone,
+        to,
+        &PrizeReceive {
+            count: i16::from(count),
+            prize: i16::from(prize),
+        },
+    );
+    for p in to {
+        for _ in 0..count {
+            anticheat::prize_taken(zone, *p, i32::from(prize));
+        }
+    }
+}
+
+/// Applies one of the game actions of 0.3.0. Players and flags are checked
+/// again here: the module saw the arena as it was when its call began.
+fn game_action(zone: &mut Zone, arena: ArenaId, module: &str, out: Out) {
+    match out {
+        Out::SetFreq { pid, freq } => {
+            if let Some(p) = here(zone, arena, pid) {
+                crate::modules::game::set_freq(zone, p, freq);
+            }
+        }
+        Out::SetShip { pid, ship } => {
+            if let Some(p) = here(zone, arena, pid) {
+                let freq = zone.players.get(p).map_or(0, |pl| pl.freq);
+                crate::modules::game::set_ship_and_freq(zone, p, Ship(ship), freq);
+            }
+        }
+        Out::Warp { pid, x, y } => {
+            if let Some(p) = here(zone, arena, pid) {
+                // the game's warp is in tiles
+                let to = WarpTo {
+                    x: (x / 16) as i16,
+                    y: (y / 16) as i16,
+                };
+                send_packet(zone, &[p], &to);
+                anticheat::excuse(zone, p, anticheat::Excuse::Jump);
+            }
+        }
+        Out::Reset(pid) => {
+            if let Some(p) = here(zone, arena, pid) {
+                send_packet(zone, &[p], &ShipReset {});
+                anticheat::excuse(zone, p, anticheat::Excuse::Refill);
+                anticheat::respawned(zone, p);
+            }
+        }
+        Out::Prize {
+            to: Some(pid),
+            prize: n,
+            count,
+            ..
+        } => {
+            if let Some(p) = here(zone, arena, pid) {
+                prize(zone, &[p], n, count);
+            }
+        }
+        Out::Prize {
+            to: None,
+            prize: n,
+            count,
+            freq,
+        } => {
+            let to: Vec<PlayerId> = zone
+                .players
+                .in_arena(arena)
+                .filter(|p| {
+                    p.status == PlayerStatus::Playing
+                        && !p.ship.is_spec()
+                        && freq.is_none_or(|f| p.freq == f)
+                })
+                .map(|p| p.id)
+                .collect();
+            prize(zone, &to, n, count);
+        }
+        Out::Score { pid, points } => {
+            if let (Some(p), Some(st)) = (here(zone, arena, pid), zone.iface::<dyn Stats>()) {
+                st.increment(zone, p, stat::FLAG_POINTS, points);
+                st.send_updates(zone, None);
+            }
+        }
+        Out::FlagsTake(count) => {
+            let game: Arc<dyn FlagGame> = Arc::new(LuaFlags {
+                module: module.to_owned(),
+                count,
+            });
+            with_zone(zone, |zl| {
+                zl.flag_owner
+                    .insert(arena, (module.to_owned(), game.clone()))
+            });
+            flagcore::replace_game(zone, arena, Some(game));
+        }
+        Out::FlagPlace { id, x, y, freq } => {
+            if owns_flags(zone, arena, module) {
+                let f = FlagInfo::on_map(
+                    (x / 16) as i16,
+                    (y / 16) as i16,
+                    freq.map_or(-1, |f| f as i16),
+                );
+                flagcore::set_flag(zone, arena, usize::from(id), f);
+            }
+        }
+        Out::FlagGive { id, pid } => {
+            if owns_flags(zone, arena, module)
+                && let Some(p) = here(zone, arena, pid)
+            {
+                flagcore::set_flag(zone, arena, usize::from(id), FlagInfo::carried(p));
+            }
+        }
+        Out::FlagRemove(id) => {
+            if owns_flags(zone, arena, module) {
+                flagcore::set_flag(zone, arena, usize::from(id), FlagInfo::default());
+            }
+        }
+        Out::BallPlace { id, x, y } => {
+            let now = zone.now().wire();
+            balls::place_ball(
+                zone,
+                arena,
+                usize::from(id),
+                Ball {
+                    state: BallState::OnMap,
+                    x: x as i16,
+                    y: y as i16,
+                    time: now,
+                    // free: no team has touched it
+                    freq: -1,
+                    ..Ball::default()
+                },
+            );
+        }
+        Out::Hud(_) => {
+            // The game HUD host comes with the game-hud pack's delivery.
+            tracing::debug!(target: "lua", module, "game HUD message not sent: no HUD host yet");
+        }
+        // registered by `settle`
+        Out::CommandAdd(_) => {}
+        Out::Print(_)
+        | Out::HandlerError(_)
+        | Out::Send { .. }
+        | Out::Message { .. }
+        | Out::ArenaMessage(_) => {}
+    }
+}
+
+fn owns_flags(zone: &Zone, arena: ArenaId, module: &str) -> bool {
+    let game = with_zone(zone, |zl| {
+        zl.flag_owner
+            .get(&arena)
+            .filter(|(m, _)| m == module)
+            .map(|(_, g)| g.clone())
+    })
+    .flatten();
+    game.is_some_and(|g| flagcore::is_game(zone, arena, &g))
+}
+
+/// After modules ran: ends a flag game whose module stopped running it, and
+/// brings the arena's module commands in line with the running versions.
+fn settle(zone: &mut Zone, arena: ArenaId) {
+    let Some(k) = key(zone) else { return };
+    let (lost_flags, commands) = ZONES.with(|z| {
+        let mut z = z.borrow_mut();
+        let Some(zl) = z.get_mut(&k) else {
+            return (false, None);
+        };
+        let mods = zl.arenas.get(&arena);
+        let lost = zl.flag_owner.get(&arena).is_some_and(|(m, _)| {
+            mods.and_then(|m2| m2.get(m))
+                .is_none_or(|r| r.engine.flag_game().is_none())
+        });
+        if lost {
+            zl.flag_owner.remove(&arena);
+        }
+        let now: BTreeMap<String, BTreeMap<String, String>> = mods
+            .map(|m| {
+                m.iter()
+                    .map(|(n, r)| (n.clone(), r.engine.commands()))
+                    .filter(|(_, c)| !c.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let old = zl.commands.get(&arena).cloned().unwrap_or_default();
+        let changed = (now != old).then(|| {
+            zl.commands.insert(arena, now.clone());
+            now
+        });
+        (lost, changed)
+    });
+    if lost_flags {
+        flagcore::replace_game(zone, arena, None);
+    }
+    if let (Some(cmds), Some(me)) = (commands, owner(zone)) {
+        zone.commands.remove_owner_in_arena(me, arena);
+        for (module, list) in cmds {
+            for (name, help) in list {
+                let (m, n) = (module.clone(), name.clone());
+                let help = (!help.is_empty()).then_some(help.as_str());
+                zone.add_command(me, &name, Some(arena), help, move |z, inv| {
+                    run_command(z, inv, &m, &n);
+                });
+            }
+        }
+    }
+}
+
+fn run_command(zone: &mut Zone, inv: &Invocation<'_>, module: &str, name: &str) {
+    let Some(arena) = inv.arena else { return };
+    let Some(from) = player_value(zone, inv.sender) else {
+        return;
+    };
+    one(zone, arena, module, |e, now| {
+        e.command(name, from.clone(), inv.params, now)
+    });
+}
+
+/// The flag game of a module that took the arena's flags (`flags.take`).
+struct LuaFlags {
+    module: String,
+    count: u16,
+}
+
+impl FlagGame for LuaFlags {
+    fn init(&self, zone: &mut Zone, arena: ArenaId) {
+        flagcore::set_carry_mode(zone, arena, CARRY_ALL);
+        flagcore::reserve_flags(zone, arena, usize::from(self.count));
+    }
+
+    fn flag_touch(&self, zone: &mut Zone, arena: ArenaId, player: PlayerId, fid: usize) {
+        let (Some(p), Some(f)) = (
+            player_value(zone, player),
+            flagcore::get_flag(zone, arena, fid),
+        ) else {
+            return;
+        };
+        let flag = flag_view(fid, &f).value();
+        let allowed = one(zone, arena, &self.module, |e, now| {
+            e.flag_touch(p.clone(), flag.clone(), now)
+        })
+        .is_none_or(|v| v.first() != Some(&Value::Bool(false)));
+        if allowed {
+            flagcore::set_flag(zone, arena, fid, FlagInfo::carried(player));
+        }
+    }
+
+    fn cleanup(
+        &self,
+        zone: &mut Zone,
+        arena: ArenaId,
+        fid: usize,
+        reason: Cleanup,
+        carrier: PlayerId,
+        freq: i16,
+    ) {
+        // A kill passes the flags to the killer, as the game's clients show
+        // it; `on_flag_lost` reported that one.
+        if reason == Cleanup::KillNormal {
+            return;
+        }
+        let Some(pos) = zone.players.get(carrier).map(|p| p.pos) else {
+            return;
+        };
+        let f = FlagInfo::on_map(pos.x.clamp(0, 16383) / 16, pos.y.clamp(0, 16383) / 16, freq);
+        flagcore::set_flag(zone, arena, fid, f);
+        fire_drop(zone, arena, carrier, fid, reason);
+    }
+}
+
+fn drop_reason(reason: Cleanup) -> &'static str {
+    match reason {
+        Cleanup::KillNormal | Cleanup::KillTk | Cleanup::KillCantCarry | Cleanup::KillFake => {
+            "death"
+        }
+        Cleanup::ShipChange => "ship",
+        Cleanup::FreqChange => "freq",
+        Cleanup::LeftArena => "leave",
+        Cleanup::Dropped | Cleanup::InSafe | Cleanup::Other => "drop",
+    }
+}
+
+fn fire_drop(zone: &mut Zone, arena: ArenaId, carrier: PlayerId, fid: usize, reason: Cleanup) {
+    let Some(p) = player_value(zone, carrier) else {
+        return;
+    };
+    let flag = flagcore::get_flag(zone, arena, fid).map_or_else(
+        || FlagView {
+            id: fid as u16,
+            ..FlagView::default()
+        },
+        |f| flag_view(fid, &f),
+    );
+    let args = [p, flag.value(), Value::str(drop_reason(reason))];
+    each(zone, arena, None, None, |e, now| {
+        e.fire("flag.drop", &args, now)
     });
 }
 
@@ -408,12 +896,12 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
             .and_then(|zl| zl.arenas.get(&arena))
             .is_some_and(|m| m.contains_key(name))
     });
+    let v = view(zone, arena, None);
     if existing {
-        let list = players(zone, arena, None);
         let step = ZONES.with(|z| {
             let mut z = z.borrow_mut();
             let r = z.get_mut(&k)?.arenas.get_mut(&arena)?.get_mut(name)?;
-            r.engine.shared().borrow_mut().players = list;
+            refresh(name, r, &v);
             let step = r.engine.reload(&source, files, now);
             // A failed reload keeps the running version, and its pack.
             if step.result.is_ok() {
@@ -442,7 +930,7 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
     });
     let mut sh = Shared::default();
     sh.store = load_store(store_path.as_deref());
-    sh.players = players(zone, arena, None);
+    fill(name, &BTreeMap::new(), &mut sh, &v);
     let (engine, step) = Engine::load(
         &source,
         files,
@@ -568,20 +1056,183 @@ fn on_player(zone: &mut Zone, ev: &PlayerAction) {
     };
     match ev.action {
         Action::EnterArena => {
+            with_zone(zone, |zl| zl.dead.remove(&ev.player));
             each(zone, arena, None, None, |e, now| {
                 e.fire("player.enter", std::slice::from_ref(&p), now)
             });
+            if zone
+                .players
+                .get(ev.player)
+                .is_some_and(|pl| !pl.ship.is_spec())
+            {
+                spawn(zone, arena, ev.player);
+            }
         }
         Action::LeaveArena => {
+            with_zone(zone, |zl| zl.dead.remove(&ev.player));
             each(zone, arena, None, Some(ev.player), |e, now| {
                 e.fire("player.leave", std::slice::from_ref(&p), now)
             });
+            if players(zone, arena, Some(ev.player)).is_empty() {
+                each(zone, arena, None, Some(ev.player), |e, now| {
+                    e.fire("arena.empty", &[], now)
+                });
+            }
         }
         _ => {}
     }
 }
 
+/// Fires `player.spawn` for a player in play in a ship.
+fn spawn(zone: &mut Zone, arena: ArenaId, player: PlayerId) {
+    let Some(p) = player_value(zone, player) else {
+        return;
+    };
+    each(zone, arena, None, None, |e, now| {
+        e.fire("player.spawn", std::slice::from_ref(&p), now)
+    });
+}
+
+fn on_ship_freq(zone: &mut Zone, ev: &ShipFreqChange) {
+    let Some(p) = player_value(zone, ev.player) else {
+        return;
+    };
+    if ev.ship != ev.old_ship {
+        with_zone(zone, |zl| zl.dead.remove(&ev.player));
+        let old = Value::Number(f64::from(ev.old_ship.0.min(8)));
+        let args = [p.clone(), old];
+        each(zone, ev.arena, None, None, |e, now| {
+            e.fire("player.ship", &args, now)
+        });
+    }
+    if ev.freq != ev.old_freq {
+        let args = [p, Value::Number(f64::from(ev.old_freq))];
+        each(zone, ev.arena, None, None, |e, now| {
+            e.fire("player.freq", &args, now)
+        });
+    }
+    if ev.old_ship.is_spec() && !ev.ship.is_spec() {
+        spawn(zone, ev.arena, ev.player);
+    }
+}
+
+fn on_region(zone: &mut Zone, ev: &RegionChange) {
+    let in_play = zone
+        .players
+        .get(ev.player)
+        .is_some_and(|p| p.arena == Some(ev.arena) && !p.ship.is_spec());
+    if !in_play {
+        return;
+    }
+    let Some(name) = mapdata::arena_map(zone, ev.arena)
+        .and_then(|m| m.regions.get(ev.region))
+        .map(|r| r.name.clone())
+    else {
+        return;
+    };
+    let Some(p) = player_value(zone, ev.player) else {
+        return;
+    };
+    let event = if ev.entering {
+        "region.enter"
+    } else {
+        "region.leave"
+    };
+    let args = [p, Value::str(&name)];
+    each(zone, ev.arena, None, None, |e, now| {
+        e.fire(event, &args, now)
+    });
+}
+
+fn on_flag_gain(zone: &mut Zone, ev: &FlagGain) {
+    let (Some(p), Some(f)) = (
+        player_value(zone, ev.player),
+        flagcore::get_flag(zone, ev.arena, ev.fid),
+    ) else {
+        return;
+    };
+    let args = [p, flag_view(ev.fid, &f).value()];
+    each(zone, ev.arena, None, None, |e, now| {
+        e.fire("flag.pickup", &args, now)
+    });
+}
+
+fn on_flag_lost(zone: &mut Zone, ev: &FlagLost) {
+    // A module's own flag game reports a drop once it has placed the flag.
+    let lua_game = with_zone(zone, |zl| zl.flag_owner.contains_key(&ev.arena)).unwrap_or(false);
+    if lua_game && ev.reason != Cleanup::KillNormal {
+        return;
+    }
+    fire_drop(zone, ev.arena, ev.player, ev.fid, ev.reason);
+}
+
+fn ball_args(zone: &Zone, arena: ArenaId, player: PlayerId, ball: usize) -> Option<[Value; 2]> {
+    let p = player_value(zone, player)?;
+    let b = balls::balls(zone, arena).get(ball).copied()?;
+    Some([p, ball_view(ball, &b).value()])
+}
+
+fn on_ball_pickup(zone: &mut Zone, ev: &BallPickup) {
+    if let Some(args) = ball_args(zone, ev.arena, ev.player, ev.ball) {
+        each(zone, ev.arena, None, None, |e, now| {
+            e.fire("ball.pickup", &args, now)
+        });
+    }
+}
+
+fn on_ball_fire(zone: &mut Zone, ev: &BallFire) {
+    if let Some(args) = ball_args(zone, ev.arena, ev.player, ev.ball) {
+        each(zone, ev.arena, None, None, |e, now| {
+            e.fire("ball.fire", &args, now)
+        });
+    }
+}
+
+fn on_goal(zone: &mut Zone, ev: &Goal) {
+    let Some([p, b]) = ball_args(zone, ev.arena, ev.player, ev.ball) else {
+        return;
+    };
+    // the team the ball is credited to, else the scorer's
+    let ball_freq = balls::balls(zone, ev.arena)
+        .get(ev.ball)
+        .map_or(-1, |b| b.freq);
+    let freq = if ball_freq >= 0 {
+        ball_freq as u16
+    } else {
+        zone.players.get(ev.player).map_or(0, |pl| pl.freq)
+    };
+    let args = [p, b, Value::Number(f64::from(freq))];
+    each(zone, ev.arena, None, None, |e, now| {
+        e.fire("ball.goal", &args, now)
+    });
+}
+
+/// A killed player is out of play until the game brings their ship back,
+/// `Kill:EnterDelay` later; then `player.spawn` runs.
+fn mark_dead(zone: &mut Zone, ev: &Kill) {
+    let Some(me) = owner(zone) else { return };
+    with_zone(zone, |zl| zl.dead.insert(ev.killed));
+    let delay = zone
+        .arenas
+        .get(ev.arena)
+        .map_or(100, |a| a.cfg.get_int("Kill", "EnterDelay", 100))
+        .max(1) as u64;
+    let (arena, player) = (ev.arena, ev.killed);
+    zone.set_timer(me, delay, 0, move |z| {
+        let was_dead = with_zone(z, |zl| zl.dead.remove(&player)).unwrap_or(false);
+        let in_play = z
+            .players
+            .get(player)
+            .is_some_and(|p| p.arena == Some(arena) && !p.ship.is_spec());
+        if was_dead && in_play {
+            spawn(z, arena, player);
+        }
+        false
+    });
+}
+
 fn on_kill(zone: &mut Zone, ev: &Kill) {
+    mark_dead(zone, ev);
     let (Some(k), Some(d)) = (player_value(zone, ev.killer), player_value(zone, ev.killed)) else {
         return;
     };
@@ -748,12 +1399,19 @@ pub struct LuaModule;
 impl Module for LuaModule {
     fn load(&self, zone: &mut Zone, me: Owner) -> Result<(), ModuleError> {
         zone.res
-            .insert(LuaKey(NEXT_KEY.fetch_add(1, Ordering::Relaxed)));
+            .insert(LuaKey(NEXT_KEY.fetch_add(1, Ordering::Relaxed), me));
         zone.on::<ArenaAction>(me, Scope::Global, on_arena);
         zone.on::<PlayerAction>(me, Scope::Global, on_player);
         zone.on::<Kill>(me, Scope::Global, on_kill);
         zone.on::<ChatMessage>(me, Scope::Global, on_chat);
         zone.on::<ExtensionData>(me, Scope::Global, on_data);
+        zone.on::<ShipFreqChange>(me, Scope::Global, on_ship_freq);
+        zone.on::<RegionChange>(me, Scope::Global, on_region);
+        zone.on::<FlagGain>(me, Scope::Global, on_flag_gain);
+        zone.on::<FlagLost>(me, Scope::Global, on_flag_lost);
+        zone.on::<BallPickup>(me, Scope::Global, on_ball_pickup);
+        zone.on::<BallFire>(me, Scope::Global, on_ball_fire);
+        zone.on::<Goal>(me, Scope::Global, on_goal);
         zone.reg
             .provide::<dyn ChangeAdvisor>(me, Scope::Global, Arc::new(Advisor));
         zone.set_timer(me, 1, 1, tick);

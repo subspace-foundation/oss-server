@@ -1,0 +1,7062 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-server-api",
+  "spec_version": "0.3.0",
+  "description": "0.3.0 game modes: player state, game events, actions for teams, prizes, scores, flags and balls, commands, settings, the HUD and the action quota.",
+  "cases": [
+    {
+      "id": "api-0-3-functions",
+      "description": "The 0.3.0 functions are there.",
+      "section": "server-api",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return type(server.player), type(server.now), type(server.arena), type(server.prize_arena), type(player.set_freq), type(player.set_ship), type(player.warp), type(player.reset), type(player.prize), type(score.add), type(score.get), type(flags.take), type(flags.list), type(flags.place), type(flags.give), type(flags.remove), type(balls.list), type(balls.place), type(command.add), type(config.get), type(config.int), type(hud.state), type(hud.banner), type(hud.point)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "function",
+              "function",
+              "function",
+              "function",
+              "function",
+              "function",
+              "function",
+              "function",
+              "function",
+              "function",
+              "function",
+              "function",
+              "function",
+              "function",
+              "function",
+              "function",
+              "function",
+              "function",
+              "function",
+              "function",
+              "function",
+              "function",
+              "function",
+              "function"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "api-0-3-events",
+      "description": "Every 0.3.0 event name can be registered.",
+      "section": "events",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "local n = 0\nfor _, e in ipairs({'player.ship', 'player.freq', 'player.spawn', 'region.enter', 'region.leave', 'flag.touch', 'flag.pickup', 'flag.drop', 'ball.pickup', 'ball.fire', 'ball.goal', 'arena.empty'}) do on(e, function() end) n = n + 1 end\nreturn n"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              12
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "event-player-ship",
+      "description": "player.ship gets the player after the change and the old ship.",
+      "section": "game-events",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "on('player.ship', function(p, old) print(p.name .. ' ' .. old .. '>' .. p.ship) end)",
+        "steps": [
+          {
+            "event": "player.ship",
+            "args": [
+              {
+                "pid": 2,
+                "name": "Pilot Two",
+                "ship": 8,
+                "freq": 1
+              },
+              3
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "Pilot Two 3>8"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-player-freq",
+      "description": "player.freq gets the player and the old freq.",
+      "section": "game-events",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "on('player.freq', function(p, old) print(p.pid .. ':' .. old .. '>' .. p.freq) end)",
+        "steps": [
+          {
+            "event": "player.freq",
+            "args": [
+              {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 1
+              },
+              0
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "1:0>1"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-player-spawn",
+      "description": "player.spawn gets the player.",
+      "section": "game-events",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "on('player.spawn', function(p) print('spawn ' .. p.name) end)",
+        "steps": [
+          {
+            "event": "player.spawn",
+            "args": [
+              {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "spawn Pilot One"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-regions",
+      "description": "region.enter and region.leave name the region.",
+      "section": "game-events",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "on('region.enter', function(p, r) print(p.pid .. ' in ' .. r) end)\non('region.leave', function(p, r) print(p.pid .. ' out ' .. r) end)",
+        "steps": [
+          {
+            "event": "region.enter",
+            "args": [
+              {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              "base0"
+            ]
+          },
+          {
+            "event": "region.leave",
+            "args": [
+              {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              "base0"
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "1 in base0"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "1 out base0"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-flag-pickup-drop",
+      "description": "flag.pickup gets the flag; flag.drop the flag and a reason.",
+      "section": "game-events",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "on('flag.pickup', function(p, f) print(p.pid .. ' got ' .. f.id .. ' ' .. f.carrier) end)\non('flag.drop', function(p, f, why) print(p.pid .. ' lost ' .. f.id .. ' ' .. why .. ' ' .. f.x) end)",
+        "steps": [
+          {
+            "event": "flag.pickup",
+            "args": [
+              {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              {
+                "id": 0,
+                "x": null,
+                "y": null,
+                "freq": 1,
+                "carrier": 1
+              }
+            ]
+          },
+          {
+            "event": "flag.drop",
+            "args": [
+              {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              {
+                "id": 0,
+                "x": 3000,
+                "y": 3100,
+                "freq": 1,
+                "carrier": null
+              },
+              "death"
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "1 got 0 1"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "1 lost 0 death 3000"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-balls",
+      "description": "ball.pickup, ball.fire and ball.goal.",
+      "section": "game-events",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "on('ball.pickup', function(p, b) print('pick ' .. b.id) end)\non('ball.fire', function(p, b) print('fire ' .. b.id) end)\non('ball.goal', function(p, b, f) print('goal ' .. p.name .. ' ' .. f) end)",
+        "steps": [
+          {
+            "event": "ball.pickup",
+            "args": [
+              {
+                "pid": 2,
+                "name": "Pilot Two",
+                "ship": 3,
+                "freq": 1
+              },
+              {
+                "id": 0,
+                "x": 8192,
+                "y": 8192,
+                "carrier": 2
+              }
+            ]
+          },
+          {
+            "event": "ball.fire",
+            "args": [
+              {
+                "pid": 2,
+                "name": "Pilot Two",
+                "ship": 3,
+                "freq": 1
+              },
+              {
+                "id": 0,
+                "x": 8192,
+                "y": 8192,
+                "carrier": null
+              }
+            ]
+          },
+          {
+            "event": "ball.goal",
+            "args": [
+              {
+                "pid": 2,
+                "name": "Pilot Two",
+                "ship": 3,
+                "freq": 1
+              },
+              {
+                "id": 0,
+                "x": 8192,
+                "y": 8192,
+                "carrier": null
+              },
+              1
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "pick 0"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "fire 0"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "goal Pilot Two 1"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-arena-empty",
+      "description": "arena.empty has no arguments.",
+      "section": "game-events",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "on('arena.empty', function(...) print('empty ' .. select('#', ...)) end)",
+        "steps": [
+          {
+            "event": "arena.empty",
+            "args": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "empty 0"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "server-player",
+      "description": "server.player returns the player's state.",
+      "section": "player-state",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "local p = server.player(2)\nreturn p.pid, p.name, p.ship, p.freq, p.x, p.y, p.alive, p.flags"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              2,
+              "Pilot Two",
+              3,
+              1,
+              8200,
+              8000,
+              false,
+              2
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "server-player-defaults",
+      "description": "Host players without a position are at 0, 0, alive, with no flags.",
+      "section": "player-state",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {}
+        },
+        "source": "local p = server.player(1)\nreturn p.x, p.y, p.alive, p.flags"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              0,
+              0,
+              true,
+              0
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "server-player-absent",
+      "description": "server.player of a pid not in the arena is nil.",
+      "section": "player-state",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return server.player(77)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              null
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "server-player-copy",
+      "description": "server.player returns a copy.",
+      "section": "player-state",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "server.player(1).x = 1\nreturn server.player(1).x"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              4000
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "server-now",
+      "description": "server.now is host time in milliseconds.",
+      "section": "player-state",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "function now() return server.now() end",
+        "steps": [
+          {
+            "call": "now",
+            "at_ms": 1500
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                1500
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "server-arena",
+      "description": "server.arena is the arena name.",
+      "section": "player-state",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "arena": "duel"
+        },
+        "source": "return server.arena()"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "duel"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "server-arena-default",
+      "description": "The test host's arena is \"test\" by default.",
+      "section": "player-state",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return server.arena()"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "test"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "set-freq",
+      "description": "player.set_freq is recorded and returns true; its event does not run inside the call.",
+      "section": "teams-and-prizes",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "on('player.freq', function() print('fired') end)\nreturn player.set_freq(2, 0)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "set_freq": {
+                  "pid": 2,
+                  "freq": 0
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "set-freq-absent",
+      "description": "An action on a pid not in the arena returns false and does nothing.",
+      "section": "actions-since-030",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return player.set_freq(77, 1)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "set-freq-range-before-pid",
+      "description": "Arguments are checked before the pid: a bad freq is an error even for an absent pid.",
+      "section": "actions-since-030",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return player.set_freq(77, 10000)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "set-freq-not-integer",
+      "description": "A freq that is not an integer is a runtime error.",
+      "section": "teams-and-prizes",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return player.set_freq(2, 1.5)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "set-freq-string",
+      "description": "A pid that is not a number is a runtime error.",
+      "section": "actions-since-030",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return player.set_freq('2', 1)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "set-ship-spectator",
+      "description": "player.set_ship takes 0 to 8.",
+      "section": "teams-and-prizes",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return player.set_ship(1, 8), player.set_ship(1, 0)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              true
+            ],
+            "effects": [
+              {
+                "set_ship": {
+                  "pid": 1,
+                  "ship": 8
+                }
+              },
+              {
+                "set_ship": {
+                  "pid": 1,
+                  "ship": 0
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "set-ship-nine",
+      "description": "Ship 9 is a runtime error.",
+      "section": "teams-and-prizes",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return player.set_ship(1, 9)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "warp",
+      "description": "player.warp records the position.",
+      "section": "teams-and-prizes",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return player.warp(1, 0, 16383)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "warp": {
+                  "pid": 1,
+                  "x": 0,
+                  "y": 16383
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "warp-off-map",
+      "description": "A warp off the map is a runtime error.",
+      "section": "teams-and-prizes",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return player.warp(1, 16384, 10)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "reset",
+      "description": "player.reset.",
+      "section": "teams-and-prizes",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return player.reset(2)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "reset": 2
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "prize",
+      "description": "player.prize gives or takes away prizes.",
+      "section": "teams-and-prizes",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return player.prize(2, 13, 2), player.prize(2, -5, 1)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              true
+            ],
+            "effects": [
+              {
+                "prize": {
+                  "to": 2,
+                  "prize": 13,
+                  "count": 2,
+                  "freq": null
+                }
+              },
+              {
+                "prize": {
+                  "to": 2,
+                  "prize": -5,
+                  "count": 1,
+                  "freq": null
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "prize-zero",
+      "description": "Prize 0 is a runtime error.",
+      "section": "teams-and-prizes",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "player.prize(2, 0, 1)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "prize-29",
+      "description": "Prize 29 is a runtime error.",
+      "section": "teams-and-prizes",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "player.prize(2, 29, 1)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "prize-count-101",
+      "description": "A count over 100 is a runtime error.",
+      "section": "teams-and-prizes",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "player.prize(2, 1, 101)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "prize-count-zero",
+      "description": "A count of 0 is a runtime error.",
+      "section": "teams-and-prizes",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "player.prize(2, 1, 0)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "prize-arena",
+      "description": "server.prize_arena, to everyone or to one freq.",
+      "section": "teams-and-prizes",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return server.prize_arena(7, 1), server.prize_arena(28, 3, 1)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              true
+            ],
+            "effects": [
+              {
+                "prize": {
+                  "to": "arena",
+                  "prize": 7,
+                  "count": 1,
+                  "freq": null
+                }
+              },
+              {
+                "prize": {
+                  "to": "arena",
+                  "prize": 28,
+                  "count": 3,
+                  "freq": 1
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "prize-arena-bad-freq",
+      "description": "server.prize_arena with freq 10000 is a runtime error.",
+      "section": "teams-and-prizes",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return server.prize_arena(7, 1, 10000)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "score-add-get",
+      "description": "score.add is recorded; score.get reads the host's points and is not changed by it.",
+      "section": "scores",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return score.add(1, 5), score.add(1, -100000), score.get(1), score.get(2), score.get(77)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              true,
+              120,
+              -15,
+              null
+            ],
+            "effects": [
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 5
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": -100000
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "score-add-too-much",
+      "description": "More than 100000 points at once is a runtime error.",
+      "section": "scores",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return score.add(1, 100001)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "action-quota",
+      "description": "At most 100 actions per second; the 101st returns false and does nothing.",
+      "section": "action-quota",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "local n = 0\nfor i = 1, 101 do if player.reset(2) then n = n + 1 end end\nreturn n"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              100
+            ],
+            "effects": [
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              }
+            ]
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "action-quota-shared",
+      "description": "Actions of every kind share the quota; HUD calls count, server.send and score.get do not.",
+      "section": "action-quota",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "for i = 1, 100 do player.reset(2) end\nreturn score.add(2, 1), hud.point(1, 1), server.send(2, 'p'), score.get(2)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false,
+              false,
+              true,
+              -15
+            ],
+            "effects": [
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "send": {
+                  "to": 2,
+                  "payload_hex": "70"
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "action-quota-args-first",
+      "description": "Over the quota, a bad argument is still a runtime error.",
+      "section": "actions-since-030",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "for i = 1, 100 do player.reset(2) end\nplayer.set_freq(2, 10000)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "action-quota-absent-pid",
+      "description": "Over the quota, an absent pid returns false like any call over it.",
+      "section": "actions-since-030",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "for i = 1, 100 do player.reset(2) end\nreturn player.reset(77)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false
+            ],
+            "effects": [
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              },
+              {
+                "reset": 2
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "hud-state-clock-ignored",
+      "description": "running and up are ignored without a timer.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.state({ running = false, up = true })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "hud": "0100000000000000000000"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "action-quota-next-second",
+      "description": "The quota counts whole seconds of host time.",
+      "section": "action-quota",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "function burst() local n = 0 for i = 1, 101 do if player.reset(2) then n = n + 1 end end return n end",
+        "steps": [
+          {
+            "call": "burst",
+            "at_ms": 0
+          },
+          {
+            "call": "burst",
+            "at_ms": 1000
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                100
+              ],
+              "effects": [
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                }
+              ]
+            },
+            {
+              "values": [
+                100
+              ],
+              "effects": [
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                },
+                {
+                  "reset": 2
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "flags-list",
+      "description": "flags.list returns the arena's flags.",
+      "section": "flags",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "flags": [
+            {
+              "id": 0,
+              "x": 1000,
+              "y": 1200,
+              "freq": 1,
+              "carrier": null
+            },
+            {
+              "id": 1,
+              "x": null,
+              "y": null,
+              "freq": null,
+              "carrier": 2
+            }
+          ]
+        },
+        "source": "local f = flags.list()\nreturn #f, f[1].id, f[1].x, f[1].freq, f[2].carrier, f[2].x, f[2].freq"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              2,
+              0,
+              1000,
+              1,
+              2,
+              null,
+              null
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "flags-list-copy",
+      "description": "flags.list returns a copy.",
+      "section": "flags",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "flags": [
+            {
+              "id": 0,
+              "x": 1000,
+              "y": 1200,
+              "freq": 1,
+              "carrier": null
+            },
+            {
+              "id": 1,
+              "x": null,
+              "y": null,
+              "freq": null,
+              "carrier": 2
+            }
+          ]
+        },
+        "source": "flags.list()[1].x = 5\nreturn flags.list()[1].x"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              1000
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "flags-take",
+      "description": "flags.take makes the module the flag game, with its flags off the map.",
+      "section": "flags",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "flags": [
+            {
+              "id": 0,
+              "x": 1000,
+              "y": 1200,
+              "freq": 1,
+              "carrier": null
+            },
+            {
+              "id": 1,
+              "x": null,
+              "y": null,
+              "freq": null,
+              "carrier": 2
+            }
+          ]
+        },
+        "source": "local ok = flags.take(2)\nlocal f = flags.list()\nreturn ok, #f, f[1].id, f[2].id, f[1].x, f[2].carrier"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              2,
+              0,
+              1,
+              null,
+              null
+            ],
+            "effects": [
+              {
+                "flags_take": 2
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "flags-take-twice",
+      "description": "Taking the flags twice is a runtime error.",
+      "section": "flags",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "flags.take(2)\nflags.take(2)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "flags-take-range",
+      "description": "flags.take takes 1 to 64 flags.",
+      "section": "flags",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return pcall(flags.take, 0), pcall(flags.take, 65), flags.take(64)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false,
+              false,
+              true
+            ],
+            "effects": [
+              {
+                "flags_take": 64
+              }
+            ]
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "flags-taken-by-another",
+      "description": "When another module runs the flags, flags.take returns false and the module may not place them.",
+      "section": "flags",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "flags_taken": true
+        },
+        "source": "local ok = flags.take(2)\nreturn ok, (pcall(flags.place, 0, 10, 10))"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false,
+              false
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "flags-place-without-game",
+      "description": "flags.place without the flag game is a runtime error.",
+      "section": "flags",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "flags": [
+            {
+              "id": 0,
+              "x": 1000,
+              "y": 1200,
+              "freq": 1,
+              "carrier": null
+            },
+            {
+              "id": 1,
+              "x": null,
+              "y": null,
+              "freq": null,
+              "carrier": 2
+            }
+          ]
+        },
+        "source": "flags.place(0, 100, 100)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "flags-actions",
+      "description": "place, give and remove in the module's flag game.",
+      "section": "flags",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "flags.take(2)\nreturn flags.place(0, 512, 600, 1), flags.place(1, 16383, 0), flags.give(0, 2), flags.give(1, 77), flags.remove(1)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              true,
+              true,
+              false,
+              true
+            ],
+            "effects": [
+              {
+                "flags_take": 2
+              },
+              {
+                "flag_place": {
+                  "id": 0,
+                  "x": 512,
+                  "y": 600,
+                  "freq": 1
+                }
+              },
+              {
+                "flag_place": {
+                  "id": 1,
+                  "x": 16383,
+                  "y": 0,
+                  "freq": null
+                }
+              },
+              {
+                "flag_give": {
+                  "id": 0,
+                  "pid": 2
+                }
+              },
+              {
+                "flag_remove": 1
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "flags-id-out-of-range",
+      "description": "An id at or above the flag game's count is a runtime error.",
+      "section": "flags",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "flags.take(2)\nflags.place(2, 10, 10)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "flags-place-bad-freq",
+      "description": "A flag freq of 10000 is a runtime error.",
+      "section": "flags",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "flags.take(1)\nflags.place(0, 10, 10, 10000)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "flag-touch",
+      "description": "In the module's flag game, flag.touch decides whether a flag is picked up.",
+      "section": "game-events",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "flags.take(2)\non('flag.touch', function(p, f) return p.freq ~= f.freq end)",
+        "steps": [
+          {
+            "game": "flag_touch",
+            "data": {
+              "player": {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              "flag": {
+                "id": 0,
+                "x": 1000,
+                "y": 1200,
+                "freq": 0,
+                "carrier": null
+              }
+            }
+          },
+          {
+            "game": "flag_touch",
+            "data": {
+              "player": {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              "flag": {
+                "id": 0,
+                "x": 1000,
+                "y": 1200,
+                "freq": 1,
+                "carrier": null
+              }
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "flags_take": 2
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [
+                false
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                true
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "flag-touch-not-flag-game",
+      "description": "Without the flag game, no flag.touch handler runs and the touch is allowed.",
+      "section": "operations",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "on('flag.touch', function() print('asked') return false end)",
+        "steps": [
+          {
+            "game": "flag_touch",
+            "data": {
+              "player": {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              "flag": {
+                "id": 0,
+                "x": 1000,
+                "y": 1200,
+                "freq": 1,
+                "carrier": null
+              }
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                true
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "flag-touch-error-allows",
+      "description": "A flag.touch handler error is no objection.",
+      "section": "requests",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "flags.take(1)\non('flag.touch', function() error('boom') end)",
+        "steps": [
+          {
+            "game": "flag_touch",
+            "data": {
+              "player": {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              "flag": {
+                "id": 0,
+                "x": 1000,
+                "y": 1200,
+                "freq": 1,
+                "carrier": null
+              }
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "flags_take": 1
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "handler_error": "runtime"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "balls-list-place",
+      "description": "balls.list and balls.place.",
+      "section": "balls",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "balls": [
+            {
+              "id": 0,
+              "x": 8192,
+              "y": 8100,
+              "carrier": null
+            },
+            {
+              "id": 1,
+              "x": 500,
+              "y": 600,
+              "carrier": 1
+            }
+          ]
+        },
+        "source": "local b = balls.list()\nreturn #b, b[1].x, b[1].carrier, b[2].carrier, balls.place(1, 8192, 8192)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              2,
+              8192,
+              null,
+              1,
+              true
+            ],
+            "effects": [
+              {
+                "ball_place": {
+                  "id": 1,
+                  "x": 8192,
+                  "y": 8192
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "balls-place-no-such-ball",
+      "description": "Placing a ball the arena does not have is a runtime error.",
+      "section": "balls",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "balls": [
+            {
+              "id": 0,
+              "x": 8192,
+              "y": 8100,
+              "carrier": null
+            },
+            {
+              "id": 1,
+              "x": 500,
+              "y": 600,
+              "carrier": 1
+            }
+          ]
+        },
+        "source": "balls.place(2, 10, 10)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "command-run",
+      "description": "A command the module added runs with the player and the text after its name.",
+      "section": "commands",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "command.add('score', 'Shows the score', function(p, args) server.message(p.pid, 'args=' .. args) end)",
+        "steps": [
+          {
+            "game": "command",
+            "data": {
+              "from": {
+                "pid": 2,
+                "name": "Pilot Two",
+                "ship": 3,
+                "freq": 1
+              },
+              "name": "score",
+              "args": "all teams"
+            }
+          },
+          {
+            "game": "command",
+            "data": {
+              "from": {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              "name": "score",
+              "args": ""
+            }
+          },
+          {
+            "game": "command",
+            "data": {
+              "from": {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              "name": "other",
+              "args": "x"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "command_add": "score"
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "message": {
+                    "to": 2,
+                    "text": "args=all teams"
+                  }
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "message": {
+                    "to": 1,
+                    "text": "args="
+                  }
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "command-replace",
+      "description": "Adding a name again replaces its function.",
+      "section": "commands",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "command.add('go', '', function() print('one') end)\ncommand.add('go', 'Starts', function() print('two') end)",
+        "steps": [
+          {
+            "game": "command",
+            "data": {
+              "from": {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              "name": "go",
+              "args": ""
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "command_add": "go"
+              },
+              {
+                "command_add": "go"
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "two"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "command-error",
+      "description": "An error in a command function is reported like a handler error.",
+      "section": "commands",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "command.add('bad', '', function() error('boom') end)",
+        "steps": [
+          {
+            "game": "command",
+            "data": {
+              "from": {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              "name": "bad",
+              "args": ""
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "command_add": "bad"
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "handler_error": "runtime"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "command-name-upper",
+      "description": "A name with a capital is a runtime error.",
+      "section": "commands",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "command.add('Score', '', function() end)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "command-name-dash",
+      "description": "A name with a hyphen is a runtime error.",
+      "section": "commands",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "command.add('a-b', '', function() end)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "command-name-empty",
+      "description": "An empty name is a runtime error.",
+      "section": "commands",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "command.add('', '', function() end)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "command-name-17",
+      "description": "A 17-byte name is a runtime error.",
+      "section": "commands",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "command.add('aaaaaaaaaaaaaaaaa', '', function() end)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "command-help-101",
+      "description": "Help over 100 bytes is a runtime error.",
+      "section": "commands",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "command.add('x', string.rep('h', 101), function() end)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "command-help-100",
+      "description": "Help of 100 bytes and a 16-byte name are allowed.",
+      "section": "commands",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "command.add('aaaaaaaaaaaaaaaa', string.rep('h', 100), function() end)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "command_add": "aaaaaaaaaaaaaaaa"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "command-server-name",
+      "description": "A name the server already has is a runtime error.",
+      "section": "commands",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "commands": [
+            "help",
+            "find"
+          ]
+        },
+        "source": "command.add('help', '', function() end)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "command-seventeen",
+      "description": "A module adds at most 16 commands.",
+      "section": "commands",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "for i = 1, 17 do command.add('c' .. i, '', function() end) end"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "limit"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "command-sixteen",
+      "description": "Sixteen commands are allowed.",
+      "section": "commands",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "for i = 1, 16 do command.add('c' .. i, '', function() end) end"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "command_add": "c1"
+              },
+              {
+                "command_add": "c2"
+              },
+              {
+                "command_add": "c3"
+              },
+              {
+                "command_add": "c4"
+              },
+              {
+                "command_add": "c5"
+              },
+              {
+                "command_add": "c6"
+              },
+              {
+                "command_add": "c7"
+              },
+              {
+                "command_add": "c8"
+              },
+              {
+                "command_add": "c9"
+              },
+              {
+                "command_add": "c10"
+              },
+              {
+                "command_add": "c11"
+              },
+              {
+                "command_add": "c12"
+              },
+              {
+                "command_add": "c13"
+              },
+              {
+                "command_add": "c14"
+              },
+              {
+                "command_add": "c15"
+              },
+              {
+                "command_add": "c16"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "command-gone-after-reload",
+      "description": "A reload removes the old version's commands.",
+      "section": "lifecycle",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "command.add('score', 'Shows the score', function(p, args) server.message(p.pid, 'args=' .. args) end)",
+        "steps": [
+          {
+            "reload": "print('new')"
+          },
+          {
+            "game": "command",
+            "data": {
+              "from": {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              "name": "score",
+              "args": ""
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "command_add": "score"
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "new"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "config-get",
+      "description": "config.get returns the setting as a string, or nil.",
+      "section": "settings",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "config": {
+            "RoundSecs": "600",
+            "Title": "Big game",
+            "Neg": " -12 ",
+            "Plus": "+5",
+            "Half": "1.5",
+            "Empty": ""
+          }
+        },
+        "source": "return config.get('RoundSecs'), config.get('Title'), config.get('Missing'), config.get('Empty')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "600",
+              "Big game",
+              null,
+              ""
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "config-int",
+      "description": "config.int parses an optional '-' and digits, spaces around them ignored, else the default.",
+      "section": "settings",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "config": {
+            "RoundSecs": "600",
+            "Title": "Big game",
+            "Neg": " -12 ",
+            "Plus": "+5",
+            "Half": "1.5",
+            "Empty": ""
+          }
+        },
+        "source": "return config.int('RoundSecs', 5), config.int('Neg', 0), config.int('Plus', 7), config.int('Half', 8), config.int('Title', 9), config.int('Missing', 3), config.int('Empty', 4)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              600,
+              -12,
+              7,
+              8,
+              9,
+              3,
+              4
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "config-key-space",
+      "description": "A key with a space is a runtime error.",
+      "section": "settings",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "config": {
+            "RoundSecs": "600",
+            "Title": "Big game",
+            "Neg": " -12 ",
+            "Plus": "+5",
+            "Half": "1.5",
+            "Empty": ""
+          }
+        },
+        "source": "config.get('a b')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "config-key-empty",
+      "description": "An empty key is a runtime error.",
+      "section": "settings",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "config": {
+            "RoundSecs": "600",
+            "Title": "Big game",
+            "Neg": " -12 ",
+            "Plus": "+5",
+            "Half": "1.5",
+            "Empty": ""
+          }
+        },
+        "source": "config.get('')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "config-key-65",
+      "description": "A 65-byte key is a runtime error.",
+      "section": "settings",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "config": {
+            "RoundSecs": "600",
+            "Title": "Big game",
+            "Neg": " -12 ",
+            "Plus": "+5",
+            "Half": "1.5",
+            "Empty": ""
+          }
+        },
+        "source": "config.get(string.rep('k', 65))"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "config-int-default-string",
+      "description": "A default that is not a number is a runtime error.",
+      "section": "settings",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "config": {
+            "RoundSecs": "600",
+            "Title": "Big game",
+            "Neg": " -12 ",
+            "Plus": "+5",
+            "Half": "1.5",
+            "Empty": ""
+          }
+        },
+        "source": "config.int('RoundSecs', 'x')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-state",
+      "description": "hud.state sends HUD_STATE: the game HUD page's worked example.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return hud.state({ phase = 'playing', round = 3, timer = 360, objective = 'Capture the enemy flag', scores = { [0] = 1, [1] = 2 } })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "hud": "01020300407e05000316436170747572652074686520656e656d7920666c616702010002000000000001000000"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "hud-state-defaults",
+      "description": "hud.state with an empty table: no phase, no clock, no rows.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return hud.state({})"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "hud": "0100000000000000000000"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "hud-state-clock",
+      "description": "timer is seconds, rounded to the nearest millisecond; running and up set the clock's flags.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.state({ phase = 'warmup', timer = 1.25, running = false })\nhud.state({ phase = 'playing', timer = 0, up = true })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "hud": "01010000e2040000010000"
+              },
+              {
+                "hud": "0102000000000000070000"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "hud-state-sorted",
+      "description": "Rows are sorted highest score first, then by freq.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.state({ phase = 'over', scores = { [5] = 1, [3] = 9, [2] = 9, [9999] = -4 } })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "hud": "01030000000000000000040200090000000300090000000500010000000f27fcffffff"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "hud-state-largest",
+      "description": "An objective of 64 bytes and 8 scores are allowed.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "local s = {}\nfor f = 0, 7 do s[f] = f end\nhud.state({ objective = string.rep('o', 64), scores = s })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "hud": "010000000000000000406f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f08070007000000060006000000050005000000040004000000030003000000020002000000010001000000000000000000"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "hud-state-objective-65",
+      "description": "A 65-byte objective is a limit error.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.state({ objective = string.rep('o', 65) })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "limit"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-state-nine-scores",
+      "description": "Nine scores are a limit error.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "local s = {}\nfor f = 0, 8 do s[f] = 1 end\nhud.state({ scores = s })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "limit"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-state-bad-phase",
+      "description": "An unknown phase is a runtime error.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.state({ phase = 'paused' })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-state-round-too-big",
+      "description": "Round 65536 is a runtime error.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.state({ round = 65536 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-state-negative-timer",
+      "description": "A negative clock is a runtime error.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.state({ timer = -1 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-state-score-freq",
+      "description": "A score for freq 10000 is a runtime error.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.state({ scores = { [10000] = 1 } })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-state-score-fraction",
+      "description": "A score that is not an integer is a runtime error.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.state({ scores = { [1] = 1.5 } })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-banner-empty",
+      "description": "An empty banner is a runtime error.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.banner('')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-banner-65",
+      "description": "A 65-byte banner is a limit error.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.banner(string.rep('b', 65))"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "limit"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-banner-bad-style",
+      "description": "An unknown style is a runtime error.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.banner('x', { style = 'big' })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-banner-too-short",
+      "description": "A banner under 0.1 s is a runtime error.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.banner('x', { secs = 0.05 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-point-zero",
+      "description": "A point of 0 is a runtime error.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.point(1, 0)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-point-bad-freq",
+      "description": "A point for freq 10000 is a runtime error.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.point(10000, 1)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-banner",
+      "description": "hud.banner sends HUD_BANNER: the game HUD page's worked example, and the defaults.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return hud.banner('Freq 1 captures', { style = 'win', freq = 1 }), hud.banner('!'), hud.banner('Last minute', { style = 'alert', secs = 60 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              true,
+              true
+            ],
+            "effects": [
+              {
+                "hud": "02010100b80b0f467265712031206361707475726573"
+              },
+              {
+                "hud": "0200ffffb80b0121"
+              },
+              {
+                "hud": "0202ffff60ea0b4c617374206d696e757465"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "hud-point",
+      "description": "hud.point sends HUD_POINT: the game HUD page's worked example, and one with no player.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return hud.point(1, 1, 7), hud.point(0, -2)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              true
+            ],
+            "effects": [
+              {
+                "hud": "03010001000700"
+              },
+              {
+                "hud": "030000feffffff"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    }
+  ]
+}

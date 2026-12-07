@@ -7,12 +7,13 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use oss_sandbox::{Limits, Value};
-use oss_server::lua::api::{Out, PlayerInfo, Shared, Target};
+use oss_server::lua::api::{BallView, FlagView, Out, PlayerInfo, Shared, Target};
 use oss_server::lua::engine::{Engine, Step, chat_kind};
 use serde_json::{Value as Json, json};
 
 const API: &str = include_str!("vectors/extensions/lua-server-api/api.json");
 const GAME_EVENTS: &str = include_str!("vectors/extensions/lua-server-api/game-events.json");
+const GAME_MODES: &str = include_str!("vectors/extensions/lua-server-api/game-modes.json");
 const SANDBOX: [(&str, &str, usize); 5] = [
     (
         "globals",
@@ -101,6 +102,29 @@ fn out_json(o: &Out) -> Json {
         Out::Message { to, text } => json!({ "message": { "to": to, "text": text } }),
         Out::ArenaMessage(t) => json!({ "arena_message": t }),
         Out::HandlerError(c) => json!({ "handler_error": c.as_str() }),
+        Out::SetFreq { pid, freq } => json!({ "set_freq": { "pid": pid, "freq": freq } }),
+        Out::SetShip { pid, ship } => json!({ "set_ship": { "pid": pid, "ship": ship } }),
+        Out::Warp { pid, x, y } => json!({ "warp": { "pid": pid, "x": x, "y": y } }),
+        Out::Reset(pid) => json!({ "reset": pid }),
+        Out::Prize {
+            to,
+            prize,
+            count,
+            freq,
+        } => {
+            let to = to.map_or(json!("arena"), |p| json!(p));
+            json!({ "prize": { "to": to, "prize": prize, "count": count, "freq": freq } })
+        }
+        Out::Score { pid, points } => json!({ "score": { "pid": pid, "points": points } }),
+        Out::FlagsTake(n) => json!({ "flags_take": n }),
+        Out::FlagPlace { id, x, y, freq } => {
+            json!({ "flag_place": { "id": id, "x": x, "y": y, "freq": freq } })
+        }
+        Out::FlagGive { id, pid } => json!({ "flag_give": { "id": id, "pid": pid } }),
+        Out::FlagRemove(id) => json!({ "flag_remove": id }),
+        Out::BallPlace { id, x, y } => json!({ "ball_place": { "id": id, "x": x, "y": y } }),
+        Out::CommandAdd(name) => json!({ "command_add": name }),
+        Out::Hud(payload) => json!({ "hud": hex(payload) }),
     }
 }
 
@@ -128,12 +152,21 @@ fn same(a: &Json, b: &Json) -> bool {
     }
 }
 
+fn opt_u16(j: &Json) -> Option<u16> {
+    j.as_u64().map(|n| n as u16)
+}
+
 fn player(j: &Json) -> PlayerInfo {
     PlayerInfo {
         pid: j["pid"].as_u64().unwrap() as u16,
         name: j["name"].as_str().unwrap().to_owned(),
         ship: j["ship"].as_u64().unwrap() as u8,
         freq: j["freq"].as_u64().unwrap() as u16,
+        x: opt_u16(&j["x"]).unwrap_or(0),
+        y: opt_u16(&j["y"]).unwrap_or(0),
+        alive: j["alive"].as_bool().unwrap_or(true),
+        flags: opt_u16(&j["flags"]).unwrap_or(0),
+        points: j["points"].as_i64().unwrap_or(0),
     }
 }
 
@@ -143,6 +176,44 @@ fn shared(host: &Json) -> Rc<RefCell<Shared>> {
         .as_array()
         .map(|a| a.iter().map(player).collect())
         .unwrap_or_default();
+    s.arena = host["arena"].as_str().unwrap_or("test").to_owned();
+    s.flags = host["flags"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|f| FlagView {
+                    id: f["id"].as_u64().unwrap() as u16,
+                    pos: opt_u16(&f["x"]).zip(opt_u16(&f["y"])),
+                    freq: opt_u16(&f["freq"]),
+                    carrier: opt_u16(&f["carrier"]),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    s.balls = host["balls"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|b| BallView {
+                    id: b["id"].as_u64().unwrap() as u16,
+                    x: opt_u16(&b["x"]).unwrap_or(0),
+                    y: opt_u16(&b["y"]).unwrap_or(0),
+                    carrier: opt_u16(&b["carrier"]),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(c) = host["config"].as_object() {
+        s.config = c
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_owned()))
+            .collect();
+    }
+    s.taken_commands = host["commands"]
+        .as_array()
+        .map(|a| a.iter().map(|c| c.as_str().unwrap().to_owned()).collect())
+        .unwrap_or_default();
+    s.flags_taken = host["flags_taken"].as_bool().unwrap_or(false);
     if let Some(store) = host["store"].as_object() {
         s.store = store
             .iter()
@@ -180,6 +251,13 @@ fn game(engine: &mut Engine, kind: &str, d: &Json, now: u64) -> Step {
                 effects: Vec::new(),
             },
         },
+        "flag_touch" => engine.flag_touch(to_value(&d["player"]), to_value(&d["flag"]), now),
+        "command" => engine.command(
+            d["name"].as_str().unwrap(),
+            to_value(&d["from"]),
+            d["args"].as_str().unwrap(),
+            now,
+        ),
         k => panic!("game step {k}"),
     }
 }
@@ -275,6 +353,11 @@ fn server_api_vectors() {
 #[test]
 fn server_game_event_vectors() {
     check("game-events", GAME_EVENTS, 6);
+}
+
+#[test]
+fn server_game_mode_vectors() {
+    check("game-modes", GAME_MODES, 95);
 }
 
 /// A runaway handler's requests to the zone are dropped; its prints stay.

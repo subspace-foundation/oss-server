@@ -27,6 +27,18 @@ pub const EVENTS: &[(&str, bool)] = &[
     ("ship_change.request", true),
     ("freq_change.request", true),
     ("module.unload", false),
+    ("player.ship", false),
+    ("player.freq", false),
+    ("player.spawn", false),
+    ("region.enter", false),
+    ("region.leave", false),
+    ("flag.touch", true),
+    ("flag.pickup", false),
+    ("flag.drop", false),
+    ("ball.pickup", false),
+    ("ball.fire", false),
+    ("ball.goal", false),
+    ("arena.empty", false),
 ];
 
 /// Whether `event` is a request (`None` for an unknown event).
@@ -56,6 +68,90 @@ pub struct PlayerInfo {
     pub ship: u8,
     /// Frequency.
     pub freq: u16,
+    /// Last known position, world pixels.
+    pub x: u16,
+    /// Last known position, world pixels.
+    pub y: u16,
+    /// In a ship and not dead.
+    pub alive: bool,
+    /// Flags carried.
+    pub flags: u16,
+    /// Kill and flag points together.
+    pub points: i64,
+}
+
+impl Default for PlayerInfo {
+    fn default() -> Self {
+        Self {
+            pid: 0,
+            name: String::new(),
+            ship: 8,
+            freq: 0,
+            x: 0,
+            y: 0,
+            alive: true,
+            flags: 0,
+            points: 0,
+        }
+    }
+}
+
+/// A flag as a module sees one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FlagView {
+    /// Flag id, from 0.
+    pub id: u16,
+    /// Position in world pixels, when on the map.
+    pub pos: Option<(u16, u16)>,
+    /// Owner, or `None` for neutral.
+    pub freq: Option<u16>,
+    /// Carrier's pid.
+    pub carrier: Option<u16>,
+}
+
+impl FlagView {
+    /// The flag as an event argument.
+    pub fn value(&self) -> oss_sandbox::Value {
+        use oss_sandbox::Value;
+        let num = |n: Option<u16>| n.map_or(Value::Nil, |n| Value::Number(f64::from(n)));
+        Value::Object(BTreeMap::from([
+            ("id".into(), Value::Number(f64::from(self.id))),
+            ("x".into(), num(self.pos.map(|p| p.0))),
+            ("y".into(), num(self.pos.map(|p| p.1))),
+            ("freq".into(), num(self.freq)),
+            ("carrier".into(), num(self.carrier)),
+        ]))
+    }
+}
+
+/// A ball as a module sees one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BallView {
+    /// Ball id, from 0.
+    pub id: u16,
+    /// Position in world pixels.
+    pub x: u16,
+    /// Position in world pixels.
+    pub y: u16,
+    /// Carrier's pid.
+    pub carrier: Option<u16>,
+}
+
+impl BallView {
+    /// The ball as an event argument.
+    pub fn value(&self) -> oss_sandbox::Value {
+        use oss_sandbox::Value;
+        Value::Object(BTreeMap::from([
+            ("id".into(), Value::Number(f64::from(self.id))),
+            ("x".into(), Value::Number(f64::from(self.x))),
+            ("y".into(), Value::Number(f64::from(self.y))),
+            (
+                "carrier".into(),
+                self.carrier
+                    .map_or(Value::Nil, |c| Value::Number(f64::from(c))),
+            ),
+        ]))
+    }
 }
 
 impl PlayerInfo {
@@ -103,6 +199,84 @@ pub enum Out {
     ArenaMessage(String),
     /// A handler failed; the next one runs.
     HandlerError(ErrorClass),
+    /// `player.set_freq`.
+    SetFreq {
+        /// Player.
+        pid: u16,
+        /// Frequency.
+        freq: u16,
+    },
+    /// `player.set_ship`.
+    SetShip {
+        /// Player.
+        pid: u16,
+        /// Ship, 0–8.
+        ship: u8,
+    },
+    /// `player.warp`.
+    Warp {
+        /// Player.
+        pid: u16,
+        /// World pixels.
+        x: u16,
+        /// World pixels.
+        y: u16,
+    },
+    /// `player.reset`.
+    Reset(u16),
+    /// `player.prize` (`to` a player) or `server.prize_arena` (`to` `None`).
+    Prize {
+        /// The player, or `None` for the arena.
+        to: Option<u16>,
+        /// Prize number, negative to take away.
+        prize: i8,
+        /// How many.
+        count: u8,
+        /// Only this frequency (arena prizes).
+        freq: Option<u16>,
+    },
+    /// `score.add`.
+    Score {
+        /// Player.
+        pid: u16,
+        /// Flag points to add.
+        points: i32,
+    },
+    /// `flags.take`.
+    FlagsTake(u16),
+    /// `flags.place`.
+    FlagPlace {
+        /// Flag.
+        id: u16,
+        /// World pixels.
+        x: u16,
+        /// World pixels.
+        y: u16,
+        /// Owner, `None` neutral.
+        freq: Option<u16>,
+    },
+    /// `flags.give`.
+    FlagGive {
+        /// Flag.
+        id: u16,
+        /// New carrier.
+        pid: u16,
+    },
+    /// `flags.remove`.
+    FlagRemove(u16),
+    /// `balls.place`.
+    BallPlace {
+        /// Ball.
+        id: u16,
+        /// World pixels.
+        x: u16,
+        /// World pixels.
+        y: u16,
+    },
+    /// `command.add` (added or replaced).
+    CommandAdd(String),
+    /// A game HUD message from `hud.*`.
+    Hud(Vec<u8>),
 }
 
 /// The module's data that outlives a version of its script: saved data, the
@@ -115,8 +289,23 @@ pub struct Shared {
     pub store: BTreeMap<String, String>,
     /// Set when `store` changed since the host last saved it.
     pub store_dirty: bool,
+    /// The arena's name.
+    pub arena: String,
+    /// The arena's flags.
+    pub flags: Vec<FlagView>,
+    /// The arena's balls.
+    pub balls: Vec<BallView>,
+    /// The module's settings: its section of the arena's configuration.
+    pub config: BTreeMap<String, String>,
+    /// Command names the module may not add: the server's own and other
+    /// modules' in the arena.
+    pub taken_commands: std::collections::BTreeSet<String>,
+    /// Another module runs the arena's flags.
+    pub flags_taken: bool,
     /// Host second and sends in it.
     sends: (u64, u32),
+    /// Host second and actions in it.
+    pub(crate) actions: (u64, u32),
 }
 
 impl Shared {
@@ -128,14 +317,18 @@ impl Shared {
 /// One version of a module's script: the profile, with that version's
 /// handler counts and the effects of the call running now.
 pub struct ServerApi {
-    shared: Rc<RefCell<Shared>>,
-    version: Rc<RefCell<Version>>,
+    pub(crate) shared: Rc<RefCell<Shared>>,
+    pub(crate) version: Rc<RefCell<Version>>,
 }
 
 #[derive(Default)]
-struct Version {
+pub(crate) struct Version {
     handlers: BTreeMap<String, usize>,
-    effects: Vec<Out>,
+    pub(crate) effects: Vec<Out>,
+    /// Commands this version added, name → help.
+    pub(crate) commands: BTreeMap<String, String>,
+    /// Flags, when this version runs the arena's flag game.
+    pub(crate) flag_game: Option<u16>,
 }
 
 impl ServerApi {
@@ -155,6 +348,16 @@ impl ServerApi {
             .get(event)
             .copied()
             .unwrap_or(0)
+    }
+
+    /// The commands this version added, name → help.
+    pub fn commands(&self) -> BTreeMap<String, String> {
+        self.version.borrow().commands.clone()
+    }
+
+    /// How many flags this version's flag game has, if it runs one.
+    pub fn flag_game(&self) -> Option<u16> {
+        self.version.borrow().flag_game
     }
 
     /// The data shared by every version.
@@ -180,13 +383,13 @@ impl ServerApi {
     }
 }
 
-fn record(version: &Rc<RefCell<Version>>, host: &Host, out: Out) {
+pub(crate) fn record(version: &Rc<RefCell<Version>>, host: &Host, out: Out) {
     let mut v = version.borrow_mut();
     v.effects.push(out);
     host.effect(Effect::Host((v.effects.len() - 1) as u64));
 }
 
-fn runtime(msg: impl Into<String>) -> mlua::Error {
+pub(crate) fn runtime(msg: impl Into<String>) -> mlua::Error {
     mlua::Error::runtime(msg.into())
 }
 
@@ -203,14 +406,14 @@ pub(crate) fn integer(v: &mlua::Value, what: &str) -> mlua::Result<i64> {
     Ok(n as i64)
 }
 
-fn string(v: &mlua::Value, what: &str) -> mlua::Result<Vec<u8>> {
+pub(crate) fn string(v: &mlua::Value, what: &str) -> mlua::Result<Vec<u8>> {
     match v {
         mlua::Value::String(s) => Ok(s.as_bytes().to_vec()),
         _ => Err(runtime(format!("{what} must be a string"))),
     }
 }
 
-fn text(v: &mlua::Value, what: &str, max: usize) -> mlua::Result<String> {
+pub(crate) fn text(v: &mlua::Value, what: &str, max: usize) -> mlua::Result<String> {
     let b = string(v, what)?;
     if b.len() > max {
         return Err(limit(format!("{what} is over {max} bytes")));
@@ -363,7 +566,7 @@ impl Api for ServerApi {
             })?,
         )?;
         env.raw_set("store", store)?;
-        Ok(())
+        super::game::install(self, lua, env, host)
     }
 }
 

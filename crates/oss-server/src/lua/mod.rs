@@ -8,4 +8,6 @@
 
 pub mod api;
 pub mod engine;
+pub mod game;
 pub mod host;
+pub mod hud;
