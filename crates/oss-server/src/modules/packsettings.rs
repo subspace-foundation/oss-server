@@ -6,12 +6,17 @@
 //! through the pack, and every client granted `pack_settings` gets it:
 //!
 //! - **On entering an arena**, one `SETTINGS` for every pack in the player's
-//!   session, revision 0 and an empty list where nothing is stored, sent
-//!   right after the arena response so it follows the entry in the reliable
-//!   stream.
-//! - **After a write is accepted**, the new `SETTINGS` to every granted
+//!   session (complete since `CAPS_ACK`), revision 0 and an empty list where
+//!   nothing is stored, sent right after the arena response so it follows
+//!   the entry in the reliable stream.
+//! - **After a write changes them**, the new `SETTINGS` to every granted
 //!   player in the arena whose session has the pack, then the writer's
-//!   `SETTINGS_RESULT`.
+//!   `SETTINGS_RESULT`. A write that changes nothing is answered `ok` and
+//!   neither saved nor sent.
+//!
+//! **Epochs.** Each player's arena entries are counted from 1 per
+//! connection, and every `SETTINGS` carries the count. A change made in an
+//! earlier stay is answered `stale`, so it never lands in another arena.
 //!
 //! Values are never read here. Lists longer than one frame go in chunks of
 //! reliable datagrams, never a sized transfer, so they stay in order.
@@ -36,17 +41,24 @@
 //! until an operator fixes or removes it. A zone without a directory keeps
 //! the store in memory.
 //!
-//! **Limits.** One write in assembly per player; a new first chunk, leaving
-//! the arena or a chunk that doesn't continue it drops it (the last is
-//! answered `invalid`). At most `PackSettings:Burst` completed writes (default
-//! 5) per player in `PackSettings:Window` seconds (default 10), then `busy`.
-//! Every accepted write is logged with the player, arena, pack and revision.
+//! **Limits.** A write is checked on its first chunk: one from a player who
+//! may not write, from another stay or outside an arena is answered at once
+//! (`denied`, `stale`, `unavailable`) and its other chunks are dropped
+//! unread. One write in assembly per player; a dropped one is always
+//! answered: `busy` when a new first chunk replaces it, `unavailable` when
+//! the player leaves the arena, `invalid` for a chunk that doesn't continue
+//! it. At most `PackSettings:Burst` completed writes (default 5) per player
+//! in `PackSettings:Window` seconds (default 10), then `busy`. At most
+//! `PackSettings:MaxStores` stores (default 4096) are kept; a first write to
+//! another is `unavailable`. Every accepted write is logged with the player,
+//! arena, pack and revision.
 //!
 //! ```ini
 //! [PackSettings]
 //! Directory = data/packsettings
 //! Burst = 5
 //! Window = 10
+//! MaxStores = 4096
 //! ```
 
 use std::collections::{HashMap, VecDeque};
@@ -77,8 +89,13 @@ pub const DEFAULT_DIR: &str = "data/packsettings";
 pub const DEFAULT_BURST: i32 = 5;
 /// The window, in seconds.
 pub const DEFAULT_WINDOW: i32 = 10;
+/// Stores the zone keeps at most.
+pub const DEFAULT_MAX_STORES: i32 = 4096;
 /// The first bytes of a settings file.
 pub const MAGIC: &[u8; 8] = b"OSSPSET1";
+
+/// A `SETTINGS_SET`'s shared fields: `(pack_idx, request, epoch, base)`.
+type Header = (u16, u8, u32, u32);
 
 /// One arena's store for one pack, as loaded.
 #[derive(Debug, Clone, Default)]
@@ -95,8 +112,15 @@ struct State {
     dir: Option<PathBuf>,
     /// Loaded stores by (arena base name, pack id).
     slots: HashMap<(String, String), Slot>,
-    /// Each player's write in assembly: `(pack_idx, request, base)`.
-    pending: HashMap<PlayerId, Assembler<(u16, u8, u32)>>,
+    /// Each player's write in assembly: `(pack_idx, request, epoch, base)`.
+    pending: HashMap<PlayerId, Assembler<Header>>,
+    /// A write refused on its first chunk, whose other chunks are dropped.
+    discard: HashMap<PlayerId, Header>,
+    /// Each player's arena entries this connection: the current epoch.
+    epochs: HashMap<PlayerId, u32>,
+    /// Stores with a revision above 0, on disk or in memory.
+    stored: usize,
+    max_stores: usize,
     /// When each player's recent completed writes arrived.
     recent: HashMap<PlayerId, VecDeque<Ticks>>,
     burst: usize,
@@ -182,6 +206,19 @@ fn write_slot(path: &Path, store: &Store) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// The settings files under `dir`, counted at load.
+fn count_files(dir: &Path) -> usize {
+    let Ok(arenas) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    arenas
+        .flatten()
+        .filter_map(|a| std::fs::read_dir(a.path()).ok())
+        .flat_map(|files| files.flatten())
+        .filter(|f| f.path().extension().is_some_and(|e| e == "settings"))
+        .count()
+}
+
 fn state(zone: &mut Zone) -> &mut State {
     zone.res.get_or_default::<State>()
 }
@@ -227,10 +264,28 @@ fn granted(zone: &Zone, player: PlayerId) -> bool {
         .is_some_and(|p| p.ext.get::<PackSettingsGranted>().is_some())
 }
 
+/// The player's current epoch: 0 before their first arena entry.
+fn epoch(zone: &mut Zone, player: PlayerId) -> u32 {
+    state(zone).epochs.get(&player).copied().unwrap_or(0)
+}
+
+/// The revision of the pack at `pack_idx` in `player`'s session, in `arena`.
+fn revision_of(zone: &mut Zone, player: PlayerId, arena: Option<ArenaId>, pack_idx: u16) -> u32 {
+    let ids = extension::session_pack_ids(zone, player);
+    let (Some(pack_id), Some(base)) = (
+        ids.get(usize::from(pack_idx)),
+        arena.and_then(|a| arena_base(zone, a)),
+    ) else {
+        return 0;
+    };
+    slot(state(zone), &base, pack_id).store.revision
+}
+
 /// Sends `player` the settings of the pack at `pack_idx` in their session.
 fn send_settings(zone: &mut Zone, player: PlayerId, pack_idx: u16, store: &Store, can_write: bool) {
     let max_frame = extension::frame_limit(zone, player);
-    match store.bodies(pack_idx, can_write, max_frame) {
+    let epoch = epoch(zone, player);
+    match store.bodies(pack_idx, epoch, can_write, max_frame) {
         Ok(bodies) => {
             for body in bodies {
                 extension::send_control_datagram(zone, player, Message::Settings(body));
@@ -297,6 +352,23 @@ fn within_rate(zone: &mut Zone, player: PlayerId) -> bool {
     true
 }
 
+/// Answers a write dropped unfinished, if `player` has one.
+fn drop_pending(zone: &mut Zone, player: PlayerId, arena: Option<ArenaId>, status: Status) {
+    let st = state(zone);
+    st.discard.remove(&player);
+    let Some(header) = st.pending.get_mut(&player).and_then(|a| {
+        let h = a.current().copied();
+        a.clear();
+        h
+    }) else {
+        return;
+    };
+    let (pack_idx, request, _, _) = header;
+    let revision = revision_of(zone, player, arena, pack_idx);
+    tracing::debug!(target: "packsettings", pid = player.0, pack_idx, request, status = status.name(), "unfinished SETTINGS_SET dropped");
+    answer(zone, player, pack_idx, request, status, revision);
+}
+
 fn on_write(zone: &mut Zone, ev: &PackSettingsWrite) {
     let player = ev.player;
     let set = match SettingsSet::decode(&ev.body) {
@@ -312,19 +384,43 @@ fn on_write(zone: &mut Zone, ev: &PackSettingsWrite) {
         return;
     };
     let arena = ev.arena;
-    let base = arena.and_then(|a| arena_base(zone, a));
-    let current_rev = match &base {
-        Some(b) => slot(state(zone), b, &pack_id).store.revision,
-        None => 0,
-    };
+    let header = set.header();
+    let current_rev = revision_of(zone, player, arena, set.pack_idx);
+    if set.chunk.offset != 0 {
+        let st = state(zone);
+        if st.discard.get(&player) == Some(&header) {
+            // The rest of a write refused on its first chunk.
+            if usize::from(set.chunk.offset) + set.chunk.data.len() >= usize::from(set.chunk.total)
+            {
+                st.discard.remove(&player);
+            }
+            return;
+        }
+    } else {
+        drop_pending(zone, player, arena, Status::Busy);
+        // Checked before anything is assembled.
+        let early = match arena {
+            None => Some(Status::Unavailable),
+            Some(a) if !may_write(zone, player, a) => Some(Status::Denied),
+            Some(_) if set.epoch != epoch(zone, player) => Some(Status::Stale),
+            Some(_) => None,
+        };
+        if let Some(status) = early {
+            if set.chunk.data.len() < usize::from(set.chunk.total) {
+                state(zone).discard.insert(player, header);
+            }
+            answer(zone, player, set.pack_idx, set.request, status, current_rev);
+            return;
+        }
+    }
     let pushed = state(zone)
         .pending
         .entry(player)
         .or_default()
-        .push(set.header(), &set.chunk);
-    let (pack_idx, request, base_rev, list) = match pushed {
+        .push(header, &set.chunk);
+    let ((pack_idx, request, write_epoch, base_rev), list) = match pushed {
         Ok(None) => return,
-        Ok(Some(((p, q, b), list))) => (p, q, b, list),
+        Ok(Some(done)) => done,
         Err(e) => {
             tracing::debug!(target: "packsettings", pid = player.0, "SETTINGS_SET chunk refused: {e}");
             answer(
@@ -338,7 +434,7 @@ fn on_write(zone: &mut Zone, ev: &PackSettingsWrite) {
             return;
         }
     };
-    let (Some(arena), Some(base)) = (arena, base) else {
+    let Some((arena, base)) = arena.and_then(|a| arena_base(zone, a).map(|b| (a, b))) else {
         answer(zone, player, pack_idx, request, Status::Unavailable, 0);
         return;
     };
@@ -347,8 +443,11 @@ fn on_write(zone: &mut Zone, ev: &PackSettingsWrite) {
         return;
     }
     let allowed = may_write(zone, player, arena);
-    let dir = state(zone).dir.clone();
-    let s = slot(state(zone), &base, &pack_id);
+    let now_epoch = epoch(zone, player);
+    let st = state(zone);
+    let dir = st.dir.clone();
+    let full = st.stored >= st.max_stores;
+    let s = slot(st, &base, &pack_id);
     if s.broken {
         answer(
             zone,
@@ -361,10 +460,22 @@ fn on_write(zone: &mut Zone, ev: &PackSettingsWrite) {
         return;
     }
     let before = s.store.clone();
-    let status = s.store.apply_write(base_rev, &list, allowed);
+    let mut status = s
+        .store
+        .apply_write(write_epoch, now_epoch, base_rev, &list, allowed);
+    if status == Status::Ok && before.revision == 0 && s.store.revision != 0 && full {
+        // A new store past the zone's cap.
+        s.store = before.clone();
+        status = Status::Unavailable;
+    }
     let store = s.store.clone();
     if status != Status::Ok {
         answer(zone, player, pack_idx, request, status, store.revision);
+        return;
+    }
+    if store.revision == before.revision {
+        // Nothing changed: nothing to save or send.
+        answer(zone, player, pack_idx, request, Status::Ok, store.revision);
         return;
     }
     if let Some(d) = dir {
@@ -382,6 +493,9 @@ fn on_write(zone: &mut Zone, ev: &PackSettingsWrite) {
             );
             return;
         }
+    }
+    if before.revision == 0 {
+        state(zone).stored += 1;
     }
     let name = zone
         .players
@@ -416,16 +530,19 @@ fn broadcast(zone: &mut Zone, arena: ArenaId, pack_id: &str, store: &Store) {
 fn on_action(zone: &mut Zone, ev: &PlayerAction) {
     match ev.action {
         Action::EnterArena => {
+            let e = state(zone).epochs.entry(ev.player).or_insert(0);
+            *e = e.checked_add(1).unwrap_or(1);
             if let Some(arena) = ev.arena {
                 send_all(zone, ev.player, arena);
             }
         }
-        Action::LeaveArena | Action::Disconnect => {
+        Action::LeaveArena => drop_pending(zone, ev.player, ev.arena, Status::Unavailable),
+        Action::Disconnect => {
             let st = state(zone);
             st.pending.remove(&ev.player);
-            if ev.action == Action::Disconnect {
-                st.recent.remove(&ev.player);
-            }
+            st.discard.remove(&ev.player);
+            st.epochs.remove(&ev.player);
+            st.recent.remove(&ev.player);
         }
         _ => {}
     }
@@ -448,10 +565,16 @@ impl Module for PackSettingsModule {
         let window = g
             .get_int("PackSettings", "Window", DEFAULT_WINDOW)
             .clamp(1, 3600) as u64;
+        let max_stores = g
+            .get_int("PackSettings", "MaxStores", DEFAULT_MAX_STORES)
+            .max(0) as usize;
+        let stored = dir.as_deref().map(count_files).unwrap_or(0);
         zone.res.insert(State {
             dir,
             burst,
             window_ticks: window * 100,
+            stored,
+            max_stores,
             ..State::default()
         });
         zone.res.insert(PackSettingsStore);

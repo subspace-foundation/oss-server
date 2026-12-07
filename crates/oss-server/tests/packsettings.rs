@@ -1,8 +1,9 @@
 //! The `packsettings` module (spec page `pack-settings` 0.1.0) with the
 //! `extension` module: granted clients get every pack's settings on entering
 //! an arena; staff writes reach everyone in the arena and survive a restart;
-//! everyone else is refused; arenas share by base name. Every name here is
-//! invented for the test.
+//! everyone else is refused on the first chunk; a write from an earlier
+//! arena entry is stale; dropped writes are answered; arenas share by base
+//! name. Every name here is invented for the test.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -97,7 +98,9 @@ struct H {
     zone: Zone,
     lo: Loopback,
     t: u64,
-    asm: std::collections::HashMap<PlayerId, Assembler<(u16, u32, bool)>>,
+    asm: std::collections::HashMap<PlayerId, Assembler<(u16, u32, u32, bool)>>,
+    /// The epoch of the last settings each client got.
+    epoch: std::collections::HashMap<PlayerId, u32>,
 }
 
 impl H {
@@ -116,6 +119,7 @@ impl H {
             lo: Loopback::default(),
             t: 0,
             asm: Default::default(),
+            epoch: Default::default(),
         }
     }
 
@@ -220,9 +224,12 @@ impl H {
                 Message::Settings(b) => {
                     let s = Settings::decode(&b).expect("valid SETTINGS");
                     let asm = self.asm.entry(p).or_default();
-                    if let Some((h, list)) = asm.push(s.header(), &s.chunk).expect("in order") {
+                    if let Some(((idx, epoch, rev, w), list)) =
+                        asm.push(s.header(), &s.chunk).expect("in order")
+                    {
                         let e = settings::decode_list(ListKind::Settings, &list).expect("list");
-                        out.push(Seen::Settings((h, e)));
+                        self.epoch.insert(p, epoch);
+                        out.push(Seen::Settings(((idx, rev, w), e)));
                     }
                 }
                 Message::SettingsResult(b) => {
@@ -234,13 +241,37 @@ impl H {
         out
     }
 
-    /// Sends a change in chunks of the default frame limit.
+    /// Sends a change in chunks of the default frame limit, in the epoch of
+    /// the last settings `p` got.
     fn write(&mut self, p: PlayerId, pack_idx: u16, request: u8, base: u32, changes: &Entries) {
-        for body in settings::split_set(pack_idx, request, base, changes, ext::DEFAULT_FRAME_LIMIT)
-            .expect("split")
-        {
+        let epoch = self.epoch.get(&p).copied().unwrap_or(0);
+        for body in self.set_bodies(pack_idx, request, epoch, base, changes) {
             self.frame(p, Frame::control(Message::SettingsSet(body)));
         }
+    }
+
+    /// A change's `SETTINGS_SET` bodies, to send one at a time.
+    fn set_bodies(
+        &self,
+        pack_idx: u16,
+        request: u8,
+        epoch: u32,
+        base: u32,
+        changes: &Entries,
+    ) -> Vec<Vec<u8>> {
+        settings::split_set(
+            pack_idx,
+            request,
+            epoch,
+            base,
+            changes,
+            ext::DEFAULT_FRAME_LIMIT,
+        )
+        .expect("split")
+    }
+
+    fn send_body(&mut self, p: PlayerId, body: Vec<u8>) {
+        self.frame(p, Frame::control(Message::SettingsSet(body)));
     }
 }
 
@@ -372,6 +403,7 @@ fn stale_too_large_and_broken_chunks_are_refused() {
     let body = SettingsSet {
         pack_idx: 1,
         request: 4,
+        epoch: h.epoch[&staff],
         base: 1,
         chunk: Chunk {
             total: 10,
@@ -475,4 +507,104 @@ fn a_course_longer_than_a_frame_goes_in_datagram_chunks() {
     h.write(staff, 0, 1, 0, &c);
     // seen() asserts every frame was a datagram within 480 bytes
     assert_eq!(h.seen(staff).len(), 2);
+}
+
+#[test]
+fn others_are_denied_on_the_first_chunk_and_the_rest_is_dropped() {
+    let dir = temp_zone("");
+    let mut h = H::open(&dir.0, true);
+    let player = h.client("Pilot", true, false, None);
+    h.seen(player);
+    let e = h.epoch[&player];
+    let bodies = h.set_bodies(0, 1, e, 0, &entries(&[("course.1", &course())]));
+    assert_eq!(bodies.len(), 2);
+    let mut it = bodies.into_iter();
+    h.send_body(player, it.next().expect("first"));
+    assert_eq!(h.seen(player), [result(0, 1, Status::Denied, 0)]);
+    h.send_body(player, it.next().expect("second"));
+    assert!(h.seen(player).is_empty(), "the rest is dropped unread");
+}
+
+#[test]
+fn a_write_from_an_earlier_arena_entry_is_stale() {
+    let dir = temp_zone("");
+    let mut h = H::open(&dir.0, true);
+    let staff = h.client("Keeper", true, true, Some("duel"));
+    h.seen(staff);
+    let old = h.epoch[&staff];
+    h.go(staff, None);
+    h.seen(staff);
+    assert_ne!(h.epoch[&staff], old, "a new arena entry, a new epoch");
+    // Both stores are at revision 0: only the epoch tells them apart.
+    for body in h.set_bodies(0, 1, old, 0, &entries(&[("course.1", &course())])) {
+        h.send_body(staff, body);
+    }
+    assert_eq!(h.seen(staff), [result(0, 1, Status::Stale, 0)]);
+    let public = h.zone.arenas.find("0").expect("public arena");
+    assert_eq!(packsettings::current(&mut h.zone, public, RACE).revision, 0);
+    // In the current epoch it is accepted.
+    h.write(staff, 0, 2, 0, &entries(&[("a", "1")]));
+    assert_eq!(h.seen(staff).last(), Some(&result(0, 2, Status::Ok, 1)));
+}
+
+#[test]
+fn an_unfinished_write_is_answered_when_dropped() {
+    let dir = temp_zone("");
+    let mut h = H::open(&dir.0, true);
+    let staff = h.client("Keeper", true, true, Some("duel"));
+    h.seen(staff);
+    let e = h.epoch[&staff];
+    let c = entries(&[("course.1", &course())]);
+
+    // replaced by a new first chunk: busy
+    let first = h.set_bodies(0, 1, e, 0, &c).swap_remove(0);
+    h.send_body(staff, first);
+    assert!(h.seen(staff).is_empty());
+    h.write(staff, 0, 2, 0, &entries(&[("a", "1")]));
+    assert_eq!(
+        h.seen(staff),
+        [
+            result(0, 1, Status::Busy, 0),
+            Seen::Settings(((0, 1, true), entries(&[("a", "1")]))),
+            result(0, 2, Status::Ok, 1)
+        ]
+    );
+
+    // the player leaves the arena: unavailable
+    let first = h.set_bodies(0, 3, e, 1, &c).swap_remove(0);
+    h.send_body(staff, first);
+    h.go(staff, None);
+    let seen = h.seen(staff);
+    assert_eq!(seen.first(), Some(&result(0, 3, Status::Unavailable, 1)));
+}
+
+#[test]
+fn a_write_that_changes_nothing_is_ok_and_not_sent() {
+    let dir = temp_zone("");
+    let mut h = H::open(&dir.0, true);
+    let staff = h.client("Keeper", true, true, Some("duel"));
+    let player = h.client("Pilot", true, false, Some("duel"));
+    h.seen(staff);
+    h.seen(player);
+    h.write(staff, 0, 1, 0, &entries(&[("a", "1")]));
+    h.seen(staff);
+    h.seen(player);
+    h.write(staff, 0, 2, 1, &entries(&[("a", "1"), ("gone", "")]));
+    assert_eq!(h.seen(staff), [result(0, 2, Status::Ok, 1)]);
+    assert!(h.seen(player).is_empty());
+}
+
+#[test]
+fn stores_past_the_cap_are_unavailable() {
+    let dir = temp_zone("[PackSettings]\nMaxStores = 1\n");
+    let mut h = H::open(&dir.0, true);
+    let staff = h.client("Keeper", true, true, None);
+    h.seen(staff);
+    h.write(staff, 0, 1, 0, &entries(&[("a", "1")]));
+    assert_eq!(h.seen(staff).last(), Some(&result(0, 1, Status::Ok, 1)));
+    h.write(staff, 1, 2, 0, &entries(&[("a", "1")]));
+    assert_eq!(h.seen(staff), [result(1, 2, Status::Unavailable, 0)]);
+    // the store it has still takes writes
+    h.write(staff, 0, 3, 1, &entries(&[("a", "2")]));
+    assert_eq!(h.seen(staff).last(), Some(&result(0, 3, Status::Ok, 2)));
 }
