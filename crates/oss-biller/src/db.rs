@@ -580,6 +580,112 @@ impl Store {
     }
 }
 
+/// What the billing engine asks of an account store. [`Store`] is the
+/// standalone biller's; a program embedding [`crate::Biller`] can supply
+/// its own (for example one over a website's accounts). Names are compared
+/// without regard to case; ids are the biller's 32-bit user ids, stable for
+/// a name.
+pub trait UserStore {
+    /// The account with this name, compared without regard to case.
+    fn user(&self, name: &str) -> Result<Option<User>>;
+    /// The account with this id.
+    fn user_by_id(&self, id: u32) -> Result<Option<User>>;
+    /// Makes an account at login. Stores that make accounts elsewhere refuse.
+    fn create_user(&self, name: &str, password: &str, now: i64) -> Result<User>;
+    /// Whether `password` logs this account in.
+    fn check_password(&self, id: u32, password: &str) -> Result<bool>;
+    /// `?password=`. Stores that keep passwords elsewhere refuse.
+    fn set_password(&self, id: u32, password: &str) -> Result<()>;
+    /// Adds play time.
+    fn add_seconds(&self, id: u32, secs: u32) -> Result<()>;
+    /// Stores the banner.
+    fn set_banner(&self, id: u32, banner: &[u8]) -> Result<()>;
+    /// Stores the `?chat=` list.
+    fn set_chats(&self, id: u32, chats: &str) -> Result<()>;
+    /// Stores the registration form.
+    fn set_demographics(&self, id: u32, data: &[u8]) -> Result<()>;
+    /// Scores in one score realm.
+    fn score(&self, id: u32, score_id: u32) -> Result<Option<Score>>;
+    /// Stores scores in one score realm.
+    fn set_score(&self, id: u32, score_id: u32, s: &Score) -> Result<()>;
+    /// A squad by name.
+    fn squad(&self, name: &str) -> Result<Option<Squad>>;
+    /// Makes a squad.
+    fn create_squad(&self, name: &str, password: &str, owner: u32, now: i64) -> Result<()>;
+    /// Whether `password` is the squad's.
+    fn check_squad_password(&self, name: &str, password: &str) -> Result<bool>;
+    /// Changes the squad's password.
+    fn set_squad_password(&self, name: &str, password: &str) -> Result<()>;
+    /// Hands the squad to another account.
+    fn set_squad_owner(&self, name: &str, owner: u32) -> Result<()>;
+    /// Puts an account in a squad (empty: none).
+    fn set_squad(&self, id: u32, squad: &str) -> Result<()>;
+    /// Names in the squad.
+    fn squad_members(&self, name: &str) -> Result<Vec<String>>;
+    /// Ends the squad.
+    fn dissolve_squad(&self, name: &str) -> Result<()>;
+}
+
+impl UserStore for Store {
+    fn user(&self, name: &str) -> Result<Option<User>> {
+        Store::user(self, name)
+    }
+    fn user_by_id(&self, id: u32) -> Result<Option<User>> {
+        Store::user_by_id(self, id)
+    }
+    fn create_user(&self, name: &str, password: &str, now: i64) -> Result<User> {
+        Store::create_user(self, name, password, now)
+    }
+    fn check_password(&self, id: u32, password: &str) -> Result<bool> {
+        Store::check_password(self, id, password)
+    }
+    fn set_password(&self, id: u32, password: &str) -> Result<()> {
+        Store::set_password(self, id, password)
+    }
+    fn add_seconds(&self, id: u32, secs: u32) -> Result<()> {
+        Store::add_seconds(self, id, secs)
+    }
+    fn set_banner(&self, id: u32, banner: &[u8]) -> Result<()> {
+        Store::set_banner(self, id, banner)
+    }
+    fn set_chats(&self, id: u32, chats: &str) -> Result<()> {
+        Store::set_chats(self, id, chats)
+    }
+    fn set_demographics(&self, id: u32, data: &[u8]) -> Result<()> {
+        Store::set_demographics(self, id, data)
+    }
+    fn score(&self, id: u32, score_id: u32) -> Result<Option<Score>> {
+        Store::score(self, id, score_id)
+    }
+    fn set_score(&self, id: u32, score_id: u32, s: &Score) -> Result<()> {
+        Store::set_score(self, id, score_id, s)
+    }
+    fn squad(&self, name: &str) -> Result<Option<Squad>> {
+        Store::squad(self, name)
+    }
+    fn create_squad(&self, name: &str, password: &str, owner: u32, now: i64) -> Result<()> {
+        Store::create_squad(self, name, password, owner, now)
+    }
+    fn check_squad_password(&self, name: &str, password: &str) -> Result<bool> {
+        Store::check_squad_password(self, name, password)
+    }
+    fn set_squad_password(&self, name: &str, password: &str) -> Result<()> {
+        Store::set_squad_password(self, name, password)
+    }
+    fn set_squad_owner(&self, name: &str, owner: u32) -> Result<()> {
+        Store::set_squad_owner(self, name, owner)
+    }
+    fn set_squad(&self, id: u32, squad: &str) -> Result<()> {
+        Store::set_squad(self, id, squad)
+    }
+    fn squad_members(&self, name: &str) -> Result<Vec<String>> {
+        Store::squad_members(self, name)
+    }
+    fn dissolve_squad(&self, name: &str) -> Result<()> {
+        Store::dissolve_squad(self, name)
+    }
+}
+
 /// Unix seconds as (year, month, day, hour, minute, second), UTC.
 pub fn civil(t: i64) -> [u16; 6] {
     let days = t.div_euclid(86400);
