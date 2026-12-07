@@ -1,0 +1,70 @@
+SubSpace Foundation Server -- host a zone on your own computer
+================================================================
+
+This folder is a working SubSpace zone. Nothing to install, nothing to edit.
+
+1. START IT
+
+   Windows   double-click  start-zone.bat
+             If Windows Firewall asks, allow access (tick "Private networks").
+   macOS     double-click  start-zone.command
+             The first time, macOS may say it cannot check the program for
+             malware (it is not signed yet). See "macOS" below.
+   Linux     run  ./start-zone.sh  in a terminal
+
+   A window opens and shows the zone's log. The zone runs while that window
+   is open; close it (or press Ctrl+C) to stop the zone.
+
+2. PLAY ON IT
+
+   Start the SubSpace Foundation Client, and on the login screen type
+   127.0.0.1:5000 as the zone. Pick any name and any password: the first
+   time a name logs in, that password becomes its own.
+
+3. INVITE FRIENDS
+
+   On the same Wi-Fi or network: they connect to your computer's local
+   address, for example 192.168.1.20:5000.
+
+   Over the internet: your router has to pass the game's traffic to your
+   computer. In the router's settings, find "Port forwarding" and forward
+   UDP ports 5000 and 5001 to this computer. Then friends connect to your
+   public address (search "what is my IP" to see it), port 5000.
+   Port 5001 answers pings; TCP 5000 is only needed for chat-only programs.
+
+4. ADD PACKS
+
+   Packs add things to the game for players who use the Foundation Client.
+   Five are on already: Voice Menu, Time Trial (fly to arena scf: type
+   ?go scf), Zone Commands, Kill Streak and Arena Clock.
+
+   More are in zone/packs. To switch one on, open zone/conf/global.conf,
+   find the [Packs] section, add the pack to the "Optional =" line
+   (separated by a comma, as the comment there shows), and restart the zone.
+   To add a pack someone sent you, put its .zip in zone/packs named
+   <pack id>-<version>.zip and add it the same way.
+
+WHAT IS IN THIS FOLDER
+
+   oss-server        the zone server
+   oss-biller        an optional account database for zones that want one
+   zone/             your zone: settings (conf/), arenas, maps, packs. Edit
+                     freely; the server reads it each time it starts.
+   start-zone.*      the start scripts
+   README.md         the full server documentation
+   LICENSE           GPL-2.0-or-later
+   THIRD-PARTY-NOTICES.txt   the libraries compiled in, and their licences
+   ABOUT.txt         which download this is
+
+MACOS
+
+   This build is not signed or notarised by Apple yet, so macOS blocks it the
+   first time. Either:
+     * open System Settings > Privacy & Security, scroll down, and click
+       "Open Anyway" next to the message about oss-server; or
+     * in Terminal, once:  xattr -dr com.apple.quarantine <this folder>
+       (drag the folder onto the Terminal window to type its path).
+   On a Mac, AirPlay Receiver already uses TCP port 5000, so the zone logs
+   that it cannot listen for chat clients. Games are not affected.
+
+More help: https://subspacefoundation.com/download/
