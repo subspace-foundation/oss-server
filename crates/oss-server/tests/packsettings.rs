@@ -413,8 +413,16 @@ fn stale_too_large_and_broken_chunks_are_refused() {
     };
     let mut b = Vec::new();
     body.encode(&mut b).expect("encode");
+    h.frame(staff, Frame::control(Message::SettingsSet(b.clone())));
+    assert!(h.seen(staff).is_empty(), "no write in assembly: dropped");
+
+    // a continuation that doesn't continue the write in assembly
+    let c = entries(&[("course.1", &course())]);
+    let e = h.epoch[&staff];
+    let first = h.set_bodies(1, 6, e, 1, &c).swap_remove(0);
+    h.send_body(staff, first);
     h.frame(staff, Frame::control(Message::SettingsSet(b)));
-    assert_eq!(h.seen(staff), [result(1, 4, Status::Invalid, 1)]);
+    assert_eq!(h.seen(staff), [result(1, 6, Status::Invalid, 1)]);
 
     // a pack_idx the session doesn't have: dropped
     h.write(staff, 9, 5, 1, &entries(&[("a", "3")]));
@@ -607,4 +615,27 @@ fn stores_past_the_cap_are_unavailable() {
     // the store it has still takes writes
     h.write(staff, 0, 3, 1, &entries(&[("a", "2")]));
     assert_eq!(h.seen(staff).last(), Some(&result(0, 3, Status::Ok, 2)));
+}
+
+#[test]
+fn refused_writes_count_toward_the_rate_limit() {
+    let dir = temp_zone("[PackSettings]\nBurst = 2\nWindow = 10\n");
+    let mut h = H::open(&dir.0, true);
+    let staff = h.client("Keeper", true, true, None);
+    h.seen(staff);
+    let old = h.epoch[&staff].wrapping_sub(1);
+    for request in [1, 2] {
+        for body in h.set_bodies(0, request, old, 0, &entries(&[("a", "1")])) {
+            h.send_body(staff, body);
+        }
+    }
+    h.write(staff, 0, 3, 0, &entries(&[("a", "1")]));
+    assert_eq!(
+        h.seen(staff),
+        [
+            result(0, 1, Status::Stale, 0),
+            result(0, 2, Status::Stale, 0),
+            result(0, 3, Status::Busy, 0)
+        ]
+    );
 }

@@ -47,7 +47,8 @@
 //! unread. One write in assembly per player; a dropped one is always
 //! answered: `busy` when a new first chunk replaces it, `unavailable` when
 //! the player leaves the arena, `invalid` for a chunk that doesn't continue
-//! it. At most `PackSettings:Burst` completed writes (default 5) per player
+//! it; a continuation with no write in assembly is dropped unanswered. At
+//! most `PackSettings:Burst` completed or early-refused writes (default 5) per player
 //! in `PackSettings:Window` seconds (default 10), then `busy`. At most
 //! `PackSettings:MaxStores` stores (default 4096) are kept; a first write to
 //! another is `unavailable`. Every accepted write is logged with the player,
@@ -396,6 +397,11 @@ fn on_write(zone: &mut Zone, ev: &PackSettingsWrite) {
             }
             return;
         }
+        if !st.pending.get(&player).is_some_and(|a| a.pending()) {
+            // No write in assembly: nothing to continue or answer.
+            tracing::debug!(target: "packsettings", pid = player.0, "SETTINGS_SET continuation without a write dropped");
+            return;
+        }
     } else {
         drop_pending(zone, player, arena, Status::Busy);
         // Checked before anything is assembled.
@@ -406,6 +412,8 @@ fn on_write(zone: &mut Zone, ev: &PackSettingsWrite) {
             Some(_) => None,
         };
         if let Some(status) = early {
+            // Refused writes count toward the rate limit too.
+            within_rate(zone, player);
             if set.chunk.data.len() < usize::from(set.chunk.total) {
                 state(zone).discard.insert(player, header);
             }
@@ -413,23 +421,23 @@ fn on_write(zone: &mut Zone, ev: &PackSettingsWrite) {
             return;
         }
     }
-    let pushed = state(zone)
-        .pending
-        .entry(player)
-        .or_default()
-        .push(header, &set.chunk);
+    let asm = state(zone).pending.entry(player).or_default();
+    // The write a broken chunk drops, to answer it.
+    let (drop_idx, drop_request, _, _) = asm.current().copied().unwrap_or(header);
+    let pushed = asm.push(header, &set.chunk);
     let ((pack_idx, request, write_epoch, base_rev), list) = match pushed {
         Ok(None) => return,
         Ok(Some(done)) => done,
         Err(e) => {
             tracing::debug!(target: "packsettings", pid = player.0, "SETTINGS_SET chunk refused: {e}");
+            let revision = revision_of(zone, player, arena, drop_idx);
             answer(
                 zone,
                 player,
-                set.pack_idx,
-                set.request,
+                drop_idx,
+                drop_request,
                 Status::Invalid,
-                current_rev,
+                revision,
             );
             return;
         }
