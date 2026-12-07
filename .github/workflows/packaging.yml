@@ -139,21 +139,26 @@ jobs:
       # This asserts the *shipped image* is closed, which is a packaging claim
       # rather than a restatement of that change's own tests. If the default is
       # ever reopened by accident, this job goes red instead of quietly passing.
+      #
+      # oss-bot no longer sends an empty password (it insists on --password), so
+      # the client brings one that is not the zone's: the zone must refuse it
+      # all the same, and the refusal must come from the zone.
       - name: A client that brings no password must be turned away
         working-directory: oss-server
         run: |
           set -euo pipefail
           chmod +x "$RUNNER_TEMP/oss-bot"
           timeout 60 "$RUNNER_TEMP/oss-bot" --server 127.0.0.1:5000 --count 1 \
+            --password not-the-zone-password \
             --duration 10 >"$RUNNER_TEMP/bot-nopw.log" 2>&1 || true
           cat "$RUNNER_TEMP/bot-nopw.log"
           if grep -q 'logged in' "$RUNNER_TEMP/bot-nopw.log"; then
-            echo "::error::a client with an empty password got into the bundled zone"
+            echo "::error::a client without the zone password got into the bundled zone"
             exit 1
           fi
           grep -q 'login failed' "$RUNNER_TEMP/bot-nopw.log" \
             || { echo "::error::the client neither logged in nor was refused - it never got that far"; exit 1; }
-          echo "  ok    an empty password was refused, and the refusal was the zone's answer"
+          echo "  ok    a client without the zone password was refused, and the refusal was the zone's answer"
 
       - name: A real client must log in, enter an arena and get the map
         working-directory: oss-server
@@ -468,13 +473,15 @@ jobs:
           else
             printf '  FAIL  the file and the journal disagree about the password\n'; bad=1
           fi
+          # Not the zone's password (oss-bot refuses to send an empty one).
           timeout 60 "$RUNNER_TEMP/oss-bot" --server 127.0.0.1:5000 --count 1 \
-            --duration 10 >"$RUNNER_TEMP/bot-nopw.log" 2>&1
+            --password not-the-zone-password \
+            --duration 10 >"$RUNNER_TEMP/bot-nopw.log" 2>&1 || true
           cat "$RUNNER_TEMP/bot-nopw.log"
           if grep -q 'logged in' "$RUNNER_TEMP/bot-nopw.log"; then
-            printf '  FAIL  a client with an empty password got into the installed zone\n'; bad=1
+            printf '  FAIL  a client without the zone password got into the installed zone\n'; bad=1
           elif grep -q 'login failed' "$RUNNER_TEMP/bot-nopw.log"; then
-            printf '  ok    an empty password was refused by the zone\n'
+            printf '  ok    a client without the zone password was refused by the zone\n'
           else
             printf '  FAIL  the client neither logged in nor was refused - it never reached the login\n'; bad=1
           fi
