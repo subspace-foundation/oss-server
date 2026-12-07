@@ -25,6 +25,9 @@ accepted = [
     "OFL-1.1",
     "Ubuntu-font-1.0",
     "Unlicense",
+    # webpki-roots (the CA certificates a TLS client trusts) is under this
+    # permissive data licence; deny.toml already allows it.
+    "CDLA-Permissive-2.0",
     # This project's own crates. They are left out of the rendered list, but
     # cargo-about must still accept them.
     "GPL-2.0-or-later",
