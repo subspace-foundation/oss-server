@@ -1173,3 +1173,217 @@ fn a_31_byte_billing_password_logs_in_to_oss_biller() {
         biller.stop();
     }
 }
+
+// ---- an embedded biller: its own account store and per-zone passwords --------
+
+/// An account store that is not `oss_biller::Store`: names made elsewhere
+/// (as a website makes them), each with one password, nothing made at login.
+#[derive(Default)]
+struct SiteStore {
+    users: Mutex<Vec<(oss_biller::db::User, String)>>,
+}
+
+impl SiteStore {
+    fn with(names: &[(&str, &str)]) -> Self {
+        let users = names
+            .iter()
+            .enumerate()
+            .map(|(i, (n, pw))| {
+                (
+                    oss_biller::db::User {
+                        id: 100 + i as u32,
+                        name: (*n).to_owned(),
+                        created: 0,
+                        seconds: 0,
+                        banner: Vec::new(),
+                        squad: String::new(),
+                        chats: String::new(),
+                        banned: false,
+                    },
+                    (*pw).to_owned(),
+                )
+            })
+            .collect();
+        Self {
+            users: Mutex::new(users),
+        }
+    }
+}
+
+fn refused<T>() -> rusqlite::Result<T> {
+    Err(rusqlite::Error::InvalidQuery)
+}
+
+impl oss_biller::UserStore for SiteStore {
+    fn user(&self, name: &str) -> rusqlite::Result<Option<oss_biller::db::User>> {
+        let u = self.users.lock().expect("lock");
+        Ok(u.iter()
+            .find(|(x, _)| x.name.eq_ignore_ascii_case(name))
+            .map(|(x, _)| x.clone()))
+    }
+    fn user_by_id(&self, id: u32) -> rusqlite::Result<Option<oss_biller::db::User>> {
+        let u = self.users.lock().expect("lock");
+        Ok(u.iter().find(|(x, _)| x.id == id).map(|(x, _)| x.clone()))
+    }
+    fn create_user(&self, _: &str, _: &str, _: i64) -> rusqlite::Result<oss_biller::db::User> {
+        refused()
+    }
+    fn check_password(&self, id: u32, password: &str) -> rusqlite::Result<bool> {
+        let u = self.users.lock().expect("lock");
+        Ok(u.iter().any(|(x, pw)| x.id == id && pw == password))
+    }
+    fn set_password(&self, _: u32, _: &str) -> rusqlite::Result<()> {
+        refused()
+    }
+    fn add_seconds(&self, id: u32, secs: u32) -> rusqlite::Result<()> {
+        let mut u = self.users.lock().expect("lock");
+        if let Some((x, _)) = u.iter_mut().find(|(x, _)| x.id == id) {
+            x.seconds += secs;
+        }
+        Ok(())
+    }
+    fn set_banner(&self, _: u32, _: &[u8]) -> rusqlite::Result<()> {
+        Ok(())
+    }
+    fn set_chats(&self, _: u32, _: &str) -> rusqlite::Result<()> {
+        Ok(())
+    }
+    fn set_demographics(&self, _: u32, _: &[u8]) -> rusqlite::Result<()> {
+        Ok(())
+    }
+    fn score(&self, _: u32, _: u32) -> rusqlite::Result<Option<oss_biller::db::Score>> {
+        Ok(None)
+    }
+    fn set_score(&self, _: u32, _: u32, _: &oss_biller::db::Score) -> rusqlite::Result<()> {
+        Ok(())
+    }
+    fn squad(&self, _: &str) -> rusqlite::Result<Option<oss_biller::db::Squad>> {
+        Ok(None)
+    }
+    fn create_squad(&self, _: &str, _: &str, _: u32, _: i64) -> rusqlite::Result<()> {
+        refused()
+    }
+    fn check_squad_password(&self, _: &str, _: &str) -> rusqlite::Result<bool> {
+        Ok(false)
+    }
+    fn set_squad_password(&self, _: &str, _: &str) -> rusqlite::Result<()> {
+        refused()
+    }
+    fn set_squad_owner(&self, _: &str, _: u32) -> rusqlite::Result<()> {
+        refused()
+    }
+    fn set_squad(&self, _: u32, _: &str) -> rusqlite::Result<()> {
+        Ok(())
+    }
+    fn squad_members(&self, _: &str) -> rusqlite::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+    fn dissolve_squad(&self, _: &str) -> rusqlite::Result<()> {
+        refused()
+    }
+}
+
+/// Zone passwords from a table that can change while the biller runs.
+struct ZoneTable(Mutex<Vec<(String, String)>>);
+
+impl oss_biller::ZonePasswords for ZoneTable {
+    fn zone_for(&self, password: &str) -> Option<String> {
+        self.0
+            .lock()
+            .expect("lock")
+            .iter()
+            .find(|(pw, _)| pw == password)
+            .map(|(_, z)| z.clone())
+    }
+}
+
+fn login_code(h: &mut H, name: &str, pw: &str) -> u8 {
+    let p = h.start_login(name, pw, false);
+    let mut code = None;
+    wait(&mut [h], |hs| {
+        code = hs[0].login_code(p);
+        code.is_some()
+    });
+    code.expect("code")
+}
+
+/// Runs a zone for a while and says whether it ever logged in to the biller.
+fn logs_in_within(h: &mut H, ms: u64) -> bool {
+    let until = Instant::now() + Duration::from_millis(ms);
+    while Instant::now() < until {
+        h.tick(1);
+        if oss_server::modules::billing_ssc::link_state(&h.zone) == LinkState::LoggedIn {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    false
+}
+
+#[test]
+fn an_embedded_biller_logs_players_in_from_its_own_store() {
+    use oss_biller::{Biller, BillerConfig, BillerHandle, Registration};
+    let biller = BillerHandle::spawn(
+        ([127, 0, 0, 1], 0).into(),
+        Biller::new(
+            SiteStore::with(&[("Nova", "nova-pass-1")]),
+            BillerConfig {
+                password: Some("secret".into()),
+                registration: Registration::Closed,
+                ..BillerConfig::default()
+            },
+        ),
+    )
+    .expect("biller");
+    let mut z = e2e_zone(biller.addr(), 1);
+    wait(&mut [&mut z], |hs| {
+        oss_server::modules::billing_ssc::link_state(&hs[0].zone) == LinkState::LoggedIn
+    });
+    assert_eq!(
+        login_code(&mut z, "nova", "nova-pass-1"),
+        0,
+        "any case of the name"
+    );
+    assert_ne!(login_code(&mut z, "Nova", "wrong-pass"), 0);
+    assert_ne!(
+        login_code(&mut z, "Stranger", "whatever1"),
+        0,
+        "names are made elsewhere"
+    );
+    biller.stop();
+}
+
+#[test]
+fn per_zone_passwords_let_each_zone_in_or_out_on_its_own() {
+    use oss_biller::{Biller, BillerConfig, BillerHandle, Store, ZoneCheck};
+    let table = Arc::new(ZoneTable(Mutex::new(vec![
+        ("pw-zone-a".into(), "zone-a".into()),
+        ("pw-zone-b".into(), "zone-b".into()),
+    ])));
+    let biller = BillerHandle::spawn(
+        ([127, 0, 0, 1], 0).into(),
+        Biller::new(
+            Store::in_memory().expect("db"),
+            BillerConfig {
+                // ignored while per-zone passwords are on
+                password: Some("pw-zone-c".into()),
+                zones: Some(ZoneCheck(table.clone())),
+                ..BillerConfig::default()
+            },
+        ),
+    )
+    .expect("biller");
+    let mut a = e2e_zone_pw(biller.addr(), 1, "pw-zone-a");
+    let mut b = e2e_zone_pw(biller.addr(), 2, "pw-zone-b");
+    wait(&mut [&mut a, &mut b], |hs| {
+        hs.iter()
+            .all(|h| oss_server::modules::billing_ssc::link_state(&h.zone) == LinkState::LoggedIn)
+    });
+    let mut c = e2e_zone_pw(biller.addr(), 3, "pw-zone-c");
+    assert!(!logs_in_within(&mut c, 1500), "an unknown zone password");
+    // revoke zone b: a new connection with its password is refused
+    table.0.lock().expect("lock").retain(|(_, z)| z != "zone-b");
+    let mut b2 = e2e_zone_pw(biller.addr(), 4, "pw-zone-b");
+    assert!(!logs_in_within(&mut b2, 1500), "a revoked zone");
+    biller.stop();
+}

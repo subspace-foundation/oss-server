@@ -32,7 +32,7 @@ use oss_net::{Config, Event, Server, VieAcceptor};
 use oss_proto::billing::{BillerLogin, BillerToServer, PlayerScore, ServerToBiller, login_result};
 use oss_proto::wire::{FixedStr, Raw};
 
-pub use db::Store;
+pub use db::{Store, UserStore};
 
 /// What to do with names that have no account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -112,6 +112,27 @@ pub struct BillerConfig {
     pub registration: Registration,
     /// Identity data sent to zones after they connect.
     pub identity: Vec<u8>,
+    /// Per-zone passwords. When set, a connecting zone is let in only if
+    /// this knows its password, and [`BillerConfig::password`] is not used.
+    pub zones: Option<ZoneCheck>,
+}
+
+/// Looks up the zone a connect password belongs to, so every zone can have
+/// its own password and be refused on its own.
+pub trait ZonePasswords: Send + Sync {
+    /// The zone's key for `password` (as received, one character a byte), or
+    /// `None` to refuse the zone.
+    fn zone_for(&self, password: &str) -> Option<String>;
+}
+
+/// A shared [`ZonePasswords`].
+#[derive(Clone)]
+pub struct ZoneCheck(pub Arc<dyn ZonePasswords>);
+
+impl std::fmt::Debug for ZoneCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ZoneCheck(..)")
+    }
 }
 
 impl Default for BillerConfig {
@@ -120,6 +141,7 @@ impl Default for BillerConfig {
             password: None,
             registration: Registration::Ask,
             identity: b"oss-biller".to_vec(),
+            zones: None,
         }
     }
 }
@@ -144,11 +166,13 @@ struct ZoneConn {
     name: String,
     multicast: bool,
     players: HashMap<u32, Online>,
+    /// The zone's key from [`BillerConfig::zones`], if per-zone passwords are on.
+    key: Option<String>,
 }
 
-/// The biller engine.
-pub struct Biller {
-    store: Store,
+/// The biller engine, over an account store ([`Store`] unless given).
+pub struct Biller<S: UserStore = Store> {
+    store: S,
     cfg: BillerConfig,
     server: Server<SocketAddr>,
     zones: HashMap<SocketAddr, ZoneConn>,
@@ -243,9 +267,9 @@ fn db_score(s: &PlayerScore) -> db::Score {
     }
 }
 
-impl Biller {
+impl<S: UserStore> Biller<S> {
     /// A biller over `store`.
-    pub fn new(store: Store, cfg: BillerConfig) -> Self {
+    pub fn new(store: S, cfg: BillerConfig) -> Self {
         let mut server = Server::new(Config::server());
         server.add_acceptor(Box::new(VieAcceptor {
             accept_continuum: false,
@@ -261,7 +285,7 @@ impl Biller {
     }
 
     /// The database.
-    pub fn store(&self) -> &Store {
+    pub fn store(&self) -> &S {
         &self.store
     }
 
@@ -377,15 +401,24 @@ impl Biller {
                 ..
             } => {
                 let pw = latin1(password.as_bytes());
-                if self.cfg.password.as_ref().is_some_and(|p| *p != pw) {
+                let key = match &self.cfg.zones {
+                    Some(check) => check.0.zone_for(&pw),
+                    None => None,
+                };
+                let refused = match &self.cfg.zones {
+                    Some(_) => key.is_none(),
+                    None => self.cfg.password.as_ref().is_some_and(|p| *p != pw),
+                };
+                if refused {
                     tracing::warn!(target: "biller", %addr, "zone sent the wrong password");
                     self.server.disconnect(&addr);
                     self.zones.remove(&addr);
                     return;
                 }
                 let name = latin1(name.as_bytes());
-                tracing::info!(target: "biller", %addr, server_id, score_id, "zone logged in: {name}");
+                tracing::info!(target: "biller", %addr, server_id, score_id, zone = ?key, "zone logged in: {name}");
                 let z = self.zones.entry(addr).or_default();
+                z.key = key;
                 z.logged_in = true;
                 z.server_id = server_id;
                 z.score_id = score_id;
@@ -974,7 +1007,11 @@ impl Biller {
 }
 
 /// Runs a biller on `socket` until `stop` is set.
-pub fn run(mut biller: Biller, socket: &UdpSocket, stop: &AtomicBool) -> std::io::Result<()> {
+pub fn run<S: UserStore>(
+    mut biller: Biller<S>,
+    socket: &UdpSocket,
+    stop: &AtomicBool,
+) -> std::io::Result<()> {
     socket.set_read_timeout(Some(Duration::from_millis(10)))?;
     let mut buf = vec![0u8; 2048];
     while !stop.load(Ordering::Relaxed) {
@@ -1002,7 +1039,10 @@ pub struct BillerHandle {
 
 impl BillerHandle {
     /// Binds `addr` and starts a biller there.
-    pub fn spawn(addr: SocketAddr, biller: Biller) -> std::io::Result<Self> {
+    pub fn spawn<S: UserStore + Send + 'static>(
+        addr: SocketAddr,
+        biller: Biller<S>,
+    ) -> std::io::Result<Self> {
         let socket = UdpSocket::bind(addr)?;
         let addr = socket.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
