@@ -55,9 +55,14 @@ pub struct ZoneDir {
 }
 
 impl ZoneDir {
-    /// Wraps a zone root directory.
+    /// Wraps a zone root directory. A relative root is made absolute
+    /// against the current directory: [`ZoneDir::find`] returns paths that
+    /// already start with the root, and joining a relative root onto those
+    /// again would look for `zone/zone/conf/global.conf`.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        let root = root.into();
+        let root = std::path::absolute(&root).unwrap_or(root);
+        Self { root }
     }
 
     /// The zone root.
@@ -313,6 +318,18 @@ impl ConfigManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zone_dir_reads_through_a_relative_root() {
+        // Tests run in the crate's directory, so `src/config` is a relative
+        // path to a real folder holding this file.
+        let zd = ZoneDir::new("src/config");
+        assert!(zd.root().is_absolute());
+        let found = ConfSource::find(&zd, "%n", &[('n', "mod.rs")]).expect("found");
+        let data = ConfSource::read(&zd, &found).expect("read through a relative root");
+        assert!(String::from_utf8_lossy(&data).contains("zone_dir_reads_through_a_relative_root"));
+        assert!(ConfSource::modified(&zd, &found).is_some());
+    }
 
     #[test]
     fn manager_shares_by_resolved_path() {
