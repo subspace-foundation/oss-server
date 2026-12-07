@@ -683,7 +683,6 @@ fn dispatch(zone: &mut Zone, p: PlayerId, line: &[u8]) {
 }
 
 fn iterate(zone: &mut Zone) -> bool {
-    accept(zone);
     let now = zone.now();
     let (pkts, drops) = zone.take_text_output();
     let Some(mut cn) = zone.res.remove::<ChatNet>() else {
@@ -758,6 +757,11 @@ fn iterate(zone: &mut Zone) -> bool {
     for (pid, line) in to_run {
         dispatch(zone, pid, &line);
     }
+    // New connections last. A freed player's slot can be handed to the next connection, and
+    // the old player's drop may be queued in the same step that freed it; taken above, it has
+    // now closed only the old connection. Accepting first gave the new connection the slot and
+    // then the old drop, which closed it before it was answered.
+    accept(zone);
     true
 }
 

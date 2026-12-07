@@ -292,3 +292,37 @@ fn chat_protocol() {
         c.seen
     );
 }
+
+/// A player's slot can be handed to a new chat connection in the very step that the old
+/// player's drop is still queued. The drop is the old player's, and must not close the new
+/// connection (it did, at random, when a web page's chat socket followed one that had just
+/// gone).
+#[test]
+fn a_reused_player_slot_is_not_closed_by_its_old_players_drop() {
+    let mut h = H::new();
+    let mut a = Client::connect(&h);
+    a.send("LOGIN:1;testbot:first:pw");
+    expect(&mut h, &mut a, "LOGINOK:first");
+    let old = h
+        .zone
+        .players
+        .find_by_name("first")
+        .map(|p| p.id)
+        .expect("first");
+
+    // What core's free_player does in one step: queue the drop and free the slot.
+    h.zone.disconnect(old, "left zone");
+    h.zone.players.remove(old);
+    // A new connection is waiting before the next tick, and gets the freed slot.
+    let mut b = Client::connect(&h);
+    b.send("LOGIN:1;testbot:second:pw");
+    expect(&mut h, &mut b, "LOGINOK:second");
+    let new = h
+        .zone
+        .players
+        .find_by_name("second")
+        .map(|p| p.id)
+        .expect("second");
+    assert_eq!(new, old, "the slot was reused, so the case was tested");
+    drop(a);
+}
