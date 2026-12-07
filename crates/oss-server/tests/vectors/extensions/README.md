@@ -25,9 +25,9 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   name-effects 0.1.0, draft): `decode` and `encode`, which
   `oss_server::modules::nameeffects::codec` implements; `tests/nameeffects.rs`
   runs them and checks the case count.
-- `lua-server-api/api.json` and `game-events.json` (copied at commit
-  `1e6dd39739f2315662aae0303a8b0d3388430969`,
-  lua-server-api 0.2.0): the `run` operation with the `server` profile, which
+- `lua-server-api/api.json`, `game-events.json` and `game-modes.json`
+  (copied at commit `d257c9ef748ff1692e3a26f898f134b2a1af270c`,
+  lua-server-api 0.3.0): the `run` operation with the `server` profile, which
   `oss_server::lua` implements; `tests/lua_vectors.rs` runs them and checks
   the case counts.
 - `lua-sandbox/*.json` and `fixtures/lua-sandbox/*.lua` (copied at commit

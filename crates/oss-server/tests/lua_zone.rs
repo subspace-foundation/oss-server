@@ -37,6 +37,11 @@ static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 /// A zone whose default arena runs `modules`, each `(name, main.lua)`, with
 /// `setting` as its `[Lua] Modules`.
 fn temp_zone(setting: &str, modules: &[(&str, &str)]) -> TempDir {
+    temp_zone_with(setting, "", modules)
+}
+
+/// [`temp_zone`] with more lines for the arena's configuration.
+fn temp_zone_with(setting: &str, arena_conf: &str, modules: &[(&str, &str)]) -> TempDir {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -44,7 +49,7 @@ fn temp_zone(setting: &str, modules: &[(&str, &str)]) -> TempDir {
     let dir = std::env::temp_dir().join(format!("oss-lua-{}-{nanos}-{n}", std::process::id()));
     std::fs::create_dir(&dir).expect("a directory of this name already exists");
     let owned = TempDir(dir);
-    let arena = format!("[Lua]\nModules = {setting}\n");
+    let arena = format!("[Lua]\nModules = {setting}\n{arena_conf}");
     let global = format!("[Chat]\nMessageReliable = 1\n[Packs]\nOptional = {PACK} 1.0.0\n");
     let mut files: Vec<(String, Vec<u8>)> = vec![
         ("conf/global.conf".into(), global.into_bytes()),
@@ -54,7 +59,8 @@ fn temp_zone(setting: &str, modules: &[(&str, &str)]) -> TempDir {
         ),
         (
             "conf/groupdef.conf".into(),
-            b"[default]\ncmd_luareload = 1\ncmd_luastatus = 1\n".to_vec(),
+            b"[default]\ncmd_luareload = 1\ncmd_luastatus = 1\ncmd_jointeam = 1\ncmd_ping = 1\n"
+                .to_vec(),
         ),
         ("conf/staff.conf".into(), Vec::new()),
         ("arenas/(default)/arena.conf".into(), arena.into_bytes()),
@@ -104,6 +110,13 @@ impl H {
             oss_server::timers::run_due(&mut self.zone);
             self.lo.collect(&mut self.zone);
         }
+    }
+
+    fn leave(&mut self, p: PlayerId) {
+        let mut buf = Vec::new();
+        c2s::LeaveArena {}.encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(2);
     }
 
     fn join(&mut self, name: &str, packed: bool) -> PlayerId {
@@ -214,6 +227,23 @@ impl H {
 
     fn texts(&mut self, p: PlayerId) -> Vec<String> {
         self.take(p).0
+    }
+
+    /// The first byte of every packet `p` was sent since the last call.
+    fn kinds(&mut self, p: PlayerId) -> Vec<u8> {
+        self.lo
+            .take(p)
+            .into_iter()
+            .filter_map(|(d, _)| d.first().copied())
+            .collect()
+    }
+
+    fn player(&self, p: PlayerId) -> &oss_server::player::Player {
+        self.zone.players.get(p).expect("player")
+    }
+
+    fn arena(&self) -> oss_server::arena::ArenaId {
+        self.zone.arenas.ids().first().copied().expect("arena")
     }
 }
 
@@ -435,4 +465,199 @@ fn modules_setting_parses_names_and_packs() {
     assert_eq!(m.get("hud"), Some(&Some("example.hud".to_owned())));
     assert!(!m.contains_key("bad!"));
     assert_eq!(m.len(), 2, "{m:?}");
+}
+
+/// A module that announces what it hears in the arena.
+const NOTICES: &str = "\
+on('player.ship', function(p, old) server.arena_message('ship ' .. old .. '>' .. p.ship) end)
+on('player.freq', function(p, old) server.arena_message('freq ' .. old .. '>' .. p.freq) end)
+on('player.spawn', function(p) server.arena_message('spawn ' .. p.name) end)
+on('flag.pickup', function(p, f) server.arena_message('pickup ' .. f.id .. ' by ' .. f.carrier) end)
+";
+
+#[test]
+fn ship_freq_and_spawn_reach_a_module() {
+    let dir = temp_zone("notices", &[("notices", NOTICES)]);
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    h.take(a);
+    h.set_ship(a, 1);
+    let texts = h.texts(a);
+    assert!(texts.iter().any(|t| t == "ship 8>1"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "spawn alpha-tester"), "{texts:?}");
+    let freq = h.player(a).freq;
+    oss_server::modules::game::set_freq(&mut h.zone, a, 7);
+    h.tick(2);
+    let texts = h.texts(a);
+    assert!(
+        texts.iter().any(|t| *t == format!("freq {freq}>7")),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn a_player_spawns_again_after_the_enter_delay() {
+    let dir = temp_zone_with(
+        "notices",
+        "[Kill]\nEnterDelay = 50\n",
+        &[("notices", NOTICES)],
+    );
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    let b = h.join("beta-tester", false);
+    h.set_ship(a, 1);
+    h.set_ship(b, 2);
+    h.take(a);
+    let arena = h.arena();
+    h.zone.fire(&oss_server::modules::game::Kill {
+        arena,
+        killer: b,
+        killed: a,
+        bounty: 5,
+        flags: 0,
+        points: std::cell::Cell::new(0),
+        green: std::cell::Cell::new(0),
+    });
+    h.tick(10);
+    assert!(!h.texts(a).iter().any(|t| t.starts_with("spawn")));
+    h.tick(50);
+    let texts = h.texts(a);
+    assert!(texts.iter().any(|t| t == "spawn alpha-tester"), "{texts:?}");
+}
+
+#[test]
+fn a_module_command_changes_the_game() {
+    let src = "\
+command.add('jointeam', 'Joins team 5 in a Javelin', function(p, args)
+  local me = server.player(p.pid)
+  player.set_freq(p.pid, 5)
+  player.set_ship(p.pid, 1)
+  score.add(p.pid, 7)
+  player.warp(p.pid, 1600, 3200)
+  player.prize(p.pid, 13, 2)
+  player.reset(p.pid)
+  server.message(p.pid, 'went from ' .. me.x .. ',' .. me.y .. ' ' .. tostring(me.alive) .. ' ' .. config.get('greeting'))
+end)";
+    let dir = temp_zone_with("teams", "[teams]\nGreeting = hello\n", &[("teams", src)]);
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    h.take(a);
+    h.chat(a, "?jointeam");
+    assert_eq!(h.player(a).freq, 5);
+    assert_eq!(h.player(a).ship.0, 1);
+    assert_eq!(h.player(a).score.flag_points, 7);
+    let kinds = h.kinds(a);
+    for k in [
+        s2c::kind::WARP_TO,
+        s2c::kind::PRIZE_RECEIVE,
+        s2c::kind::SHIP_RESET,
+    ] {
+        assert!(kinds.contains(&k), "{k:#x} not in {kinds:?}");
+    }
+    h.chat(a, "?jointeam");
+    let texts = h.texts(a);
+    assert!(
+        texts.iter().any(|t| t == "went from 0,0 true hello"),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn a_module_command_goes_when_a_reload_drops_it() {
+    let dir = temp_zone(
+        "cmds",
+        &[(
+            "cmds",
+            "command.add('ping', '', function(p) server.message(p.pid, 'pong') end)",
+        )],
+    );
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    let arena = h.arena();
+    h.take(a);
+    h.chat(a, "?ping");
+    assert!(h.texts(a).iter().any(|t| t == "pong"));
+    assert_eq!(h.zone.commands.lookup("ping", Some(arena)).len(), 1);
+    std::fs::write(dir.0.join("lua/cmds/main.lua"), "print('no commands')").expect("write");
+    h.chat(a, "?luareload");
+    assert!(h.zone.commands.lookup("ping", Some(arena)).is_empty());
+}
+
+#[test]
+fn a_module_cannot_take_a_server_command() {
+    let src = "\
+on('player.enter', function(p)
+  local ok = pcall(command.add, 'go', '', function() end)
+  server.message(p.pid, 'took go: ' .. tostring(ok))
+end)";
+    let dir = temp_zone("thief", &[("thief", src)]);
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    let texts = h.texts(a);
+    assert!(texts.iter().any(|t| t == "took go: false"), "{texts:?}");
+}
+
+#[test]
+fn a_module_runs_the_arena_flags_and_hands_them_back() {
+    let src = "\
+flags.take(2)
+flags.place(0, 512, 640)
+on('flag.touch', function(p, f) return p.freq ~= 3 end)
+on('flag.pickup', function(p, f) server.arena_message('pickup ' .. f.id .. ' by ' .. f.carrier) end)";
+    let dir = temp_zone("ctf", &[("ctf", src)]);
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    let arena = h.arena();
+    use oss_server::modules::flagcore::{self, FlagState};
+    assert_eq!(flagcore::flag_count(&h.zone, arena), 2);
+    let f = flagcore::get_flag(&h.zone, arena, 0).expect("flag 0");
+    assert_eq!((f.state, f.x, f.y), (FlagState::OnMap, 32, 40));
+
+    h.set_ship(a, 1);
+    oss_server::modules::game::set_freq(&mut h.zone, a, 3);
+    h.tick(2);
+    h.take(a);
+    let touch = |h: &mut H| {
+        let mut buf = Vec::new();
+        c2s::PickupFlag { flag_id: 0 }.encode(&mut buf);
+        h.zone.handle_packet(a, &buf);
+        h.tick(2);
+    };
+    touch(&mut h);
+    assert_eq!(
+        flagcore::get_flag(&h.zone, arena, 0).expect("flag").state,
+        FlagState::OnMap
+    );
+    oss_server::modules::game::set_freq(&mut h.zone, a, 4);
+    h.tick(2);
+    touch(&mut h);
+    let f = flagcore::get_flag(&h.zone, arena, 0).expect("flag");
+    assert_eq!((f.state, f.carrier), (FlagState::Carried, Some(a)));
+    let texts = h.texts(a);
+    assert!(
+        texts.iter().any(|t| *t == format!("pickup 0 by {}", a.0)),
+        "{texts:?}"
+    );
+
+    // a new version without a flag game hands the flags back
+    std::fs::write(dir.0.join("lua/ctf/main.lua"), "print('no flags')").expect("write");
+    h.chat(a, "?luareload");
+    assert_eq!(flagcore::flag_count(&h.zone, arena), 0);
+    assert_eq!(h.player(a).flags_carried, 0);
+}
+
+#[test]
+fn the_last_player_leaving_empties_the_arena() {
+    let dir = temp_zone(
+        "watch",
+        &[("watch", "on('arena.empty', function() print('empty') end)")],
+    );
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    h.leave(a);
+    let b = h.join("beta-tester", false);
+    h.take(b);
+    h.chat(b, "?luastatus");
+    let texts = h.texts(b);
+    assert!(texts.iter().any(|t| t.contains("> empty")), "{texts:?}");
 }

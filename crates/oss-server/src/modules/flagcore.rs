@@ -847,6 +847,66 @@ fn on_drop(zone: &mut Zone, pid: PlayerId, pkt: &[u8]) {
     );
 }
 
+/// Puts `game` in charge of `a`'s flags: runs its `init` and sets the
+/// clients' carry mode. Returns the carry mode, or `None` (and no game) if
+/// `init` set none.
+fn install_game(zone: &mut Zone, a: ArenaId, game: Arc<dyn FlagGame>) -> Option<i32> {
+    if let Some(ar) = zone.arenas.get_mut(a) {
+        ar.ext.insert(ArenaFlags {
+            game: Some(game.clone()),
+            during_init: true,
+            ..Default::default()
+        });
+    }
+    game.init(zone, a);
+    let mode = data(zone, a).and_then(|d| {
+        d.during_init = false;
+        d.carry_mode
+    });
+    match mode {
+        Some(m) => {
+            if let (Some(cs), Some(k)) = (
+                zone.iface::<dyn ClientSettings>(),
+                OverrideKey::lookup("Flag", "CarryFlags"),
+            ) {
+                cs.arena_override(zone, a, k, m);
+            }
+        }
+        None => {
+            tracing::error!(target: "flagcore", arena = a.0, "flag game didn't set carry mode");
+            if let Some(ar) = zone.arenas.get_mut(a) {
+                ar.ext.remove::<ArenaFlags>();
+            }
+        }
+    }
+    mode
+}
+
+/// Hands `a`'s flags to another game while the arena runs: `Some(game)` puts
+/// that game in charge (a Lua module's, say), `None` gives them back to the
+/// game the arena's configuration attaches. Every flag first leaves the map
+/// and its carrier, as in a reset with no winner. A carry mode the arena
+/// did not start with keeps its own rules: a turf game put in charge of an
+/// arena that started with carried flags gets no ownership updates.
+pub fn replace_game(zone: &mut Zone, a: ArenaId, game: Option<Arc<dyn FlagGame>>) {
+    // takes every flag off the map and its carrier, and tells the clients
+    flag_reset(zone, a, -1, 0);
+    if let Some(ar) = zone.arenas.get_mut(a) {
+        ar.ext.remove::<ArenaFlags>();
+    }
+    let Some(game) = game.or_else(|| zone.iface_in::<dyn FlagGame>(a)) else {
+        return;
+    };
+    install_game(zone, a, game);
+}
+
+/// Whether `game` is the one in charge of `a`'s flags.
+pub fn is_game(zone: &Zone, a: ArenaId, game: &Arc<dyn FlagGame>) -> bool {
+    data_ref(zone, a)
+        .and_then(|d| d.game.as_ref())
+        .is_some_and(|g| Arc::ptr_eq(g, game))
+}
+
 /// The `flagcore` module.
 pub struct FlagCoreModule;
 
@@ -858,54 +918,37 @@ impl Module for FlagCoreModule {
             use super::arenaman::ArenaActionKind;
             match ev.action {
                 ArenaActionKind::Create => {
-                    let Some(game) = z.iface_in::<dyn FlagGame>(ev.arena) else { return };
-                    if let Some(a) = z.arenas.get_mut(ev.arena) {
-                        a.ext.insert(ArenaFlags { game: Some(game.clone()), during_init: true, ..Default::default() });
-                    }
-                    game.init(z, ev.arena);
-                    let mode = data(z, ev.arena).and_then(|d| {
-                        d.during_init = false;
-                        d.carry_mode
-                    });
-                    match mode {
-                        Some(m) => {
-                            if let (Some(cs), Some(k)) =
-                                (z.iface::<dyn ClientSettings>(), OverrideKey::lookup("Flag", "CarryFlags"))
-                            {
-                                cs.arena_override(z, ev.arena, k, m);
+                    let Some(game) = z.iface_in::<dyn FlagGame>(ev.arena) else {
+                        return;
+                    };
+                    if install_game(z, ev.arena, game) == Some(CARRY_NONE) {
+                        let a = ev.arena;
+                        let first = Ticks(z.now().0 + TURF_UPDATE_DELAY);
+                        if let Some(d) = data(z, a) {
+                            d.next_turf = first;
+                        }
+                        // a due time rather than a periodic send, so
+                        // an ownership change can pull the next
+                        // packet forward without re-registering
+                        z.set_timer(me, TURF_TICK, TURF_TICK, move |z| {
+                            if z.arenas.get(a).is_none() {
+                                return false;
                             }
-                            if m == CARRY_NONE {
-                                let a = ev.arena;
-                                let first = Ticks(z.now().0 + TURF_UPDATE_DELAY);
+                            let now = z.now();
+                            // a module may have put another game in charge
+                            if carry_mode(z, a) != Some(CARRY_NONE) {
+                                return true;
+                            }
+                            let due = data_ref(z, a).map(|d| d.next_turf);
+                            if due.is_some_and(|t| now.0 >= t.0) {
+                                send_turf(z, a);
+                                let next = Ticks(now.0 + TURF_UPDATE_DELAY);
                                 if let Some(d) = data(z, a) {
-                                    d.next_turf = first;
+                                    d.next_turf = next;
                                 }
-                                // a due time rather than a periodic send, so
-                                // an ownership change can pull the next
-                                // packet forward without re-registering
-                                z.set_timer(me, TURF_TICK, TURF_TICK, move |z| {
-                                    if z.arenas.get(a).is_none() {
-                                        return false;
-                                    }
-                                    let now = z.now();
-                                    let due = data_ref(z, a).map(|d| d.next_turf);
-                                    if due.is_some_and(|t| now.0 >= t.0) {
-                                        send_turf(z, a);
-                                        let next = Ticks(now.0 + TURF_UPDATE_DELAY);
-                                        if let Some(d) = data(z, a) {
-                                            d.next_turf = next;
-                                        }
-                                    }
-                                    true
-                                });
                             }
-                        }
-                        None => {
-                            tracing::error!(target: "flagcore", arena = ev.arena.0, "flag game didn't set carry mode");
-                            if let Some(a) = z.arenas.get_mut(ev.arena) {
-                                a.ext.remove::<ArenaFlags>();
-                            }
-                        }
+                            true
+                        });
                     }
                 }
                 ArenaActionKind::Destroy => {
