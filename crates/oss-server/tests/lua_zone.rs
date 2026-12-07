@@ -1,0 +1,438 @@
+//! The `lua` module in a zone: modules start with their arena, hear players
+//! enter, answer pack `DATA`, decide ship changes, keep saved data across a
+//! restart, keep running through a failed reload, and are stopped, not the
+//! zone, when they run away.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use oss_proto::Packet;
+use oss_proto::c2s::{self, GoArena, Login, SetShip};
+use oss_proto::common::chat_type;
+use oss_proto::ext::{self, Capabilities, Caps, Frame, Message, PackEntry, Via};
+use oss_proto::s2c::{self, ChatBody, S2CChat};
+use oss_proto::wire::FixedStr;
+use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::core as core_mod;
+use oss_server::net::Loopback;
+use oss_server::player::{ClientKind, PlayerId};
+use oss_server::runtime::ServerBuilder;
+use oss_server::time::Ticks;
+use oss_server::zone::Zone;
+
+/// An invented stand-in for the pack archive: an empty zip's end record.
+const ARCHIVE: &[u8] = b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+const PACK: &str = "example.echo";
+
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+/// A zone whose default arena runs `modules`, each `(name, main.lua)`, with
+/// `setting` as its `[Lua] Modules`.
+fn temp_zone(setting: &str, modules: &[(&str, &str)]) -> TempDir {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let n = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("oss-lua-{}-{nanos}-{n}", std::process::id()));
+    std::fs::create_dir(&dir).expect("a directory of this name already exists");
+    let owned = TempDir(dir);
+    let arena = format!("[Lua]\nModules = {setting}\n");
+    let global = format!("[Chat]\nMessageReliable = 1\n[Packs]\nOptional = {PACK} 1.0.0\n");
+    let mut files: Vec<(String, Vec<u8>)> = vec![
+        ("conf/global.conf".into(), global.into_bytes()),
+        (
+            "conf/passwd.conf".into(),
+            b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n".to_vec(),
+        ),
+        (
+            "conf/groupdef.conf".into(),
+            b"[default]\ncmd_luareload = 1\ncmd_luastatus = 1\n".to_vec(),
+        ),
+        ("conf/staff.conf".into(), Vec::new()),
+        ("arenas/(default)/arena.conf".into(), arena.into_bytes()),
+        (format!("packs/{PACK}-1.0.0.zip"), ARCHIVE.to_vec()),
+    ];
+    for (name, src) in modules {
+        files.push((format!("lua/{name}/main.lua"), src.as_bytes().to_vec()));
+    }
+    for (path, data) in files {
+        let p = owned.0.join(path);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, data).expect("write");
+    }
+    owned
+}
+
+fn sha256(data: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    sha2::Sha256::digest(data).into()
+}
+
+struct H {
+    zone: Zone,
+    lo: Loopback,
+    t: u64,
+}
+
+impl H {
+    fn new(dir: &TempDir) -> Self {
+        let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
+        modules.extend(["extension", "lua"]);
+        let zone = ServerBuilder::new(&dir.0)
+            .modules(modules)
+            .build_zone()
+            .expect("zone");
+        Self {
+            zone,
+            lo: Loopback::default(),
+            t: 0,
+        }
+    }
+
+    fn tick(&mut self, n: u64) {
+        for _ in 0..n {
+            self.t += 1;
+            self.zone.set_now(Ticks(self.t));
+            oss_server::timers::run_due(&mut self.zone);
+            self.lo.collect(&mut self.zone);
+        }
+    }
+
+    fn join(&mut self, name: &str, packed: bool) -> PlayerId {
+        let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
+        let mut buf = Vec::new();
+        Login {
+            kind: c2s::kind::LOGIN,
+            flags: 0,
+            name: FixedStr::new(name.as_bytes()),
+            password: FixedStr::new(b"x"),
+            machine_id: 1,
+            connect_type: 4,
+            timezone_bias: 0,
+            unknown1: 0,
+            client_version: 134,
+            field444: 444,
+            bound_ip: 0,
+            permission_id: 1,
+            server_ip: 0,
+            bound_port: 0,
+            redirect_id: 0,
+            using_proxy: 0,
+            unused: 0,
+            cont_id: None,
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(10);
+        if packed {
+            let caps = Frame::control(Message::Caps(Caps {
+                ext_protocol: 1,
+                api_version: 1,
+                caps: Capabilities::default(),
+                packs: vec![PackEntry {
+                    id: PACK.into(),
+                    version: [1, 0, 0],
+                    sha256: sha256(ARCHIVE),
+                }],
+            }));
+            let bytes = caps.encode(Via::DATAGRAM).expect("encode");
+            self.zone.handle_packet(p, &bytes);
+            self.tick(2);
+        }
+        let mut buf = Vec::new();
+        GoArena {
+            ship: 8,
+            x_res: 1024,
+            y_res: 768,
+            arena_type: -1,
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(20);
+        p
+    }
+
+    fn chat(&mut self, p: PlayerId, text: &str) {
+        self.chat_kind(p, chat_type::PUBLIC, 0, text);
+    }
+
+    /// Chat of `kind`; `pid` is the target player for an enemy-freq message.
+    fn chat_kind(&mut self, p: PlayerId, kind: u8, pid: i16, text: &str) {
+        let mut buf = Vec::new();
+        c2s::C2SChat(ChatBody {
+            kind,
+            sound: 0,
+            pid,
+            text: text.as_bytes().to_vec(),
+        })
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(2);
+    }
+
+    fn data(&mut self, p: PlayerId, payload: &[u8]) {
+        let f = Frame::data(0, payload.to_vec());
+        self.zone
+            .handle_packet(p, &f.encode(Via::DATAGRAM).expect("encode"));
+        self.tick(2);
+    }
+
+    fn set_ship(&mut self, p: PlayerId, ship: u8) {
+        let mut buf = Vec::new();
+        SetShip { ship }.encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(2);
+    }
+
+    /// Chat texts and pack `DATA` payloads `p` was sent since the last call.
+    fn take(&mut self, p: PlayerId) -> (Vec<String>, Vec<Vec<u8>>) {
+        let mut texts = Vec::new();
+        let mut data = Vec::new();
+        for (d, _) in self.lo.take(p) {
+            if d.first() == Some(&ext::TYPE) {
+                if let Ok(f) = Frame::decode(&d, Via::DATAGRAM)
+                    && let Message::Data(payload) = f.message
+                {
+                    data.push(payload);
+                }
+            } else if d.first() == Some(&s2c::kind::CHAT) {
+                let c = S2CChat::decode(&d).expect("chat").0;
+                texts.push(String::from_utf8_lossy(&c.text).into_owned());
+            }
+        }
+        (texts, data)
+    }
+
+    fn texts(&mut self, p: PlayerId) -> Vec<String> {
+        self.take(p).0
+    }
+}
+
+#[test]
+fn a_module_greets_a_player_entering_its_arena() {
+    let dir = temp_zone(
+        "greet",
+        &[(
+            "greet",
+            "on('player.enter', function(p) server.message(p.pid, 'Welcome, ' .. p.name) end)",
+        )],
+    );
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-tester", false);
+    assert!(h.texts(p).iter().any(|t| t == "Welcome, alpha-tester"));
+}
+
+#[test]
+fn a_module_tied_to_a_pack_answers_its_data_and_only_holders_get_it() {
+    let dir = temp_zone(
+        &format!("echo:{PACK}"),
+        &[(
+            "echo",
+            "on('ext.data', function(p, payload) server.send('arena', string.char(#payload) .. payload) end)",
+        )],
+    );
+    let mut h = H::new(&dir);
+    let alpha = h.join("alpha-tester", true);
+    let classic = h.join("classic-pilot", false);
+    h.take(alpha);
+    h.take(classic);
+    h.data(alpha, b"hi");
+    assert_eq!(h.take(alpha).1, vec![b"\x02hi".to_vec()]);
+    assert!(h.take(classic).1.is_empty());
+}
+
+#[test]
+fn a_module_without_a_pack_sends_nothing() {
+    let dir = temp_zone(
+        "loud",
+        &[(
+            "loud",
+            "on('player.enter', function(p) server.send(p.pid, 'x') end)",
+        )],
+    );
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-tester", true);
+    assert!(h.take(p).1.is_empty());
+}
+
+#[test]
+fn a_ship_change_request_can_be_denied() {
+    let dir = temp_zone(
+        "ships",
+        &[(
+            "ships",
+            "on('ship_change.request', function(p, ship) return ship ~= 2 end)",
+        )],
+    );
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-tester", false);
+    h.set_ship(p, 2);
+    assert_eq!(
+        h.zone.players.get(p).expect("player").ship.0,
+        8,
+        "ship 2 is refused"
+    );
+    h.set_ship(p, 1);
+    assert_eq!(
+        h.zone.players.get(p).expect("player").ship.0,
+        1,
+        "ship 1 is allowed"
+    );
+}
+
+#[test]
+fn chat_reaches_a_module_but_commands_do_not() {
+    let dir = temp_zone(
+        "ears",
+        &[(
+            "ears",
+            "on('chat.message', function(p, kind, text) server.arena_message(kind .. ': ' .. text) end)",
+        )],
+    );
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-tester", false);
+    h.take(p);
+    h.chat(p, "hello all");
+    h.chat(p, "?luastatus");
+    let texts = h.texts(p);
+    assert!(texts.iter().any(|t| t == "public: hello all"), "{texts:?}");
+    assert!(!texts.iter().any(|t| t.contains("?luastatus")), "{texts:?}");
+}
+
+#[test]
+fn team_and_other_freq_chat_reach_a_module_with_their_kind() {
+    let dir = temp_zone(
+        "ears",
+        &[(
+            "ears",
+            "on('chat.message', function(p, kind, text, freq) server.arena_message(kind .. ' ' .. tostring(freq) .. ': ' .. text) end)",
+        )],
+    );
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    let b = h.join("beta-tester", false);
+    oss_server::modules::game::set_freq(&mut h.zone, a, 3);
+    oss_server::modules::game::set_freq(&mut h.zone, b, 5);
+    h.tick(2);
+    h.take(a);
+    h.chat_kind(a, chat_type::FREQ, 0, "to my team");
+    h.chat_kind(a, chat_type::ENEMY_FREQ, b.0 as i16, "to yours");
+    let texts = h.texts(a);
+    assert!(texts.iter().any(|t| t == "team 3: to my team"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "freq 5: to yours"), "{texts:?}");
+}
+
+#[test]
+fn saved_data_survives_a_restart() {
+    let src = "on('player.enter', function(p)\n  local n = tonumber(store.get('visits') or '0') + 1\n  store.set('visits', tostring(n))\n  server.message(p.pid, 'visit ' .. n)\nend)";
+    let dir = temp_zone("count", &[("count", src)]);
+    {
+        let mut h = H::new(&dir);
+        let p = h.join("alpha-tester", false);
+        assert!(h.texts(p).iter().any(|t| t == "visit 1"));
+        h.tick(200);
+    }
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-tester", false);
+    assert!(h.texts(p).iter().any(|t| t == "visit 2"));
+}
+
+#[test]
+fn a_failed_reload_keeps_the_running_version() {
+    let dir = temp_zone(
+        "greet",
+        &[(
+            "greet",
+            "on('player.enter', function(p) server.message(p.pid, 'v1') end)",
+        )],
+    );
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    assert!(h.texts(a).iter().any(|t| t == "v1"));
+    std::fs::write(dir.0.join("lua/greet/main.lua"), "this is not lua (").expect("write");
+    h.chat(a, "?luareload");
+    let b = h.join("beta-tester", false);
+    assert!(
+        h.texts(b).iter().any(|t| t == "v1"),
+        "the old version still runs"
+    );
+    h.chat(a, "?luastatus");
+    let status = h.texts(a);
+    assert!(
+        status
+            .iter()
+            .any(|t| t.starts_with("greet [no pack]: running")),
+        "{status:?}"
+    );
+    assert!(status.iter().any(|t| t.contains("syntax")), "{status:?}");
+
+    std::fs::write(
+        dir.0.join("lua/greet/main.lua"),
+        "on('player.enter', function(p) server.message(p.pid, 'v2') end)",
+    )
+    .expect("write");
+    h.chat(a, "?luareload greet");
+    let c = h.join("gamma-tester", false);
+    assert!(h.texts(c).iter().any(|t| t == "v2"));
+}
+
+#[test]
+fn a_runaway_module_is_stopped_and_the_zone_keeps_going() {
+    let dir = temp_zone(
+        "spin greet",
+        &[
+            (
+                "spin",
+                "on('player.enter', function() while true do end end)",
+            ),
+            (
+                "greet",
+                "on('player.enter', function(p) server.message(p.pid, 'hi ' .. p.name) end)",
+            ),
+        ],
+    );
+    let mut h = H::new(&dir);
+    let mut last = None;
+    for name in ["pilot-one", "pilot-two", "pilot-three", "pilot-four"] {
+        let p = h.join(name, false);
+        assert!(
+            h.texts(p).iter().any(|t| *t == format!("hi {name}")),
+            "other modules keep running"
+        );
+        last = Some(p);
+    }
+    let p = last.expect("a player");
+    h.chat(p, "?luastatus");
+    let status = h.texts(p);
+    assert!(
+        status
+            .iter()
+            .any(|t| t.starts_with("spin [no pack]: stopped (budget)")),
+        "{status:?}"
+    );
+    assert!(
+        status
+            .iter()
+            .any(|t| t.starts_with("greet [no pack]: running")),
+        "{status:?}"
+    );
+}
+
+#[test]
+fn modules_setting_parses_names_and_packs() {
+    use oss_server::lua::host::parse_modules;
+    let m = parse_modules("ctf, hud:example.hud  Bad! x: y:BAD");
+    assert_eq!(m.get("ctf"), Some(&None));
+    assert_eq!(m.get("hud"), Some(&Some("example.hud".to_owned())));
+    assert!(!m.contains_key("bad!"));
+    assert_eq!(m.len(), 2, "{m:?}");
+}

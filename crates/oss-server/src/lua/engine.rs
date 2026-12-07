@@ -1,0 +1,196 @@
+//! One server module running: its current script version, its events and
+//! requests, timers and reloads, as the `lua-server-api` page defines them.
+//! Nothing here touches the zone, so the conformance vectors run it as it is.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use oss_sandbox::mlua::MultiValue;
+use oss_sandbox::{ErrorClass, Failure, Limits, Outcome, Script, Value};
+
+use super::api::{self, Out, ServerApi, Shared};
+
+/// What one step did: the values or failure, and the effects in order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    /// Return values, or how the call failed.
+    pub result: Result<Vec<Value>, Failure>,
+    /// What the module asked for, in order.
+    pub effects: Vec<Out>,
+}
+
+impl Step {
+    fn values(values: Vec<Value>, effects: Vec<Out>) -> Self {
+        Self {
+            result: Ok(values),
+            effects,
+        }
+    }
+}
+
+/// A running module.
+pub struct Engine {
+    script: Script<ServerApi>,
+    shared: Rc<RefCell<Shared>>,
+    limits: Limits,
+}
+
+impl Engine {
+    /// Loads a module: compiles and runs its main chunk. A module whose main
+    /// chunk fails never runs until a successful [`reload`](Self::reload).
+    pub fn load(
+        source: &[u8],
+        files: BTreeMap<String, Vec<u8>>,
+        shared: Rc<RefCell<Shared>>,
+        limits: Limits,
+        now_ms: u64,
+    ) -> (Self, Step) {
+        let (script, outcome) = Script::load(
+            ServerApi::new(shared.clone()),
+            source,
+            files,
+            limits.clone(),
+            now_ms,
+        );
+        let step = step(&script, outcome);
+        (
+            Self {
+                script,
+                shared,
+                limits,
+            },
+            step,
+        )
+    }
+
+    /// The module's shared data (players, saved data).
+    pub fn shared(&self) -> &Rc<RefCell<Shared>> {
+        &self.shared
+    }
+
+    /// Whether the module is running.
+    pub fn is_running(&self) -> bool {
+        self.script.is_running()
+    }
+
+    /// Why the module is not running, if it is not.
+    pub fn disabled(&self) -> Option<&Failure> {
+        self.script.disabled()
+    }
+
+    /// Whether the running module has a handler for `event`.
+    pub fn handles(&self, event: &str) -> bool {
+        self.is_running() && self.script.api().handler_count(event) > 0
+    }
+
+    /// Fires `event` with `args`. A request's values are `[allowed]`, a
+    /// notice's are empty; a failing handler adds
+    /// [`Out::HandlerError`] and the next one runs.
+    pub fn fire(&mut self, event: &str, args: &[Value], now_ms: u64) -> Step {
+        let request = api::is_request(event).unwrap_or(false);
+        let mut allowed = true;
+        let mut effects = Vec::new();
+        let count = if self.is_running() {
+            self.script.api().handler_count(event)
+        } else {
+            0
+        };
+        for i in 0..count {
+            if !self.is_running() {
+                break;
+            }
+            let outcome = self.script.call_function(now_ms, |lua| {
+                let f = api::handler(lua, event, i)?;
+                let args = args
+                    .iter()
+                    .map(|a| a.to_lua(lua))
+                    .collect::<oss_sandbox::mlua::Result<Vec<_>>>()?;
+                Ok((f, MultiValue::from_vec(args)))
+            });
+            let s = step(&self.script, outcome);
+            effects.extend(s.effects);
+            match s.result {
+                Ok(v) => {
+                    if request && v.first() == Some(&Value::Bool(false)) {
+                        allowed = false;
+                    }
+                }
+                Err(f) if f.class == ErrorClass::Disabled => break,
+                Err(f) => effects.push(Out::HandlerError(f.class)),
+            }
+        }
+        let values = if request {
+            vec![Value::Bool(allowed)]
+        } else {
+            Vec::new()
+        };
+        Step::values(values, effects)
+    }
+
+    /// Calls a global function (the vectors' `call` step).
+    pub fn call(&mut self, name: &str, args: &[Value], now_ms: u64) -> Step {
+        let outcome = self.script.call(name, args, now_ms);
+        step(&self.script, outcome)
+    }
+
+    /// Moves host time to `now_ms`, running due timers.
+    pub fn advance_to(&mut self, now_ms: u64) -> Step {
+        let outcome = self.script.advance_to(now_ms);
+        step(&self.script, outcome)
+    }
+
+    /// Reloads the module with new source. The new main chunk runs first;
+    /// if it fails, the old version keeps running. Otherwise the old
+    /// version's `module.unload` handlers run and the new version takes
+    /// over, with its own handlers and timers and a clean overrun count.
+    pub fn reload(&mut self, source: &[u8], files: BTreeMap<String, Vec<u8>>, now_ms: u64) -> Step {
+        let (script, outcome) = Script::load(
+            ServerApi::new(self.shared.clone()),
+            source,
+            files,
+            self.limits.clone(),
+            now_ms,
+        );
+        let mut first = step(&script, outcome);
+        if first.result.is_err() {
+            return first;
+        }
+        let unload = self.fire("module.unload", &[], now_ms);
+        first.effects.extend(unload.effects);
+        self.script = script;
+        first
+    }
+
+    /// Stops the module: its `module.unload` handlers run, then nothing
+    /// more is called.
+    pub fn unload(&mut self, now_ms: u64) -> Step {
+        let s = self.fire("module.unload", &[], now_ms);
+        let _ = self.script.unload(now_ms);
+        s
+    }
+}
+
+fn step(script: &Script<ServerApi>, outcome: Outcome) -> Step {
+    Step {
+        effects: script.api().take(
+            &outcome.effects,
+            matches!(
+                outcome.error(),
+                Some(ErrorClass::Budget | ErrorClass::Memory)
+            ),
+        ),
+        result: outcome.result,
+    }
+}
+
+/// The `chat.message` kind for a chat the module may see, or `None` for one
+/// it never hears of (private, other zones, channels, commands).
+pub fn chat_kind(kind: &str) -> Option<&'static str> {
+    match kind {
+        "public" => Some("public"),
+        "team" => Some("team"),
+        "freq" => Some("freq"),
+        _ => None,
+    }
+}

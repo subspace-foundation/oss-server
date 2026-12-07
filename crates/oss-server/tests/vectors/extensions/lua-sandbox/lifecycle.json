@@ -1,0 +1,1083 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-sandbox",
+  "spec_version": "0.1.0",
+  "description": "Overruns, disabling, timers and reload.",
+  "cases": [
+    {
+      "id": "three-overruns-disable",
+      "description": "Three budget overruns within 60 s disable the script.",
+      "section": "overruns-and-disabling",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "function spin() while true do end end\nfunction ok() return 'ok' end",
+        "steps": [
+          {
+            "call": "spin",
+            "at_ms": 0
+          },
+          {
+            "call": "spin",
+            "at_ms": 1000
+          },
+          {
+            "call": "spin",
+            "at_ms": 2000
+          },
+          {
+            "call": "ok",
+            "at_ms": 3000
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "budget"
+            },
+            {
+              "error": "budget"
+            },
+            {
+              "error": "budget"
+            },
+            {
+              "error": "disabled"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "two-overruns-keep-running",
+      "description": "Two overruns leave the script running.",
+      "section": "overruns-and-disabling",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "function spin() while true do end end\nfunction ok() return 'ok' end",
+        "steps": [
+          {
+            "call": "spin",
+            "at_ms": 0
+          },
+          {
+            "call": "spin",
+            "at_ms": 1000
+          },
+          {
+            "call": "ok",
+            "at_ms": 2000
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "budget"
+            },
+            {
+              "error": "budget"
+            },
+            {
+              "values": [
+                "ok"
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "overruns-window-slides",
+      "description": "Overruns more than 60 s apart do not add up.",
+      "section": "overruns-and-disabling",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "function spin() while true do end end\nfunction ok() return 'ok' end",
+        "steps": [
+          {
+            "call": "spin",
+            "at_ms": 0
+          },
+          {
+            "call": "spin",
+            "at_ms": 30000
+          },
+          {
+            "call": "spin",
+            "at_ms": 61000
+          },
+          {
+            "call": "ok",
+            "at_ms": 62000
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "budget"
+            },
+            {
+              "error": "budget"
+            },
+            {
+              "error": "budget"
+            },
+            {
+              "values": [
+                "ok"
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "memory-counts-as-overrun",
+      "description": "Memory errors count as overruns.",
+      "section": "overruns-and-disabling",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "function hog() local t = {} for i = 1, 20 do t[i] = string.rep('a', 1048000) .. i end end\nfunction spin() while true do end end\nfunction ok() return 'ok' end",
+        "steps": [
+          {
+            "call": "hog",
+            "at_ms": 0
+          },
+          {
+            "call": "spin",
+            "at_ms": 10
+          },
+          {
+            "call": "hog",
+            "at_ms": 20
+          },
+          {
+            "call": "ok",
+            "at_ms": 30
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "memory"
+            },
+            {
+              "error": "budget"
+            },
+            {
+              "error": "memory"
+            },
+            {
+              "error": "disabled"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "runtime-errors-do-not-disable",
+      "description": "Runtime errors are not overruns.",
+      "section": "overruns-and-disabling",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "function bad() error('x') end\nfunction ok() return 'ok' end",
+        "steps": [
+          {
+            "call": "bad"
+          },
+          {
+            "call": "bad"
+          },
+          {
+            "call": "bad"
+          },
+          {
+            "call": "bad"
+          },
+          {
+            "call": "ok"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "values": [
+                "ok"
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "limit-errors-do-not-disable",
+      "description": "Limit errors are not overruns.",
+      "section": "overruns-and-disabling",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "function big() return string.rep('x', 2000000) end\nfunction ok() return 'ok' end",
+        "steps": [
+          {
+            "call": "big"
+          },
+          {
+            "call": "big"
+          },
+          {
+            "call": "big"
+          },
+          {
+            "call": "ok"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "limit"
+            },
+            {
+              "error": "limit"
+            },
+            {
+              "error": "limit"
+            },
+            {
+              "values": [
+                "ok"
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "load-failure-not-running",
+      "description": "A script whose main chunk fails on first load never runs.",
+      "section": "outcomes",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "function ok() return 1 end\nerror('boom')",
+        "steps": [
+          {
+            "call": "ok"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": [
+            {
+              "error": "disabled"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "missing-hook-skipped",
+      "description": "A hook the script does not define is skipped.",
+      "section": "outcomes",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return 1",
+        "steps": [
+          {
+            "call": "on_tick",
+            "args": [
+              0.016
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              1
+            ],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "missing-function",
+      "description": "A non-hook function that does not exist is a runtime error.",
+      "section": "outcomes",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return 1",
+        "steps": [
+          {
+            "call": "nothing_here"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              1
+            ],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "call-arguments",
+      "description": "Step arguments arrive as Lua values.",
+      "section": "outcomes",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "function f(n, s, t, b) return n + 1, s .. '!', t.k, #b, b:byte(2) end",
+        "steps": [
+          {
+            "call": "f",
+            "args": [
+              41,
+              "hi",
+              {
+                "k": "v"
+              },
+              {
+                "bytes_hex": "00ff10"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                42,
+                "hi!",
+                "v",
+                3,
+                255
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "print-effects",
+      "description": "print joins its arguments with tabs.",
+      "section": "print",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "print('a', 1, true, nil)\nprint()"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "print": "a\t1\ttrue\tnil"
+              },
+              {
+                "print": ""
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "timer-after",
+      "description": "timer.after fires once when the clock passes its time.",
+      "section": "timers",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "timer.after(100, function() print('fired') end)",
+        "steps": [
+          {
+            "advance_to_ms": 50
+          },
+          {
+            "advance_to_ms": 100
+          },
+          {
+            "advance_to_ms": 500
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "fired"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "timer-every",
+      "description": "timer.every repeats.",
+      "section": "timers",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "local n = 0\ntimer.every(100, function() n = n + 1 print(n) end)",
+        "steps": [
+          {
+            "advance_to_ms": 350
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "1"
+                },
+                {
+                  "print": "2"
+                },
+                {
+                  "print": "3"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "timer-order",
+      "description": "Due timers fire in time order.",
+      "section": "timers",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "timer.after(200, function() print('b') end)\ntimer.after(100, function() print('a') end)",
+        "steps": [
+          {
+            "advance_to_ms": 300
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "a"
+                },
+                {
+                  "print": "b"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "timer-cancel",
+      "description": "timer.cancel stops a timer.",
+      "section": "timers",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "local id = timer.after(100, function() print('no') end)\nreturn timer.cancel(id), timer.cancel(id)",
+        "steps": [
+          {
+            "advance_to_ms": 200
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              false
+            ],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "timer-cap",
+      "description": "A ninth active timer is a limit error.",
+      "section": "timers",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "for i = 1, 9 do timer.after(1000, function() end) end"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "limit"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "timer-eight-ok",
+      "description": "Eight active timers are allowed.",
+      "section": "timers",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "for i = 1, 8 do timer.after(1000, function() end) end\nreturn 'ok'"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "ok"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "timer-slot-freed",
+      "description": "A fired one-shot timer frees its slot.",
+      "section": "timers",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "for i = 1, 8 do timer.after(10, function() end) end\nfunction more() timer.after(10, function() end) return 'ok' end",
+        "steps": [
+          {
+            "advance_to_ms": 20
+          },
+          {
+            "call": "more"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                "ok"
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "timer-min-interval",
+      "description": "Intervals under 10 ms are a limit error.",
+      "section": "timers",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "timer.every(5, function() end)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "limit"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "timer-callback-budget",
+      "description": "A timer callback is budgeted like any call.",
+      "section": "timers",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "timer.after(10, function() while true do end end)",
+        "steps": [
+          {
+            "advance_to_ms": 20
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "budget"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "reload-replaces",
+      "description": "A good reload replaces the script.",
+      "section": "reload",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "function v() return 1 end",
+        "steps": [
+          {
+            "call": "v"
+          },
+          {
+            "reload": "function v() return 2 end"
+          },
+          {
+            "call": "v"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                1
+              ],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                2
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "reload-syntax-keeps-old",
+      "description": "A reload with a syntax error keeps the old script.",
+      "section": "reload",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "function v() return 1 end",
+        "steps": [
+          {
+            "reload": "function v( return 2 end"
+          },
+          {
+            "call": "v"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "syntax"
+            },
+            {
+              "values": [
+                1
+              ],
+              "effects": []
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "reload-runtime-keeps-old",
+      "description": "A reload whose chunk errors keeps the old script.",
+      "section": "reload",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "function v() return 1 end",
+        "steps": [
+          {
+            "reload": "function v() return 2 end\nerror('bad')"
+          },
+          {
+            "call": "v"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            },
+            {
+              "values": [
+                1
+              ],
+              "effects": []
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "reload-budget-keeps-old",
+      "description": "A reload that runs away keeps the old script.",
+      "section": "reload",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "function v() return 1 end",
+        "steps": [
+          {
+            "reload": "while true do end"
+          },
+          {
+            "call": "v"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "budget"
+            },
+            {
+              "values": [
+                1
+              ],
+              "effects": []
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "reload-fresh-state",
+      "description": "A reload starts with fresh globals.",
+      "section": "reload",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "x = 5\nfunction v() return x end",
+        "steps": [
+          {
+            "reload": "function v() return x end"
+          },
+          {
+            "call": "v"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                null
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "reload-clears-timers",
+      "description": "A reload cancels the old script's timers.",
+      "section": "reload",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "timer.after(100, function() print('old') end)",
+        "steps": [
+          {
+            "reload": "return 1"
+          },
+          {
+            "advance_to_ms": 200
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                1
+              ],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "reload-revives-disabled",
+      "description": "A reload starts a disabled script again.",
+      "section": "reload",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "function spin() while true do end end\nfunction ok() return 'ok' end",
+        "steps": [
+          {
+            "call": "spin",
+            "at_ms": 0
+          },
+          {
+            "call": "spin",
+            "at_ms": 1
+          },
+          {
+            "call": "spin",
+            "at_ms": 2
+          },
+          {
+            "call": "ok"
+          },
+          {
+            "reload": "function spin() while true do end end\nfunction ok() return 'ok' end"
+          },
+          {
+            "call": "ok"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "budget"
+            },
+            {
+              "error": "budget"
+            },
+            {
+              "error": "budget"
+            },
+            {
+              "error": "disabled"
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                "ok"
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

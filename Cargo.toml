@@ -17,6 +17,10 @@ oss-proto = { path = "../oss-core/crates/oss-proto" }
 oss-net = { path = "../oss-core/crates/oss-net" }
 oss-formats = { path = "../oss-core/crates/oss-formats" }
 oss-sim = { path = "../oss-core/crates/oss-sim" }
+# The Lua sandbox client packs run in (oss-client's oss-sandbox), shared with
+# server modules (crate::lua). Pinned to an oss-client commit; bump it by pull
+# request.
+oss-sandbox = { git = "https://github.com/subspace-foundation/oss-client", rev = "51101e4f3fdb8a98bec2500198868ef1a87ae256", default-features = false, features = ["lua"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

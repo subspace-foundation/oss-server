@@ -1,0 +1,526 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-server-api",
+  "spec_version": "0.2.0",
+  "description": "player.kill and chat.message, through the game step: what is delivered, and what a module is never told.",
+  "cases": [
+    {
+      "id": "player-kill",
+      "description": "A kill fires player.kill with killer, killed, bounty and flags.",
+      "section": "events",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 0,
+              "freq": 0
+            }
+          ],
+          "store": {}
+        },
+        "source": "on('player.kill', function(k, d, bounty, flags) print(k.name .. ' > ' .. d.name .. ' ' .. bounty .. ' ' .. flags) end)",
+        "steps": [
+          {
+            "game": "kill",
+            "data": {
+              "killer": {
+                "pid": 9,
+                "name": "Pilot Nine",
+                "ship": 7,
+                "freq": 1
+              },
+              "killed": {
+                "pid": 2,
+                "name": "Pilot Two",
+                "ship": 0,
+                "freq": 0
+              },
+              "bounty": 35,
+              "flags": 1
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "Pilot Nine > Pilot Two 35 1"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "player-kill-self",
+      "description": "Killer and killed may be the same player.",
+      "section": "events",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 0,
+              "freq": 0
+            }
+          ],
+          "store": {}
+        },
+        "source": "on('player.kill', function(k, d, bounty, flags) print(k.name .. ' > ' .. d.name .. ' ' .. bounty .. ' ' .. flags) end)",
+        "steps": [
+          {
+            "game": "kill",
+            "data": {
+              "killer": {
+                "pid": 2,
+                "name": "Pilot Two",
+                "ship": 0,
+                "freq": 0
+              },
+              "killed": {
+                "pid": 2,
+                "name": "Pilot Two",
+                "ship": 0,
+                "freq": 0
+              },
+              "bounty": 0,
+              "flags": 0
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "Pilot Two > Pilot Two 0 0"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "player-kill-no-handlers",
+      "description": "A kill with no handlers is empty values.",
+      "section": "events",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 0,
+              "freq": 0
+            }
+          ],
+          "store": {}
+        },
+        "source": "on('player.enter', function() end)",
+        "steps": [
+          {
+            "game": "kill",
+            "data": {
+              "killer": {
+                "pid": 9,
+                "name": "Pilot Nine",
+                "ship": 7,
+                "freq": 1
+              },
+              "killed": {
+                "pid": 2,
+                "name": "Pilot Two",
+                "ship": 0,
+                "freq": 0
+              },
+              "bounty": 20,
+              "flags": 0
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "player-kill-handler-error",
+      "description": "A failing player.kill handler is a handler_error effect, and the next handler runs.",
+      "section": "events",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 0,
+              "freq": 0
+            }
+          ],
+          "store": {}
+        },
+        "source": "on('player.kill', function() error('boom') end)\non('player.kill', function(k) print('next ' .. k.pid) end)",
+        "steps": [
+          {
+            "game": "kill",
+            "data": {
+              "killer": {
+                "pid": 9,
+                "name": "Pilot Nine",
+                "ship": 7,
+                "freq": 1
+              },
+              "killed": {
+                "pid": 2,
+                "name": "Pilot Two",
+                "ship": 0,
+                "freq": 0
+              },
+              "bounty": 20,
+              "flags": 0
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "handler_error": "runtime"
+                },
+                {
+                  "print": "next 9"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-message",
+      "description": "Public, team and freq chat fire chat.message, with the frequency for team and freq.",
+      "section": "events",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 0,
+              "freq": 0
+            }
+          ],
+          "store": {}
+        },
+        "source": "on('chat.message', function(p, kind, text, freq) print(kind .. ' ' .. p.name .. ' ' .. tostring(freq) .. ': ' .. text) end)",
+        "steps": [
+          {
+            "game": "chat",
+            "data": {
+              "kind": "public",
+              "from": {
+                "pid": 9,
+                "name": "Pilot Nine",
+                "ship": 7,
+                "freq": 1
+              },
+              "text": "hello all",
+              "freq": null
+            }
+          },
+          {
+            "game": "chat",
+            "data": {
+              "kind": "team",
+              "from": {
+                "pid": 2,
+                "name": "Pilot Two",
+                "ship": 0,
+                "freq": 0
+              },
+              "text": "on me",
+              "freq": 0
+            }
+          },
+          {
+            "game": "chat",
+            "data": {
+              "kind": "freq",
+              "from": {
+                "pid": 9,
+                "name": "Pilot Nine",
+                "ship": 7,
+                "freq": 1
+              },
+              "text": "truce?",
+              "freq": 0
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "public Pilot Nine nil: hello all"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "team Pilot Two 0: on me"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "freq Pilot Nine 0: truce?"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-private-kinds",
+      "description": "Private, other-zone, channel and command messages never fire chat.message.",
+      "section": "events",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 0,
+              "freq": 0
+            }
+          ],
+          "store": {}
+        },
+        "source": "on('chat.message', function(p, kind, text, freq) print(kind .. ' ' .. p.name .. ' ' .. tostring(freq) .. ': ' .. text) end)",
+        "steps": [
+          {
+            "game": "chat",
+            "data": {
+              "kind": "private",
+              "from": {
+                "pid": 9,
+                "name": "Pilot Nine",
+                "ship": 7,
+                "freq": 1
+              },
+              "text": "psst",
+              "freq": null
+            }
+          },
+          {
+            "game": "chat",
+            "data": {
+              "kind": "remote",
+              "from": {
+                "pid": 9,
+                "name": "Pilot Nine",
+                "ship": 7,
+                "freq": 1
+              },
+              "text": "hi far",
+              "freq": null
+            }
+          },
+          {
+            "game": "chat",
+            "data": {
+              "kind": "channel",
+              "from": {
+                "pid": 2,
+                "name": "Pilot Two",
+                "ship": 0,
+                "freq": 0
+              },
+              "text": "1:hey",
+              "freq": null
+            }
+          },
+          {
+            "game": "chat",
+            "data": {
+              "kind": "command",
+              "from": {
+                "pid": 2,
+                "name": "Pilot Two",
+                "ship": 0,
+                "freq": 0
+              },
+              "text": "?go",
+              "freq": null
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    }
+  ]
+}
