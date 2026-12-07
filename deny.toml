@@ -15,3 +15,5 @@ unmaintained = "workspace"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# oss-client's oss-sandbox, the Lua sandbox shared with client packs
+allow-git = ["https://github.com/subspace-foundation/oss-client"]

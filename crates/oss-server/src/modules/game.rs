@@ -1367,6 +1367,17 @@ pub fn set_freq(zone: &mut Zone, pid: PlayerId, freq: u16) {
     });
 }
 
+/// Asked before a ship or frequency change a player asked for goes through,
+/// after the arena's [`FreqManager`] has adjusted it: `false` refuses it and
+/// nothing changes. Server modules written in Lua answer through this, with
+/// their `ship_change.request` and `freq_change.request` handlers.
+pub trait ChangeAdvisor: Send + Sync {
+    /// May `player` change to `ship`?
+    fn allow_ship(&self, zone: &mut Zone, player: PlayerId, ship: Ship) -> bool;
+    /// May `player` change to `freq`?
+    fn allow_freq(&self, zone: &mut Zone, player: PlayerId, freq: u16) -> bool;
+}
+
 fn on_set_ship(zone: &mut Zone, pid: PlayerId, pkt: &[u8]) {
     if pkt.len() != 2 {
         tracing::warn!(target: "game", pid = pid.0, len = pkt.len(), "bad ship request length");
@@ -1415,6 +1426,11 @@ fn on_set_ship(zone: &mut Zone, pid: PlayerId, pkt: &[u8]) {
     if let Some(fm) = zone.iface_in::<dyn FreqManager>(arena) {
         fm.ship_change(zone, pid, &mut ship, &mut freq);
     }
+    if let Some(adv) = zone.iface_in::<dyn ChangeAdvisor>(arena)
+        && !adv.allow_ship(zone, pid, ship)
+    {
+        return;
+    }
     set_ship_and_freq(zone, pid, ship, freq);
 }
 
@@ -1438,6 +1454,11 @@ fn on_set_freq(zone: &mut Zone, pid: PlayerId, pkt: &[u8]) {
     };
     if let Some(fm) = zone.iface_in::<dyn FreqManager>(arena) {
         fm.freq_change(zone, pid, &mut ship, &mut freq);
+    }
+    if let Some(adv) = zone.iface_in::<dyn ChangeAdvisor>(arena)
+        && !adv.allow_freq(zone, pid, freq)
+    {
+        return;
     }
     if ship != old_ship {
         set_ship_and_freq(zone, pid, ship, freq);

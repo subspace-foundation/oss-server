@@ -1,0 +1,257 @@
+//! The `lua-server-api` conformance vectors (the `run` operation with the
+//! `server` profile), run against `oss_server::lua`.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use oss_sandbox::{Limits, Value};
+use oss_server::lua::api::{Out, PlayerInfo, Shared, Target};
+use oss_server::lua::engine::{Engine, Step, chat_kind};
+use serde_json::{Value as Json, json};
+
+const API: &str = include_str!("vectors/extensions/lua-server-api/api.json");
+const GAME_EVENTS: &str = include_str!("vectors/extensions/lua-server-api/game-events.json");
+
+/// Host time only: the CPU-time checks (SHOULDs on the real clock) are off.
+fn limits() -> Limits {
+    Limits {
+        cpu_per_second: None,
+        call_time: None,
+        ..Limits::default()
+    }
+}
+
+fn hex_decode(h: &str) -> Vec<u8> {
+    (0..h.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn to_value(j: &Json) -> Value {
+    match j {
+        Json::Null => Value::Nil,
+        Json::Bool(b) => Value::Bool(*b),
+        Json::Number(n) => Value::Number(n.as_f64().unwrap()),
+        Json::String(s) => Value::str(s),
+        Json::Array(a) => Value::Array(a.iter().map(to_value).collect()),
+        Json::Object(o) => {
+            if let Some(Json::String(h)) = o.get("bytes_hex") {
+                return Value::String(hex_decode(h));
+            }
+            Value::Object(o.iter().map(|(k, v)| (k.clone(), to_value(v))).collect())
+        }
+    }
+}
+
+fn to_json(v: &Value) -> Json {
+    match v {
+        Value::Nil => Json::Null,
+        Value::Bool(b) => json!(b),
+        Value::Number(n) => json!(n),
+        Value::String(s) => json!(String::from_utf8_lossy(s)),
+        Value::Array(a) => Json::Array(a.iter().map(to_json).collect()),
+        Value::Object(o) => Json::Object(o.iter().map(|(k, v)| (k.clone(), to_json(v))).collect()),
+    }
+}
+
+fn out_json(o: &Out) -> Json {
+    match o {
+        Out::Print(l) => json!({ "print": l }),
+        Out::Send { to, payload } => {
+            let to = match to {
+                Target::Player(p) => json!(p),
+                Target::Arena => json!("arena"),
+            };
+            json!({ "send": { "to": to, "payload_hex": hex(payload) } })
+        }
+        Out::Message { to, text } => json!({ "message": { "to": to, "text": text } }),
+        Out::ArenaMessage(t) => json!({ "arena_message": t }),
+        Out::HandlerError(c) => json!({ "handler_error": c.as_str() }),
+    }
+}
+
+fn step_json(s: &Step) -> Json {
+    match &s.result {
+        Ok(values) => json!({
+            "values": values.iter().map(to_json).collect::<Vec<_>>(),
+            "effects": s.effects.iter().map(out_json).collect::<Vec<_>>(),
+        }),
+        Err(f) => json!({ "error": f.class.as_str() }),
+    }
+}
+
+/// JSON equality with numbers compared by value.
+fn same(a: &Json, b: &Json) -> bool {
+    match (a, b) {
+        (Json::Number(x), Json::Number(y)) => x.as_f64() == y.as_f64(),
+        (Json::Array(x), Json::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same(a, b))
+        }
+        (Json::Object(x), Json::Object(y)) => {
+            x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w)))
+        }
+        _ => a == b,
+    }
+}
+
+fn player(j: &Json) -> PlayerInfo {
+    PlayerInfo {
+        pid: j["pid"].as_u64().unwrap() as u16,
+        name: j["name"].as_str().unwrap().to_owned(),
+        ship: j["ship"].as_u64().unwrap() as u8,
+        freq: j["freq"].as_u64().unwrap() as u16,
+    }
+}
+
+fn shared(host: &Json) -> Rc<RefCell<Shared>> {
+    let mut s = Shared::default();
+    s.players = host["players"]
+        .as_array()
+        .map(|a| a.iter().map(player).collect())
+        .unwrap_or_default();
+    if let Some(store) = host["store"].as_object() {
+        s.store = store
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_owned()))
+            .collect();
+    }
+    Rc::new(RefCell::new(s))
+}
+
+fn game(engine: &mut Engine, kind: &str, d: &Json, now: u64) -> Step {
+    match kind {
+        "kill" => engine.fire(
+            "player.kill",
+            &[
+                to_value(&d["killer"]),
+                to_value(&d["killed"]),
+                to_value(&d["bounty"]),
+                to_value(&d["flags"]),
+            ],
+            now,
+        ),
+        "chat" => match chat_kind(d["kind"].as_str().unwrap()) {
+            Some(k) => engine.fire(
+                "chat.message",
+                &[
+                    to_value(&d["from"]),
+                    Value::str(k),
+                    to_value(&d["text"]),
+                    to_value(&d["freq"]),
+                ],
+                now,
+            ),
+            None => Step {
+                result: Ok(Vec::new()),
+                effects: Vec::new(),
+            },
+        },
+        k => panic!("game step {k}"),
+    }
+}
+
+fn run(input: &Json) -> Json {
+    assert_eq!(input["profile"], "server");
+    let source = input["source"].as_str().unwrap().as_bytes();
+    let files: BTreeMap<String, Vec<u8>> = input["files"]
+        .as_object()
+        .map(|o| {
+            o.iter()
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap().as_bytes().to_vec()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let (mut engine, load) =
+        Engine::load(source, files.clone(), shared(&input["host"]), limits(), 0);
+    let mut now = 0;
+    let mut steps = Vec::new();
+    for step in input["steps"].as_array().cloned().unwrap_or_default() {
+        if let Some(t) = step["at_ms"].as_u64() {
+            now = t;
+        }
+        let out = if let Some(name) = step["event"].as_str() {
+            let args: Vec<Value> = step["args"]
+                .as_array()
+                .map(|a| a.iter().map(to_value).collect())
+                .unwrap_or_default();
+            engine.fire(name, &args, now)
+        } else if let Some(name) = step["call"].as_str() {
+            let args: Vec<Value> = step["args"]
+                .as_array()
+                .map(|a| a.iter().map(to_value).collect())
+                .unwrap_or_default();
+            engine.call(name, &args, now)
+        } else if let Some(t) = step["advance_to_ms"].as_u64() {
+            now = t;
+            engine.advance_to(t)
+        } else if let Some(src) = step["reload"].as_str() {
+            engine.reload(src.as_bytes(), files.clone(), now)
+        } else if let Some(kind) = step["game"].as_str() {
+            game(&mut engine, kind, &step["data"], now)
+        } else {
+            panic!("unknown step {step}");
+        };
+        steps.push(step_json(&out));
+    }
+    json!({ "load": step_json(&load), "steps": steps })
+}
+
+fn check(name: &str, text: &str, count: usize) {
+    let file: Json = serde_json::from_str(text).unwrap();
+    let cases = file["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), count, "{name}: case count");
+    let mut failures = Vec::new();
+    for case in cases {
+        let got = run(&case["input"]);
+        let want = &case["expect"]["ok"];
+        if !same(&got, want) {
+            failures.push(format!(
+                "{name}/{}\n  want {want}\n  got  {got}",
+                case["id"].as_str().unwrap()
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} failing:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn server_api_vectors() {
+    check("api", API, 27);
+}
+
+#[test]
+fn server_game_event_vectors() {
+    check("game-events", GAME_EVENTS, 6);
+}
+
+/// A runaway handler's requests to the zone are dropped; its prints stay.
+#[test]
+fn a_runaway_handler_does_nothing_in_the_zone() {
+    let (mut engine, load) = Engine::load(
+        b"on('player.kill', function() print('a') server.arena_message('x') while true do end end)",
+        BTreeMap::new(),
+        shared(&json!({})),
+        limits(),
+        0,
+    );
+    assert!(load.result.is_ok(), "{:?}", load.result);
+    let step = engine.fire("player.kill", &[Value::Number(1.0), Value::Number(2.0)], 0);
+    assert_eq!(
+        step.effects,
+        vec![
+            Out::Print("a".into()),
+            Out::HandlerError(oss_sandbox::ErrorClass::Budget)
+        ]
+    );
+}

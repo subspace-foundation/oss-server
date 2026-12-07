@@ -1,0 +1,2063 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-server-api",
+  "spec_version": "0.1.0",
+  "description": "The server module API against the reference host.",
+  "cases": [
+    {
+      "id": "server-functions",
+      "description": "The server API tables.",
+      "section": "server-api",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "return type(on), type(server.send), type(server.message), type(server.arena_message), type(server.players), type(store.get), type(store.set)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "function",
+              "function",
+              "function",
+              "function",
+              "function",
+              "function",
+              "function"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "no-client-api",
+      "description": "Server modules have no client API.",
+      "section": "server-api",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "return type(oss)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "unknown-event",
+      "description": "Registering an unknown event is a runtime error.",
+      "section": "events",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "on('player.teleport', function() end)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "player-enter",
+      "description": "player.enter handlers get the player.",
+      "section": "events",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "on('player.enter', function(p) print('hi ' .. p.name) end)",
+        "steps": [
+          {
+            "event": "player.enter",
+            "args": [
+              {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "hi Pilot One"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "handlers-in-order",
+      "description": "Several handlers run in registration order.",
+      "section": "events",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "on('player.leave', function() print('a') end)\non('player.leave', function() print('b') end)",
+        "steps": [
+          {
+            "event": "player.leave",
+            "args": [
+              {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "a"
+                },
+                {
+                  "print": "b"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "request-allow-default",
+      "description": "A request with no handler is allowed.",
+      "section": "requests",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "return 1",
+        "steps": [
+          {
+            "event": "ship_change.request",
+            "args": [
+              {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              3
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              1
+            ],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                true
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "request-deny",
+      "description": "A handler returning false denies.",
+      "section": "requests",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "on('ship_change.request', function(p, ship) return ship ~= 7 end)",
+        "steps": [
+          {
+            "event": "ship_change.request",
+            "args": [
+              {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              3
+            ]
+          },
+          {
+            "event": "ship_change.request",
+            "args": [
+              {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              7
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                true
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                false
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "request-any-deny-wins",
+      "description": "One false among several handlers denies.",
+      "section": "requests",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "on('freq_change.request', function() return true end)\non('freq_change.request', function() return false end)\non('freq_change.request', function() end)",
+        "steps": [
+          {
+            "event": "freq_change.request",
+            "args": [
+              {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              1
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                false
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "request-handler-error",
+      "description": "A handler error is no objection: later handlers still run and decide.",
+      "section": "requests",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "on('freq_change.request', function() error('x') end)\non('freq_change.request', function() print('second') return true end)",
+        "steps": [
+          {
+            "event": "freq_change.request",
+            "args": [
+              {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              1
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "handler_error": "runtime"
+                },
+                {
+                  "print": "second"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "request-error-then-deny",
+      "description": "An error in one handler does not cancel another's denial.",
+      "section": "requests",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "on('freq_change.request', function() error('x') end)\non('freq_change.request', function() return false end)",
+        "steps": [
+          {
+            "event": "freq_change.request",
+            "args": [
+              {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              1
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                false
+              ],
+              "effects": [
+                {
+                  "handler_error": "runtime"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "request-disabled-module-allows",
+      "description": "A disabled module's requests are allowed.",
+      "section": "requests",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "on('ship_change.request', function() while true do end end)",
+        "steps": [
+          {
+            "event": "ship_change.request",
+            "args": [
+              {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              1
+            ],
+            "at_ms": 0
+          },
+          {
+            "event": "ship_change.request",
+            "args": [
+              {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              1
+            ],
+            "at_ms": 1
+          },
+          {
+            "event": "ship_change.request",
+            "args": [
+              {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              1
+            ],
+            "at_ms": 2
+          },
+          {
+            "event": "ship_change.request",
+            "args": [
+              {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              1
+            ],
+            "at_ms": 3
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "handler_error": "budget"
+                }
+              ]
+            },
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "handler_error": "budget"
+                }
+              ]
+            },
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "handler_error": "budget"
+                }
+              ]
+            },
+            {
+              "values": [
+                true
+              ],
+              "effects": []
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "ext-data-echo",
+      "description": "ext.data handlers can answer with server.send.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "on('ext.data', function(p, payload)\n  if payload:byte(1) == 1 then server.send('arena', string.char(2, payload:byte(2), p.pid, 0)) end\nend)",
+        "steps": [
+          {
+            "event": "ext.data",
+            "args": [
+              {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              {
+                "bytes_hex": "0102"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "send": {
+                    "to": "arena",
+                    "payload_hex": "02020100"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "send-to-player",
+      "description": "server.send to one player.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "return server.send(2, 'x')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "send": {
+                  "to": 2,
+                  "payload_hex": "78"
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "send-bad-target",
+      "description": "server.send needs a player id or 'arena'.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "server.send('all', 'x')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "send-over-limit",
+      "description": "A 473-byte payload is a limit error.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "server.send('arena', string.rep('a', 473))"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "limit"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "send-quota",
+      "description": "At most 100 sends per second.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "local n = 0\nfor i = 1, 120 do if server.send('arena', 'p') then n = n + 1 end end\nreturn n"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              100
+            ],
+            "effects": [
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              },
+              {
+                "send": {
+                  "to": "arena",
+                  "payload_hex": "70"
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "messages",
+      "description": "Private and arena messages.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "server.message(1, 'hello')\nserver.arena_message('round over')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "message": {
+                  "to": 1,
+                  "text": "hello"
+                }
+              },
+              {
+                "arena_message": "round over"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "message-too-long",
+      "description": "Messages over 200 bytes are a limit error.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "server.arena_message(string.rep('m', 201))"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "limit"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "players",
+      "description": "server.players lists the arena.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "local t = {}\nfor _, p in ipairs(server.players()) do t[#t + 1] = p.name end\nreturn table.concat(t, ',')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "Pilot One,Pilot Two"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "store-get-set",
+      "description": "Saved data reads and writes strings.",
+      "section": "saved-data",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "local v = tonumber(store.get('visits')) + 1\nstore.set('visits', tostring(v))\nstore.set('gone', 'x')\nstore.set('gone', nil)\nreturn store.get('visits'), store.get('gone'), store.get('never')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "5",
+              null,
+              null
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "store-survives-reload",
+      "description": "Saved data survives a reload.",
+      "section": "saved-data",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "store.set('k', 'v1')",
+        "steps": [
+          {
+            "reload": "return store.get('k')"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                "v1"
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "store-value-type",
+      "description": "Values must be strings.",
+      "section": "saved-data",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "store.set('k', 5)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "store-key-length",
+      "description": "Keys are 1 to 64 bytes.",
+      "section": "saved-data",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "store.set(string.rep('k', 65), 'v')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "store-cap",
+      "description": "Saved data over 64 KiB is a limit error.",
+      "section": "saved-data",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "for i = 1, 3 do store.set('k' .. i, string.rep('v', 30000)) end"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "limit"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "module-unload-on-reload",
+      "description": "module.unload handlers run when the module is reloaded.",
+      "section": "lifecycle",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "on('module.unload', function() print('bye') end)",
+        "steps": [
+          {
+            "reload": "print('hello')"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "hello"
+                },
+                {
+                  "print": "bye"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "handler-budget",
+      "description": "Handlers are budgeted like any call.",
+      "section": "lifecycle",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "on('player.enter', function() while true do end end)",
+        "steps": [
+          {
+            "event": "player.enter",
+            "args": [
+              {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "handler_error": "budget"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "store-at-cap",
+      "description": "Exactly 64 KiB of saved data is allowed.",
+      "section": "saved-data",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            }
+          ],
+          "store": {
+            "visits": "4"
+          }
+        },
+        "source": "store.set('visits', nil)\nstore.set('k', string.rep('v', 65535))\nreturn #store.get('k')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              65535
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    }
+  ]
+}

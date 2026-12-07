@@ -18,6 +18,7 @@ pub mod commands;
 pub mod config;
 pub mod default_zone;
 pub mod logging;
+pub mod lua;
 pub mod metrics;
 pub mod module;
 pub mod modules;
