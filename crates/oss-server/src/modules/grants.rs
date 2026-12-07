@@ -21,8 +21,18 @@
 //! - `?revoke <kind> <name>:<item>` takes it back (`cmd_revoke`);
 //! - `?grants <name> [kind]` lists a name's grants (`cmd_grants`).
 //!
-//! `<item>` is whatever the kind accepts: an id, or a name it knows. Load
-//! this module after `persist`, and before the modules that register kinds.
+//! `<item>` is whatever the kind accepts: an id, or a name it knows. To
+//! revoke, an id the name holds in the table is enough, even one the kind no
+//! longer knows (a skin taken out of the settings, say). Load this module
+//! after `persist`, and before the modules that register kinds.
+//!
+//! **Grants are kept by player name**, the same way scores and staff groups
+//! are. Whoever logs in under a name has its grants, so they are only as safe
+//! as the zone's logins: a zone that lets anyone log in under any name (a
+//! shared zone password, or `AllowUnknown` with no `[Users]` list) cannot keep
+//! an earned grant for the player who earned it. Zones that give grants worth
+//! keeping should authenticate names, with `[Users]` or a user database server
+//! (`[Billing]`, such as `oss-biller`), so that a name belongs to one player.
 
 use std::collections::BTreeMap;
 
@@ -283,8 +293,13 @@ fn on_connect(zone: &mut Zone, player: PlayerId) {
     }
 }
 
-/// `<kind> <name>:<item>` and the rest of the line.
-fn parse<'a>(zone: &Zone, params: &'a str) -> Result<(String, &'a str, u32, &'a str), String> {
+/// `<kind> <name>:<item>` and the rest of the line. With `stored`, an item
+/// the kind doesn't know may still be an id `name` holds in the table.
+fn parse<'a>(
+    zone: &Zone,
+    params: &'a str,
+    stored: bool,
+) -> Result<(String, &'a str, u32, &'a str), String> {
     let usage = || "Usage: <kind> <player name>:<item> [reason]".to_owned();
     let (kind, rest) = params.trim().split_once(' ').ok_or_else(usage)?;
     let kind = kind.to_ascii_lowercase();
@@ -299,13 +314,23 @@ fn parse<'a>(zone: &Zone, params: &'a str) -> Result<(String, &'a str, u32, &'a 
     let (name, rest) = rest.split_once(':').ok_or_else(usage)?;
     let rest = rest.trim_start();
     let (item, reason) = rest.split_once(' ').unwrap_or((rest, ""));
-    let id = (k.find)(zone, item.trim()).ok_or_else(|| format!("No {kind} called {item}."))?;
-    Ok((kind, name.trim(), id, reason.trim()))
+    let (name, item) = (name.trim(), item.trim());
+    let held = || {
+        let id = item.parse::<u32>().ok()?;
+        held_by_name(zone, name, &kind)
+            .ok()?
+            .contains(&id)
+            .then_some(id)
+    };
+    let id = (k.find)(zone, item)
+        .or_else(|| stored.then(held).flatten())
+        .ok_or_else(|| format!("No {kind} called {item}."))?;
+    Ok((kind, name, id, reason.trim()))
 }
 
 fn c_grant(zone: &mut Zone, inv: &Invocation<'_>) {
     let me = inv.sender;
-    let text = match parse(zone, inv.params) {
+    let text = match parse(zone, inv.params, false) {
         Err(e) => e,
         Ok((kind, name, id, reason)) => {
             let by = zone
@@ -326,7 +351,7 @@ fn c_grant(zone: &mut Zone, inv: &Invocation<'_>) {
 
 fn c_revoke(zone: &mut Zone, inv: &Invocation<'_>) {
     let me = inv.sender;
-    let text = match parse(zone, inv.params) {
+    let text = match parse(zone, inv.params, true) {
         Err(e) => e,
         Ok((kind, name, id, _)) => match revoke(zone, &kind, name, id) {
             Ok(true) => format!("Took {kind} {id} back from {name}."),
@@ -415,7 +440,7 @@ impl Module for GrantsModule {
             me,
             "revoke",
             None,
-            Some("Module: grants\nTargets: none\nArgs: <kind> <player name>:<item>\nTakes back something given with ?grant.\n"),
+            Some("Module: grants\nTargets: none\nArgs: <kind> <player name>:<item>\nTakes back something given with ?grant. An id the player holds works even if the item is gone from the settings.\n"),
             c_revoke,
         );
         zone.add_command(

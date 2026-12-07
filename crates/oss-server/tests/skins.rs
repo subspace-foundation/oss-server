@@ -18,6 +18,7 @@ use oss_proto::s2c::{self, ChatBody, S2CChat};
 use oss_proto::wire::FixedStr;
 
 use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::capman::Groups;
 use oss_server::modules::core as core_mod;
 use oss_server::modules::grants;
 use oss_server::net::Loopback;
@@ -44,7 +45,9 @@ Pack = example.test-skins
 Skin1 = Warbird, Ember
 Skin2 = Warbird, Glacier
 Skin3 = Warbird Javelin, Gold
+Skin4 = Warbird, Silver
 Free = 1
+Staff = 4
 [SkinSquads]
 Testers = 2
 ";
@@ -457,4 +460,139 @@ fn the_api_checks_its_input() {
     );
     assert_eq!(grants::revoke(&mut h.zone, "skin", "Ace", 2), Ok(true));
     assert_eq!(grants::revoke(&mut h.zone, "skin", "Ace", 2), Ok(false));
+}
+
+/// The `SHIP_VISUAL` of a ship back to stock.
+fn stock(pid: PlayerId, ship: u8) -> ShipVisual {
+    skin(pid, ship, None)
+}
+
+impl H {
+    fn groups(&self) -> std::sync::Arc<dyn Groups> {
+        self.zone.iface::<dyn Groups>().expect("capman")
+    }
+}
+
+#[test]
+fn a_staff_skin_comes_off_when_its_wearer_leaves_staff() {
+    let dir = temp_zone("");
+    let mut h = H::new(&dir);
+    let boss = h.join("keeper", Client::Packed);
+    let a = h.join("Ace", Client::Packed);
+    h.take(boss);
+    h.take(a);
+
+    h.command(boss, "?skin Silver");
+    assert_eq!(h.take(a).visuals, [skin(boss, WARBIRD, Some(4))]);
+
+    // Out of staff mid-session: the skin comes off at once, for everyone.
+    let g = h.groups();
+    g.remove_group(&mut h.zone, boss, "test");
+    h.tick(2);
+    assert_eq!(h.take(a).visuals, [stock(boss, WARBIRD)]);
+    h.command(boss, "?skin Silver");
+    assert!(h.take(boss).chat.iter().any(|l| l.contains("not yours")));
+
+    // A player made staff mid-session may wear it.
+    h.command(a, "?skin Silver");
+    assert!(h.take(a).chat.iter().any(|l| l.contains("not yours")));
+    g.set_temp_group(&mut h.zone, a, "sysop");
+    h.tick(2);
+    h.command(a, "?skin Silver");
+    assert_eq!(h.take(boss).visuals, [skin(a, WARBIRD, Some(4))]);
+    // ... and it comes off when that ends too.
+    g.set_temp_group(&mut h.zone, a, "default");
+    h.tick(2);
+    assert_eq!(h.take(boss).visuals, [stock(a, WARBIRD)]);
+}
+
+#[test]
+fn a_squad_skin_follows_a_squad_change() {
+    let dir = temp_zone("");
+    let mut h = H::new(&dir);
+    let a = h.join("Ace", Client::Packed);
+    let b = h.join("Bee", Client::Packed);
+    h.take(a);
+    h.take(b);
+
+    h.command(a, "?skin Glacier");
+    assert!(h.take(a).chat.iter().any(|l| l.contains("not yours")));
+
+    // Joining the squad mid-session makes its skin wearable.
+    core_mod::set_squad(&mut h.zone, a, "testers");
+    h.tick(2);
+    h.command(a, "?skin Glacier");
+    assert_eq!(h.take(b).visuals, [skin(a, WARBIRD, Some(2))]);
+
+    // Another squad: it comes off, for everyone.
+    core_mod::set_squad(&mut h.zone, a, "Others");
+    h.tick(2);
+    assert_eq!(h.take(b).visuals, [stock(a, WARBIRD)]);
+    assert_eq!(
+        h.zone.players.get(a).map(|p| p.squad.clone()),
+        Some("Others".to_owned())
+    );
+}
+
+#[test]
+fn a_skin_gone_from_the_settings_can_still_be_revoked() {
+    let dir = temp_zone("");
+    {
+        let mut h = H::new(&dir);
+        assert_eq!(
+            grants::grant(&mut h.zone, "skin", "Ace", 3, "test", "event"),
+            Ok(true)
+        );
+    }
+    // Gold (3) is taken out of the settings; Ace's grant of it stays stored.
+    let global = GLOBAL.replace("Skin3 = Warbird Javelin, Gold\n", "");
+    std::fs::write(dir.0.join("conf/global.conf"), global).expect("write");
+    let mut h = H::new(&dir);
+    let boss = h.join("keeper", Client::Packed);
+    let a = h.join("Ace", Client::Packed);
+    h.take(boss);
+    assert!(
+        h.take(a).visuals.is_empty(),
+        "not worn: not in the settings"
+    );
+
+    h.command(boss, "?grants Ace skin");
+    assert!(
+        h.take(boss).chat.iter().any(|l| l.contains("skin: 3")),
+        "listed by id"
+    );
+    // Not by name: the settings no longer know it.
+    h.command(boss, "?revoke skin Ace:Gold");
+    assert!(
+        h.take(boss)
+            .chat
+            .iter()
+            .any(|l| l.contains("No skin called Gold"))
+    );
+    // An id not granted to that name is still unknown.
+    h.command(boss, "?revoke skin Ace:7");
+    assert!(
+        h.take(boss)
+            .chat
+            .iter()
+            .any(|l| l.contains("No skin called 7"))
+    );
+    assert_eq!(grants::held_by_name(&h.zone, "ace", "skin"), Ok(vec![3]));
+    // By the id the grants table holds: revoked.
+    h.command(boss, "?revoke skin ace:3");
+    assert!(
+        h.take(boss)
+            .chat
+            .iter()
+            .any(|l| l.contains("Took skin 3 back from ace")),
+    );
+    assert_eq!(grants::held_by_name(&h.zone, "ace", "skin"), Ok(vec![]));
+    // Granting it needs the settings to know it.
+    h.command(boss, "?grant skin Ace:3");
+    assert!(
+        h.take(boss)
+            .chat
+            .iter()
+            .any(|l| l.contains("No skin called 3"))
+    );
 }
