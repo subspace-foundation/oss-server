@@ -40,6 +40,7 @@ pub mod koth;
 pub mod lagdata;
 pub mod mapdata;
 pub mod mapnewsdl;
+pub mod nameeffects;
 pub mod notify;
 pub mod objects;
 pub mod obscene;
@@ -187,6 +188,7 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("shipvisual", &[], || shipvisual::ShipVisualModule);
     c.register("grants", &[], || grants::GrantsModule);
     c.register("skins", &[], || skins::SkinsModule);
+    c.register("nameeffects", &[], || nameeffects::NameEffectsModule);
     c.register("voice", &[], || voice::VoiceModule);
     c.register("hill", &[], || hill::HillModule);
     c.register("bots", &[], || bots::BotsModule);

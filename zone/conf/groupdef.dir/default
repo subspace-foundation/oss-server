@@ -21,6 +21,8 @@ cmd_iteminfo
 cmd_shipitems
 ; the skins module: list, wear and take off ship skins
 cmd_skin
+; the nameeffects module: list, wear and take off name effects
+cmd_nameeffect
 cmd_cheater
 cmd_where
 cmd_zone
