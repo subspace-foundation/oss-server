@@ -1210,75 +1210,87 @@ impl SiteStore {
     }
 }
 
-fn refused<T>() -> rusqlite::Result<T> {
-    Err(rusqlite::Error::InvalidQuery)
+/// The site store's own error: a store that is not SQLite need not fake SQLite's.
+#[derive(Debug)]
+struct Refused;
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the site keeps this elsewhere")
+    }
+}
+
+fn refused<T>() -> Result<T, Refused> {
+    Err(Refused)
 }
 
 impl oss_biller::UserStore for SiteStore {
-    fn user(&self, name: &str) -> rusqlite::Result<Option<oss_biller::db::User>> {
+    type Error = Refused;
+
+    fn user(&self, name: &str) -> Result<Option<oss_biller::db::User>, Refused> {
         let u = self.users.lock().expect("lock");
         Ok(u.iter()
             .find(|(x, _)| x.name.eq_ignore_ascii_case(name))
             .map(|(x, _)| x.clone()))
     }
-    fn user_by_id(&self, id: u32) -> rusqlite::Result<Option<oss_biller::db::User>> {
+    fn user_by_id(&self, id: u32) -> Result<Option<oss_biller::db::User>, Refused> {
         let u = self.users.lock().expect("lock");
         Ok(u.iter().find(|(x, _)| x.id == id).map(|(x, _)| x.clone()))
     }
-    fn create_user(&self, _: &str, _: &str, _: i64) -> rusqlite::Result<oss_biller::db::User> {
+    fn create_user(&self, _: &str, _: &str, _: i64) -> Result<oss_biller::db::User, Refused> {
         refused()
     }
-    fn check_password(&self, id: u32, password: &str) -> rusqlite::Result<bool> {
+    fn check_password(&self, id: u32, password: &str) -> Result<bool, Refused> {
         let u = self.users.lock().expect("lock");
         Ok(u.iter().any(|(x, pw)| x.id == id && pw == password))
     }
-    fn set_password(&self, _: u32, _: &str) -> rusqlite::Result<()> {
+    fn set_password(&self, _: u32, _: &str) -> Result<(), Refused> {
         refused()
     }
-    fn add_seconds(&self, id: u32, secs: u32) -> rusqlite::Result<()> {
+    fn add_seconds(&self, id: u32, secs: u32) -> Result<(), Refused> {
         let mut u = self.users.lock().expect("lock");
         if let Some((x, _)) = u.iter_mut().find(|(x, _)| x.id == id) {
             x.seconds += secs;
         }
         Ok(())
     }
-    fn set_banner(&self, _: u32, _: &[u8]) -> rusqlite::Result<()> {
+    fn set_banner(&self, _: u32, _: &[u8]) -> Result<(), Refused> {
         Ok(())
     }
-    fn set_chats(&self, _: u32, _: &str) -> rusqlite::Result<()> {
+    fn set_chats(&self, _: u32, _: &str) -> Result<(), Refused> {
         Ok(())
     }
-    fn set_demographics(&self, _: u32, _: &[u8]) -> rusqlite::Result<()> {
+    fn set_demographics(&self, _: u32, _: &[u8]) -> Result<(), Refused> {
         Ok(())
     }
-    fn score(&self, _: u32, _: u32) -> rusqlite::Result<Option<oss_biller::db::Score>> {
+    fn score(&self, _: u32, _: u32) -> Result<Option<oss_biller::db::Score>, Refused> {
         Ok(None)
     }
-    fn set_score(&self, _: u32, _: u32, _: &oss_biller::db::Score) -> rusqlite::Result<()> {
+    fn set_score(&self, _: u32, _: u32, _: &oss_biller::db::Score) -> Result<(), Refused> {
         Ok(())
     }
-    fn squad(&self, _: &str) -> rusqlite::Result<Option<oss_biller::db::Squad>> {
+    fn squad(&self, _: &str) -> Result<Option<oss_biller::db::Squad>, Refused> {
         Ok(None)
     }
-    fn create_squad(&self, _: &str, _: &str, _: u32, _: i64) -> rusqlite::Result<()> {
+    fn create_squad(&self, _: &str, _: &str, _: u32, _: i64) -> Result<(), Refused> {
         refused()
     }
-    fn check_squad_password(&self, _: &str, _: &str) -> rusqlite::Result<bool> {
+    fn check_squad_password(&self, _: &str, _: &str) -> Result<bool, Refused> {
         Ok(false)
     }
-    fn set_squad_password(&self, _: &str, _: &str) -> rusqlite::Result<()> {
+    fn set_squad_password(&self, _: &str, _: &str) -> Result<(), Refused> {
         refused()
     }
-    fn set_squad_owner(&self, _: &str, _: u32) -> rusqlite::Result<()> {
+    fn set_squad_owner(&self, _: &str, _: u32) -> Result<(), Refused> {
         refused()
     }
-    fn set_squad(&self, _: u32, _: &str) -> rusqlite::Result<()> {
+    fn set_squad(&self, _: u32, _: &str) -> Result<(), Refused> {
         Ok(())
     }
-    fn squad_members(&self, _: &str) -> rusqlite::Result<Vec<String>> {
+    fn squad_members(&self, _: &str) -> Result<Vec<String>, Refused> {
         Ok(Vec::new())
     }
-    fn dissolve_squad(&self, _: &str) -> rusqlite::Result<()> {
+    fn dissolve_squad(&self, _: &str) -> Result<(), Refused> {
         refused()
     }
 }
