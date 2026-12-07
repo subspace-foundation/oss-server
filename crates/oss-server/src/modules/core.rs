@@ -420,8 +420,6 @@ pub fn player_sync_done(zone: &mut Zone, player: PlayerId) {
     set_status(zone, player, next);
 }
 
-/// Marks a player that's still entering as "leave once loaded" (used by the
-/// arena manager while persistent data is loading).
 /// A player's squad changed while they were on ([`set_squad`]). A squad is
 /// set at login by the auth module; this is raised only for a later change.
 /// Modules that give squads something (ship skins, for one) check again
@@ -451,6 +449,8 @@ pub fn set_squad(zone: &mut Zone, player: PlayerId, squad: &str) {
     zone.fire(&SquadChanged { player });
 }
 
+/// Marks a player that's still entering as "leave once loaded" (used by the
+/// arena manager while persistent data is loading).
 pub(crate) fn leave_arena_when_done_waiting(zone: &mut Zone, player: PlayerId) {
     if let Some(d) = data(zone, player) {
         d.leave_arena_when_done_waiting = true;
