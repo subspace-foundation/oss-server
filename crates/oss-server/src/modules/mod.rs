@@ -42,6 +42,7 @@ pub mod mapnewsdl;
 pub mod notify;
 pub mod objects;
 pub mod obscene;
+pub mod packsettings;
 pub mod periodic;
 pub mod persist;
 pub mod playercmd;
@@ -185,6 +186,7 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("voice", &[], || voice::VoiceModule);
     c.register("hill", &[], || hill::HillModule);
     c.register("bots", &[], || bots::BotsModule);
+    c.register("packsettings", &[], || packsettings::PackSettingsModule);
     c.register("items", &[], || items::ItemsModule);
     c.register("fg_turf", &["<py> fg_turf"], || fg_turf::FgTurfModule);
     c.register("jackpot", &["scoring:jackpot"], || jackpot::JackpotModule);
