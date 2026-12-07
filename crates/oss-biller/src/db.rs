@@ -586,47 +586,72 @@ impl Store {
 /// without regard to case; ids are the biller's 32-bit user ids, stable for
 /// a name.
 pub trait UserStore {
+    /// What the store's calls fail with. The biller only logs it (with `{}`), so a store
+    /// over another database or a service can use its own error type.
+    type Error: std::fmt::Display;
+
     /// The account with this name, compared without regard to case.
-    fn user(&self, name: &str) -> Result<Option<User>>;
+    fn user(&self, name: &str) -> std::result::Result<Option<User>, Self::Error>;
     /// The account with this id.
-    fn user_by_id(&self, id: u32) -> Result<Option<User>>;
+    fn user_by_id(&self, id: u32) -> std::result::Result<Option<User>, Self::Error>;
     /// Makes an account at login. Stores that make accounts elsewhere refuse.
-    fn create_user(&self, name: &str, password: &str, now: i64) -> Result<User>;
+    fn create_user(
+        &self,
+        name: &str,
+        password: &str,
+        now: i64,
+    ) -> std::result::Result<User, Self::Error>;
     /// Whether `password` logs this account in.
-    fn check_password(&self, id: u32, password: &str) -> Result<bool>;
+    fn check_password(&self, id: u32, password: &str) -> std::result::Result<bool, Self::Error>;
     /// `?password=`. Stores that keep passwords elsewhere refuse.
-    fn set_password(&self, id: u32, password: &str) -> Result<()>;
+    fn set_password(&self, id: u32, password: &str) -> std::result::Result<(), Self::Error>;
     /// Adds play time.
-    fn add_seconds(&self, id: u32, secs: u32) -> Result<()>;
+    fn add_seconds(&self, id: u32, secs: u32) -> std::result::Result<(), Self::Error>;
     /// Stores the banner.
-    fn set_banner(&self, id: u32, banner: &[u8]) -> Result<()>;
+    fn set_banner(&self, id: u32, banner: &[u8]) -> std::result::Result<(), Self::Error>;
     /// Stores the `?chat=` list.
-    fn set_chats(&self, id: u32, chats: &str) -> Result<()>;
+    fn set_chats(&self, id: u32, chats: &str) -> std::result::Result<(), Self::Error>;
     /// Stores the registration form.
-    fn set_demographics(&self, id: u32, data: &[u8]) -> Result<()>;
+    fn set_demographics(&self, id: u32, data: &[u8]) -> std::result::Result<(), Self::Error>;
     /// Scores in one score realm.
-    fn score(&self, id: u32, score_id: u32) -> Result<Option<Score>>;
+    fn score(&self, id: u32, score_id: u32) -> std::result::Result<Option<Score>, Self::Error>;
     /// Stores scores in one score realm.
-    fn set_score(&self, id: u32, score_id: u32, s: &Score) -> Result<()>;
+    fn set_score(&self, id: u32, score_id: u32, s: &Score) -> std::result::Result<(), Self::Error>;
     /// A squad by name.
-    fn squad(&self, name: &str) -> Result<Option<Squad>>;
+    fn squad(&self, name: &str) -> std::result::Result<Option<Squad>, Self::Error>;
     /// Makes a squad.
-    fn create_squad(&self, name: &str, password: &str, owner: u32, now: i64) -> Result<()>;
+    fn create_squad(
+        &self,
+        name: &str,
+        password: &str,
+        owner: u32,
+        now: i64,
+    ) -> std::result::Result<(), Self::Error>;
     /// Whether `password` is the squad's.
-    fn check_squad_password(&self, name: &str, password: &str) -> Result<bool>;
+    fn check_squad_password(
+        &self,
+        name: &str,
+        password: &str,
+    ) -> std::result::Result<bool, Self::Error>;
     /// Changes the squad's password.
-    fn set_squad_password(&self, name: &str, password: &str) -> Result<()>;
+    fn set_squad_password(
+        &self,
+        name: &str,
+        password: &str,
+    ) -> std::result::Result<(), Self::Error>;
     /// Hands the squad to another account.
-    fn set_squad_owner(&self, name: &str, owner: u32) -> Result<()>;
+    fn set_squad_owner(&self, name: &str, owner: u32) -> std::result::Result<(), Self::Error>;
     /// Puts an account in a squad (empty: none).
-    fn set_squad(&self, id: u32, squad: &str) -> Result<()>;
+    fn set_squad(&self, id: u32, squad: &str) -> std::result::Result<(), Self::Error>;
     /// Names in the squad.
-    fn squad_members(&self, name: &str) -> Result<Vec<String>>;
+    fn squad_members(&self, name: &str) -> std::result::Result<Vec<String>, Self::Error>;
     /// Ends the squad.
-    fn dissolve_squad(&self, name: &str) -> Result<()>;
+    fn dissolve_squad(&self, name: &str) -> std::result::Result<(), Self::Error>;
 }
 
 impl UserStore for Store {
+    type Error = rusqlite::Error;
+
     fn user(&self, name: &str) -> Result<Option<User>> {
         Store::user(self, name)
     }
