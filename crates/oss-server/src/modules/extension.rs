@@ -657,6 +657,8 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
     let grant_commands = caps.caps.commands && zone.res.get::<CommandDiscovery>().is_some();
     let grant_ship_visual = caps.caps.ship_visual && zone.res.get::<ShipVisuals>().is_some();
     let grant_pack_list = caps.caps.pack_list;
+    let grant_pack_settings =
+        caps.caps.pack_settings && zone.res.get::<PackSettingsStore>().is_some();
     if grant_pack_list {
         // pack_idx is a u16 below 0xFFFF; a list that long can't be offered
         packs.truncate(usize::from(ext::CONTROL));
@@ -684,6 +686,7 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
             commands: grant_commands,
             ship_visual: grant_ship_visual,
             pack_list: grant_pack_list,
+            pack_settings: grant_pack_settings,
             ..Capabilities::default()
         },
         // with pack_list the list follows in PACK_LIST frames
@@ -745,6 +748,9 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         }
         if grant_ship_visual {
             p.ext.insert(ShipVisualGranted);
+        }
+        if grant_pack_settings {
+            p.ext.insert(PackSettingsGranted);
         }
     }
     // reliable, and queued before any POS_EXT, so the grant arrives first.
@@ -896,6 +902,7 @@ fn on_ext_frame(zone: &mut Zone, player: PlayerId, pkt: &[u8], via: Via) {
         Message::Data(payload) => on_data(zone, player, frame.pack_idx, payload),
         Message::Compressed(body) => on_compressed(zone, player, &body),
         Message::CmdListReq(body) => on_cmd_list_req(zone, player, &body),
+        Message::SettingsSet(body) => on_settings_set(zone, player, body),
         // server-to-client messages sent the wrong way are ignored
         _ => {}
     }
@@ -964,7 +971,89 @@ fn on_cmd_list_req(zone: &mut Zone, player: PlayerId, body: &[u8]) {
     zone.fire(&ev);
 }
 
+/// A zone resource: a pack settings store is loaded (the `packsettings`
+/// module inserts it), so `pack_settings` is granted to clients that offer
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackSettingsStore;
+
+/// Marks a player whose `CAPS_ACK` granted `pack_settings`. Inserted when
+/// that `CAPS_ACK` is sent, removed with the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackSettingsGranted;
+
+/// A `SETTINGS_SET` body from a client granted `pack_settings`, for the
+/// module that keeps the store (`packsettings`). The body is not decoded.
+#[derive(Debug, Clone)]
+pub struct PackSettingsWrite {
+    /// Sender.
+    pub player: PlayerId,
+    /// The sender's arena, if any.
+    pub arena: Option<ArenaId>,
+    /// The `SETTINGS_SET` body.
+    pub body: Vec<u8>,
+}
+
+impl Event for PackSettingsWrite {
+    fn arena(&self) -> Option<ArenaId> {
+        self.arena
+    }
+}
+
+fn on_settings_set(zone: &mut Zone, player: PlayerId, body: Vec<u8>) {
+    let Some(p) = zone.players.get(player) else {
+        return;
+    };
+    if p.ext.get::<PackSettingsGranted>().is_none() {
+        tracing::debug!(target: "extension", pid = player.0, "SETTINGS_SET without the grant dropped");
+        return;
+    }
+    let ev = PackSettingsWrite {
+        player,
+        arena: p.arena,
+        body,
+    };
+    zone.fire(&ev);
+}
+
 // ---- for other modules ------------------------------------------------------
+
+/// The extension frame limit for datagrams to and from `player`: the
+/// session's, or the default before the handshake.
+pub fn frame_limit(zone: &Zone, player: PlayerId) -> usize {
+    match datagram_via(zone, player) {
+        Via::Datagram { max_frame } => max_frame,
+        Via::Sized => ext::DEFAULT_FRAME_LIMIT,
+    }
+}
+
+/// The pack ids in `player`'s extension session, in `pack_idx` order
+/// (whether or not the player holds them). Empty without a session.
+pub fn session_pack_ids(zone: &Zone, player: PlayerId) -> Vec<String> {
+    zone.players
+        .get(player)
+        .and_then(|p| p.ext.get::<Session>())
+        .map(|s| s.offered.iter().map(|p| p.pack_id.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// Sends a control message's body to `player` as one reliable datagram
+/// frame. Returns false, sending nothing, if it doesn't fit the session's
+/// frame limit or can't be encoded. For messages that must stay in order
+/// with the reliable stream (never a sized transfer).
+pub fn send_control_datagram(zone: &mut Zone, player: PlayerId, message: Message) -> bool {
+    let frame = Frame::control(message);
+    match frame.encode(datagram_via(zone, player)) {
+        Ok(bytes) => {
+            zone.send(player, &bytes, SendFlags::RELIABLE);
+            true
+        }
+        Err(e) => {
+            tracing::warn!(target: "extension", pid = player.0, msg = frame.message.msg(), "control datagram not sent: {e}");
+            false
+        }
+    }
+}
 
 /// Sends a control message to `player`, reliably: as a datagram when it fits
 /// the session's frame limit, else in a sized transfer (a long frame when the
@@ -1164,6 +1253,7 @@ impl Module for ExtensionModule {
                 p.ext.remove::<Compress>();
                 p.ext.remove::<CommandsGranted>();
                 p.ext.remove::<ShipVisualGranted>();
+                p.ext.remove::<PackSettingsGranted>();
             }
         }
     }

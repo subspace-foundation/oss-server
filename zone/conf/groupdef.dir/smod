@@ -21,6 +21,10 @@ cmd_az
 ; add and remove bots with the Bots pack (the bots module)
 managebots
 
+; change packs' zone settings in game, such as Time Trial's courses (the
+; packsettings module)
+packsettings
+
 cmd_attmod
 
 cmd_moveflag
