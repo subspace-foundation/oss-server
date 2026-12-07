@@ -20,7 +20,11 @@
 //! ```
 //!
 //! - In `global.conf` this is the zone's catalog: the packs every `CAPS_ACK`
-//!   offers, flagged required or optional as listed there. `CAPS` arrives
+//!   offers, flagged required or optional as listed there. A client that
+//!   offers `pack_list` is granted it and gets the whole catalog in
+//!   `PACK_LIST` frames sent right after its `CAPS_ACK`, which then lists no
+//!   packs. Any other client gets the packs that fit in the `CAPS_ACK` frame,
+//!   required first; the rest are left out for it, with a warning. `CAPS` arrives
 //!   right after login, before the player picks an arena, so the offer can't
 //!   depend on the arena, and it is fixed for the session.
 //! - In an arena's `arena.conf` it is what the arena needs, chosen from the
@@ -86,6 +90,8 @@
 //! is loaded ([`CommandDiscovery`]); `ship_visual` when the client offers it
 //! and the `shipvisual` module is loaded ([`ShipVisuals`]). A player granted
 //! `ship_visual` is marked with [`ShipVisualGranted`].
+//!
+//! `pack_list` is granted whenever the client offers it (see "Packs" above).
 //!
 //! Nothing else the client offers is granted yet.
 //!
@@ -650,6 +656,20 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         && zone.res.get::<Catalog>().is_some_and(|c| c.compress);
     let grant_commands = caps.caps.commands && zone.res.get::<CommandDiscovery>().is_some();
     let grant_ship_visual = caps.caps.ship_visual && zone.res.get::<ShipVisuals>().is_some();
+    let grant_pack_list = caps.caps.pack_list;
+    if grant_pack_list {
+        // pack_idx is a u16 below 0xFFFF; a list that long can't be offered
+        packs.truncate(usize::from(ext::CONTROL));
+    }
+    let listed: Vec<AckPack> = packs
+        .iter()
+        .enumerate()
+        .map(|(i, (p, required))| AckPack {
+            pack: p.entry(),
+            required: *required,
+            pack_idx: i as u16,
+        })
+        .collect();
     let mut ack = CapsAck {
         ext_protocol: caps.ext_protocol.min(ext::PROTO),
         caps: Capabilities {
@@ -663,17 +683,15 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
             },
             commands: grant_commands,
             ship_visual: grant_ship_visual,
+            pack_list: grant_pack_list,
             ..Capabilities::default()
         },
-        packs: packs
-            .iter()
-            .enumerate()
-            .map(|(i, (p, required))| AckPack {
-                pack: p.entry(),
-                required: *required,
-                pack_idx: i as u16,
-            })
-            .collect(),
+        // with pack_list the list follows in PACK_LIST frames
+        packs: if grant_pack_list {
+            Vec::new()
+        } else {
+            listed.clone()
+        },
     };
     let frame = loop {
         let f = Frame::control(Message::CapsAck(ack.clone()));
@@ -681,7 +699,7 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
             Ok(_) => break f,
             Err(_) if !ack.packs.is_empty() => {
                 let dropped = ack.packs.pop();
-                tracing::warn!(target: "extension", pack = ?dropped.map(|p| p.pack.id), "pack list too long for CAPS_ACK; pack left out");
+                tracing::warn!(target: "extension", pack = ?dropped.map(|p| p.pack.id), "pack list too long for CAPS_ACK and the client did not offer pack_list; pack left out");
             }
             Err(e) => {
                 tracing::warn!(target: "extension", pid = player.0, "can't build CAPS_ACK: {e}");
@@ -696,12 +714,13 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
             return;
         }
     };
+    let offered = if grant_pack_list {
+        packs.len()
+    } else {
+        ack.packs.len()
+    };
     let session = Session {
-        offered: packs
-            .into_iter()
-            .take(ack.packs.len())
-            .map(|(p, _)| p)
-            .collect(),
+        offered: packs.into_iter().take(offered).map(|(p, _)| p).collect(),
         held: caps.packs.iter().map(|p| p.sha256).collect(),
         sent: HashSet::new(),
         max_frame: grant.max_frame,
@@ -742,7 +761,30 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
     if let Some(n) = grant_datagram {
         zone.use_limits(player, n);
     }
-    tracing::debug!(target: "extension", pid = player.0, packs = ack.packs.len(), "CAPS answered");
+    // The whole list, right behind the CAPS_ACK and before any other
+    // extension frame. Reliable datagrams, not a sized transfer, so nothing
+    // that names a pack_idx can overtake the list that assigns it.
+    if grant_pack_list {
+        let via = Via::Datagram {
+            max_frame: grant.max_frame,
+        };
+        match ext::split_pack_list(&listed, grant.max_frame) {
+            Ok(frames) => {
+                for f in &frames {
+                    match f.encode(via) {
+                        Ok(bytes) => zone.send(player, &bytes, SendFlags::RELIABLE),
+                        Err(e) => {
+                            tracing::warn!(target: "extension", pid = player.0, "can't encode PACK_LIST: {e}");
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(target: "extension", pid = player.0, "can't split the pack list: {e}");
+            }
+        }
+    }
+    tracing::debug!(target: "extension", pid = player.0, packs = offered, "CAPS answered");
 }
 
 fn on_pack_want(zone: &mut Zone, player: PlayerId, sha256: [u8; 32]) {
