@@ -21,6 +21,12 @@ cmd_az
 ; add and remove bots with the Bots pack (the bots module)
 managebots
 
+; give and take back earned things such as ship skins, and list a player's
+; (the grants module)
+cmd_grant
+cmd_revoke
+cmd_grants
+
 ; change packs' zone settings in game, such as Time Trial's courses (the
 ; packsettings module)
 packsettings

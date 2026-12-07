@@ -28,6 +28,12 @@
 //! differ. A larger radius only reaches granted clients, so an arena using one
 //! should admit only them.
 //!
+//! A player can also wear a skin (spec page `ship-visual` 0.3.0, "Skins"):
+//! another module (`skins`) puts the sheet each ship of theirs wears in the
+//! player's [`WornSkins`] and calls [`refresh`]. A skin is sent as the stock
+//! radius with that sheet, by the same rules, and only when the arena gives
+//! the player's ship a stock visual: an arena's own visual wins.
+//!
 //! While this module is loaded the `extension` module grants `ship_visual`;
 //! load it after `extension`.
 
@@ -184,6 +190,11 @@ pub fn read_visuals(cfg: &ConfigFile) -> [Visual; 8] {
     out
 }
 
+/// The skin each of a player's ships wears: a pack id and a sheet id, by
+/// ship 0–7. Set by the module that manages skins; this module sends it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WornSkins(pub [Option<(String, u16)>; 8]);
+
 /// An arena's visuals, read when it is created and when its config changes.
 #[derive(Debug, Default)]
 struct ArenaVisuals([Visual; 8]);
@@ -192,22 +203,34 @@ struct ArenaVisuals([Visual; 8]);
 #[derive(Debug, Default)]
 struct Sent(Option<(u8, Visual)>);
 
-/// The visual `player` has now: its arena's for its ship, or `None` for a
-/// spectator or a player in no arena.
+/// The visual `player` has now: its arena's for its ship or, when that is
+/// stock, the skin that ship wears; `None` for a spectator or a player in no
+/// arena.
 fn current(zone: &Zone, player: PlayerId) -> Option<(ArenaId, u8, Visual)> {
     let p = zone.players.get(player)?;
     let arena = p.arena?;
     if p.ship.is_spec() {
         return None;
     }
-    let visual = zone
+    let ship = usize::from(p.ship.0);
+    let arena_visual = zone
         .arenas
         .get(arena)?
         .ext
-        .get::<ArenaVisuals>()?
-        .0
-        .get(usize::from(p.ship.0))?
-        .clone();
+        .get::<ArenaVisuals>()
+        .and_then(|v| v.0.get(ship).cloned())
+        .unwrap_or_default();
+    let visual = match p
+        .ext
+        .get::<WornSkins>()
+        .and_then(|w| w.0.get(ship)?.clone())
+    {
+        Some(sheet) if arena_visual.is_stock() => Visual {
+            radius_px: 0,
+            sheet: Some(sheet),
+        },
+        _ => arena_visual,
+    };
     Some((arena, p.ship.0, visual))
 }
 
@@ -301,6 +324,38 @@ fn on_enter(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
     }
 }
 
+/// Sends `player`'s visual to everyone in its arena if it differs from the
+/// one last sent: the new one, or a return to stock.
+fn announce_if_changed(zone: &mut Zone, player: PlayerId, everyone: &[PlayerId]) {
+    let now = current(zone, player)
+        .filter(|(_, _, v)| !v.is_stock())
+        .map(|(_, ship, v)| (ship, v));
+    let before = sent(zone, player);
+    if now == before {
+        return;
+    }
+    match (&now, &before) {
+        (Some((ship, v)), _) => send(zone, player, *ship, v, everyone),
+        (None, Some((ship, _))) => send(zone, player, *ship, &Visual::default(), everyone),
+        (None, None) => {}
+    }
+    set_sent(zone, player, now);
+}
+
+/// Announces `player`'s visual again after its [`WornSkins`] changed, if
+/// what it looks like changed. Does nothing for a player in no arena, or
+/// while this module is not loaded.
+pub fn refresh(zone: &mut Zone, player: PlayerId) {
+    if zone.res.get::<ShipVisuals>().is_none() {
+        return;
+    }
+    let Some(arena) = zone.players.get(player).and_then(|p| p.arena) else {
+        return;
+    };
+    let everyone = arena_players(zone, arena);
+    announce_if_changed(zone, player, &everyone);
+}
+
 /// An arena was created or its config changed: its visuals are read again,
 /// and every player whose visual changed is announced (or reset to stock).
 fn on_arena(zone: &mut Zone, ev: &ArenaAction) {
@@ -315,20 +370,7 @@ fn on_arena(zone: &mut Zone, ev: &ArenaAction) {
             }
             let everyone = arena_players(zone, ev.arena);
             for &player in &everyone {
-                let now = current(zone, player).filter(|(_, _, v)| !v.is_stock());
-                let before = sent(zone, player);
-                let now = now.map(|(_, ship, v)| (ship, v));
-                if now == before {
-                    continue;
-                }
-                match (&now, &before) {
-                    (Some((ship, v)), _) => send(zone, player, *ship, v, &everyone),
-                    (None, Some((ship, _))) => {
-                        send(zone, player, *ship, &Visual::default(), &everyone);
-                    }
-                    (None, None) => {}
-                }
-                set_sent(zone, player, now);
+                announce_if_changed(zone, player, &everyone);
             }
         }
         ArenaActionKind::Destroy => {
