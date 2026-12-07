@@ -1,0 +1,552 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-sandbox",
+  "spec_version": "0.1.0",
+  "description": "The common language subset and outcomes.",
+  "cases": [
+    {
+      "id": "closures",
+      "description": "Closures capture locals.",
+      "section": "language",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "local function counter() local n = 0 return function() n = n + 1 return n end end\nlocal c = counter() c() c()\nreturn c()"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              3
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "varargs",
+      "description": "select and varargs.",
+      "section": "language",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "local function f(...) return select('#', ...), (select(2, ...)) end\nreturn f(10, 20, nil)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              3,
+              20
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "metatable-index",
+      "description": "setmetatable with __index.",
+      "section": "language",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "local base = { hello = function() return 'hi' end }\nlocal obj = setmetatable({}, { __index = base })\nreturn obj.hello()"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "hi"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "metatable-add",
+      "description": "Arithmetic metamethods.",
+      "section": "language",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "local mt = { __add = function(a, b) return a.v + b.v end }\nlocal a = setmetatable({ v = 2 }, mt)\nlocal b = setmetatable({ v = 3 }, mt)\nreturn a + b"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              5
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "length",
+      "description": "The length operator.",
+      "section": "language",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return #\"hello\", #{1, 2, 3}"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              5,
+              3
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "format",
+      "description": "string.format basics.",
+      "section": "language",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return string.format('%d-%s-%5.2f', 7, 'x', 3.14159)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "7-x- 3.14"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "tonumber",
+      "description": "tonumber with hex and base.",
+      "section": "language",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return tonumber('0x10'), tonumber('ff', 16), tonumber('z')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              16,
+              255,
+              null
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "table-sort",
+      "description": "table.sort with a comparator.",
+      "section": "language",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "local t = {3, 1, 2}\ntable.sort(t, function(a, b) return a > b end)\nreturn table.concat(t, ' ')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "3 2 1"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "table-unpack",
+      "description": "table.unpack.",
+      "section": "language",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return table.unpack({1, 2, 3})"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              1,
+              2,
+              3
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "gsub-captures",
+      "description": "gsub with captures.",
+      "section": "language",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return (string.gsub('hello world', '(%w+)', '<%1>'))"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "<hello> <world>"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "gmatch",
+      "description": "gmatch iteration.",
+      "section": "language",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "local n = 0\nfor w in string.gmatch('a b c', '%a') do n = n + 1 end\nreturn n"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              3
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "random-range",
+      "description": "math.random gives a number in [0, 1).",
+      "section": "language",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "local r = math.random()\nreturn r >= 0 and r < 1"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "random-int",
+      "description": "math.random(m, n) stays in range.",
+      "section": "language",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "local ok = true\nfor i = 1, 50 do local r = math.random(3, 5) if r < 3 or r > 5 then ok = false end end\nreturn ok"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "pcall-runtime",
+      "description": "pcall catches a runtime error.",
+      "section": "language",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "local ok = pcall(error, 'boom')\nreturn ok, 'continued'"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false,
+              "continued"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "xpcall-handler",
+      "description": "xpcall calls its handler for a runtime error.",
+      "section": "language",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "local ok, v = xpcall(function() error('boom') end, function() return 'handled' end)\nreturn ok, v"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false,
+              "handled"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "error-table",
+      "description": "error with a table value is catchable.",
+      "section": "language",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "local ok, e = pcall(error, { code = 7 })\nreturn ok, e.code"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false,
+              7
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "returns-table",
+      "description": "A table result: a sequence becomes a list.",
+      "section": "language",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return {1, 'two', true}"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              [
+                1,
+                "two",
+                true
+              ]
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "returns-map",
+      "description": "A table result with string keys becomes an object.",
+      "section": "language",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return { a = 1, b = 'x' }"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              {
+                "a": 1,
+                "b": "x"
+              }
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "returns-nil",
+      "description": "nil results are null.",
+      "section": "language",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return nil, 1"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              null,
+              1
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "runtime-error-uncaught",
+      "description": "An uncaught error() is a runtime error.",
+      "section": "outcomes",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "error('boom')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "call-nil",
+      "description": "Calling nil is a runtime error.",
+      "section": "outcomes",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "local f\nf()"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "arith-on-table",
+      "description": "Arithmetic on a table is a runtime error.",
+      "section": "outcomes",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return 1 + {}"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "syntax-error",
+      "description": "A syntax error.",
+      "section": "outcomes",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return ("
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "syntax"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "binary-chunk",
+      "description": "Precompiled bytecode is refused as a syntax error.",
+      "section": "source-limits",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "\u001bLuaQ\u0000junk"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "syntax"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "calling-removed-global",
+      "description": "Calling a removed global fails like any nil call.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "os.exit(1)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    }
+  ]
+}

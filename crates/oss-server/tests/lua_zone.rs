@@ -162,11 +162,16 @@ impl H {
     }
 
     fn chat(&mut self, p: PlayerId, text: &str) {
+        self.chat_kind(p, chat_type::PUBLIC, 0, text);
+    }
+
+    /// Chat of `kind`; `pid` is the target player for an enemy-freq message.
+    fn chat_kind(&mut self, p: PlayerId, kind: u8, pid: i16, text: &str) {
         let mut buf = Vec::new();
         c2s::C2SChat(ChatBody {
-            kind: chat_type::PUBLIC,
+            kind,
             sound: 0,
-            pid: 0,
+            pid,
             text: text.as_bytes().to_vec(),
         })
         .encode(&mut buf);
@@ -301,6 +306,29 @@ fn chat_reaches_a_module_but_commands_do_not() {
     let texts = h.texts(p);
     assert!(texts.iter().any(|t| t == "public: hello all"), "{texts:?}");
     assert!(!texts.iter().any(|t| t.contains("?luastatus")), "{texts:?}");
+}
+
+#[test]
+fn team_and_other_freq_chat_reach_a_module_with_their_kind() {
+    let dir = temp_zone(
+        "ears",
+        &[(
+            "ears",
+            "on('chat.message', function(p, kind, text, freq) server.arena_message(kind .. ' ' .. tostring(freq) .. ': ' .. text) end)",
+        )],
+    );
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    let b = h.join("beta-tester", false);
+    oss_server::modules::game::set_freq(&mut h.zone, a, 3);
+    oss_server::modules::game::set_freq(&mut h.zone, b, 5);
+    h.tick(2);
+    h.take(a);
+    h.chat_kind(a, chat_type::FREQ, 0, "to my team");
+    h.chat_kind(a, chat_type::ENEMY_FREQ, b.0 as i16, "to yours");
+    let texts = h.texts(a);
+    assert!(texts.iter().any(|t| t == "team 3: to my team"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "freq 5: to yours"), "{texts:?}");
 }
 
 #[test]

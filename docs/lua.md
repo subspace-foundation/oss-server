@@ -39,7 +39,9 @@ Directory = lua            ; where module folders live
 StoreDirectory = data/lua  ; saved data, <StoreDirectory>/<arena>/<name>.json
 ```
 
-Paths are relative to the zone directory.
+Paths are relative to the zone directory. Saved data is kept only for
+arena and module names made of letters, digits, `_` and `-` (up to 64
+bytes); any other name runs without saved data.
 
 ## Running
 
@@ -50,6 +52,10 @@ Paths are relative to the zone directory.
 - `?luareload [name]` reloads the arena's modules, or just the named one.
 - `?luastatus` lists each module with its state and last error.
 
+Both commands are for staff: a player needs the capability
+`cmd_luareload` or `cmd_luastatus` (`privcmd_…` when sent privately), as for
+every server command.
+
 Each handler and timer call has an instruction and memory budget. A module
 that overruns its budget three times within a minute is stopped until it is
 reloaded. Other modules, and the zone itself, keep running. When a call
@@ -57,7 +63,7 @@ overruns, anything it asked the zone to do is dropped; its prints are kept.
 
 Modules see public, team and frequency chat, but not private messages or
 commands. They can deny ship and frequency changes through the
-`player.ship` and `player.freq` requests. The server asks those after its
+`ship_change.request` and `freq_change.request` events. The server asks those after its
 own frequency rules, so a module can only narrow what the zone already
 allows.
 

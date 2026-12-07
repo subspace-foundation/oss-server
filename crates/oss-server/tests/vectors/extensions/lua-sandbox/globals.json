@@ -1,0 +1,994 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-sandbox",
+  "spec_version": "0.1.0",
+  "description": "Which globals exist in the sandbox.",
+  "cases": [
+    {
+      "id": "absent-io",
+      "description": "The global io does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(io)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-os",
+      "description": "The global os does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(os)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-debug",
+      "description": "The global debug does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(debug)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-package",
+      "description": "The global package does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(package)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-load",
+      "description": "The global load does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(load)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-loadstring",
+      "description": "The global loadstring does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(loadstring)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-loadfile",
+      "description": "The global loadfile does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(loadfile)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-dofile",
+      "description": "The global dofile does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(dofile)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-rawget",
+      "description": "The global rawget does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(rawget)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-rawset",
+      "description": "The global rawset does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(rawset)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-rawequal",
+      "description": "The global rawequal does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(rawequal)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-rawlen",
+      "description": "The global rawlen does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(rawlen)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-getmetatable",
+      "description": "The global getmetatable does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(getmetatable)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-getfenv",
+      "description": "The global getfenv does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(getfenv)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-setfenv",
+      "description": "The global setfenv does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(setfenv)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-collectgarbage",
+      "description": "The global collectgarbage does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(collectgarbage)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-coroutine",
+      "description": "The global coroutine does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(coroutine)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-newproxy",
+      "description": "The global newproxy does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(newproxy)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-module",
+      "description": "The global module does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(module)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-gcinfo",
+      "description": "The global gcinfo does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(gcinfo)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-unpack",
+      "description": "The global unpack does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(unpack)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-utf8",
+      "description": "The global utf8 does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(utf8)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-bit32",
+      "description": "The global bit32 does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(bit32)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-jit",
+      "description": "The global jit does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(jit)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-string-dump",
+      "description": "string.dump does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(string.dump)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-math-randomseed",
+      "description": "math.randomseed does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(math.randomseed)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-table-pack",
+      "description": "table.pack does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(table.pack)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-table-maxn",
+      "description": "table.maxn does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(table.maxn)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-table-move",
+      "description": "table.move does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(table.move)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "absent-string-pack",
+      "description": "string.pack does not exist.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(string.pack)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "present-base",
+      "description": "The base functions that are provided.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "local t = {}\nfor _, k in ipairs({\"assert\", \"error\", \"ipairs\", \"next\", \"pairs\", \"pcall\", \"print\", \"require\", \"select\", \"setmetatable\", \"tonumber\", \"tostring\", \"type\", \"xpcall\"}) do t[#t + 1] = type(_G[k]) end\nreturn table.concat(t, \",\")"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "function,function,function,function,function,function,function,function,function,function,function,function,function,function"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "present-string",
+      "description": "The string functions that are provided.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "local t = {}\nfor _, k in ipairs({\"byte\", \"char\", \"find\", \"format\", \"gmatch\", \"gsub\", \"len\", \"lower\", \"match\", \"rep\", \"reverse\", \"sub\", \"upper\"}) do t[#t + 1] = type(string[k]) end\nreturn table.concat(t, \",\")"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "function,function,function,function,function,function,function,function,function,function,function,function,function"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "present-table",
+      "description": "The table functions that are provided.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "local t = {}\nfor _, k in ipairs({\"concat\", \"insert\", \"remove\", \"sort\", \"unpack\"}) do t[#t + 1] = type(table[k]) end\nreturn table.concat(t, \",\")"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "function,function,function,function,function"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "present-math",
+      "description": "The math functions that are provided.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "local t = {}\nfor _, k in ipairs({\"abs\", \"ceil\", \"floor\", \"fmod\", \"max\", \"min\", \"sqrt\", \"sin\", \"cos\", \"tan\", \"asin\", \"acos\", \"atan\", \"exp\", \"log\", \"random\"}) do t[#t + 1] = type(math[k]) end\nreturn table.concat(t, \",\")"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "function,function,function,function,function,function,function,function,function,function,function,function,function,function,function,function"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "present-timer",
+      "description": "The timer functions that are provided.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "local t = {}\nfor _, k in ipairs({\"after\", \"every\", \"cancel\"}) do t[#t + 1] = type(timer[k]) end\nreturn table.concat(t, \",\")"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "function,function,function"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "math-constants",
+      "description": "math.pi and math.huge are numbers.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(math.pi), type(math.huge), math.huge > 1e300"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "number",
+              "number",
+              true
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "g-is-own-environment",
+      "description": "_G is the script's own global table.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "answer = 42\nreturn _G.answer, _G == _G._G"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              42,
+              true
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "no-string-metatable-access",
+      "description": "The string metatable cannot be reached.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return type(getmetatable)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "string-table-copy",
+      "description": "Replacing a function in the script's string table does not change string methods.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "string.rep = function() return 'replaced' end\nreturn ('x'):rep(2), string.rep('x', 2)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "xx",
+              "replaced"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "setmetatable-gc-refused",
+      "description": "A metatable with __gc is refused.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "setmetatable({}, { __gc = function() end })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "setmetatable-mode-refused",
+      "description": "A metatable with __mode is refused.",
+      "section": "globals",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "setmetatable({}, { __mode = 'k' })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "string-methods",
+      "description": "String methods work through the method syntax.",
+      "section": "language",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "return (\"abc\"):upper(), (\"a,b\"):find(\",\", 1, true), (\"x\"):rep(3)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "ABC",
+              2,
+              "xxx"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    }
+  ]
+}

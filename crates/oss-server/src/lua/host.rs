@@ -413,11 +413,15 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
         let step = ZONES.with(|z| {
             let mut z = z.borrow_mut();
             let r = z.get_mut(&k)?.arenas.get_mut(&arena)?.get_mut(name)?;
-            r.pack = pack.clone();
             r.engine.shared().borrow_mut().players = list;
-            Some(r.engine.reload(&source, files, now))
+            let step = r.engine.reload(&source, files, now);
+            // A failed reload keeps the running version, and its pack.
+            if step.result.is_ok() {
+                r.pack = pack.clone();
+            }
+            Some((step, r.pack.clone()))
         });
-        if let Some(step) = step {
+        if let Some((step, pack)) = step {
             tracing::info!(target: "lua", arena = %arena_name, module = name, ok = step.result.is_ok(), "reloaded");
             apply(
                 zone,
@@ -594,22 +598,23 @@ fn on_kill(zone: &mut Zone, ev: &Kill) {
 
 fn on_chat(zone: &mut Zone, ev: &ChatMessage) {
     let Some(arena) = ev.arena else { return };
-    let kind = match ev.kind {
-        chat_type::PUBLIC | chat_type::PUBLIC_MACRO => "public",
-        chat_type::FREQ => "team",
-        chat_type::ENEMY_FREQ => "freq",
-        _ => return,
-    };
     let Some(from) = player_value(zone, ev.from) else {
         return;
     };
     let sender_freq = zone.players.get(ev.from).map(|p| p.freq);
-    let freq = match kind {
-        "public" => None,
-        "team" => sender_freq,
-        _ => ev.freq,
-    }
-    .map_or(Value::Nil, |f| Value::Number(f64::from(f)));
+    // The chat module fires every frequency message as `FREQ` with the
+    // target frequency: the sender's own is team chat, any other a message
+    // to that frequency.
+    let (kind, freq) = match ev.kind {
+        chat_type::PUBLIC | chat_type::PUBLIC_MACRO => ("public", None),
+        chat_type::FREQ | chat_type::ENEMY_FREQ => match ev.freq.or(sender_freq) {
+            Some(f) if Some(f) == sender_freq => ("team", Some(f)),
+            Some(f) => ("freq", Some(f)),
+            None => return,
+        },
+        _ => return,
+    };
+    let freq = freq.map_or(Value::Nil, |f| Value::Number(f64::from(f)));
     let args = [from, Value::str(kind), Value::str(&ev.text), freq];
     each(zone, arena, None, None, |e, now| {
         e.fire("chat.message", &args, now)

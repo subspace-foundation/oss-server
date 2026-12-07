@@ -1,5 +1,6 @@
 //! The `lua-server-api` conformance vectors (the `run` operation with the
-//! `server` profile), run against `oss_server::lua`.
+//! `server` profile), and the `lua-sandbox` vectors (the `common` profile)
+//! under the server profile, run against `oss_server::lua`.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -12,6 +13,33 @@ use serde_json::{Value as Json, json};
 
 const API: &str = include_str!("vectors/extensions/lua-server-api/api.json");
 const GAME_EVENTS: &str = include_str!("vectors/extensions/lua-server-api/game-events.json");
+const SANDBOX: [(&str, &str, usize); 5] = [
+    (
+        "globals",
+        include_str!("vectors/extensions/lua-sandbox/globals.json"),
+        42,
+    ),
+    (
+        "language",
+        include_str!("vectors/extensions/lua-sandbox/language.json"),
+        25,
+    ),
+    (
+        "lifecycle",
+        include_str!("vectors/extensions/lua-sandbox/lifecycle.json"),
+        27,
+    ),
+    (
+        "limits",
+        include_str!("vectors/extensions/lua-sandbox/limits.json"),
+        43,
+    ),
+    (
+        "require",
+        include_str!("vectors/extensions/lua-sandbox/require.json"),
+        13,
+    ),
+];
 
 /// Host time only: the CPU-time checks (SHOULDs on the real clock) are off.
 fn limits() -> Limits {
@@ -157,8 +185,22 @@ fn game(engine: &mut Engine, kind: &str, d: &Json, now: u64) -> Step {
 }
 
 fn run(input: &Json) -> Json {
-    assert_eq!(input["profile"], "server");
-    let source = input["source"].as_str().unwrap().as_bytes();
+    // The sandbox's own vectors (`common`) hold for every profile.
+    assert!(matches!(
+        input["profile"].as_str(),
+        Some("server" | "common")
+    ));
+    let source = match (&input["source"], &input["source_file"]) {
+        (Json::String(s), _) => s.as_bytes().to_vec(),
+        (_, Json::String(f)) => std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/vectors/extensions/fixtures")
+                .join(f),
+        )
+        .unwrap(),
+        _ => panic!("no source"),
+    };
+    let source = source.as_slice();
     let files: BTreeMap<String, Vec<u8>> = input["files"]
         .as_object()
         .map(|o| {
@@ -254,4 +296,11 @@ fn a_runaway_handler_does_nothing_in_the_zone() {
             Out::HandlerError(oss_sandbox::ErrorClass::Budget)
         ]
     );
+}
+
+#[test]
+fn sandbox_vectors_under_the_server_profile() {
+    for (name, text, count) in SANDBOX {
+        check(name, text, count);
+    }
 }
