@@ -1,0 +1,2422 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "name-effects",
+  "spec_version": "0.1.0",
+  "description": "Decoding and encoding both name-effects messages, worked examples first, then the limits and the errors.",
+  "cases": [
+    {
+      "id": "decode-hello-worked-example",
+      "description": "HELLO: the pack has started and asks for the table.",
+      "section": "hello-c2s-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "01"
+      },
+      "expect": {
+        "ok": {
+          "msg": "hello"
+        }
+      }
+    },
+    {
+      "id": "encode-hello-worked-example",
+      "description": "HELLO: the pack has started and asks for the table.",
+      "section": "hello-c2s-0x01",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "hello"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "01"
+        }
+      }
+    },
+    {
+      "id": "decode-all-worked-example",
+      "description": "ALL: pid 5 wears flames (1), pid 42 wears the orbit (6).",
+      "section": "all-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11020500012a0006"
+      },
+      "expect": {
+        "ok": {
+          "msg": "all",
+          "entries": [
+            {
+              "pid": 5,
+              "effect": 1
+            },
+            {
+              "pid": 42,
+              "effect": 6
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-all-worked-example",
+      "description": "ALL: pid 5 wears flames (1), pid 42 wears the orbit (6).",
+      "section": "all-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "all",
+          "entries": [
+            {
+              "pid": 5,
+              "effect": 1
+            },
+            {
+              "pid": 42,
+              "effect": 6
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "11020500012a0006"
+        }
+      }
+    },
+    {
+      "id": "decode-all-empty",
+      "description": "ALL for an arena where nobody wears an effect.",
+      "section": "all-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1100"
+      },
+      "expect": {
+        "ok": {
+          "msg": "all",
+          "entries": []
+        }
+      }
+    },
+    {
+      "id": "encode-all-empty",
+      "description": "ALL for an arena where nobody wears an effect.",
+      "section": "all-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "all",
+          "entries": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "1100"
+        }
+      }
+    },
+    {
+      "id": "decode-set-worked-example",
+      "description": "SET: pid 5 takes its effect off.",
+      "section": "set-s2c-0x12",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1201050000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "set",
+          "entries": [
+            {
+              "pid": 5,
+              "effect": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-set-worked-example",
+      "description": "SET: pid 5 takes its effect off.",
+      "section": "set-s2c-0x12",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "set",
+          "entries": [
+            {
+              "pid": 5,
+              "effect": 0
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "1201050000"
+        }
+      }
+    },
+    {
+      "id": "decode-set-several",
+      "description": "SET: three changes at once, one of them taking an effect off, entries kept in payload order.",
+      "section": "set-s2c-0x12",
+      "op": "decode",
+      "input": {
+        "payload_hex": "12032c0104070000feffff"
+      },
+      "expect": {
+        "ok": {
+          "msg": "set",
+          "entries": [
+            {
+              "pid": 300,
+              "effect": 4
+            },
+            {
+              "pid": 7,
+              "effect": 0
+            },
+            {
+              "pid": 65534,
+              "effect": 255
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-set-several",
+      "description": "SET: three changes at once, one of them taking an effect off, entries kept in payload order.",
+      "section": "set-s2c-0x12",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "set",
+          "entries": [
+            {
+              "pid": 300,
+              "effect": 4
+            },
+            {
+              "pid": 7,
+              "effect": 0
+            },
+            {
+              "pid": 65534,
+              "effect": 255
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "12032c0104070000feffff"
+        }
+      }
+    },
+    {
+      "id": "decode-all-full",
+      "description": "ALL with the most entries a message may hold, 150; it fits the default frame limit.",
+      "section": "payload",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11960000010100020200030300040400050500060600010700020800030900040a00050b00060c00010d00020e00030f00041000051100061200011300021400031500041600051700061800011900021a00031b00041c00051d00061e00011f00022000032100042200052300062400012500022600032700042800052900062a00012b00022c00032d00042e00052f00063000013100023200033300043400053500063600013700023800033900043a00053b00063c00013d00023e00033f00044000054100064200014300024400034500044600054700064800014900024a00034b00044c00054d00064e00014f00025000035100045200055300065400015500025600035700045800055900065a00015b00025c00035d00045e00055f00066000016100026200036300046400056500066600016700026800036900046a00056b00066c00016d00026e00036f00047000057100067200017300027400037500047600057700067800017900027a00037b00047c00057d00067e00017f00028000038100048200058300068400018500028600038700048800058900068a00018b00028c00038d00048e00058f0006900001910002920003930004940005950006"
+      },
+      "expect": {
+        "ok": {
+          "msg": "all",
+          "entries": [
+            {
+              "pid": 0,
+              "effect": 1
+            },
+            {
+              "pid": 1,
+              "effect": 2
+            },
+            {
+              "pid": 2,
+              "effect": 3
+            },
+            {
+              "pid": 3,
+              "effect": 4
+            },
+            {
+              "pid": 4,
+              "effect": 5
+            },
+            {
+              "pid": 5,
+              "effect": 6
+            },
+            {
+              "pid": 6,
+              "effect": 1
+            },
+            {
+              "pid": 7,
+              "effect": 2
+            },
+            {
+              "pid": 8,
+              "effect": 3
+            },
+            {
+              "pid": 9,
+              "effect": 4
+            },
+            {
+              "pid": 10,
+              "effect": 5
+            },
+            {
+              "pid": 11,
+              "effect": 6
+            },
+            {
+              "pid": 12,
+              "effect": 1
+            },
+            {
+              "pid": 13,
+              "effect": 2
+            },
+            {
+              "pid": 14,
+              "effect": 3
+            },
+            {
+              "pid": 15,
+              "effect": 4
+            },
+            {
+              "pid": 16,
+              "effect": 5
+            },
+            {
+              "pid": 17,
+              "effect": 6
+            },
+            {
+              "pid": 18,
+              "effect": 1
+            },
+            {
+              "pid": 19,
+              "effect": 2
+            },
+            {
+              "pid": 20,
+              "effect": 3
+            },
+            {
+              "pid": 21,
+              "effect": 4
+            },
+            {
+              "pid": 22,
+              "effect": 5
+            },
+            {
+              "pid": 23,
+              "effect": 6
+            },
+            {
+              "pid": 24,
+              "effect": 1
+            },
+            {
+              "pid": 25,
+              "effect": 2
+            },
+            {
+              "pid": 26,
+              "effect": 3
+            },
+            {
+              "pid": 27,
+              "effect": 4
+            },
+            {
+              "pid": 28,
+              "effect": 5
+            },
+            {
+              "pid": 29,
+              "effect": 6
+            },
+            {
+              "pid": 30,
+              "effect": 1
+            },
+            {
+              "pid": 31,
+              "effect": 2
+            },
+            {
+              "pid": 32,
+              "effect": 3
+            },
+            {
+              "pid": 33,
+              "effect": 4
+            },
+            {
+              "pid": 34,
+              "effect": 5
+            },
+            {
+              "pid": 35,
+              "effect": 6
+            },
+            {
+              "pid": 36,
+              "effect": 1
+            },
+            {
+              "pid": 37,
+              "effect": 2
+            },
+            {
+              "pid": 38,
+              "effect": 3
+            },
+            {
+              "pid": 39,
+              "effect": 4
+            },
+            {
+              "pid": 40,
+              "effect": 5
+            },
+            {
+              "pid": 41,
+              "effect": 6
+            },
+            {
+              "pid": 42,
+              "effect": 1
+            },
+            {
+              "pid": 43,
+              "effect": 2
+            },
+            {
+              "pid": 44,
+              "effect": 3
+            },
+            {
+              "pid": 45,
+              "effect": 4
+            },
+            {
+              "pid": 46,
+              "effect": 5
+            },
+            {
+              "pid": 47,
+              "effect": 6
+            },
+            {
+              "pid": 48,
+              "effect": 1
+            },
+            {
+              "pid": 49,
+              "effect": 2
+            },
+            {
+              "pid": 50,
+              "effect": 3
+            },
+            {
+              "pid": 51,
+              "effect": 4
+            },
+            {
+              "pid": 52,
+              "effect": 5
+            },
+            {
+              "pid": 53,
+              "effect": 6
+            },
+            {
+              "pid": 54,
+              "effect": 1
+            },
+            {
+              "pid": 55,
+              "effect": 2
+            },
+            {
+              "pid": 56,
+              "effect": 3
+            },
+            {
+              "pid": 57,
+              "effect": 4
+            },
+            {
+              "pid": 58,
+              "effect": 5
+            },
+            {
+              "pid": 59,
+              "effect": 6
+            },
+            {
+              "pid": 60,
+              "effect": 1
+            },
+            {
+              "pid": 61,
+              "effect": 2
+            },
+            {
+              "pid": 62,
+              "effect": 3
+            },
+            {
+              "pid": 63,
+              "effect": 4
+            },
+            {
+              "pid": 64,
+              "effect": 5
+            },
+            {
+              "pid": 65,
+              "effect": 6
+            },
+            {
+              "pid": 66,
+              "effect": 1
+            },
+            {
+              "pid": 67,
+              "effect": 2
+            },
+            {
+              "pid": 68,
+              "effect": 3
+            },
+            {
+              "pid": 69,
+              "effect": 4
+            },
+            {
+              "pid": 70,
+              "effect": 5
+            },
+            {
+              "pid": 71,
+              "effect": 6
+            },
+            {
+              "pid": 72,
+              "effect": 1
+            },
+            {
+              "pid": 73,
+              "effect": 2
+            },
+            {
+              "pid": 74,
+              "effect": 3
+            },
+            {
+              "pid": 75,
+              "effect": 4
+            },
+            {
+              "pid": 76,
+              "effect": 5
+            },
+            {
+              "pid": 77,
+              "effect": 6
+            },
+            {
+              "pid": 78,
+              "effect": 1
+            },
+            {
+              "pid": 79,
+              "effect": 2
+            },
+            {
+              "pid": 80,
+              "effect": 3
+            },
+            {
+              "pid": 81,
+              "effect": 4
+            },
+            {
+              "pid": 82,
+              "effect": 5
+            },
+            {
+              "pid": 83,
+              "effect": 6
+            },
+            {
+              "pid": 84,
+              "effect": 1
+            },
+            {
+              "pid": 85,
+              "effect": 2
+            },
+            {
+              "pid": 86,
+              "effect": 3
+            },
+            {
+              "pid": 87,
+              "effect": 4
+            },
+            {
+              "pid": 88,
+              "effect": 5
+            },
+            {
+              "pid": 89,
+              "effect": 6
+            },
+            {
+              "pid": 90,
+              "effect": 1
+            },
+            {
+              "pid": 91,
+              "effect": 2
+            },
+            {
+              "pid": 92,
+              "effect": 3
+            },
+            {
+              "pid": 93,
+              "effect": 4
+            },
+            {
+              "pid": 94,
+              "effect": 5
+            },
+            {
+              "pid": 95,
+              "effect": 6
+            },
+            {
+              "pid": 96,
+              "effect": 1
+            },
+            {
+              "pid": 97,
+              "effect": 2
+            },
+            {
+              "pid": 98,
+              "effect": 3
+            },
+            {
+              "pid": 99,
+              "effect": 4
+            },
+            {
+              "pid": 100,
+              "effect": 5
+            },
+            {
+              "pid": 101,
+              "effect": 6
+            },
+            {
+              "pid": 102,
+              "effect": 1
+            },
+            {
+              "pid": 103,
+              "effect": 2
+            },
+            {
+              "pid": 104,
+              "effect": 3
+            },
+            {
+              "pid": 105,
+              "effect": 4
+            },
+            {
+              "pid": 106,
+              "effect": 5
+            },
+            {
+              "pid": 107,
+              "effect": 6
+            },
+            {
+              "pid": 108,
+              "effect": 1
+            },
+            {
+              "pid": 109,
+              "effect": 2
+            },
+            {
+              "pid": 110,
+              "effect": 3
+            },
+            {
+              "pid": 111,
+              "effect": 4
+            },
+            {
+              "pid": 112,
+              "effect": 5
+            },
+            {
+              "pid": 113,
+              "effect": 6
+            },
+            {
+              "pid": 114,
+              "effect": 1
+            },
+            {
+              "pid": 115,
+              "effect": 2
+            },
+            {
+              "pid": 116,
+              "effect": 3
+            },
+            {
+              "pid": 117,
+              "effect": 4
+            },
+            {
+              "pid": 118,
+              "effect": 5
+            },
+            {
+              "pid": 119,
+              "effect": 6
+            },
+            {
+              "pid": 120,
+              "effect": 1
+            },
+            {
+              "pid": 121,
+              "effect": 2
+            },
+            {
+              "pid": 122,
+              "effect": 3
+            },
+            {
+              "pid": 123,
+              "effect": 4
+            },
+            {
+              "pid": 124,
+              "effect": 5
+            },
+            {
+              "pid": 125,
+              "effect": 6
+            },
+            {
+              "pid": 126,
+              "effect": 1
+            },
+            {
+              "pid": 127,
+              "effect": 2
+            },
+            {
+              "pid": 128,
+              "effect": 3
+            },
+            {
+              "pid": 129,
+              "effect": 4
+            },
+            {
+              "pid": 130,
+              "effect": 5
+            },
+            {
+              "pid": 131,
+              "effect": 6
+            },
+            {
+              "pid": 132,
+              "effect": 1
+            },
+            {
+              "pid": 133,
+              "effect": 2
+            },
+            {
+              "pid": 134,
+              "effect": 3
+            },
+            {
+              "pid": 135,
+              "effect": 4
+            },
+            {
+              "pid": 136,
+              "effect": 5
+            },
+            {
+              "pid": 137,
+              "effect": 6
+            },
+            {
+              "pid": 138,
+              "effect": 1
+            },
+            {
+              "pid": 139,
+              "effect": 2
+            },
+            {
+              "pid": 140,
+              "effect": 3
+            },
+            {
+              "pid": 141,
+              "effect": 4
+            },
+            {
+              "pid": 142,
+              "effect": 5
+            },
+            {
+              "pid": 143,
+              "effect": 6
+            },
+            {
+              "pid": 144,
+              "effect": 1
+            },
+            {
+              "pid": 145,
+              "effect": 2
+            },
+            {
+              "pid": 146,
+              "effect": 3
+            },
+            {
+              "pid": 147,
+              "effect": 4
+            },
+            {
+              "pid": 148,
+              "effect": 5
+            },
+            {
+              "pid": 149,
+              "effect": 6
+            }
+          ]
+        }
+      },
+      "tags": [
+        "limits"
+      ]
+    },
+    {
+      "id": "encode-all-full",
+      "description": "ALL with the most entries a message may hold, 150; it fits the default frame limit.",
+      "section": "payload",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "all",
+          "entries": [
+            {
+              "pid": 0,
+              "effect": 1
+            },
+            {
+              "pid": 1,
+              "effect": 2
+            },
+            {
+              "pid": 2,
+              "effect": 3
+            },
+            {
+              "pid": 3,
+              "effect": 4
+            },
+            {
+              "pid": 4,
+              "effect": 5
+            },
+            {
+              "pid": 5,
+              "effect": 6
+            },
+            {
+              "pid": 6,
+              "effect": 1
+            },
+            {
+              "pid": 7,
+              "effect": 2
+            },
+            {
+              "pid": 8,
+              "effect": 3
+            },
+            {
+              "pid": 9,
+              "effect": 4
+            },
+            {
+              "pid": 10,
+              "effect": 5
+            },
+            {
+              "pid": 11,
+              "effect": 6
+            },
+            {
+              "pid": 12,
+              "effect": 1
+            },
+            {
+              "pid": 13,
+              "effect": 2
+            },
+            {
+              "pid": 14,
+              "effect": 3
+            },
+            {
+              "pid": 15,
+              "effect": 4
+            },
+            {
+              "pid": 16,
+              "effect": 5
+            },
+            {
+              "pid": 17,
+              "effect": 6
+            },
+            {
+              "pid": 18,
+              "effect": 1
+            },
+            {
+              "pid": 19,
+              "effect": 2
+            },
+            {
+              "pid": 20,
+              "effect": 3
+            },
+            {
+              "pid": 21,
+              "effect": 4
+            },
+            {
+              "pid": 22,
+              "effect": 5
+            },
+            {
+              "pid": 23,
+              "effect": 6
+            },
+            {
+              "pid": 24,
+              "effect": 1
+            },
+            {
+              "pid": 25,
+              "effect": 2
+            },
+            {
+              "pid": 26,
+              "effect": 3
+            },
+            {
+              "pid": 27,
+              "effect": 4
+            },
+            {
+              "pid": 28,
+              "effect": 5
+            },
+            {
+              "pid": 29,
+              "effect": 6
+            },
+            {
+              "pid": 30,
+              "effect": 1
+            },
+            {
+              "pid": 31,
+              "effect": 2
+            },
+            {
+              "pid": 32,
+              "effect": 3
+            },
+            {
+              "pid": 33,
+              "effect": 4
+            },
+            {
+              "pid": 34,
+              "effect": 5
+            },
+            {
+              "pid": 35,
+              "effect": 6
+            },
+            {
+              "pid": 36,
+              "effect": 1
+            },
+            {
+              "pid": 37,
+              "effect": 2
+            },
+            {
+              "pid": 38,
+              "effect": 3
+            },
+            {
+              "pid": 39,
+              "effect": 4
+            },
+            {
+              "pid": 40,
+              "effect": 5
+            },
+            {
+              "pid": 41,
+              "effect": 6
+            },
+            {
+              "pid": 42,
+              "effect": 1
+            },
+            {
+              "pid": 43,
+              "effect": 2
+            },
+            {
+              "pid": 44,
+              "effect": 3
+            },
+            {
+              "pid": 45,
+              "effect": 4
+            },
+            {
+              "pid": 46,
+              "effect": 5
+            },
+            {
+              "pid": 47,
+              "effect": 6
+            },
+            {
+              "pid": 48,
+              "effect": 1
+            },
+            {
+              "pid": 49,
+              "effect": 2
+            },
+            {
+              "pid": 50,
+              "effect": 3
+            },
+            {
+              "pid": 51,
+              "effect": 4
+            },
+            {
+              "pid": 52,
+              "effect": 5
+            },
+            {
+              "pid": 53,
+              "effect": 6
+            },
+            {
+              "pid": 54,
+              "effect": 1
+            },
+            {
+              "pid": 55,
+              "effect": 2
+            },
+            {
+              "pid": 56,
+              "effect": 3
+            },
+            {
+              "pid": 57,
+              "effect": 4
+            },
+            {
+              "pid": 58,
+              "effect": 5
+            },
+            {
+              "pid": 59,
+              "effect": 6
+            },
+            {
+              "pid": 60,
+              "effect": 1
+            },
+            {
+              "pid": 61,
+              "effect": 2
+            },
+            {
+              "pid": 62,
+              "effect": 3
+            },
+            {
+              "pid": 63,
+              "effect": 4
+            },
+            {
+              "pid": 64,
+              "effect": 5
+            },
+            {
+              "pid": 65,
+              "effect": 6
+            },
+            {
+              "pid": 66,
+              "effect": 1
+            },
+            {
+              "pid": 67,
+              "effect": 2
+            },
+            {
+              "pid": 68,
+              "effect": 3
+            },
+            {
+              "pid": 69,
+              "effect": 4
+            },
+            {
+              "pid": 70,
+              "effect": 5
+            },
+            {
+              "pid": 71,
+              "effect": 6
+            },
+            {
+              "pid": 72,
+              "effect": 1
+            },
+            {
+              "pid": 73,
+              "effect": 2
+            },
+            {
+              "pid": 74,
+              "effect": 3
+            },
+            {
+              "pid": 75,
+              "effect": 4
+            },
+            {
+              "pid": 76,
+              "effect": 5
+            },
+            {
+              "pid": 77,
+              "effect": 6
+            },
+            {
+              "pid": 78,
+              "effect": 1
+            },
+            {
+              "pid": 79,
+              "effect": 2
+            },
+            {
+              "pid": 80,
+              "effect": 3
+            },
+            {
+              "pid": 81,
+              "effect": 4
+            },
+            {
+              "pid": 82,
+              "effect": 5
+            },
+            {
+              "pid": 83,
+              "effect": 6
+            },
+            {
+              "pid": 84,
+              "effect": 1
+            },
+            {
+              "pid": 85,
+              "effect": 2
+            },
+            {
+              "pid": 86,
+              "effect": 3
+            },
+            {
+              "pid": 87,
+              "effect": 4
+            },
+            {
+              "pid": 88,
+              "effect": 5
+            },
+            {
+              "pid": 89,
+              "effect": 6
+            },
+            {
+              "pid": 90,
+              "effect": 1
+            },
+            {
+              "pid": 91,
+              "effect": 2
+            },
+            {
+              "pid": 92,
+              "effect": 3
+            },
+            {
+              "pid": 93,
+              "effect": 4
+            },
+            {
+              "pid": 94,
+              "effect": 5
+            },
+            {
+              "pid": 95,
+              "effect": 6
+            },
+            {
+              "pid": 96,
+              "effect": 1
+            },
+            {
+              "pid": 97,
+              "effect": 2
+            },
+            {
+              "pid": 98,
+              "effect": 3
+            },
+            {
+              "pid": 99,
+              "effect": 4
+            },
+            {
+              "pid": 100,
+              "effect": 5
+            },
+            {
+              "pid": 101,
+              "effect": 6
+            },
+            {
+              "pid": 102,
+              "effect": 1
+            },
+            {
+              "pid": 103,
+              "effect": 2
+            },
+            {
+              "pid": 104,
+              "effect": 3
+            },
+            {
+              "pid": 105,
+              "effect": 4
+            },
+            {
+              "pid": 106,
+              "effect": 5
+            },
+            {
+              "pid": 107,
+              "effect": 6
+            },
+            {
+              "pid": 108,
+              "effect": 1
+            },
+            {
+              "pid": 109,
+              "effect": 2
+            },
+            {
+              "pid": 110,
+              "effect": 3
+            },
+            {
+              "pid": 111,
+              "effect": 4
+            },
+            {
+              "pid": 112,
+              "effect": 5
+            },
+            {
+              "pid": 113,
+              "effect": 6
+            },
+            {
+              "pid": 114,
+              "effect": 1
+            },
+            {
+              "pid": 115,
+              "effect": 2
+            },
+            {
+              "pid": 116,
+              "effect": 3
+            },
+            {
+              "pid": 117,
+              "effect": 4
+            },
+            {
+              "pid": 118,
+              "effect": 5
+            },
+            {
+              "pid": 119,
+              "effect": 6
+            },
+            {
+              "pid": 120,
+              "effect": 1
+            },
+            {
+              "pid": 121,
+              "effect": 2
+            },
+            {
+              "pid": 122,
+              "effect": 3
+            },
+            {
+              "pid": 123,
+              "effect": 4
+            },
+            {
+              "pid": 124,
+              "effect": 5
+            },
+            {
+              "pid": 125,
+              "effect": 6
+            },
+            {
+              "pid": 126,
+              "effect": 1
+            },
+            {
+              "pid": 127,
+              "effect": 2
+            },
+            {
+              "pid": 128,
+              "effect": 3
+            },
+            {
+              "pid": 129,
+              "effect": 4
+            },
+            {
+              "pid": 130,
+              "effect": 5
+            },
+            {
+              "pid": 131,
+              "effect": 6
+            },
+            {
+              "pid": 132,
+              "effect": 1
+            },
+            {
+              "pid": 133,
+              "effect": 2
+            },
+            {
+              "pid": 134,
+              "effect": 3
+            },
+            {
+              "pid": 135,
+              "effect": 4
+            },
+            {
+              "pid": 136,
+              "effect": 5
+            },
+            {
+              "pid": 137,
+              "effect": 6
+            },
+            {
+              "pid": 138,
+              "effect": 1
+            },
+            {
+              "pid": 139,
+              "effect": 2
+            },
+            {
+              "pid": 140,
+              "effect": 3
+            },
+            {
+              "pid": 141,
+              "effect": 4
+            },
+            {
+              "pid": 142,
+              "effect": 5
+            },
+            {
+              "pid": 143,
+              "effect": 6
+            },
+            {
+              "pid": 144,
+              "effect": 1
+            },
+            {
+              "pid": 145,
+              "effect": 2
+            },
+            {
+              "pid": 146,
+              "effect": 3
+            },
+            {
+              "pid": 147,
+              "effect": 4
+            },
+            {
+              "pid": 148,
+              "effect": 5
+            },
+            {
+              "pid": 149,
+              "effect": 6
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "11960000010100020200030300040400050500060600010700020800030900040a00050b00060c00010d00020e00030f00041000051100061200011300021400031500041600051700061800011900021a00031b00041c00051d00061e00011f00022000032100042200052300062400012500022600032700042800052900062a00012b00022c00032d00042e00052f00063000013100023200033300043400053500063600013700023800033900043a00053b00063c00013d00023e00033f00044000054100064200014300024400034500044600054700064800014900024a00034b00044c00054d00064e00014f00025000035100045200055300065400015500025600035700045800055900065a00015b00025c00035d00045e00055f00066000016100026200036300046400056500066600016700026800036900046a00056b00066c00016d00026e00036f00047000057100067200017300027400037500047600057700067800017900027a00037b00047c00057d00067e00017f00028000038100048200058300068400018500028600038700048800058900068a00018b00028c00038d00048e00058f0006900001910002920003930004940005950006"
+        }
+      },
+      "tags": [
+        "limits"
+      ]
+    },
+    {
+      "id": "decode-set-trailing-bytes",
+      "description": "Bytes after the last entry are ignored.",
+      "section": "payload",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1201050002ffee"
+      },
+      "expect": {
+        "ok": {
+          "msg": "set",
+          "entries": [
+            {
+              "pid": 5,
+              "effect": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "decode-empty",
+      "description": "An empty payload is truncated.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": ""
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-all-no-count",
+      "description": "ALL without its count is truncated.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-set-short-entry",
+      "description": "SET promising one entry but carrying two of its three bytes is truncated.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "12010500"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-all-missing-entry",
+      "description": "ALL promising two entries but carrying one is truncated.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1102050001"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unknown-type",
+      "description": "An unknown first byte is unknown_msg.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "13"
+      },
+      "expect": {
+        "error": "unknown_msg"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-type-0x10",
+      "description": "0x10 is not a name-effects message.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "10"
+      },
+      "expect": {
+        "error": "unknown_msg"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-over-150",
+      "description": "A count of 151 is malformed: the count is checked before the length, so the missing entries do not make it truncated.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1197"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "decode-set-empty",
+      "description": "SET with no entries is malformed.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1200"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-all-effect-zero",
+      "description": "ALL never lists a plain name: effect 0 there is malformed.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1101050000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-pid-ffff",
+      "description": "A pid of 0xFFFF is malformed.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1201ffff01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-duplicate-pid",
+      "description": "A pid twice in one message is malformed.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1202050001050002"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "decode-short-before-entries",
+      "description": "The length is checked before the entries: two promised, one present (and its pid 0xFFFF) is truncated, not malformed.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1202ffff01"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-all-effect-zero",
+      "description": "Encoding refuses an ALL entry with effect 0.",
+      "section": "errors",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "all",
+          "entries": [
+            {
+              "pid": 5,
+              "effect": 0
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-set-empty",
+      "description": "Encoding refuses a SET with no entries.",
+      "section": "errors",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "set",
+          "entries": []
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-pid-ffff",
+      "description": "Encoding refuses a pid of 0xFFFF.",
+      "section": "errors",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "set",
+          "entries": [
+            {
+              "pid": 65535,
+              "effect": 1
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-duplicate-pid",
+      "description": "Encoding refuses a pid twice in one message.",
+      "section": "errors",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "all",
+          "entries": [
+            {
+              "pid": 9,
+              "effect": 1
+            },
+            {
+              "pid": 9,
+              "effect": 2
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-over-150",
+      "description": "Encoding refuses more than 150 entries.",
+      "section": "errors",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "all",
+          "entries": [
+            {
+              "pid": 0,
+              "effect": 1
+            },
+            {
+              "pid": 1,
+              "effect": 1
+            },
+            {
+              "pid": 2,
+              "effect": 1
+            },
+            {
+              "pid": 3,
+              "effect": 1
+            },
+            {
+              "pid": 4,
+              "effect": 1
+            },
+            {
+              "pid": 5,
+              "effect": 1
+            },
+            {
+              "pid": 6,
+              "effect": 1
+            },
+            {
+              "pid": 7,
+              "effect": 1
+            },
+            {
+              "pid": 8,
+              "effect": 1
+            },
+            {
+              "pid": 9,
+              "effect": 1
+            },
+            {
+              "pid": 10,
+              "effect": 1
+            },
+            {
+              "pid": 11,
+              "effect": 1
+            },
+            {
+              "pid": 12,
+              "effect": 1
+            },
+            {
+              "pid": 13,
+              "effect": 1
+            },
+            {
+              "pid": 14,
+              "effect": 1
+            },
+            {
+              "pid": 15,
+              "effect": 1
+            },
+            {
+              "pid": 16,
+              "effect": 1
+            },
+            {
+              "pid": 17,
+              "effect": 1
+            },
+            {
+              "pid": 18,
+              "effect": 1
+            },
+            {
+              "pid": 19,
+              "effect": 1
+            },
+            {
+              "pid": 20,
+              "effect": 1
+            },
+            {
+              "pid": 21,
+              "effect": 1
+            },
+            {
+              "pid": 22,
+              "effect": 1
+            },
+            {
+              "pid": 23,
+              "effect": 1
+            },
+            {
+              "pid": 24,
+              "effect": 1
+            },
+            {
+              "pid": 25,
+              "effect": 1
+            },
+            {
+              "pid": 26,
+              "effect": 1
+            },
+            {
+              "pid": 27,
+              "effect": 1
+            },
+            {
+              "pid": 28,
+              "effect": 1
+            },
+            {
+              "pid": 29,
+              "effect": 1
+            },
+            {
+              "pid": 30,
+              "effect": 1
+            },
+            {
+              "pid": 31,
+              "effect": 1
+            },
+            {
+              "pid": 32,
+              "effect": 1
+            },
+            {
+              "pid": 33,
+              "effect": 1
+            },
+            {
+              "pid": 34,
+              "effect": 1
+            },
+            {
+              "pid": 35,
+              "effect": 1
+            },
+            {
+              "pid": 36,
+              "effect": 1
+            },
+            {
+              "pid": 37,
+              "effect": 1
+            },
+            {
+              "pid": 38,
+              "effect": 1
+            },
+            {
+              "pid": 39,
+              "effect": 1
+            },
+            {
+              "pid": 40,
+              "effect": 1
+            },
+            {
+              "pid": 41,
+              "effect": 1
+            },
+            {
+              "pid": 42,
+              "effect": 1
+            },
+            {
+              "pid": 43,
+              "effect": 1
+            },
+            {
+              "pid": 44,
+              "effect": 1
+            },
+            {
+              "pid": 45,
+              "effect": 1
+            },
+            {
+              "pid": 46,
+              "effect": 1
+            },
+            {
+              "pid": 47,
+              "effect": 1
+            },
+            {
+              "pid": 48,
+              "effect": 1
+            },
+            {
+              "pid": 49,
+              "effect": 1
+            },
+            {
+              "pid": 50,
+              "effect": 1
+            },
+            {
+              "pid": 51,
+              "effect": 1
+            },
+            {
+              "pid": 52,
+              "effect": 1
+            },
+            {
+              "pid": 53,
+              "effect": 1
+            },
+            {
+              "pid": 54,
+              "effect": 1
+            },
+            {
+              "pid": 55,
+              "effect": 1
+            },
+            {
+              "pid": 56,
+              "effect": 1
+            },
+            {
+              "pid": 57,
+              "effect": 1
+            },
+            {
+              "pid": 58,
+              "effect": 1
+            },
+            {
+              "pid": 59,
+              "effect": 1
+            },
+            {
+              "pid": 60,
+              "effect": 1
+            },
+            {
+              "pid": 61,
+              "effect": 1
+            },
+            {
+              "pid": 62,
+              "effect": 1
+            },
+            {
+              "pid": 63,
+              "effect": 1
+            },
+            {
+              "pid": 64,
+              "effect": 1
+            },
+            {
+              "pid": 65,
+              "effect": 1
+            },
+            {
+              "pid": 66,
+              "effect": 1
+            },
+            {
+              "pid": 67,
+              "effect": 1
+            },
+            {
+              "pid": 68,
+              "effect": 1
+            },
+            {
+              "pid": 69,
+              "effect": 1
+            },
+            {
+              "pid": 70,
+              "effect": 1
+            },
+            {
+              "pid": 71,
+              "effect": 1
+            },
+            {
+              "pid": 72,
+              "effect": 1
+            },
+            {
+              "pid": 73,
+              "effect": 1
+            },
+            {
+              "pid": 74,
+              "effect": 1
+            },
+            {
+              "pid": 75,
+              "effect": 1
+            },
+            {
+              "pid": 76,
+              "effect": 1
+            },
+            {
+              "pid": 77,
+              "effect": 1
+            },
+            {
+              "pid": 78,
+              "effect": 1
+            },
+            {
+              "pid": 79,
+              "effect": 1
+            },
+            {
+              "pid": 80,
+              "effect": 1
+            },
+            {
+              "pid": 81,
+              "effect": 1
+            },
+            {
+              "pid": 82,
+              "effect": 1
+            },
+            {
+              "pid": 83,
+              "effect": 1
+            },
+            {
+              "pid": 84,
+              "effect": 1
+            },
+            {
+              "pid": 85,
+              "effect": 1
+            },
+            {
+              "pid": 86,
+              "effect": 1
+            },
+            {
+              "pid": 87,
+              "effect": 1
+            },
+            {
+              "pid": 88,
+              "effect": 1
+            },
+            {
+              "pid": 89,
+              "effect": 1
+            },
+            {
+              "pid": 90,
+              "effect": 1
+            },
+            {
+              "pid": 91,
+              "effect": 1
+            },
+            {
+              "pid": 92,
+              "effect": 1
+            },
+            {
+              "pid": 93,
+              "effect": 1
+            },
+            {
+              "pid": 94,
+              "effect": 1
+            },
+            {
+              "pid": 95,
+              "effect": 1
+            },
+            {
+              "pid": 96,
+              "effect": 1
+            },
+            {
+              "pid": 97,
+              "effect": 1
+            },
+            {
+              "pid": 98,
+              "effect": 1
+            },
+            {
+              "pid": 99,
+              "effect": 1
+            },
+            {
+              "pid": 100,
+              "effect": 1
+            },
+            {
+              "pid": 101,
+              "effect": 1
+            },
+            {
+              "pid": 102,
+              "effect": 1
+            },
+            {
+              "pid": 103,
+              "effect": 1
+            },
+            {
+              "pid": 104,
+              "effect": 1
+            },
+            {
+              "pid": 105,
+              "effect": 1
+            },
+            {
+              "pid": 106,
+              "effect": 1
+            },
+            {
+              "pid": 107,
+              "effect": 1
+            },
+            {
+              "pid": 108,
+              "effect": 1
+            },
+            {
+              "pid": 109,
+              "effect": 1
+            },
+            {
+              "pid": 110,
+              "effect": 1
+            },
+            {
+              "pid": 111,
+              "effect": 1
+            },
+            {
+              "pid": 112,
+              "effect": 1
+            },
+            {
+              "pid": 113,
+              "effect": 1
+            },
+            {
+              "pid": 114,
+              "effect": 1
+            },
+            {
+              "pid": 115,
+              "effect": 1
+            },
+            {
+              "pid": 116,
+              "effect": 1
+            },
+            {
+              "pid": 117,
+              "effect": 1
+            },
+            {
+              "pid": 118,
+              "effect": 1
+            },
+            {
+              "pid": 119,
+              "effect": 1
+            },
+            {
+              "pid": 120,
+              "effect": 1
+            },
+            {
+              "pid": 121,
+              "effect": 1
+            },
+            {
+              "pid": 122,
+              "effect": 1
+            },
+            {
+              "pid": 123,
+              "effect": 1
+            },
+            {
+              "pid": 124,
+              "effect": 1
+            },
+            {
+              "pid": 125,
+              "effect": 1
+            },
+            {
+              "pid": 126,
+              "effect": 1
+            },
+            {
+              "pid": 127,
+              "effect": 1
+            },
+            {
+              "pid": 128,
+              "effect": 1
+            },
+            {
+              "pid": 129,
+              "effect": 1
+            },
+            {
+              "pid": 130,
+              "effect": 1
+            },
+            {
+              "pid": 131,
+              "effect": 1
+            },
+            {
+              "pid": 132,
+              "effect": 1
+            },
+            {
+              "pid": 133,
+              "effect": 1
+            },
+            {
+              "pid": 134,
+              "effect": 1
+            },
+            {
+              "pid": 135,
+              "effect": 1
+            },
+            {
+              "pid": 136,
+              "effect": 1
+            },
+            {
+              "pid": 137,
+              "effect": 1
+            },
+            {
+              "pid": 138,
+              "effect": 1
+            },
+            {
+              "pid": 139,
+              "effect": 1
+            },
+            {
+              "pid": 140,
+              "effect": 1
+            },
+            {
+              "pid": 141,
+              "effect": 1
+            },
+            {
+              "pid": 142,
+              "effect": 1
+            },
+            {
+              "pid": 143,
+              "effect": 1
+            },
+            {
+              "pid": 144,
+              "effect": 1
+            },
+            {
+              "pid": 145,
+              "effect": 1
+            },
+            {
+              "pid": 146,
+              "effect": 1
+            },
+            {
+              "pid": 147,
+              "effect": 1
+            },
+            {
+              "pid": 148,
+              "effect": 1
+            },
+            {
+              "pid": 149,
+              "effect": 1
+            },
+            {
+              "pid": 150,
+              "effect": 1
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-effect-over-255",
+      "description": "Encoding refuses an effect that does not fit a byte.",
+      "section": "errors",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "set",
+          "entries": [
+            {
+              "pid": 5,
+              "effect": 256
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-pid-over-u16",
+      "description": "Encoding refuses a pid that does not fit 16 bits.",
+      "section": "errors",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "set",
+          "entries": [
+            {
+              "pid": 70000,
+              "effect": 1
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}

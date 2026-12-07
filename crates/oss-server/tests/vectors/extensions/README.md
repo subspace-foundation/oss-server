@@ -21,3 +21,7 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
 - `hill/messages.json` (copied from the spec branch adding hill 0.1.0, draft):
   `decode` and `encode`, which `oss_server::modules::hill::codec` implements;
   `tests/hill.rs` runs them and checks the case count.
+- `name-effects/messages.json` (copied from the spec branch adding
+  name-effects 0.1.0, draft): `decode` and `encode`, which
+  `oss_server::modules::nameeffects::codec` implements; `tests/nameeffects.rs`
+  runs them and checks the case count.
