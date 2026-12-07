@@ -8,7 +8,7 @@
 use crate::arena::ArenaId;
 use crate::module::{Module, ModuleError};
 use crate::player::PlayerId;
-use crate::registry::{Owner, Scope};
+use crate::registry::{Event, Owner, Scope};
 use crate::zone::Zone;
 
 use super::core::{Action, NewPlayer, PlayerAction};
@@ -173,6 +173,27 @@ fn store(zone: &mut Zone, player: PlayerId, g: GroupData) {
     }
 }
 
+/// A player's group changed while they were on: `?setgroup`, `?rmgroup`,
+/// `?grplogin`, or entering an arena whose staff list puts them in another
+/// group. Not raised at login or logout. Modules that give staff something
+/// (ship skins, for one) check again here.
+#[derive(Debug, Clone, Copy)]
+pub struct GroupChanged {
+    /// The player.
+    pub player: PlayerId,
+}
+
+impl Event for GroupChanged {}
+
+/// [`store`], raising [`GroupChanged`] if the group is not the one it was.
+fn change(zone: &mut Zone, player: PlayerId, g: GroupData) {
+    let changed = current(zone, player).group != g.group;
+    store(zone, player, g);
+    if changed {
+        zone.fire(&GroupChanged { player });
+    }
+}
+
 /// The capman implementation.
 pub struct CapMan;
 
@@ -231,7 +252,7 @@ impl Groups for CapMan {
     }
 
     fn set_temp_group(&self, zone: &mut Zone, player: PlayerId, group: &str) {
-        store(
+        change(
             zone,
             player,
             GroupData {
@@ -268,7 +289,7 @@ impl Groups for CapMan {
         } else {
             None
         };
-        store(zone, player, g);
+        change(zone, player, g);
         if let (Some(sec), Some(staff)) = (section, files(zone).1) {
             zone.cfg.set(&staff, &sec, &name, group, Some(info), true);
         }
@@ -286,7 +307,7 @@ impl Groups for CapMan {
             .map(|a| a.basename.clone())
             .unwrap_or_default();
         let old = current(zone, player);
-        store(
+        change(
             zone,
             player,
             GroupData {
@@ -331,7 +352,7 @@ impl Module for CapManModule {
             Action::PreEnterArena => {
                 let g = compute_group(z, ev.player, ev.arena);
                 tracing::debug!(target: "capman", pid = ev.player.0, group = %g.group, "assigned group (arena)");
-                store(z, ev.player, g);
+                change(z, ev.player, g);
             }
             Action::Connect => {
                 let g = compute_group(z, ev.player, None);

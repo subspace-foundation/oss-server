@@ -420,6 +420,35 @@ pub fn player_sync_done(zone: &mut Zone, player: PlayerId) {
     set_status(zone, player, next);
 }
 
+/// A player's squad changed while they were on ([`set_squad`]). A squad is
+/// set at login by the auth module; this is raised only for a later change.
+/// Modules that give squads something (ship skins, for one) check again
+/// here.
+#[derive(Debug, Clone, Copy)]
+pub struct SquadChanged {
+    /// The player.
+    pub player: PlayerId,
+}
+
+impl Event for SquadChanged {}
+
+/// Puts online `player` in squad `squad` (empty for none), as an auth or
+/// squad module does when a player joins or leaves one after logging in,
+/// and raises [`SquadChanged`] if it is not the squad they were in. Like the
+/// login's, the squad is kept to 20 characters. Clients already told of the
+/// player keep the old squad until the player enters an arena again.
+pub fn set_squad(zone: &mut Zone, player: PlayerId, squad: &str) {
+    let squad = truncate(squad, 20);
+    let Some(p) = zone.players.get_mut(player) else {
+        return;
+    };
+    if p.squad == squad {
+        return;
+    }
+    p.squad = squad;
+    zone.fire(&SquadChanged { player });
+}
+
 /// Marks a player that's still entering as "leave once loaded" (used by the
 /// arena manager while persistent data is loading).
 pub(crate) fn leave_arena_when_done_waiting(zone: &mut Zone, player: PlayerId) {

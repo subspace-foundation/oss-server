@@ -39,7 +39,15 @@
 //! to stock (capability `cmd_skin`). The choice is kept per name and ship
 //! (table `skin_worn`). A newly granted skin is worn at once on any of its
 //! ships that wears none. A skin the player may no longer wear (revoked, or
-//! no longer in the settings) is taken off.
+//! no longer in the settings) is taken off. Squad and staff skins are
+//! checked again when a player's squad or group changes while they are on
+//! (capman's `GroupChanged`, core's `SquadChanged`), not only at login.
+//!
+//! A skin taken out of the settings stays in the `grants` table for the
+//! names that earned it, and is worn again if it comes back. `?revoke skin
+//! <name>:<id>` takes such a grant back by its id. Grants are kept by player
+//! name: see the `grants` module on why a zone that lets anyone log in under
+//! any name can't protect them.
 //!
 //! Load it after `persist`, `grants`, `extension` and `shipvisual`.
 //!
@@ -56,9 +64,9 @@ use crate::player::PlayerId;
 use crate::registry::{Owner, Scope};
 use crate::zone::Zone;
 
-use super::capman::{DEFAULT_GROUP, Groups};
+use super::capman::{DEFAULT_GROUP, GroupChanged, Groups};
 use super::chat::message;
-use super::core::{Action, PlayerAction};
+use super::core::{Action, PlayerAction, SquadChanged};
 use super::extension::{self, ShipVisuals};
 use super::grants::{self, Kind};
 use super::persist;
@@ -395,6 +403,22 @@ fn on_connect(zone: &mut Zone, player: PlayerId) {
     set_worn(zone, player, worn);
 }
 
+/// Online `player`'s squad or group changed: skins they may no longer wear
+/// come off (and the arena sees stock). A player not yet set up at login is
+/// left to [`on_connect`].
+fn recheck(zone: &mut Zone, player: PlayerId) {
+    let set_up = zone
+        .players
+        .get(player)
+        .is_some_and(|p| p.ext.get::<WornSkins>().is_some());
+    if !set_up {
+        return;
+    }
+    let worn = worn_ids(zone, player);
+    let worn = prune(zone, player, worn);
+    set_worn(zone, player, worn);
+}
+
 /// The `skin` kind's id for what staff typed: a skin id or name.
 fn find_kind(zone: &Zone, text: &str) -> Option<u32> {
     catalog(zone)?.find(text).map(|s| u32::from(s.id))
@@ -615,6 +639,8 @@ impl Module for SkinsModule {
             }
             _ => {}
         });
+        zone.on::<GroupChanged>(me, Scope::Global, |z, ev| recheck(z, ev.player));
+        zone.on::<SquadChanged>(me, Scope::Global, |z, ev| recheck(z, ev.player));
         zone.add_command(
             me,
             "skin",

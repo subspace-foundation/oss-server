@@ -251,6 +251,12 @@ Before that, two things are worth doing:
    user database server — `[Billing]` in `conf/global.conf`, and `oss-biller` in
    this repository is a small local one.
 
+   What the zone keeps for a player — scores, staff groups, and grants such as
+   ship skins (the `grants` module) — is kept by name, so it is only as safe as
+   these logins. Under a shared password or `AllowUnknown`, anyone can log in
+   under a name that earned something and have it. Authenticate names before
+   giving players things to keep.
+
 And open the ports: UDP 5000, UDP 5001, TCP 5000.
 
 ### What the unit does
