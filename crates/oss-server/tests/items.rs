@@ -1,0 +1,1005 @@
+//! The `items` module: buying and selling through the shop pack (`shop`
+//! 0.1.0 `DATA` messages) and through chat commands, the money ledger,
+//! storage across a restart, the items' effects on the owner's settings, and
+//! hostile requests (unknown items, too little money, replays, floods,
+//! messages only a server may send). Every name, item and price here is
+//! invented for the test.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use oss_proto::Packet;
+use oss_proto::c2s::{self, GoArena, Login};
+use oss_proto::common::chat_type;
+use oss_proto::ext::shop::{Inventory, ShopMessage, Stack, status};
+use oss_proto::ext::{self, Capabilities, Caps, Frame, Message, PackEntry, Via};
+use oss_proto::s2c::{self, ChatBody, S2CChat};
+use oss_proto::wire::FixedStr;
+
+use oss_server::clientset::{OverrideKey, S2C_SETTINGS, SETTINGS_LEN, SettingsBlock};
+use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::core as core_mod;
+use oss_server::modules::items::{self, LedgerEntry};
+use oss_server::net::Loopback;
+use oss_server::player::{ClientKind, PlayerId};
+use oss_server::runtime::ServerBuilder;
+use oss_server::time::Ticks;
+use oss_server::zone::Zone;
+
+const PACK: &str = "example.shop";
+
+const GLOBAL: &str = "\
+[Chat]
+MessageReliable = 1
+[Packs]
+Optional = example.shop 1.0.0
+[Items]
+StartMoney = 1000
+Burst = 8
+Window = 100
+Category1 = Hull
+Category2 = Kit
+[Item1]
+Name = Test Cell
+Description = More energy.
+Category = 1
+Buy = 300
+Sell = 150
+Ships = all
+Max = 3
+Props = energy:200
+[Item2]
+Name = Test Plating
+Category = 1
+Buy = 5000
+Sell = 0
+Ships = javelin
+Max = 1
+Props = speed:-500
+[Item3]
+Name = Test Beacon
+Category = 2
+Buy = 0
+Sell = 10
+Ships = 1 2
+Max = 5
+Props = decoy:1
+";
+
+const ARENA: &str = "\
+[Modules]
+AttachModules = items
+[Warbird]
+InitialEnergy = 1000
+MaximumEnergy = 1500
+[Javelin]
+InitialEnergy = 900
+MaximumEnergy = 1200
+[Misc]
+A = 1
+";
+
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+/// A stored zip with one file: the pack archive the zone offers.
+fn pack_zip() -> Vec<u8> {
+    let name = b"README.txt";
+    let data = b"test shop pack";
+    let n = (name.len() as u16).to_le_bytes();
+    let len = (data.len() as u32).to_le_bytes();
+    let mut z = Vec::new();
+    z.extend_from_slice(b"PK\x03\x04\x14\0\0\0\0\0\0\0\0\0\0\0\0\0");
+    z.extend_from_slice(&len);
+    z.extend_from_slice(&len);
+    z.extend_from_slice(&n);
+    z.extend_from_slice(&[0, 0]);
+    z.extend_from_slice(name);
+    z.extend_from_slice(data);
+    let cd = z.len() as u32;
+    z.extend_from_slice(b"PK\x01\x02\x14\0\x14\0\0\0\0\0\0\0\0\0\0\0\0\0");
+    z.extend_from_slice(&len);
+    z.extend_from_slice(&len);
+    z.extend_from_slice(&n);
+    z.extend_from_slice(&[0; 12]);
+    z.extend_from_slice(&0u32.to_le_bytes());
+    z.extend_from_slice(name);
+    let cd_len = z.len() as u32 - cd;
+    z.extend_from_slice(b"PK\x05\x06\0\0\0\0\x01\0\x01\0");
+    z.extend_from_slice(&cd_len.to_le_bytes());
+    z.extend_from_slice(&cd.to_le_bytes());
+    z.extend_from_slice(&[0, 0]);
+    z
+}
+
+fn temp_zone() -> TempDir {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let n = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("oss-items-{}-{nanos}-{n}", std::process::id()));
+    std::fs::create_dir(&dir).expect("a directory of this name already exists");
+    let owned = TempDir(dir);
+    let zip = pack_zip();
+    let files: [(&str, &[u8]); 7] = [
+        ("conf/global.conf", GLOBAL.as_bytes()),
+        (
+            "conf/passwd.conf",
+            b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n",
+        ),
+        (
+            "conf/groupdef.conf",
+            b"[default]\ncmd_go = 1\ncmd_buy = 1\ncmd_sell = 1\ncmd_shop = 1\ncmd_money = 1\ncmd_iteminfo = 1\ncmd_shipitems = 1\n",
+        ),
+        ("conf/staff.conf", b""),
+        ("arenas/(default)/arena.conf", ARENA.as_bytes()),
+        ("arenas/noshop/arena.conf", b"[Misc]\nA = 1\n"),
+        ("packs/example.shop-1.0.0.zip", &zip),
+    ];
+    for (path, data) in files {
+        let p = owned.0.join(path);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, data).expect("write");
+    }
+    owned
+}
+
+fn sha256(data: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    sha2::Sha256::digest(data).into()
+}
+
+/// What a client was sent: shop messages, chat lines and settings packets.
+#[derive(Default, Debug)]
+struct Got {
+    shop: Vec<ShopMessage>,
+    chat: Vec<String>,
+    settings: Vec<SettingsBlock>,
+}
+
+struct H {
+    zone: Zone,
+    lo: Loopback,
+    t: u64,
+    req: u16,
+}
+
+impl H {
+    fn new(dir: &TempDir) -> Self {
+        let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
+        modules.extend(["extension", "items"]);
+        let zone = ServerBuilder::new(&dir.0)
+            .modules(modules)
+            .build_zone()
+            .expect("zone");
+        Self {
+            zone,
+            lo: Loopback::default(),
+            t: 0,
+            req: 0,
+        }
+    }
+
+    fn tick(&mut self, n: u64) {
+        for _ in 0..n {
+            self.t += 1;
+            self.zone.set_now(Ticks(self.t));
+            oss_server::timers::run_due(&mut self.zone);
+            self.lo.collect(&mut self.zone);
+        }
+    }
+
+    fn send(&mut self, p: PlayerId, data: &[u8]) {
+        self.zone.handle_packet(p, data);
+        self.lo.collect(&mut self.zone);
+    }
+
+    /// Logs in (offering the shop pack if `packed`), enters `arena` (the
+    /// default arena if `None`) and takes a Warbird.
+    fn join(&mut self, name: &str, packed: bool, arena: Option<&str>) -> PlayerId {
+        let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
+        let mut buf = Vec::new();
+        Login {
+            kind: c2s::kind::LOGIN,
+            flags: 0,
+            name: FixedStr::new(name.as_bytes()),
+            password: FixedStr::new(b"x"),
+            machine_id: 1,
+            connect_type: 4,
+            timezone_bias: 0,
+            unknown1: 0,
+            client_version: 134,
+            field444: 444,
+            bound_ip: 0,
+            permission_id: 1,
+            server_ip: 0,
+            bound_port: 0,
+            redirect_id: 0,
+            using_proxy: 0,
+            unused: 0,
+            cont_id: None,
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(10);
+        if packed {
+            let caps = Frame::control(Message::Caps(Caps {
+                ext_protocol: 1,
+                api_version: 1,
+                caps: Capabilities::default(),
+                packs: vec![PackEntry {
+                    id: PACK.into(),
+                    version: [1, 0, 0],
+                    sha256: sha256(&pack_zip()),
+                }],
+            }));
+            self.send(p, &caps.encode(Via::DATAGRAM).expect("encode"));
+            self.tick(2);
+        }
+        let mut buf = Vec::new();
+        GoArena {
+            ship: 8,
+            x_res: 1024,
+            y_res: 768,
+            arena_type: if arena.is_some() { -3 } else { -1 },
+            arena: FixedStr::new(arena.unwrap_or("").as_bytes()),
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(20);
+        self.ship(p, 0);
+        p
+    }
+
+    fn ship(&mut self, p: PlayerId, ship: u8) {
+        self.send(p, &[c2s::kind::SET_SHIP, ship]);
+        self.tick(2);
+    }
+
+    fn data(&mut self, p: PlayerId, m: &ShopMessage) {
+        let f = Frame::data(0, m.encode().expect("encode"));
+        self.send(p, &f.encode(Via::DATAGRAM).expect("encode"));
+    }
+
+    fn next_req(&mut self) -> u16 {
+        self.req += 1;
+        self.req
+    }
+
+    fn buy(&mut self, p: PlayerId, item_id: u16, count: u16) -> u16 {
+        let req = self.next_req();
+        self.data(
+            p,
+            &ShopMessage::Buy {
+                req,
+                item_id,
+                count,
+            },
+        );
+        req
+    }
+
+    fn sell(&mut self, p: PlayerId, item_id: u16, count: u16) -> u16 {
+        let req = self.next_req();
+        self.data(
+            p,
+            &ShopMessage::Sell {
+                req,
+                item_id,
+                count,
+            },
+        );
+        req
+    }
+
+    fn command(&mut self, p: PlayerId, text: &str) {
+        let mut buf = Vec::new();
+        c2s::C2SChat(ChatBody {
+            kind: chat_type::PUBLIC,
+            sound: 0,
+            pid: 0,
+            text: text.as_bytes().to_vec(),
+        })
+        .encode(&mut buf);
+        self.send(p, &buf);
+    }
+
+    fn take(&mut self, p: PlayerId) -> Got {
+        let mut got = Got::default();
+        for (d, _) in self.lo.take(p) {
+            match d.first() {
+                Some(&k) if k == s2c::kind::CHAT => {
+                    let c = S2CChat::decode(&d).expect("chat").0;
+                    got.chat.push(String::from_utf8_lossy(&c.text).into_owned());
+                }
+                Some(&S2C_SETTINGS) if d.len() == SETTINGS_LEN => {
+                    got.settings
+                        .push(SettingsBlock::from_bytes(d.try_into().expect("length")));
+                }
+                Some(&ext::TYPE) => {
+                    let f = Frame::decode(&d, Via::DATAGRAM)
+                        .or_else(|_| Frame::decode(&d, Via::Sized))
+                        .expect("valid frame");
+                    if let Message::Data(b) = f.message {
+                        got.shop
+                            .push(ShopMessage::decode(&b).expect("shop message"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        got
+    }
+
+    fn money(&self, p: PlayerId) -> u32 {
+        items::money(&self.zone, p).expect("wallet")
+    }
+}
+
+fn status_of(m: &ShopMessage) -> u8 {
+    match m {
+        ShopMessage::Result(r) => r.status,
+        other => panic!("not a RESULT: {other:?}"),
+    }
+}
+
+fn setting(b: &SettingsBlock, ship: &str, key: &str) -> u32 {
+    b.get(OverrideKey::lookup(ship, key).expect("a setting"))
+}
+
+#[test]
+fn a_pack_holder_gets_the_catalogue_and_inventory_on_entering() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, None);
+    // join() also took a Warbird, which sends INVENTORY for the new hull.
+    let got = h.take(p);
+    let ShopMessage::Catalog(cat) = &got.shop[0] else {
+        panic!("CATALOG first, got {:?}", got.shop);
+    };
+    assert_eq!(cat.items.len(), 3);
+    assert_eq!(cat.categories.len(), 2);
+    assert_eq!(cat.item(2).expect("item 2").ships, 0b10);
+    assert_eq!(
+        got.shop[1],
+        ShopMessage::Inventory(Inventory {
+            money: 1000,
+            ship: 8,
+            items: vec![]
+        })
+    );
+    assert_eq!(
+        got.shop.last(),
+        Some(&ShopMessage::Inventory(Inventory {
+            money: 1000,
+            ship: 0,
+            items: vec![]
+        }))
+    );
+}
+
+#[test]
+fn buying_takes_money_fills_the_hull_and_changes_only_the_owners_settings() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, None);
+    let other = h.join("beta-pilot", true, None);
+    h.take(p);
+    h.take(other);
+
+    let req = h.buy(p, 1, 2);
+    let got = h.take(p);
+    let ShopMessage::Result(r) = &got.shop[0] else {
+        panic!("RESULT first: {got:?}");
+    };
+    assert_eq!((r.req, r.status, r.item_id), (req, status::OK, 1));
+    assert!(
+        r.message.contains("Bought 2 x Test Cell for 600"),
+        "{}",
+        r.message
+    );
+    assert_eq!(
+        got.shop[1],
+        ShopMessage::Inventory(Inventory {
+            money: 400,
+            ship: 0,
+            items: vec![Stack {
+                item_id: 1,
+                count: 2
+            }]
+        })
+    );
+    assert_eq!(got.settings.len(), 1, "one settings packet for the change");
+    let s = &got.settings[0];
+    assert_eq!(setting(s, "Warbird", "InitialEnergy"), 1400);
+    assert_eq!(setting(s, "Warbird", "MaximumEnergy"), 1900);
+    assert_eq!(
+        setting(s, "Javelin", "InitialEnergy"),
+        900,
+        "other hulls unchanged"
+    );
+    assert!(h.take(other).settings.is_empty(), "nobody else's settings");
+    assert_eq!(h.money(p), 400);
+}
+
+#[test]
+fn effects_survive_ship_changes_death_and_re_entering() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, None);
+    let killer = h.join("beta-pilot", false, None);
+    items::add_money(&mut h.zone, p, 10_000, "test grant");
+    h.buy(p, 1, 1);
+    h.ship(p, 1);
+    h.buy(p, 2, 1);
+    h.take(p);
+    let cs = h
+        .zone
+        .iface::<dyn oss_server::modules::clientset::ClientSettings>()
+        .expect("clientset");
+    let eff = cs.effective(&h.zone, p).expect("settings");
+    assert_eq!(setting(&eff, "Warbird", "InitialEnergy"), 1200);
+    assert_eq!(setting(&eff, "Javelin", "InitialEnergy"), 900);
+
+    // Back to the Warbird: its hull and settings are as they were, and the
+    // pack shows the Warbird's hull.
+    h.ship(p, 0);
+    let got = h.take(p);
+    assert!(got.settings.is_empty(), "no settings resend on ship change");
+    assert_eq!(
+        got.shop,
+        vec![ShopMessage::Inventory(Inventory {
+            money: 11_000 - 300 - 5000,
+            ship: 0,
+            items: vec![Stack {
+                item_id: 1,
+                count: 1
+            }]
+        })]
+    );
+    let eff = cs.effective(&h.zone, p).expect("settings");
+    assert_eq!(setting(&eff, "Warbird", "InitialEnergy"), 1200);
+
+    // A death sends no settings and leaves the overrides in place.
+    let mut buf = Vec::new();
+    c2s::Death {
+        killer: killer.0 as i16,
+        bounty: 0,
+    }
+    .encode(&mut buf);
+    h.send(p, &buf);
+    h.tick(600);
+    assert!(h.take(p).settings.is_empty());
+    let eff = cs.effective(&h.zone, p).expect("settings");
+    assert_eq!(setting(&eff, "Warbird", "InitialEnergy"), 1200);
+    assert_eq!(h.zone.players.get(p).map(|x| x.ship.0), Some(0));
+
+    // Leaving and coming back applies them again.
+    let mut buf = Vec::new();
+    GoArena {
+        ship: 8,
+        x_res: 1024,
+        y_res: 768,
+        arena_type: -3,
+        arena: FixedStr::new(b"noshop"),
+        ..Default::default()
+    }
+    .encode(&mut buf);
+    h.send(p, &buf);
+    h.tick(20);
+    let eff = cs.effective(&h.zone, p).expect("settings");
+    assert_eq!(
+        setting(&eff, "Warbird", "InitialEnergy"),
+        0,
+        "no shop, no effect (noshop sets no energy)"
+    );
+    let mut buf = Vec::new();
+    GoArena {
+        ship: 8,
+        x_res: 1024,
+        y_res: 768,
+        arena_type: -1,
+        ..Default::default()
+    }
+    .encode(&mut buf);
+    h.send(p, &buf);
+    h.tick(20);
+    let got = h.take(p);
+    let last = got.settings.last().expect("settings on entering");
+    assert_eq!(setting(last, "Warbird", "InitialEnergy"), 1200);
+}
+
+#[test]
+fn selling_pays_back_and_every_money_change_is_in_the_ledger() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, None);
+    h.buy(p, 1, 3);
+    h.sell(p, 1, 2);
+    let got = h.take(p);
+    let results: Vec<u8> = got
+        .shop
+        .iter()
+        .filter(|m| matches!(m, ShopMessage::Result(_)))
+        .map(status_of)
+        .collect();
+    assert_eq!(results, vec![status::OK, status::OK]);
+    assert_eq!(h.money(p), 1000 - 900 + 300);
+    assert_eq!(
+        items::hull(&h.zone, p, 0),
+        vec![Stack {
+            item_id: 1,
+            count: 1
+        }]
+    );
+    let led: Vec<(i64, u32, String, u16, u16)> = items::ledger(&h.zone, "Alpha-Pilot", 10)
+        .into_iter()
+        .map(
+            |LedgerEntry {
+                 delta,
+                 balance,
+                 reason,
+                 item_id,
+                 count,
+                 ..
+             }| (delta, balance, reason, item_id, count),
+        )
+        .collect();
+    assert_eq!(
+        led,
+        vec![
+            (300, 400, "sell".into(), 1, 2),
+            (-900, 100, "buy".into(), 1, 3),
+            (1000, 1000, "start".into(), 0, 0),
+        ]
+    );
+    // a sum check: the ledger explains the balance
+    let sum: i64 = items::ledger(&h.zone, "alpha-pilot", 100)
+        .iter()
+        .map(|e| e.delta)
+        .sum();
+    assert_eq!(sum, i64::from(h.money(p)));
+}
+
+#[test]
+fn add_money_saturates_and_is_recorded() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", false, None);
+    assert_eq!(
+        items::add_money(&mut h.zone, p, i64::from(u32::MAX), "test grant"),
+        Some(u32::MAX)
+    );
+    assert_eq!(
+        items::add_money(&mut h.zone, p, -i64::from(u32::MAX) * 3, "test fine"),
+        Some(0)
+    );
+    let led = items::ledger(&h.zone, "alpha-pilot", 2);
+    assert_eq!(led[0].delta, -i64::from(u32::MAX));
+    assert_eq!(led[0].balance, 0);
+    assert_eq!(led[1].delta, i64::from(u32::MAX) - 1000);
+    assert_eq!(led[1].reason, "test grant");
+}
+
+#[test]
+fn money_and_hulls_survive_logout_and_a_restart() {
+    let dir = temp_zone();
+    {
+        let mut h = H::new(&dir);
+        let p = h.join("alpha-pilot", true, None);
+        h.buy(p, 1, 2);
+        h.ship(p, 1);
+        h.buy(p, 1, 1);
+        assert_eq!(h.money(p), 100);
+        // the zone is dropped here, without any orderly save
+    }
+    let mut h = H::new(&dir);
+    let p = h.join("ALPHA-PILOT", true, None);
+    assert_eq!(h.money(p), 100, "the name is matched without case");
+    assert_eq!(
+        items::hull(&h.zone, p, 0),
+        vec![Stack {
+            item_id: 1,
+            count: 2
+        }]
+    );
+    assert_eq!(
+        items::hull(&h.zone, p, 1),
+        vec![Stack {
+            item_id: 1,
+            count: 1
+        }]
+    );
+    let got = h.take(p);
+    assert_eq!(
+        got.settings
+            .last()
+            .map(|s| setting(s, "Warbird", "InitialEnergy")),
+        Some(1400),
+        "the effects come back with the hull"
+    );
+    // a new player still starts with the configured money
+    let q = h.join("gamma-pilot", false, None);
+    assert_eq!(h.money(q), 1000);
+}
+
+#[test]
+fn refusals_follow_the_spec_order_and_change_nothing() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, None);
+    h.take(p);
+    let cases: [(ShopMessage, u8); 7] = [
+        (
+            ShopMessage::Buy {
+                req: 101,
+                item_id: 77,
+                count: 1,
+            },
+            status::UNKNOWN_ITEM,
+        ),
+        (
+            ShopMessage::Buy {
+                req: 102,
+                item_id: 3,
+                count: 1,
+            },
+            status::NOT_FOR_SALE,
+        ),
+        (
+            ShopMessage::Buy {
+                req: 103,
+                item_id: 2,
+                count: 1,
+            },
+            status::WRONG_SHIP,
+        ),
+        (
+            ShopMessage::Buy {
+                req: 104,
+                item_id: 1,
+                count: 4,
+            },
+            status::MAX_COUNT,
+        ),
+        (
+            ShopMessage::Sell {
+                req: 105,
+                item_id: 2,
+                count: 1,
+            },
+            status::NOT_FOR_SALE,
+        ),
+        (
+            ShopMessage::Sell {
+                req: 106,
+                item_id: 1,
+                count: 1,
+            },
+            status::NOT_OWNED,
+        ),
+        (
+            ShopMessage::Use {
+                req: 107,
+                item_id: 1,
+            },
+            status::NOT_USABLE,
+        ),
+    ];
+    for (m, want) in cases {
+        h.data(p, &m);
+        h.tick(20);
+        let got = h.take(p);
+        assert_eq!(got.shop.len(), 1, "RESULT alone for {m:?}");
+        assert_eq!(status_of(&got.shop[0]), want, "{m:?}");
+        let ShopMessage::Result(r) = &got.shop[0] else {
+            unreachable!()
+        };
+        assert!(!r.message.is_empty(), "a refusal says why");
+        assert!(got.settings.is_empty());
+    }
+    assert_eq!(h.money(p), 1000);
+    assert!(items::hull(&h.zone, p, 0).is_empty());
+}
+
+#[test]
+fn too_little_money_is_refused_without_overflow() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, None);
+    h.ship(p, 1);
+    h.take(p);
+    h.buy(p, 2, 1);
+    let got = h.take(p);
+    assert_eq!(status_of(&got.shop[0]), status::NO_MONEY);
+    let ShopMessage::Result(r) = &got.shop[0] else {
+        unreachable!()
+    };
+    assert_eq!(r.message, "That costs 5000; you have 1000.");
+    // Even with every coin there is, a count that would wrap 32 bits fails.
+    items::add_money(&mut h.zone, p, i64::from(u32::MAX), "test grant");
+    h.ship(p, 0);
+    h.take(p);
+    h.buy(p, 1, u16::MAX);
+    assert_eq!(status_of(&h.take(p).shop[0]), status::MAX_COUNT);
+    assert_eq!(h.money(p), u32::MAX);
+}
+
+#[test]
+fn a_replayed_request_is_answered_again_but_applied_once() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, None);
+    h.take(p);
+    let buy = ShopMessage::Buy {
+        req: 9,
+        item_id: 1,
+        count: 1,
+    };
+    h.data(p, &buy);
+    let first = h.take(p);
+    assert_eq!(status_of(&first.shop[0]), status::OK);
+    for _ in 0..3 {
+        h.data(p, &buy);
+        let again = h.take(p);
+        assert_eq!(again.shop, vec![first.shop[0].clone()], "the same answer");
+        assert!(again.settings.is_empty());
+    }
+    assert_eq!(h.money(p), 700, "charged once");
+    assert_eq!(items::ledger(&h.zone, "alpha-pilot", 10).len(), 2);
+    // after the replay window the same req is a new request
+    h.tick(items::REPLAY_TICKS);
+    h.data(p, &buy);
+    assert_eq!(status_of(&h.take(p).shop[0]), status::OK);
+    assert_eq!(h.money(p), 400);
+}
+
+#[test]
+fn a_flood_is_answered_busy_then_dropped() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, None);
+    h.take(p);
+    for _ in 0..30 {
+        h.buy(p, 77, 1);
+    }
+    let statuses: Vec<u8> = h.take(p).shop.iter().map(status_of).collect();
+    assert_eq!(statuses.len(), 16, "8 answered, 8 busy, the rest dropped");
+    assert!(statuses[..8].iter().all(|s| *s == status::UNKNOWN_ITEM));
+    assert!(statuses[8..].iter().all(|s| *s == status::BUSY));
+    // a flood of buys of a real item spends no more than the limit allows
+    h.tick(100);
+    for _ in 0..30 {
+        h.buy(p, 1, 1);
+    }
+    assert_eq!(
+        h.money(p),
+        100,
+        "only 3 fit the hull; the rest were refused"
+    );
+    // the next window is open again
+    h.tick(100);
+    h.take(p);
+    h.sell(p, 1, 1);
+    assert_eq!(status_of(&h.take(p).shop[0]), status::OK);
+}
+
+#[test]
+fn server_messages_and_garbage_from_a_client_are_dropped() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, None);
+    h.take(p);
+    h.data(
+        p,
+        &ShopMessage::Inventory(Inventory {
+            money: u32::MAX,
+            ship: 0,
+            items: vec![Stack {
+                item_id: 1,
+                count: 3,
+            }],
+        }),
+    );
+    for raw in [&[0x02u8, 1, 0, 0, 0, 1, 0][..], &[0x02, 1], &[0x7F], &[]] {
+        let f = Frame::data(0, raw.to_vec());
+        h.send(p, &f.encode(Via::DATAGRAM).expect("encode"));
+    }
+    let got = h.take(p);
+    assert!(got.shop.is_empty(), "no answer: {got:?}");
+    assert_eq!(h.money(p), 1000);
+    assert!(items::hull(&h.zone, p, 0).is_empty());
+}
+
+#[test]
+fn chat_commands_give_the_same_answers_as_the_pack() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let classic = h.join("classic-pilot", false, None);
+    let packed = h.join("packed-pilot", true, None);
+    h.ship(classic, 1);
+    h.ship(packed, 1);
+    h.take(classic);
+    h.take(packed);
+
+    h.command(classic, "?buy test plating");
+    h.buy(packed, 2, 1);
+    let chat = h.take(classic).chat;
+    let ShopMessage::Result(r) = h.take(packed).shop[0].clone() else {
+        panic!("RESULT")
+    };
+    assert_eq!(r.status, status::NO_MONEY);
+    assert_eq!(chat, vec![r.message.clone()]);
+
+    h.command(classic, "?buy cell 2");
+    let got = h.take(classic);
+    assert_eq!(
+        got.chat,
+        vec!["Bought 2 x Test Cell for 600. You have 400.".to_string()]
+    );
+    assert_eq!(
+        got.settings
+            .last()
+            .map(|s| setting(s, "Javelin", "InitialEnergy")),
+        Some(1300)
+    );
+    assert!(got.shop.is_empty(), "no DATA without the pack");
+
+    h.command(classic, "?money");
+    assert_eq!(h.take(classic).chat, vec!["You have 400.".to_string()]);
+    h.command(classic, "?buy no such thing");
+    assert_eq!(
+        h.take(classic).chat,
+        vec!["There is no such item (or more than one matches).".to_string()]
+    );
+    h.command(classic, "?sell 1 5");
+    assert_eq!(
+        h.take(classic).chat,
+        vec!["Your hull holds 2 x Test Cell.".to_string()]
+    );
+    h.command(classic, "?shipitems");
+    let lines = h.take(classic).chat;
+    assert_eq!(lines[0], "Your Javelin carries:");
+    assert!(lines[1].contains("Test Cell x 2"), "{lines:?}");
+    h.command(classic, "?shop");
+    let lines = h.take(classic).chat;
+    assert!(lines.iter().any(|l| l == "Hull:"), "{lines:?}");
+    assert!(
+        lines.iter().any(|l| l.contains("Test Plating")),
+        "{lines:?}"
+    );
+    h.command(classic, "?iteminfo beacon");
+    let lines = h.take(classic).chat;
+    assert_eq!(lines[0], "Test Beacon (item 3)");
+    assert!(lines[1].contains("for Warbird, Javelin"), "{lines:?}");
+
+    // a pack holder who buys by command sees the inventory change too
+    h.command(packed, "?buy 1");
+    let got = h.take(packed);
+    assert_eq!(got.chat.len(), 1);
+    assert!(matches!(got.shop.as_slice(), [ShopMessage::Inventory(_)]));
+}
+
+#[test]
+fn spectators_and_arenas_without_the_shop_are_refused() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, None);
+    h.ship(p, 8);
+    h.take(p);
+    h.buy(p, 1, 1);
+    let got = h.take(p);
+    assert_eq!(status_of(&got.shop[0]), status::WRONG_SHIP);
+    let q = h.join("beta-pilot", true, Some("noshop"));
+    h.take(q);
+    h.buy(q, 1, 1);
+    h.command(q, "?buy 1");
+    let got = h.take(q);
+    assert!(got.shop.is_empty(), "no shop in this arena");
+    assert!(got.chat.iter().all(|l| !l.contains("Bought")), "{got:?}");
+    assert_eq!(h.money(q), 1000);
+}
+
+#[test]
+fn the_default_zone_sample_catalogue_loads_whole() {
+    let zone = ServerBuilder::default_zone().build_zone().expect("zone");
+    assert!(zone.modules.is_loaded("items"));
+    let (cat, warnings) = items::catalog_from_config(zone.cfg.global());
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(cat.items.len(), 12);
+    assert_eq!(cat.categories.len(), 4);
+    assert!(cat.check().is_ok());
+    assert!(
+        ShopMessage::Catalog(cat).encode().expect("encodes").len() > 480,
+        "bigger than a datagram frame: it goes in a sized transfer"
+    );
+}
+
+/// Runs SQL on the zone's persist database (to make saves fail and recover).
+fn sql(h: &H, stmt: &str) {
+    oss_server::modules::persist::with_db(&h.zone, |db| db.execute_batch(stmt))
+        .expect("persist loaded")
+        .expect("statement");
+}
+
+#[test]
+fn a_failed_save_is_refused_and_a_retry_is_judged_again() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, None);
+    h.take(p);
+    // Saves fail while the ledger table is away.
+    sql(&h, "ALTER TABLE items_ledger RENAME TO items_ledger_away");
+    let buy = ShopMessage::Buy {
+        req: 5,
+        item_id: 1,
+        count: 1,
+    };
+    h.data(p, &buy);
+    let got = h.take(p);
+    assert_eq!(got.shop.len(), 1);
+    assert_eq!(status_of(&got.shop[0]), status::REFUSED);
+    assert!(got.settings.is_empty());
+    assert_eq!(h.money(p), 1000, "nothing changed");
+    assert!(items::hull(&h.zone, p, 0).is_empty());
+    // The same request, retried once the database works, is applied: the
+    // refusal was not cached as its answer.
+    sql(&h, "ALTER TABLE items_ledger_away RENAME TO items_ledger");
+    h.data(p, &buy);
+    let got = h.take(p);
+    assert_eq!(status_of(&got.shop[0]), status::OK);
+    assert_eq!(h.money(p), 700);
+    // and now it is cached: a further replay is answered, not applied
+    h.data(p, &buy);
+    assert_eq!(status_of(&h.take(p).shop[0]), status::OK);
+    assert_eq!(h.money(p), 700);
+}
+
+#[test]
+fn no_start_money_without_its_ledger_row() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    sql(&h, "ALTER TABLE items_ledger RENAME TO items_ledger_away");
+    let p = h.join("alpha-pilot", false, None);
+    assert_eq!(
+        items::money(&h.zone, p),
+        None,
+        "no wallet when it can't be stored"
+    );
+    h.command(p, "?money");
+    assert_eq!(
+        h.take(p).chat,
+        vec!["The shop is not available to you right now.".to_string()]
+    );
+    sql(&h, "ALTER TABLE items_ledger_away RENAME TO items_ledger");
+    assert!(items::ledger(&h.zone, "alpha-pilot", 10).is_empty());
+    // The next player, with the database working, gets money and its row.
+    let q = h.join("beta-pilot", false, None);
+    assert_eq!(h.money(q), 1000);
+    let led = items::ledger(&h.zone, "beta-pilot", 10);
+    assert_eq!(led.len(), 1);
+    assert_eq!(
+        (led[0].delta, led[0].balance, led[0].reason.as_str()),
+        (1000, 1000, "start")
+    );
+}
+
+#[test]
+fn items_taken_out_of_the_catalogue_are_reported() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, None);
+    h.buy(p, 1, 1);
+    let (mut cat, _) = items::catalog_from_config(h.zone.cfg.global());
+    assert!(items::withdrawn_items(&h.zone, &cat).is_empty());
+    cat.items.retain(|i| i.item_id != 1);
+    assert_eq!(items::withdrawn_items(&h.zone, &cat), vec![(1, 1)]);
+}

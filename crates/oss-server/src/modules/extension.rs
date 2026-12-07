@@ -103,8 +103,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use oss_proto::ext::{
-    self, AckPack, Capabilities, Caps, CapsAck, Frame, Message, PackEntry, Via, check_ack,
-    compress, compression,
+    self, AckPack, Capabilities, Caps, CapsAck, ExtError, Frame, Message, PackEntry, Via,
+    check_ack, compress, compression,
 };
 use sha2::{Digest, Sha256};
 
@@ -954,8 +954,10 @@ pub fn send_control(zone: &mut Zone, player: PlayerId, message: Message) -> bool
 }
 
 /// Sends a pack's `DATA` to `player` on that player's `pack_idx` for
-/// `pack_id`. Returns false, sending nothing, if the player has no extension
-/// session or wasn't offered the pack.
+/// `pack_id`: as a reliable datagram when it fits the session's frame limit,
+/// else in a sized transfer (a long frame when the payload needs it).
+/// Returns false, sending nothing, if the player has no extension session or
+/// wasn't offered the pack.
 pub fn send_data(zone: &mut Zone, player: PlayerId, pack_id: &str, payload: &[u8]) -> bool {
     let Some(idx) = zone
         .players
@@ -968,16 +970,25 @@ pub fn send_data(zone: &mut Zone, player: PlayerId, pack_id: &str, payload: &[u8
     let Ok(idx) = u16::try_from(idx) else {
         return false;
     };
-    match Frame::data(idx, payload.to_vec()).encode(datagram_via(zone, player)) {
+    let mut frame = Frame::data(idx, payload.to_vec());
+    let err = match frame.encode(datagram_via(zone, player)) {
         Ok(bytes) => {
             zone.send(player, &bytes, SendFlags::RELIABLE);
-            true
+            return true;
         }
-        Err(e) => {
-            tracing::warn!(target: "extension", pid = player.0, pack = pack_id, "can't send pack data: {e}");
-            false
+        Err(e) => e,
+    };
+    if err == ExtError::Oversize {
+        for long in [false, true] {
+            frame.long = long;
+            if let Ok(bytes) = frame.encode(Via::Sized) {
+                zone.send_sized(player, Arc::from(bytes));
+                return true;
+            }
         }
     }
+    tracing::warn!(target: "extension", pid = player.0, pack = pack_id, "can't send pack data: {err}");
+    false
 }
 
 /// `player`'s `pack_idx` for `pack_id`, if it holds (or was sent) that pack.
