@@ -203,8 +203,21 @@ fn write_slot(path: &Path, store: &Store) -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("settings.tmp");
-    std::fs::write(&tmp, &bytes)?;
-    std::fs::rename(&tmp, path)
+    {
+        use std::io::Write as _;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)?;
+    // Make the rename durable too, where a directory can be opened (not on
+    // every platform).
+    if let Some(parent) = path.parent()
+        && let Ok(d) = std::fs::File::open(parent)
+    {
+        let _ = d.sync_all();
+    }
+    Ok(())
 }
 
 /// The settings files under `dir`, counted at load.
@@ -234,15 +247,40 @@ fn arena_base(zone: &Zone, arena: ArenaId) -> Option<String> {
     })
 }
 
-/// The loaded slot for (`base`, `pack_id`), reading it from disk the first
-/// time.
-fn slot<'a>(st: &'a mut State, base: &str, pack_id: &str) -> &'a mut Slot {
+/// The slot for (`base`, `pack_id`): the cached one, or read from disk.
+///
+/// Only stores that exist (a revision above 0) or are broken are cached, so
+/// players entering arenas of new names cost no memory: their slots are read
+/// again (a missing file) on each entry until something is written.
+fn slot(st: &mut State, base: &str, pack_id: &str) -> Slot {
     let key = (base.to_owned(), pack_id.to_owned());
-    let dir = st.dir.clone();
-    st.slots.entry(key).or_insert_with(|| match dir {
-        Some(d) => read_slot(&settings_path(&d, base, pack_id)),
+    if let Some(s) = st.slots.get(&key) {
+        return s.clone();
+    }
+    let s = match &st.dir {
+        Some(d) => read_slot(&settings_path(d, base, pack_id)),
         None => Slot::default(),
-    })
+    };
+    if s.broken || s.store.revision != 0 {
+        st.slots.insert(key, s.clone());
+    }
+    s
+}
+
+/// Keeps a store that was just written.
+fn keep(st: &mut State, base: &str, pack_id: &str, store: Store) {
+    st.slots.insert(
+        (base.to_owned(), pack_id.to_owned()),
+        Slot {
+            store,
+            broken: false,
+        },
+    );
+}
+
+/// How many stores the module holds in memory. For tests.
+pub fn cached(zone: &mut Zone) -> usize {
+    state(zone).slots.len()
 }
 
 /// The settings `pack_id` has in `arena`'s store: revision 0 and no entries
@@ -251,7 +289,7 @@ pub fn current(zone: &mut Zone, arena: ArenaId, pack_id: &str) -> Store {
     let Some(base) = arena_base(zone, arena) else {
         return Store::default();
     };
-    slot(state(zone), &base, pack_id).store.clone()
+    slot(state(zone), &base, pack_id).store
 }
 
 fn may_write(zone: &mut Zone, player: PlayerId, arena: ArenaId) -> bool {
@@ -312,7 +350,7 @@ fn send_all(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
         .enumerate()
     {
         let Ok(idx) = u16::try_from(idx) else { break };
-        let store = slot(state(zone), &base, &pack_id).store.clone();
+        let store = slot(state(zone), &base, &pack_id).store;
         send_settings(zone, player, idx, &store, can_write);
     }
 }
@@ -455,7 +493,7 @@ fn on_write(zone: &mut Zone, ev: &PackSettingsWrite) {
     let st = state(zone);
     let dir = st.dir.clone();
     let full = st.stored >= st.max_stores;
-    let s = slot(st, &base, &pack_id);
+    let mut s = slot(st, &base, &pack_id);
     if s.broken {
         answer(
             zone,
@@ -490,7 +528,6 @@ fn on_write(zone: &mut Zone, ev: &PackSettingsWrite) {
         let path = settings_path(&d, &base, &pack_id);
         if let Err(e) = write_slot(&path, &store) {
             tracing::error!(target: "packsettings", path = %path.display(), "can't save settings: {e}");
-            slot(state(zone), &base, &pack_id).store = before;
             answer(
                 zone,
                 player,
@@ -502,6 +539,7 @@ fn on_write(zone: &mut Zone, ev: &PackSettingsWrite) {
             return;
         }
     }
+    keep(state(zone), &base, &pack_id, store.clone());
     if before.revision == 0 {
         state(zone).stored += 1;
     }

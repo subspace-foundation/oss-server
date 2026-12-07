@@ -639,3 +639,33 @@ fn refused_writes_count_toward_the_rate_limit() {
         ]
     );
 }
+
+#[test]
+fn arenas_with_nothing_stored_are_not_kept_in_memory() {
+    let dir = temp_zone("");
+    let mut h = H::open(&dir.0, true);
+    let player = h.client("Pilot", true, false, None);
+    for i in 0..40 {
+        h.go(player, Some(&format!("roam{i}")));
+    }
+    h.seen(player);
+    assert_eq!(
+        packsettings::cached(&mut h.zone),
+        0,
+        "nothing stored, nothing kept"
+    );
+    let staff = h.client("Keeper", true, true, Some("duel"));
+    h.seen(staff);
+    h.write(staff, 0, 1, 0, &entries(&[("a", "1")]));
+    assert_eq!(h.seen(staff).last(), Some(&result(0, 1, Status::Ok, 1)));
+    assert_eq!(packsettings::cached(&mut h.zone), 1);
+    // and it is still read back for a later entry
+    let later = h.client("Later", true, false, Some("duel"));
+    assert_eq!(
+        h.seen(later),
+        [
+            Seen::Settings(((0, 1, false), entries(&[("a", "1")]))),
+            empty(1, false)
+        ]
+    );
+}
