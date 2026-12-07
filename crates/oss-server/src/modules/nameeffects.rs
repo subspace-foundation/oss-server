@@ -38,7 +38,10 @@
 //! off` to go plain (capability `cmd_nameeffect`). The choice is kept per
 //! name (table `name_effect_worn`). A newly granted effect is worn at once
 //! if the player wears none. An effect the player may no longer wear
-//! (revoked, or no longer in the settings) is taken off.
+//! (revoked, or no longer in the settings) is taken off. Staff and squad
+//! effects are checked again when a player's group or squad changes while
+//! they are on (capman's `GroupChanged`, core's `SquadChanged`), not only at
+//! login.
 //!
 //! Load it after `persist`, `grants` and `extension`.
 //!
@@ -56,9 +59,9 @@ use crate::registry::{Owner, Scope};
 use crate::time::{TICKS_PER_SECOND, Ticks};
 use crate::zone::Zone;
 
-use super::capman::{DEFAULT_GROUP, Groups};
+use super::capman::{DEFAULT_GROUP, GroupChanged, Groups};
 use super::chat::message;
-use super::core::{Action, PlayerAction};
+use super::core::{Action, PlayerAction, SquadChanged};
 use super::extension::{self, ExtensionData};
 use super::grants::{self, Kind};
 use super::persist;
@@ -362,6 +365,8 @@ struct NameEffects {
     catalog: Catalog,
     /// The module, for its timers.
     owner: Owner,
+    /// Numbers waiting `HELLO`s, so a timer answers only its own.
+    next_hello: u64,
 }
 
 /// The effect an online player wears (a player extension).
@@ -373,9 +378,11 @@ struct Worn(u8);
 struct HelloAnswered(Ticks);
 
 /// A `HELLO` that came within a second of the last answer, waiting for the
-/// second to be up, in this arena (a player extension). One per player.
+/// second to be up, in this arena (a player extension). One per player. The
+/// number is its timer's: a timer left over from before a leave answers
+/// nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct HelloWaiting(ArenaId);
+struct HelloWaiting(ArenaId, u64);
 
 fn catalog(zone: &Zone) -> Option<&Catalog> {
     zone.res.get::<NameEffects>().map(|s| &s.catalog)
@@ -586,13 +593,17 @@ fn on_data(zone: &mut Zone, ev: &ExtensionData) {
             if p.ext.get::<HelloWaiting>().is_some() {
                 return;
             }
-            p.ext.insert(HelloWaiting(arena));
-            let Some(owner) = zone.res.get::<NameEffects>().map(|s| s.owner) else {
+            let Some(state) = zone.res.get_mut::<NameEffects>() else {
                 return;
             };
+            let (owner, seq) = (state.owner, state.next_hello);
+            state.next_hello += 1;
+            if let Some(p) = zone.players.get_mut(ev.player) {
+                p.ext.insert(HelloWaiting(arena, seq));
+            }
             let player = ev.player;
             zone.set_timer(owner, TICKS_PER_SECOND - since, 0, move |z| {
-                answer_waiting(z, player);
+                answer_waiting(z, player, seq);
                 false
             });
         }
@@ -600,15 +611,20 @@ fn on_data(zone: &mut Zone, ev: &ExtensionData) {
     }
 }
 
-/// Answers a waiting `HELLO`, if the player is still in the arena it came
-/// from.
-fn answer_waiting(zone: &mut Zone, player: PlayerId) {
+/// Answers waiting `HELLO` number `seq`, if it is still waiting (not
+/// dropped by a leave, nor replaced by a later one) and the player is still
+/// in the arena it came from.
+fn answer_waiting(zone: &mut Zone, player: PlayerId, seq: u64) {
     let Some(p) = zone.players.get_mut(player) else {
         return;
     };
-    let Some(HelloWaiting(arena)) = p.ext.remove::<HelloWaiting>() else {
+    let Some(&HelloWaiting(arena, waiting)) = p.ext.get::<HelloWaiting>() else {
         return;
     };
+    if waiting != seq {
+        return;
+    }
+    p.ext.remove::<HelloWaiting>();
     if p.arena == Some(arena) {
         send_table(zone, player, arena);
     }
@@ -638,7 +654,16 @@ fn kind_changed(zone: &mut Zone, player: PlayerId, id: u32, given: bool) {
             store(zone, player, Some(id));
             set_worn(zone, player, Some(id));
         }
-    } else if let Some(effect) = now
+    } else {
+        recheck(zone, player);
+    }
+}
+
+/// Takes off online `player`'s effect if they may no longer wear it: on a
+/// revoke, and when their group (capman's `GroupChanged`) or squad (core's
+/// `SquadChanged`) changes, which can end a staff or squad effect.
+fn recheck(zone: &mut Zone, player: PlayerId) {
+    if let Some(effect) = worn(zone, player)
         && !allowed_for(zone, player).contains(&effect)
     {
         store(zone, player, None);
@@ -751,7 +776,11 @@ impl Module for NameEffectsModule {
             tracing::warn!(target: "nameeffects", "settings: {w}");
         }
         tracing::info!(target: "nameeffects", effects = catalog.effects.len(), pack = %catalog.pack, "name effects loaded");
-        zone.res.insert(NameEffects { catalog, owner: me });
+        zone.res.insert(NameEffects {
+            catalog,
+            owner: me,
+            next_hello: 0,
+        });
         zone.on::<PlayerAction>(me, Scope::Global, |z, ev| match (ev.action, ev.arena) {
             (Action::Connect, _) => on_connect(z, ev.player),
             (Action::EnterArena, Some(arena)) => on_enter(z, ev.player, arena),
@@ -766,6 +795,8 @@ impl Module for NameEffectsModule {
             _ => {}
         });
         zone.on::<ExtensionData>(me, Scope::Global, on_data);
+        zone.on::<GroupChanged>(me, Scope::Global, |z, ev| recheck(z, ev.player));
+        zone.on::<SquadChanged>(me, Scope::Global, |z, ev| recheck(z, ev.player));
         zone.add_command(
             me,
             "nameeffect",

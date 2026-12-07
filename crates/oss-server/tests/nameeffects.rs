@@ -16,6 +16,7 @@ use oss_proto::s2c::{self, ChatBody, S2CChat};
 use oss_proto::wire::FixedStr;
 
 use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::capman::Groups;
 use oss_server::modules::core as core_mod;
 use oss_server::modules::grants;
 use oss_server::modules::nameeffects::{self, codec::NameEffectsError, codec::NameEffectsMessage};
@@ -135,8 +136,13 @@ Optional = example.test-fx 1.0.0
 Pack = example.test-fx
 Effect1 = Flames
 Effect2 = Sparkles
+Effect3 = Smoke
+Effect4 = Arcs
 Effect6 = Orbit
 Free = 1 2
+Staff = 3
+[NameEffectSquads]
+Vanguard = 4
 ";
 
 struct TempDir(PathBuf);
@@ -500,6 +506,28 @@ fn hello_is_answered_at_most_once_a_second_and_never_dropped() {
     h.tick(200);
     assert!(h.take(b).msgs.is_empty(), "the waiting answer was dropped");
 
+    // A timer left from before a leave answers nothing: Bee leaves and
+    // comes back within the second, is answered at once, and a HELLO right
+    // after waits a full second from that answer.
+    h.tick(100);
+    h.data(b, &[nameeffects::codec::HELLO]);
+    assert_eq!(h.take(b).msgs, [NameEffectsMessage::All(vec![])]);
+    h.data(b, &[nameeffects::codec::HELLO]);
+    h.tick(40);
+    h.go(b, "");
+    assert_eq!(h.take(b).msgs, all(), "the entry's table");
+    h.data(b, &[nameeffects::codec::HELLO]);
+    // (`go` takes 20 ticks: the old timer was due 40 ticks from here, the
+    // new one is due about 80 from here.)
+    h.tick(10);
+    h.data(b, &[nameeffects::codec::HELLO]);
+    h.tick(40);
+    assert!(h.take(b).msgs.is_empty(), "the old timer answers nothing");
+    h.tick(50);
+    assert_eq!(h.take(b).msgs, all(), "answered when its own second is up");
+    h.go(b, "elsewhere");
+    h.take(b);
+
     // Anything else from a client changes nothing.
     h.go(b, "");
     h.take(b);
@@ -513,6 +541,68 @@ fn hello_is_answered_at_most_once_a_second_and_never_dropped() {
     h.data(b, &[0x7f, 1, 2]);
     h.tick(200);
     assert!(h.take(a).msgs.is_empty());
+    assert!(h.take(b).msgs.is_empty());
+    assert_eq!(nameeffects::worn(&h.zone, a), Some(1));
+}
+
+#[test]
+fn a_staff_effect_comes_off_when_its_wearer_leaves_staff() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let boss = h.join("keeper", Client::Packed);
+    let a = h.join("Ace", Client::Packed);
+    h.take(boss);
+    h.take(a);
+
+    h.command(boss, "?nameeffect smoke");
+    assert_eq!(h.take(a).msgs, [NameEffectsMessage::Set(vec![(boss.0, 3)])]);
+
+    // Out of staff mid-session: it comes off at once, for everyone, and
+    // the choice is not kept.
+    let g = h.zone.iface::<dyn Groups>().expect("capman");
+    g.remove_group(&mut h.zone, boss, "test");
+    h.tick(2);
+    assert_eq!(h.take(a).msgs, [NameEffectsMessage::Set(vec![(boss.0, 0)])]);
+    assert_eq!(nameeffects::worn(&h.zone, boss), None);
+    h.command(a, "?nameeffect smoke");
+    assert_eq!(nameeffects::worn(&h.zone, a), None, "not Ace's either");
+
+    // Made staff mid-session: it may be worn.
+    g.set_temp_group(&mut h.zone, a, "sysop");
+    h.tick(2);
+    h.command(a, "?nameeffect smoke");
+    assert_eq!(nameeffects::worn(&h.zone, a), Some(3));
+}
+
+#[test]
+fn a_squad_effect_comes_off_when_its_wearer_leaves_the_squad() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let a = h.join("Ace", Client::Packed);
+    let b = h.join("Bee", Client::Packed);
+    h.take(a);
+    h.take(b);
+
+    h.command(a, "?nameeffect arcs");
+    assert_eq!(nameeffects::worn(&h.zone, a), None, "not in Vanguard");
+
+    // Joining the squad mid-session makes its effect wearable.
+    core_mod::set_squad(&mut h.zone, a, "vanguard");
+    h.tick(2);
+    h.command(a, "?nameeffect arcs");
+    assert_eq!(h.take(b).msgs, [NameEffectsMessage::Set(vec![(a.0, 4)])]);
+
+    // Another squad: it comes off, for everyone.
+    core_mod::set_squad(&mut h.zone, a, "Others");
+    h.tick(2);
+    assert_eq!(h.take(b).msgs, [NameEffectsMessage::Set(vec![(a.0, 0)])]);
+    assert_eq!(nameeffects::worn(&h.zone, a), None);
+
+    // A free effect is untouched by a squad change.
+    h.command(a, "?nameeffect flames");
+    h.take(b);
+    core_mod::set_squad(&mut h.zone, a, "");
+    h.tick(2);
     assert!(h.take(b).msgs.is_empty());
     assert_eq!(nameeffects::worn(&h.zone, a), Some(1));
 }
