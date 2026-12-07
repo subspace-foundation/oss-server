@@ -2,30 +2,43 @@ name: Release
 
 # What this is for.
 #
-# Pushing a version tag builds the zone server and its biller for Linux,
-# Windows and macOS, and attaches them to a GitHub release that is left as a
-# DRAFT. Nothing in this file publishes a release; see "This workflow cannot
-# publish" below.
+# Pushing a version tag builds the SubSpace Foundation Server for Windows,
+# macOS and Linux, with a zone ready to run inside, and attaches the archives
+# to a GitHub release that is left as a DRAFT. Nothing in this file publishes
+# a release; see "This workflow cannot publish" below.
 #
-# One archive per platform: oss-server-<version>-<platform>, where platform is
-# windows-x64 (zip), linux-x64 or macos-arm64 (tar.gz). What is in it:
+# One archive per platform, under a name that does NOT change between
+# releases, so a download page can link to
+#   https://github.com/<owner>/<repo>/releases/latest/download/<name>
+# and never be edited for a new version:
 #
-#   * `oss-server` -- the zone. With no arguments it runs its bundled default
-#     zone, which is compiled into the binary, so the download needs no data
-#     files put anywhere to be a working zone.
+#   subspace-foundation-server-windows-x64.zip
+#   subspace-foundation-server-macos-arm64.tar.gz   (Apple Silicon)
+#   subspace-foundation-server-macos-x64.tar.gz     (Intel)
+#   subspace-foundation-server-linux-x64.tar.gz
+#   SHA256SUMS.txt                                   (all of the above)
+#
+# The version is in the release's title and tag, and in ABOUT.txt inside each
+# archive; `oss-server --version` prints it too.
+#
+# What is in each archive:
+#
+#   * `oss-server` -- the zone server.
+#   * `zone/` -- a zone ready to run, written by release/make-zone.sh: the
+#     bundled zone, open to everyone (a new name keeps the password it first
+#     uses; no shared zone password to dig out of a log), on UDP port 5000,
+#     offering the packs listed in release/zone-packs.txt. The pack zips come
+#     from oss-client (see "Which oss-client" below).
+#   * `start-zone.bat` / `start-zone.command` / `start-zone.sh` -- one per
+#     platform: double-click to run `oss-server --zone <this folder>/zone`.
+#   * `START-HERE.txt` -- start it, play on it, invite friends, add packs.
 #   * `oss-biller` -- the local user database that speaks the SSC billing
-#     protocol. It ships alongside because a zone that wants accounts needs
-#     one, and fetching it separately would be a second download for one
-#     deployment.
-#   * `LICENSE` -- the GPL-2.0-or-later text. A binary handed to someone with
-#     no licence beside it tells them nothing about what they may do with it,
-#     and this licence in particular is one the recipient has rights under.
-#   * `LICENSE-oss-biller` -- the same text, named for the biller, so every
-#     flavour of this download has the same files in the same places.
+#     protocol, for a zone that wants accounts.
+#   * `LICENSE`, `LICENSE-oss-biller` -- the GPL-2.0-or-later text.
 #   * `THIRD-PARTY-NOTICES.txt` -- the crates compiled in and their licences
 #     (the `notices` job below).
-#   * `ABOUT.txt` -- which download this is, what it speaks, and its licence.
-#   * `README.md` -- how to run the thing.
+#   * `ABOUT.txt` -- which download this is, its version, and its licence.
+#   * `README.md` -- the full server documentation.
 #
 # This workflow cannot publish.
 #
@@ -35,62 +48,73 @@ name: Release
 #      fails instead of touching it. A release the lead has published is never
 #      modified by a re-run.
 #   3. No step runs `gh release edit`, and none passes `--latest`.
+#   4. A manual run with `dry_run` builds and checks everything, and uploads
+#      the archives as workflow artifacts only: the `release` job is skipped,
+#      and it is the only job with write access.
 #
-# The sibling oss-core checkout, and why a release has to pin it.
+# Which oss-core, and which oss-client.
 #
 # This repository consumes oss-core as a path dependency from a sibling
-# checkout, so CI checks both repositories out side by side. ci.yml takes the
-# oss-core commit pinned in oss-core.rev, and oss-core-drift.yml tries
-# oss-core's default branch daily.
+# checkout. Both come from the same owner as this repository, so a fork
+# releases its own code (upstream: unchanged). The `check` job resolves each
+# ref once and every job uses it, and the draft release notes record the
+# exact commits:
 #
-# A release is asking a different question -- what is in this file I am handing
-# out -- and "whatever oss-core's main happened to be that afternoon" is not an
-# answer. So the `check` job below resolves a ref once and every build uses it:
-# the SAME tag in oss-core if that tag exists there, otherwise oss-core's
-# default branch, and a `core_ref` input overrides both. The commit it resolved
-# to is recorded in the draft release notes either way, so the release says
-# what it was built from even when it fell back.
+#   * oss-core: the `core_ref` input if given; else the SAME tag in oss-core
+#     if it exists there; else the commit in oss-core.rev at the tagged
+#     commit -- the one CI tested this code against.
+#   * oss-client (only for the pack zips in the zone): the `client_ref` input
+#     if given; else the same tag in oss-client if it exists; else its
+#     default branch.
 #
 # Toolchain, and what is deliberately different from ci.yml.
 #
 #   * RUST_PINNED matches ci.yml exactly, and is bumped by the same procedure,
 #     which is written out beside the value in ci.yml.
-#   * There is NO Swatinem/rust-cache here, which ci.yml uses on every job. A
-#     release build happens a few times a year and its output is handed to
-#     strangers; the build time saved is not worth another input to what is in
-#     the binary. Release builds start from nothing, on purpose.
+#   * There is NO Swatinem/rust-cache here. A release build happens a few
+#     times a year and its output is handed to strangers; release builds start
+#     from nothing, on purpose.
 #   * `--locked` is on every cargo invocation, so the committed Cargo.lock is
-#     what gets built. This also catches a mismatch with the resolved oss-core:
-#     if that checkout no longer satisfies the lockfile, the release fails
-#     rather than shipping a binary nobody meant to build.
+#     what gets built.
+#   * Every action is pinned to a full commit SHA, with its version in a
+#     comment.
 #
-# Platform coverage, stated with its gaps.
+# Platform coverage.
 #
-#   * Linux x86-64, Windows x86-64 and macOS arm64, built on the host runner --
-#     the same three images ci.yml tests on. Nothing is cross-compiled.
-#   * macOS artefacts are arm64 (Apple Silicon) ONLY. `macos-latest` is an
-#     arm64 image, so an Intel Mac is not covered by any file this workflow
-#     produces. The filenames say `macos-arm64` so that gap is legible from
-#     the release page rather than discovered on download.
-#   * The Linux binary is built on `ubuntu-latest`, as ci.yml does, so it
-#     carries whatever glibc floor that image has on the day it runs, and
-#     GitHub rolls that label forward. Pinning the image to an older Ubuntu
-#     would give the binary a fixed, lower floor and widen the distributions it
-#     runs on; that is a deliberate open question, not an oversight.
+#   * Windows x86-64, macOS arm64, macOS x86-64 and Linux x86-64, each built
+#     on a runner of that platform. Nothing is cross-compiled, and each job
+#     checks the runner really is the target its files are named for.
+#   * Linux is built on ubuntu-22.04, not ubuntu-latest, so the binary needs
+#     glibc 2.35 or newer and not whatever the newest image has.
+#   * Nothing is signed. Windows SmartScreen and macOS Gatekeeper warn on first
+#     run; START-HERE.txt says what to do. Signing needs certificates this
+#     workflow does not have.
+#   * Each archive is unpacked and its zone started and pinged on the
+#     platform it was built for, before anything is uploaded.
 
 on:
   push:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+*"
-  # So a release whose build failed halfway can be re-run by hand without
-  # deleting and re-pushing the tag.
+  # Re-run a release whose build failed halfway, without re-pushing the tag;
+  # or, with dry_run, build everything from the branch the run starts on and
+  # publish nothing.
   workflow_dispatch:
     inputs:
       tag:
-        description: "An existing tag to build, e.g. v0.1.0"
-        required: true
+        description: "An existing tag to build, e.g. v0.1.0 (blank with dry_run: the branch this runs on)"
+        required: false
+        default: ""
+      dry_run:
+        description: "Build and check only: archives as workflow artifacts, no release"
+        type: boolean
+        default: false
       core_ref:
-        description: "oss-core ref to build against (blank: the same tag if it exists there, else oss-core's default branch)"
+        description: "oss-core ref to build against (blank: the same tag if oss-core has it, else oss-core.rev)"
+        required: false
+        default: ""
+      client_ref:
+        description: "oss-client ref for the zone's packs (blank: the same tag if oss-client has it, else its default branch)"
         required: false
         default: ""
 
@@ -109,10 +133,12 @@ env:
   # Pinned so the generated notices do not change with a tool upgrade nobody
   # chose. The `cli` feature is what installs the program at all.
   CARGO_ABOUT_VERSION: "0.9.3"
+  PRODUCT: subspace-foundation-server
 
 jobs:
-  # Is this tag fit to release, and what oss-core does it build against?
-  # Everything else waits on these answers.
+  # Is this fit to release, and what does it build against? Everything else
+  # waits on these answers.
+  # ubuntu-latest, as ci.yml tests on; only the Linux build is pinned older.
   check:
     runs-on: ubuntu-latest
     defaults:
@@ -120,107 +146,187 @@ jobs:
         working-directory: oss-server
     outputs:
       tag: ${{ steps.version.outputs.tag }}
+      ref: ${{ steps.version.outputs.ref }}
       version: ${{ steps.version.outputs.version }}
       sha: ${{ steps.version.outputs.sha }}
       core_ref: ${{ steps.core.outputs.ref }}
       core_sha: ${{ steps.core_sha.outputs.sha }}
+      client_ref: ${{ steps.client.outputs.ref }}
+      client_sha: ${{ steps.client_sha.outputs.sha }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: osubspace/oss-server
-          ref: ${{ inputs.tag || github.ref_name }}
-          path: oss-server
+      - name: What to build
+        id: want
+        working-directory: .
+        shell: bash
+        env:
+          TAG_INPUT: ${{ inputs.tag }}
+          DRY: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            echo "ref=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          elif [ -n "$TAG_INPUT" ]; then
+            echo "ref=${TAG_INPUT}" >> "$GITHUB_OUTPUT"
+          elif [ "$DRY" = "true" ]; then
+            echo "ref=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error title=Release::Give a tag, or tick dry_run."
+            exit 1
+          fi
 
-      # A filename that carries a version is a claim about what is inside it.
-      # If the tag and the workspace version disagree, every artefact this
-      # workflow produces would be mislabelled, so stop here instead.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ steps.want.outputs.ref }}
+          path: oss-server
+          persist-credentials: false
+
+      # A release whose tag and workspace version disagree would be
+      # mislabelled everywhere the version is shown, so stop here instead.
+      # A dry run has no tag; it reports the workspace version.
       - name: Tag matches the workspace version
         id: version
         shell: bash
+        env:
+          REF: ${{ steps.want.outputs.ref }}
+          DRY: ${{ inputs.dry_run }}
+          TAG_INPUT: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          tag="${{ inputs.tag || github.ref_name }}"
           manifest="$(sed -n '/^\[workspace\.package\]/,/^\[/ s/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -n1)"
           if [ -z "$manifest" ]; then
             echo "::error title=Release::Could not read version from [workspace.package] in Cargo.toml."
             exit 1
           fi
-          if [ "${tag#v}" != "$manifest" ]; then
-            echo "::error title=Release::Tag ${tag} does not match the workspace version ${manifest} in Cargo.toml. Fix one of them; do not ship a file whose name says a version the build is not."
-            exit 1
+          tag=""
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] || [ -n "$TAG_INPUT" ]; then
+            tag="$REF"
+            if [ "${tag#v}" != "$manifest" ]; then
+              echo "::error title=Release::Tag ${tag} does not match the workspace version ${manifest} in Cargo.toml. Fix one of them."
+              exit 1
+            fi
           fi
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "ref=${REF}" >> "$GITHUB_OUTPUT"
           echo "version=${manifest}" >> "$GITHUB_OUTPUT"
-          # The commit the TAG points at. Not $GITHUB_SHA: on a manual re-run
-          # that is the branch the run was started from, not the tag.
+          # The commit actually checked out. Not $GITHUB_SHA: on a manual
+          # re-run that is the branch the run was started from, not the tag.
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Resolve which oss-core to build against
         id: core
         shell: bash
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          CORE_INPUT: ${{ inputs.core_ref }}
         run: |
           set -euo pipefail
-          tag="${{ inputs.tag || github.ref_name }}"
-          ref="${{ inputs.core_ref }}"
+          repo="https://github.com/${GITHUB_REPOSITORY_OWNER}/oss-core"
+          ref="$CORE_INPUT"
+          if [ -z "$ref" ] && [ -n "$TAG" ] && git ls-remote --exit-code --tags "$repo" "refs/tags/${TAG}" >/dev/null 2>&1; then
+            ref="$TAG"
+            echo "oss-core has ${TAG}; building against it."
+          fi
           if [ -z "$ref" ]; then
-            if git ls-remote --exit-code --tags https://github.com/osubspace/oss-core "refs/tags/${tag}" >/dev/null 2>&1; then
-              ref="$tag"
-              echo "oss-core has ${tag}; building against it."
-            else
-              ref="$(git ls-remote --symref https://github.com/osubspace/oss-core HEAD | sed -n 's#^ref: refs/heads/\([^[:space:]]*\).*#\1#p')"
-              echo "::warning title=Release::oss-core has no ${tag}; falling back to its default branch (${ref}). The release notes record the exact commit."
+            ref="$(grep -v '^#' oss-core.rev | head -n 1 | tr -d '[:space:]')"
+            if ! [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error title=Release::oss-core.rev must hold one full commit hash, got '${ref}'"
+              exit 1
             fi
+            echo "Building against oss-core.rev: ${ref}."
           fi
           echo "ref=${ref}" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: osubspace/oss-core
+          repository: ${{ github.repository_owner }}/oss-core
           ref: ${{ steps.core.outputs.ref }}
           path: oss-core
+          persist-credentials: false
 
       - name: Record the oss-core commit
         id: core_sha
         shell: bash
+        run: echo "sha=$(git -C "$GITHUB_WORKSPACE/oss-core" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve which oss-client the zone's packs come from
+        id: client
+        shell: bash
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          CLIENT_INPUT: ${{ inputs.client_ref }}
         run: |
           set -euo pipefail
-          sha="$(git -C "$GITHUB_WORKSPACE/oss-core" rev-parse HEAD)"
-          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          repo="https://github.com/${GITHUB_REPOSITORY_OWNER}/oss-client"
+          ref="$CLIENT_INPUT"
+          if [ -z "$ref" ] && [ -n "$TAG" ] && git ls-remote --exit-code --tags "$repo" "refs/tags/${TAG}" >/dev/null 2>&1; then
+            ref="$TAG"
+          fi
+          if [ -z "$ref" ]; then
+            ref="$(git ls-remote --symref "$repo" HEAD | sed -n 's#^ref: refs/heads/\([^[:space:]]*\).*#\1#p')"
+          fi
+          echo "oss-client: ${ref}"
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ${{ github.repository_owner }}/oss-client
+          ref: ${{ steps.client.outputs.ref }}
+          path: oss-client
+          persist-credentials: false
+
+      - name: Record the oss-client commit
+        id: client_sha
+        shell: bash
+        run: echo "sha=$(git -C "$GITHUB_WORKSPACE/oss-client" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-11-15
         with:
           toolchain: ${{ env.RUST_PINNED }}
 
-      # ci.yml gates main; this gates the commit the tag actually points at,
-      # which is not necessarily one CI has seen, against the oss-core this
-      # release will be built from. One platform only -- this is a guard
-      # against tagging a broken commit, not a second CI run.
+      # ci.yml gates main; this gates the commit being released, which is not
+      # necessarily one CI has seen, against the oss-core it is built from.
       - run: cargo test --workspace --locked
+
+      # The zone that goes in every archive. Its files are text and zips, the
+      # same on every platform, so it is written once, here, and checked by
+      # starting a zone on it.
+      - run: cargo build --locked -p oss-server
+      - name: Check the zone kit
+        shell: bash
+        run: bash release/test-make-zone.sh --server target/debug/oss-server --client ../oss-client
+      - name: Write the zone
+        shell: bash
+        run: bash release/make-zone.sh --server target/debug/oss-server --client ../oss-client ../release-zone/zone
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: zone
+          path: release-zone/
+          if-no-files-found: error
+          retention-days: 1
 
   # THIRD-PARTY-NOTICES.txt: every crate from crates.io compiled into the
   # programs, with the licence terms it declares and the full text of each
-  # licence it is used under. A binary handed to someone must carry those
-  # notices -- most of the crates are MIT or Apache-2.0, which require it --
-  # and the LICENSE beside the program covers only this project's own code.
-  # Generated per platform from the dependency graph of this build, so each
-  # archive lists exactly what is in it. This project's own crates are left
-  # out. Nothing is compiled here, so one Linux job serves all three.
+  # licence it is used under. Generated per platform from the dependency graph
+  # of this build, so each archive lists exactly what is in it. Nothing is
+  # compiled here, so one Linux job serves all four.
   notices:
     needs: check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: osubspace/oss-server
-          ref: ${{ needs.check.outputs.tag }}
+          ref: ${{ needs.check.outputs.sha }}
           path: oss-server
-      - uses: actions/checkout@v4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: osubspace/oss-core
-          ref: ${{ needs.check.outputs.core_ref }}
+          repository: ${{ github.repository_owner }}/oss-core
+          ref: ${{ needs.check.outputs.core_sha }}
           path: oss-core
+          persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-11-15
         with:
           toolchain: ${{ env.RUST_PINNED }}
 
@@ -312,14 +418,13 @@ jobs:
           if __name__ == "__main__":
               sys.exit(main())
           PY
-
       - name: Generate the crate lists
         shell: bash
         working-directory: oss-server
         run: |
           set -euo pipefail
           mkdir -p ../notices "$RUNNER_TEMP/about"
-          for pair in linux-x64:x86_64-unknown-linux-gnu windows-x64:x86_64-pc-windows-msvc macos-arm64:aarch64-apple-darwin; do
+          for pair in linux-x64:x86_64-unknown-linux-gnu windows-x64:x86_64-pc-windows-msvc macos-arm64:aarch64-apple-darwin macos-x64:x86_64-apple-darwin; do
             platform="${pair%%:*}"; target="${pair#*:}"
             json="$RUNNER_TEMP/about/$platform.json"
             cargo about generate --fail --locked --format json --workspace --target "$target" -o "$json"
@@ -328,7 +433,7 @@ jobs:
           done
           wc -c ../notices/*/*.txt
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: notices
           path: notices/
@@ -341,42 +446,49 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             platform: linux-x64
             archive: tar.gz
+            start: start-zone.sh
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             platform: windows-x64
             archive: zip
+            start: start-zone.bat
           - os: macos-latest
             target: aarch64-apple-darwin
             platform: macos-arm64
             archive: tar.gz
+            start: start-zone.command
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            platform: macos-x64
+            archive: tar.gz
+            start: start-zone.command
     runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: oss-server
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: osubspace/oss-server
-          ref: ${{ needs.check.outputs.tag }}
+          ref: ${{ needs.check.outputs.sha }}
           path: oss-server
-      - uses: actions/checkout@v4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: osubspace/oss-core
-          ref: ${{ needs.check.outputs.core_ref }}
+          repository: ${{ github.repository_owner }}/oss-core
+          ref: ${{ needs.check.outputs.core_sha }}
           path: oss-core
+          persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-11-15
         with:
           toolchain: ${{ env.RUST_PINNED }}
 
-      # The target triple is written into every filename below, so assert the
-      # runner really is that target rather than trusting the label. The day
-      # GitHub changes what an image is, this fails loudly instead of shipping
-      # a file whose name is wrong.
+      # The target is written into every filename below, so assert the runner
+      # really is that target rather than trusting the label.
       - name: Runner is the target this job claims
         shell: bash
         run: |
@@ -406,45 +518,83 @@ jobs:
 
       - run: cargo build --release --locked -p oss-server -p oss-biller
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: notices
           path: notices-download
-
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: zone
+          path: zone-download
 
       - name: Stage the archive
         shell: bash
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          SELF_SHA: ${{ needs.check.outputs.sha }}
         run: |
           set -euo pipefail
-          version="${{ needs.check.outputs.version }}"
-          name="oss-server-${version}-${{ matrix.platform }}"
+          name="${PRODUCT}-${{ matrix.platform }}"
           ext=""
           if [ "$RUNNER_OS" = "Windows" ]; then ext=".exe"; fi
-          mkdir -p "dist/${name}"
-          cp "target/release/oss-server${ext}" "dist/${name}/"
-          cp "target/release/oss-biller${ext}" "dist/${name}/"
-          cp LICENSE "dist/${name}/"
-          cp LICENSE "dist/${name}/LICENSE-oss-biller"
-          cp README.md "dist/${name}/"
-          # The download-artifact step above runs from the workspace root.
-          cp "../notices-download/${{ matrix.platform }}/THIRD-PARTY-NOTICES.txt" "dist/${name}/"
+          d="dist/${name}"
+          mkdir -p "$d"
+          cp "target/release/oss-server${ext}" "$d/"
+          cp "target/release/oss-biller${ext}" "$d/"
+          # The download-artifact steps run from the workspace root.
+          cp -R ../zone-download/zone "$d/zone"
+          cp "release/start/${{ matrix.start }}" "$d/"
+          chmod +x "$d/${{ matrix.start }}" || true
+          cp release/START-HERE.txt "$d/"
+          cp LICENSE "$d/"
+          cp LICENSE "$d/LICENSE-oss-biller"
+          cp README.md "$d/"
+          cp "../notices-download/${{ matrix.platform }}/THIRD-PARTY-NOTICES.txt" "$d/"
           {
-            echo "Open SubSpace zone server ${version} -- open flavour."
+            echo "SubSpace Foundation Server ${VERSION} (${{ matrix.platform }})"
             echo
-            echo "Speaks SubSpace (VIE) and OpenSec. Fully open source under"
-            echo "GPL-2.0-or-later (LICENSE). Source: https://github.com/${GITHUB_REPOSITORY}"
+            echo "The SubSpace Foundation's zone server, built from"
+            echo "https://github.com/${GITHUB_REPOSITORY} at ${SELF_SHA}."
+            echo "Speaks SubSpace (VIE) and OpenSec. Start with START-HERE.txt."
             echo
-            echo "oss-biller, the zone's account database, is under the same licence"
-            echo "(LICENSE-oss-biller)."
+            echo "Fully open source under GPL-2.0-or-later (LICENSE). oss-biller,"
+            echo "the account database, is under the same licence (LICENSE-oss-biller)."
+            echo "The packs in zone/packs say their own licences in their manifests."
             echo
             echo "Third-party software in this download: THIRD-PARTY-NOTICES.txt."
-          } > "dist/${name}/ABOUT.txt"
+          } > "$d/ABOUT.txt"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            # Notepad and cmd.exe expect CRLF; the text files came from git as LF.
+            for f in START-HERE.txt ABOUT.txt; do sed -i 's/$/\r/' "$d/$f"; done
+          fi
           echo "STAGE_NAME=${name}" >> "$GITHUB_ENV"
+
+      # The archive as a stranger gets it: start its zone the way the start
+      # script does, from its own folder, and ask it for a ping.
+      - name: The staged zone starts and answers
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A copy, so the zone's first run (which writes data/, including the
+          # zone's own OpenSec key) never reaches the archive.
+          d="$RUNNER_TEMP/try/${STAGE_NAME}"
+          mkdir -p "$RUNNER_TEMP/try"
+          cp -R "dist/${STAGE_NAME}" "$d"
+          ext=""
+          if [ "$RUNNER_OS" = "Windows" ]; then ext=".exe"; fi
+          ( cd "$d" && exec "./oss-server${ext}" --zone "$(pwd)/zone" ) > server.log 2>&1 &
+          pid=$!
+          ok=0
+          python3 -I tools/zone-ping.py 127.0.0.1 5001 --wait 60 || ok=1
+          kill "$pid" 2>/dev/null || true
+          if [ "$ok" != 0 ]; then cat server.log; exit 1; fi
+          grep -q 'RegisterUnknown is set' server.log || { cat server.log; echo "::error::the staged zone is not open"; exit 1; }
+          [ ! -e "dist/${STAGE_NAME}/zone/data" ] || { echo "::error::the staged zone has a data folder"; exit 1; }
 
       # One download, extracted once, gives one folder:
       #   * tar.gz (Linux, macOS): ONE top-level folder named after the
       #     download, because `tar -xzf` unpacks where it stands. The tar also
-      #     keeps the programs' executable bit.
+      #     keeps the programs' and scripts' executable bit.
       #   * zip (Windows): the folder's CONTENTS at the root of the zip, not
       #     the folder. Explorer's "Extract All" makes a folder named after the
       #     zip, so a folder inside the zip would be a folder inside a folder.
@@ -458,23 +608,23 @@ jobs:
         shell: pwsh
         run: Compress-Archive -Path "dist/$env:STAGE_NAME/*" -DestinationPath "$env:STAGE_NAME.zip"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: oss-server-${{ matrix.platform }}
+          name: ${{ env.PRODUCT }}-${{ matrix.platform }}
           # Relative to the workspace, not to defaults.working-directory.
-          path: oss-server/oss-server-*.${{ matrix.archive }}
+          path: oss-server/${{ env.PRODUCT }}-*.${{ matrix.archive }}
           if-no-files-found: error
 
-  release:
+  # Every archive and one checksum file, as the release will carry them. A dry
+  # run stops here: the files are this run's artifacts.
+  collect:
     needs: [check, build]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    runs-on: ubuntu-22.04
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: downloads
-          pattern: oss-server-*
+          pattern: ${{ env.PRODUCT }}-*
           merge-multiple: true
 
       # One SHA256SUMS.txt over every attached file, in the format
@@ -486,9 +636,55 @@ jobs:
           set -euo pipefail
           mkdir -p upload
           find downloads -type f \( -name '*.tar.gz' -o -name '*.zip' \) -exec cp {} upload/ \;
+          for p in windows-x64.zip macos-arm64.tar.gz macos-x64.tar.gz linux-x64.tar.gz; do
+            [ -f "upload/${PRODUCT}-${p}" ] || { echo "::error::missing ${PRODUCT}-${p}"; exit 1; }
+          done
           cd upload
           sha256sum -- * > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-files
+          path: upload/
+          if-no-files-found: error
+
+      - name: Summary
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          REF: ${{ needs.check.outputs.ref }}
+          CORE_SHA: ${{ needs.check.outputs.core_sha }}
+          CLIENT_SHA: ${{ needs.check.outputs.client_sha }}
+          DRY: ${{ inputs.dry_run }}
+        shell: bash
+        run: |
+          {
+            if [ "$DRY" = "true" ]; then
+              echo "## Dry run: ${PRODUCT} ${VERSION} from ${REF}"
+              echo
+              echo "Nothing was released. The files are this run's \`release-files\` artifact."
+            else
+              echo "## ${PRODUCT} ${VERSION}"
+            fi
+            echo
+            echo "Built against oss-core \`${CORE_SHA}\`; the zone's packs from oss-client \`${CLIENT_SHA}\`."
+            echo
+            echo '```'
+            cat upload/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    needs: [check, collect]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-files
+          path: upload
 
       - name: Draft release
         env:
@@ -501,9 +697,12 @@ jobs:
           SELF_SHA: ${{ needs.check.outputs.sha }}
           CORE_REF: ${{ needs.check.outputs.core_ref }}
           CORE_SHA: ${{ needs.check.outputs.core_sha }}
+          CLIENT_REF: ${{ needs.check.outputs.client_ref }}
+          CLIENT_SHA: ${{ needs.check.outputs.client_sha }}
         shell: bash
         run: |
           set -euo pipefail
+          [ -n "$TAG" ] || { echo "::error title=Release::No tag to release."; exit 1; }
 
           # Refuse to touch a release the lead has already published.
           if gh release view "$TAG" --json isDraft >/dev/null 2>&1; then
@@ -514,38 +713,31 @@ jobs:
             echo "Re-using the existing draft for ${TAG}."
           else
             {
-              echo "Open SubSpace zone server ${VERSION}."
+              echo "SubSpace Foundation Server ${VERSION}: host a SubSpace zone on your own computer."
               echo
-              echo "**What is in the archive.** \`oss-server\` is the zone: run it with no arguments and it serves its bundled default zone on UDP port 5000, with no files to put anywhere. \`oss-biller\` is the local user database, for a zone that wants accounts. \`README.md\` explains both. \`THIRD-PARTY-NOTICES.txt\` lists the libraries compiled in and their licences."
+              echo "**Download** the archive for your computer, unpack it, and double-click \`start-zone\`. It runs a zone on UDP port 5000, open to anyone (a new name keeps the password it first uses), with packs on. \`START-HERE.txt\` inside says how to play on it, invite friends and add packs. A guide for people new to this: https://subspacefoundation.com/download/"
               echo
-              echo "**Platforms.** \`windows-x64\`, \`linux-x64\` and \`macos-arm64\` (Apple Silicon). There is no Intel macOS build."
+              echo "| Computer | Download |"
+              echo "|---|---|"
+              echo "| Windows (64-bit) | \`${PRODUCT}-windows-x64.zip\` |"
+              echo "| Mac with Apple Silicon (M1 and later) | \`${PRODUCT}-macos-arm64.tar.gz\` |"
+              echo "| Mac with an Intel processor | \`${PRODUCT}-macos-x64.tar.gz\` |"
+              echo "| Linux (x86-64, glibc 2.35+) | \`${PRODUCT}-linux-x64.tar.gz\` |"
               echo
-              echo "**Checking what you downloaded.** \`SHA256SUMS.txt\` covers every archive here. On Linux or macOS: \`sha256sum -c SHA256SUMS.txt\`."
+              echo "**Not signed yet.** Windows SmartScreen and macOS Gatekeeper warn the first time; \`START-HERE.txt\` says what to do."
+              echo
+              echo "**Checking what you downloaded.** \`SHA256SUMS.txt\` covers every archive here: \`sha256sum -c SHA256SUMS.txt --ignore-missing\`."
               echo
               echo "**Licence.** GPL-2.0-or-later. The full text is in every archive, and in LICENSE in the repository."
               echo
-              echo "Built from \`${SELF_SHA}\`, against oss-core \`${CORE_REF}\` (\`${CORE_SHA}\`)."
+              echo "Built from \`${SELF_SHA}\`, against oss-core \`${CORE_REF}\` (\`${CORE_SHA}\`); the zone's packs from oss-client \`${CLIENT_REF}\` (\`${CLIENT_SHA}\`)."
             } > notes.md
-            gh release create "$TAG" --draft --title "oss-server ${VERSION}" --notes-file notes.md
+            gh release create "$TAG" --draft --title "SubSpace Foundation Server ${VERSION}" --notes-file notes.md
           fi
 
           gh release upload "$TAG" upload/* --clobber
-
-      - name: Summary
-        env:
-          TAG: ${{ needs.check.outputs.tag }}
-          CORE_REF: ${{ needs.check.outputs.core_ref }}
-          CORE_SHA: ${{ needs.check.outputs.core_sha }}
-        shell: bash
-        run: |
           {
             echo "## Draft release ${TAG}"
             echo
             echo "The release is a **draft**. Nothing is public until someone publishes it by hand."
-            echo
-            echo "Built against oss-core \`${CORE_REF}\` (\`${CORE_SHA}\`)."
-            echo
-            echo '```'
-            cat upload/SHA256SUMS.txt
-            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,17 @@
+# The packs in the zone that ships inside the server download.
+#
+#   <zip, relative to an oss-client checkout>   offer | spare
+#
+# offer: offered to players from the first start (Optional, none required).
+# spare: copied into the zone's packs folder, listed in conf/global.conf, and
+#        switched on by adding it to Optional.
+#
+# Only packs that work with the zone exactly as it ships: no pack here needs
+# a server setting, a map, a helper program or a staff member to do anything.
+packs/voice-menu.zip          offer
+examples/time-trial.zip       offer
+examples/zone-commands.zip    offer
+examples/kill-streak.zip      offer
+examples/arena-clock.zip      offer
+examples/chimes.zip           spare
+examples/lighting.zip         spare

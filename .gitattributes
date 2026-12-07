@@ -2,3 +2,5 @@
 *.png binary
 *.lvl binary
 *.lvz binary
+# Windows runs .bat files; give them the line endings cmd.exe expects.
+*.bat text eol=crlf
