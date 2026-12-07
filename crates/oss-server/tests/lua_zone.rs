@@ -59,7 +59,7 @@ fn temp_zone_with(setting: &str, arena_conf: &str, modules: &[(&str, &str)]) -> 
         ),
         (
             "conf/groupdef.conf".into(),
-            b"[default]\ncmd_luareload = 1\ncmd_luastatus = 1\ncmd_jointeam = 1\ncmd_ping = 1\ncmd_grab = 1\ncmd_lose = 1\ncmd_setup = 1\n"
+            b"[default]\ncmd_luareload = 1\ncmd_luastatus = 1\ncmd_jointeam = 1\ncmd_ping = 1\ncmd_grab = 1\ncmd_lose = 1\ncmd_setup = 1\ncmd_hud = 1\n"
                 .to_vec(),
         ),
         ("conf/staff.conf".into(), Vec::new()),
@@ -851,4 +851,143 @@ on('ball.goal', function(p, b, freq) server.arena_message('goal ' .. b.id .. ' f
     ] {
         assert!(texts.iter().any(|t| t == want), "{want}: {texts:?}");
     }
+}
+
+/// A module that sets the HUD from `?hud <round>`, or sends a banner and a
+/// point with `?hud bang`.
+const HUD_MODULE: &str = "\
+command.add('hud', '', function(p, args)
+  if args == 'bang' then
+    hud.banner('Capture!', { style = 'win', freq = 1 })
+    hud.point(1, 1, p.pid)
+  else
+    hud.state({ phase = 'playing', round = tonumber(args) - 1 })
+    hud.state({ phase = 'playing', round = tonumber(args) })
+  end
+end)";
+
+fn hud_zone() -> TempDir {
+    temp_zone_with(
+        "game",
+        &format!("HudPack = {PACK}\n"),
+        &[("game", HUD_MODULE)],
+    )
+}
+
+fn hud_msgs(h: &mut H, p: PlayerId) -> Vec<oss_server::lua::hud::Message> {
+    h.take(p)
+        .1
+        .iter()
+        .map(|d| oss_server::lua::hud::decode(d).expect("a game HUD message"))
+        .collect()
+}
+
+fn rounds(msgs: &[oss_server::lua::hud::Message]) -> Vec<u16> {
+    msgs.iter()
+        .filter_map(|m| match m {
+            oss_server::lua::hud::Message::State(s) => Some(s.round),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_hud_state_reaches_pack_holders_on_change_and_every_five_seconds() {
+    let dir = hud_zone();
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    let classic = h.join("classic-pilot", false);
+    h.take(a);
+    h.take(classic);
+    h.chat(a, "?hud 3");
+    h.tick(10);
+    // two calls in one go: only the last state is sent, once
+    assert_eq!(rounds(&hud_msgs(&mut h, a)), vec![3]);
+    assert!(h.take(classic).1.is_empty());
+
+    // a change right after waits for the 100 ms gap
+    h.chat(a, "?hud 5");
+    h.chat(a, "?hud 7");
+    h.tick(10);
+    assert_eq!(rounds(&hud_msgs(&mut h, a)), vec![7]);
+
+    // nothing changes: a refresh within five seconds, not before
+    h.tick(400);
+    assert!(hud_msgs(&mut h, a).is_empty());
+    h.tick(110);
+    assert_eq!(rounds(&hud_msgs(&mut h, a)), vec![7]);
+}
+
+#[test]
+fn a_player_entering_gets_the_hud_state_at_once() {
+    let dir = hud_zone();
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    h.chat(a, "?hud 2");
+    h.tick(10);
+    let b = h.join("beta-tester", true);
+    h.tick(10);
+    assert_eq!(rounds(&hud_msgs(&mut h, b)), vec![2]);
+}
+
+#[test]
+fn hud_banners_and_points_go_at_once_to_pack_holders_only() {
+    use oss_server::lua::hud::{Message, Style};
+    let dir = hud_zone();
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    let classic = h.join("classic-pilot", false);
+    h.take(a);
+    h.take(classic);
+    h.chat(a, "?hud bang");
+    let msgs = hud_msgs(&mut h, a);
+    assert_eq!(
+        msgs,
+        vec![
+            Message::Banner {
+                style: Style::Win,
+                freq: Some(1),
+                ms: 3000,
+                text: b"Capture!".to_vec(),
+            },
+            Message::Point {
+                freq: 1,
+                delta: 1,
+                pid: Some(a.0),
+            },
+        ]
+    );
+    assert!(h.take(classic).1.is_empty());
+}
+
+#[test]
+fn the_hud_state_stops_with_its_module() {
+    let dir = hud_zone();
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    h.chat(a, "?hud 1");
+    h.tick(10);
+    h.take(a);
+    std::fs::write(
+        dir.0.join("arenas/(default)/arena.conf"),
+        format!("[Lua]\nModules =\nHudPack = {PACK}\n"),
+    )
+    .expect("write");
+    oss_server::modules::arenaman::reload_config(&mut h.zone);
+    h.tick(600);
+    assert!(hud_msgs(&mut h, a).is_empty());
+}
+
+#[test]
+fn a_reload_drops_the_old_versions_hud_state() {
+    let dir = hud_zone();
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    h.chat(a, "?hud 1");
+    h.tick(10);
+    std::fs::write(dir.0.join("lua/game/main.lua"), "print('no hud')").expect("write");
+    h.chat(a, "?luareload");
+    h.take(a);
+    h.tick(600);
+    assert!(hud_msgs(&mut h, a).is_empty());
 }

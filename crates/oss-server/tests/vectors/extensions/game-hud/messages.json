@@ -1,0 +1,1294 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "game-hud",
+  "spec_version": "0.1.0",
+  "description": "HUD_STATE, HUD_BANNER and HUD_POINT: the worked examples, limits, and every malformed and truncated case.",
+  "cases": [
+    {
+      "id": "decode-state-worked-example",
+      "description": "HUD_STATE: playing round 3, six minutes left and running, an objective, two rows.",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "01020300407e05000316436170747572652074686520656e656d7920666c616702010002000000000001000000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "state",
+          "phase": "playing",
+          "round": 3,
+          "timer": {
+            "ms": 360000,
+            "running": true,
+            "up": false
+          },
+          "objective": "Capture the enemy flag",
+          "scores": [
+            {
+              "freq": 1,
+              "score": 2
+            },
+            {
+              "freq": 0,
+              "score": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-state-worked-example",
+      "description": "HUD_STATE: playing round 3, six minutes left and running, an objective, two rows.",
+      "section": "hud_state-s2c-0x01",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "state",
+          "phase": "playing",
+          "round": 3,
+          "timer": {
+            "ms": 360000,
+            "running": true,
+            "up": false
+          },
+          "objective": "Capture the enemy flag",
+          "scores": [
+            {
+              "freq": 1,
+              "score": 2
+            },
+            {
+              "freq": 0,
+              "score": 1
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "01020300407e05000316436170747572652074686520656e656d7920666c616702010002000000000001000000"
+        }
+      }
+    },
+    {
+      "id": "decode-state-empty",
+      "description": "HUD_STATE with nothing: no phase, no round, no clock, no objective, no rows.",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0100000000000000000000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "state",
+          "phase": "none",
+          "round": 0,
+          "timer": null,
+          "objective": "",
+          "scores": []
+        }
+      }
+    },
+    {
+      "id": "encode-state-empty",
+      "description": "HUD_STATE with nothing: no phase, no round, no clock, no objective, no rows.",
+      "section": "hud_state-s2c-0x01",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "state",
+          "phase": "none",
+          "round": 0,
+          "timer": null,
+          "objective": "",
+          "scores": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0100000000000000000000"
+        }
+      }
+    },
+    {
+      "id": "decode-state-warmup-stopped",
+      "description": "HUD_STATE: warm-up with a stopped clock at 10 s.",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0101010010270000010947657420726561647900"
+      },
+      "expect": {
+        "ok": {
+          "msg": "state",
+          "phase": "warmup",
+          "round": 1,
+          "timer": {
+            "ms": 10000,
+            "running": false,
+            "up": false
+          },
+          "objective": "Get ready",
+          "scores": []
+        }
+      }
+    },
+    {
+      "id": "encode-state-warmup-stopped",
+      "description": "HUD_STATE: warm-up with a stopped clock at 10 s.",
+      "section": "hud_state-s2c-0x01",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "state",
+          "phase": "warmup",
+          "round": 1,
+          "timer": {
+            "ms": 10000,
+            "running": false,
+            "up": false
+          },
+          "objective": "Get ready",
+          "scores": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0101010010270000010947657420726561647900"
+        }
+      }
+    },
+    {
+      "id": "decode-state-clock-up",
+      "description": "HUD_STATE: a clock counting up from 0.",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0102000000000000070000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "state",
+          "phase": "playing",
+          "round": 0,
+          "timer": {
+            "ms": 0,
+            "running": true,
+            "up": true
+          },
+          "objective": "",
+          "scores": []
+        }
+      }
+    },
+    {
+      "id": "encode-state-clock-up",
+      "description": "HUD_STATE: a clock counting up from 0.",
+      "section": "hud_state-s2c-0x01",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "state",
+          "phase": "playing",
+          "round": 0,
+          "timer": {
+            "ms": 0,
+            "running": true,
+            "up": true
+          },
+          "objective": "",
+          "scores": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0102000000000000070000"
+        }
+      }
+    },
+    {
+      "id": "decode-state-timer-zero-shown",
+      "description": "HUD_STATE: a clock at 0, time up, still shown.",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0103ffff00000000010000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "state",
+          "phase": "over",
+          "round": 65535,
+          "timer": {
+            "ms": 0,
+            "running": false,
+            "up": false
+          },
+          "objective": "",
+          "scores": []
+        }
+      }
+    },
+    {
+      "id": "encode-state-timer-zero-shown",
+      "description": "HUD_STATE: a clock at 0, time up, still shown.",
+      "section": "hud_state-s2c-0x01",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "state",
+          "phase": "over",
+          "round": 65535,
+          "timer": {
+            "ms": 0,
+            "running": false,
+            "up": false
+          },
+          "objective": "",
+          "scores": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0103ffff00000000010000"
+        }
+      }
+    },
+    {
+      "id": "decode-state-negative-score",
+      "description": "HUD_STATE: scores can be negative (lives lost).",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "01020000000000000000020200050000000f27fdffffff"
+      },
+      "expect": {
+        "ok": {
+          "msg": "state",
+          "phase": "playing",
+          "round": 0,
+          "timer": null,
+          "objective": "",
+          "scores": [
+            {
+              "freq": 2,
+              "score": 5
+            },
+            {
+              "freq": 9999,
+              "score": -3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-state-negative-score",
+      "description": "HUD_STATE: scores can be negative (lives lost).",
+      "section": "hud_state-s2c-0x01",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "state",
+          "phase": "playing",
+          "round": 0,
+          "timer": null,
+          "objective": "",
+          "scores": [
+            {
+              "freq": 2,
+              "score": 5
+            },
+            {
+              "freq": 9999,
+              "score": -3
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "01020000000000000000020200050000000f27fdffffff"
+        }
+      }
+    },
+    {
+      "id": "decode-state-equal-scores",
+      "description": "HUD_STATE: equal scores are ordered by freq, lowest first.",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0100000000000000000003000004000000030004000000070004000000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "state",
+          "phase": "none",
+          "round": 0,
+          "timer": null,
+          "objective": "",
+          "scores": [
+            {
+              "freq": 0,
+              "score": 4
+            },
+            {
+              "freq": 3,
+              "score": 4
+            },
+            {
+              "freq": 7,
+              "score": 4
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-state-equal-scores",
+      "description": "HUD_STATE: equal scores are ordered by freq, lowest first.",
+      "section": "hud_state-s2c-0x01",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "state",
+          "phase": "none",
+          "round": 0,
+          "timer": null,
+          "objective": "",
+          "scores": [
+            {
+              "freq": 0,
+              "score": 4
+            },
+            {
+              "freq": 3,
+              "score": 4
+            },
+            {
+              "freq": 7,
+              "score": 4
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0100000000000000000003000004000000030004000000070004000000"
+        }
+      }
+    },
+    {
+      "id": "decode-state-largest",
+      "description": "HUD_STATE at its largest: a 64-byte objective (32 two-byte characters), 8 rows, extreme values; 123 bytes.",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "01020c00ffffffff0740c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9080000ffffff7f0100feffff7f0200fdffff7f0300fcffff7f0400fbffff7f0500faffff7f0600f9ffff7f0700f8ffff7f"
+      },
+      "expect": {
+        "ok": {
+          "msg": "state",
+          "phase": "playing",
+          "round": 12,
+          "timer": {
+            "ms": 4294967295,
+            "running": true,
+            "up": true
+          },
+          "objective": "éééééééééééééééééééééééééééééééé",
+          "scores": [
+            {
+              "freq": 0,
+              "score": 2147483647
+            },
+            {
+              "freq": 1,
+              "score": 2147483646
+            },
+            {
+              "freq": 2,
+              "score": 2147483645
+            },
+            {
+              "freq": 3,
+              "score": 2147483644
+            },
+            {
+              "freq": 4,
+              "score": 2147483643
+            },
+            {
+              "freq": 5,
+              "score": 2147483642
+            },
+            {
+              "freq": 6,
+              "score": 2147483641
+            },
+            {
+              "freq": 7,
+              "score": 2147483640
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-state-largest",
+      "description": "HUD_STATE at its largest: a 64-byte objective (32 two-byte characters), 8 rows, extreme values; 123 bytes.",
+      "section": "hud_state-s2c-0x01",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "state",
+          "phase": "playing",
+          "round": 12,
+          "timer": {
+            "ms": 4294967295,
+            "running": true,
+            "up": true
+          },
+          "objective": "éééééééééééééééééééééééééééééééé",
+          "scores": [
+            {
+              "freq": 0,
+              "score": 2147483647
+            },
+            {
+              "freq": 1,
+              "score": 2147483646
+            },
+            {
+              "freq": 2,
+              "score": 2147483645
+            },
+            {
+              "freq": 3,
+              "score": 2147483644
+            },
+            {
+              "freq": 4,
+              "score": 2147483643
+            },
+            {
+              "freq": 5,
+              "score": 2147483642
+            },
+            {
+              "freq": 6,
+              "score": 2147483641
+            },
+            {
+              "freq": 7,
+              "score": 2147483640
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "01020c00ffffffff0740c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9080000ffffff7f0100feffff7f0200fdffff7f0300fcffff7f0400fbffff7f0500faffff7f0600f9ffff7f0700f8ffff7f"
+        }
+      }
+    },
+    {
+      "id": "decode-banner-worked-example",
+      "description": "HUD_BANNER: a win banner for freq 1, three seconds.",
+      "section": "hud_banner-s2c-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "02010100b80b0f467265712031206361707475726573"
+      },
+      "expect": {
+        "ok": {
+          "msg": "banner",
+          "style": "win",
+          "freq": 1,
+          "ms": 3000,
+          "text": "Freq 1 captures"
+        }
+      }
+    },
+    {
+      "id": "encode-banner-worked-example",
+      "description": "HUD_BANNER: a win banner for freq 1, three seconds.",
+      "section": "hud_banner-s2c-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "banner",
+          "style": "win",
+          "freq": 1,
+          "ms": 3000,
+          "text": "Freq 1 captures"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "02010100b80b0f467265712031206361707475726573"
+        }
+      }
+    },
+    {
+      "id": "decode-banner-no-team",
+      "description": "HUD_BANNER: an alert for nobody's team, at the shortest and longest limits.",
+      "section": "hud_banner-s2c-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0202ffff64000121"
+      },
+      "expect": {
+        "ok": {
+          "msg": "banner",
+          "style": "alert",
+          "freq": null,
+          "ms": 100,
+          "text": "!"
+        }
+      }
+    },
+    {
+      "id": "encode-banner-no-team",
+      "description": "HUD_BANNER: an alert for nobody's team, at the shortest and longest limits.",
+      "section": "hud_banner-s2c-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "banner",
+          "style": "alert",
+          "freq": null,
+          "ms": 100,
+          "text": "!"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0202ffff64000121"
+        }
+      }
+    },
+    {
+      "id": "decode-banner-info-long",
+      "description": "HUD_BANNER: info, 60 s, 64 bytes of text.",
+      "section": "hud_banner-s2c-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "02000f2760ea4078787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878"
+      },
+      "expect": {
+        "ok": {
+          "msg": "banner",
+          "style": "info",
+          "freq": 9999,
+          "ms": 60000,
+          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      }
+    },
+    {
+      "id": "encode-banner-info-long",
+      "description": "HUD_BANNER: info, 60 s, 64 bytes of text.",
+      "section": "hud_banner-s2c-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "banner",
+          "style": "info",
+          "freq": 9999,
+          "ms": 60000,
+          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "02000f2760ea4078787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878"
+        }
+      }
+    },
+    {
+      "id": "decode-point-worked-example",
+      "description": "HUD_POINT: freq 1 gains a point, scored by player 7.",
+      "section": "hud_point-s2c-0x03",
+      "op": "decode",
+      "input": {
+        "payload_hex": "03010001000700"
+      },
+      "expect": {
+        "ok": {
+          "msg": "point",
+          "freq": 1,
+          "delta": 1,
+          "pid": 7
+        }
+      }
+    },
+    {
+      "id": "encode-point-worked-example",
+      "description": "HUD_POINT: freq 1 gains a point, scored by player 7.",
+      "section": "hud_point-s2c-0x03",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "point",
+          "freq": 1,
+          "delta": 1,
+          "pid": 7
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "03010001000700"
+        }
+      }
+    },
+    {
+      "id": "decode-point-loss-no-player",
+      "description": "HUD_POINT: freq 0 loses 32768 points, nobody scoring.",
+      "section": "hud_point-s2c-0x03",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0300000080ffff"
+      },
+      "expect": {
+        "ok": {
+          "msg": "point",
+          "freq": 0,
+          "delta": -32768,
+          "pid": null
+        }
+      }
+    },
+    {
+      "id": "encode-point-loss-no-player",
+      "description": "HUD_POINT: freq 0 loses 32768 points, nobody scoring.",
+      "section": "hud_point-s2c-0x03",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "point",
+          "freq": 0,
+          "delta": -32768,
+          "pid": null
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0300000080ffff"
+        }
+      }
+    },
+    {
+      "id": "decode-trailing-bytes-ignored",
+      "description": "Bytes after a message's last field are ignored.",
+      "section": "payload",
+      "op": "decode",
+      "input": {
+        "payload_hex": "03010001000700ffee"
+      },
+      "expect": {
+        "ok": {
+          "msg": "point",
+          "freq": 1,
+          "delta": 1,
+          "pid": 7
+        }
+      }
+    },
+    {
+      "id": "decode-state-trailing-bytes-ignored",
+      "description": "A HUD_STATE with bytes after its rows.",
+      "section": "payload",
+      "op": "decode",
+      "input": {
+        "payload_hex": "010200000000000000000000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "state",
+          "phase": "playing",
+          "round": 0,
+          "timer": null,
+          "objective": "",
+          "scores": []
+        }
+      }
+    },
+    {
+      "id": "decode-empty",
+      "description": "An empty payload.",
+      "section": "payload",
+      "op": "decode",
+      "input": {
+        "payload_hex": ""
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unknown-type",
+      "description": "Type 0x04 is not on this page.",
+      "section": "payload",
+      "op": "decode",
+      "input": {
+        "payload_hex": "04"
+      },
+      "expect": {
+        "error": "unknown_msg"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-type-zero",
+      "description": "Type 0x00 is not on this page.",
+      "section": "payload",
+      "op": "decode",
+      "input": {
+        "payload_hex": "00010203"
+      },
+      "expect": {
+        "error": "unknown_msg"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-short-header",
+      "description": "HUD_STATE cut before the objective length.",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "010200000000000000"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-objective-short",
+      "description": "HUD_STATE whose objective runs past the end.",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0100000000000000000548656c6c"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-no-count",
+      "description": "HUD_STATE ending after its objective, without the row count.",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "01000000000000000000"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-rows-short",
+      "description": "HUD_STATE with two rows promised and one and a half sent.",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0100000000000000000002010005000000000001"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-phase-four",
+      "description": "Phase 4 does not exist.",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0104000000000000000000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-unknown-flag",
+      "description": "Flag bit 3 is unknown.",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0100000000000000090000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-running-without-timer",
+      "description": "Bit 1 (running) without bit 0 (timer).",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0102000000000000020000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-up-without-timer",
+      "description": "Bit 2 (up) without bit 0 (timer).",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0102000000000000040000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-ms-without-timer",
+      "description": "A clock value with no clock shown.",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0102000000100000000000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-objective-65",
+      "description": "An objective length of 65.",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "01000000000000000041616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616100"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-objective-bad-utf8",
+      "description": "An objective that is not UTF-8.",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "01000000000000000002c32800"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "decode-state-nine-rows",
+      "description": "Nine rows.",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0100000000000000000009000000000000010000000000020000000000030000000000040000000000050000000000060000000000070000000000080000000000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-row-freq-none",
+      "description": "A row for freq 0xFFFF.",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0100000000000000000001ffff01000000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-row-freq-10000",
+      "description": "A row for freq 10000.",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0100000000000000000001102701000000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-rows-out-of-order",
+      "description": "Rows lowest score first.",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0100000000000000000002000001000000010002000000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-equal-scores-out-of-order",
+      "description": "Equal scores with the higher freq first.",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0100000000000000000002030004000000010004000000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-state-row-freq-twice",
+      "description": "The same freq in two rows.",
+      "section": "hud_state-s2c-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0100000000000000000002010004000000010003000000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-banner-short",
+      "description": "HUD_BANNER cut in its header.",
+      "section": "hud_banner-s2c-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "020101"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-banner-text-short",
+      "description": "HUD_BANNER whose text runs past the end.",
+      "section": "hud_banner-s2c-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0200ffffb80b0548"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-banner-style-three",
+      "description": "Style 3 does not exist.",
+      "section": "hud_banner-s2c-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0203ffffb80b0148"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-banner-freq-10000",
+      "description": "A banner for freq 10000.",
+      "section": "hud_banner-s2c-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "02001027b80b0148"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-banner-ms-99",
+      "description": "A banner shown for 99 ms.",
+      "section": "hud_banner-s2c-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0200ffff63000148"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-banner-ms-60001",
+      "description": "A banner shown for 60001 ms.",
+      "section": "hud_banner-s2c-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0200ffff61ea0148"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-banner-empty-text",
+      "description": "A banner with no text.",
+      "section": "hud_banner-s2c-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0200ffffb80b00"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-banner-text-65",
+      "description": "A banner with 65 bytes of text.",
+      "section": "hud_banner-s2c-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0200ffffb80b416161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-banner-bad-utf8",
+      "description": "Banner text that is not UTF-8.",
+      "section": "hud_banner-s2c-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0200ffffb80b01ff"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "decode-point-short",
+      "description": "HUD_POINT cut before its pid.",
+      "section": "hud_point-s2c-0x03",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0301000100"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-point-freq-none",
+      "description": "A point for no team.",
+      "section": "hud_point-s2c-0x03",
+      "op": "decode",
+      "input": {
+        "payload_hex": "03ffff0100ffff"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-point-delta-zero",
+      "description": "A point of 0.",
+      "section": "hud_point-s2c-0x03",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0301000000ffff"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-state-rows-unsorted",
+      "description": "Encoding refuses rows out of order.",
+      "section": "hud_state-s2c-0x01",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "state",
+          "phase": "none",
+          "round": 0,
+          "timer": null,
+          "objective": "",
+          "scores": [
+            {
+              "freq": 0,
+              "score": 1
+            },
+            {
+              "freq": 1,
+              "score": 2
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-state-objective-too-long",
+      "description": "Encoding refuses a 65-byte objective.",
+      "section": "hud_state-s2c-0x01",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "state",
+          "phase": "none",
+          "round": 0,
+          "timer": null,
+          "objective": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "scores": []
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-banner-empty",
+      "description": "Encoding refuses an empty banner.",
+      "section": "hud_banner-s2c-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "banner",
+          "style": "info",
+          "freq": null,
+          "ms": 3000,
+          "text": ""
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-point-delta-zero",
+      "description": "Encoding refuses a point of 0.",
+      "section": "hud_point-s2c-0x03",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "point",
+          "freq": 0,
+          "delta": 0,
+          "pid": null
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}
