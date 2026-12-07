@@ -59,7 +59,7 @@ fn temp_zone_with(setting: &str, arena_conf: &str, modules: &[(&str, &str)]) -> 
         ),
         (
             "conf/groupdef.conf".into(),
-            b"[default]\ncmd_luareload = 1\ncmd_luastatus = 1\ncmd_jointeam = 1\ncmd_ping = 1\n"
+            b"[default]\ncmd_luareload = 1\ncmd_luastatus = 1\ncmd_jointeam = 1\ncmd_ping = 1\ncmd_grab = 1\ncmd_lose = 1\ncmd_setup = 1\n"
                 .to_vec(),
         ),
         ("conf/staff.conf".into(), Vec::new()),
@@ -110,6 +110,20 @@ impl H {
             oss_server::timers::run_due(&mut self.zone);
             self.lo.collect(&mut self.zone);
         }
+    }
+
+    /// `p` reports its position at tile `x_tile`, `y_tile`.
+    fn at(&mut self, p: PlayerId, x_tile: i16, y_tile: i16) {
+        let pos = oss_proto::position::C2SPosition {
+            time: self.t as u32 + 1,
+            x: x_tile * 16,
+            y: y_tile * 16,
+            ..Default::default()
+        };
+        let mut buf = Vec::new();
+        pos.encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(1);
     }
 
     fn leave(&mut self, p: PlayerId) {
@@ -660,4 +674,181 @@ fn the_last_player_leaving_empties_the_arena() {
     h.chat(b, "?luastatus");
     let texts = h.texts(b);
     assert!(texts.iter().any(|t| t.contains("> empty")), "{texts:?}");
+}
+
+#[test]
+fn regions_reach_a_module() {
+    use oss_formats::{Chunk, Level, Metadata, Region, RegionBitmap};
+    let mut tiles = RegionBitmap::new();
+    for x in 100..110 {
+        for y in 100..110 {
+            tiles.set(x, y, true);
+        }
+    }
+    let level = Level {
+        metadata: Some(Metadata {
+            reserved: 0,
+            chunks: vec![Chunk::Region(Region::new("base", &tiles))],
+        }),
+        ..Level::default()
+    };
+    let src = "\
+on('region.enter', function(p, r) server.message(p.pid, 'enter ' .. r) end)
+on('region.leave', function(p, r) server.message(p.pid, 'leave ' .. r) end)";
+    let dir = temp_zone_with(
+        "zones",
+        "[General]\nMap = test.lvl\n[Misc]\nRegionCheckInterval = 50\n",
+        &[("zones", src)],
+    );
+    std::fs::create_dir_all(dir.0.join("maps")).expect("mkdir");
+    std::fs::write(dir.0.join("maps/test.lvl"), level.to_bytes()).expect("write");
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    h.set_ship(a, 1);
+    h.at(a, 50, 50);
+    h.tick(60);
+    h.take(a);
+    h.at(a, 105, 105);
+    h.tick(60);
+    let texts = h.texts(a);
+    assert_eq!(texts, vec!["enter base".to_owned()]);
+    h.at(a, 50, 50);
+    h.tick(60);
+    let texts = h.texts(a);
+    assert_eq!(texts, vec!["leave base".to_owned()]);
+}
+
+#[test]
+fn a_kill_passes_module_flags_to_the_killer_and_other_drops_land_on_the_map() {
+    let src = "\
+flags.take(1)
+on('flag.drop', function(p, f, why)
+  server.arena_message('drop ' .. f.id .. ' ' .. why .. ' by ' .. p.name .. ' at ' .. tostring(f.x) .. ',' .. tostring(f.y))
+end)
+on('flag.pickup', function(p, f) server.arena_message('pickup ' .. f.id .. ' by ' .. p.name) end)
+on('player.kill', function(k, d, bounty, n) server.arena_message('kill flags ' .. n) end)
+command.add('grab', '', function(p) flags.give(0, p.pid) end)
+command.add('lose', '', function(p) flags.remove(0) end)";
+    let dir = temp_zone("ctf", &[("ctf", src)]);
+    let mut h = H::new(&dir);
+    use oss_server::modules::flagcore::{self, FlagState};
+    let a = h.join("alpha-tester", false);
+    let b = h.join("beta-tester", false);
+    let arena = h.arena();
+    h.set_ship(a, 1);
+    h.set_ship(b, 2);
+    oss_server::modules::game::set_freq(&mut h.zone, a, 0);
+    oss_server::modules::game::set_freq(&mut h.zone, b, 1);
+    h.tick(2);
+    h.chat(a, "?grab");
+    assert_eq!(h.player(a).flags_carried, 1);
+    h.take(b);
+
+    // b kills a: the killer takes the flag
+    let mut buf = Vec::new();
+    c2s::Death {
+        killer: b.0 as i16,
+        bounty: 40,
+    }
+    .encode(&mut buf);
+    h.zone.handle_packet(a, &buf);
+    h.tick(2);
+    let texts = h.texts(b);
+    let drop = texts
+        .iter()
+        .position(|t| t.starts_with("drop 0 death by alpha-tester"));
+    let pickup = texts.iter().position(|t| t == "pickup 0 by beta-tester");
+    assert!(
+        matches!((drop, pickup), (Some(d), Some(p)) if d < p),
+        "{texts:?}"
+    );
+    assert!(texts.iter().any(|t| t == "kill flags 1"), "{texts:?}");
+    let f = flagcore::get_flag(&h.zone, arena, 0).expect("flag");
+    assert_eq!((f.state, f.carrier), (FlagState::Carried, Some(b)));
+
+    // b changes ship: the flag lands where b was
+    h.at(b, 80, 90);
+    h.set_ship(b, 3);
+    let texts = h.texts(b);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "drop 0 ship by beta-tester at 1280,1440"),
+        "{texts:?}"
+    );
+    let f = flagcore::get_flag(&h.zone, arena, 0).expect("flag");
+    assert_eq!((f.state, f.x, f.y), (FlagState::OnMap, 80, 90));
+    assert_eq!(h.player(b).flags_carried, 0);
+
+    // removed, it is neither on the map nor carried
+    h.chat(b, "?grab");
+    assert_eq!(h.player(b).flags_carried, 1);
+    h.chat(b, "?lose");
+    assert_eq!(h.player(b).flags_carried, 0);
+    let f = flagcore::get_flag(&h.zone, arena, 0).expect("flag");
+    assert!(f.state != FlagState::OnMap && f.carrier.is_none(), "{f:?}");
+}
+
+#[test]
+fn balls_prizes_settings_time_and_hud_reach_a_module() {
+    let src = "\
+command.add('setup', '', function(p)
+  balls.place(0, 4000, 4100)
+  server.prize_arena(13, 1)
+  assert(hud.state({ phase = 'playing', round = 1, objective = 'Push', scores = { [0] = 2 } }))
+  assert(hud.banner('Go!', { style = 'alert', secs = 2 }))
+  assert(hud.point(0, 1, p.pid))
+  server.message(p.pid, 'limit ' .. config.int('limit', 0) .. ' now ' .. tostring(server.now() >= 0))
+end)
+on('ball.pickup', function(p, b) server.arena_message('ball pickup ' .. b.id .. ' by ' .. p.name) end)
+on('ball.fire', function(p, b) server.arena_message('ball fire ' .. b.id .. ' by ' .. p.name) end)
+on('ball.goal', function(p, b, freq) server.arena_message('goal ' .. b.id .. ' for ' .. freq) end)";
+    let dir = temp_zone_with(
+        "soccer",
+        "[Soccer]\nBallCount = 1\nSpawnX = 512\nSpawnY = 512\nSpawnRadius = 1\n[soccer]\nLimit = 42\n",
+        &[("soccer", src)],
+    );
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    let b = h.join("beta-tester", false);
+    let arena = h.arena();
+    h.set_ship(a, 1);
+    h.set_ship(b, 2);
+    oss_server::modules::game::set_freq(&mut h.zone, a, 4);
+    h.tick(2);
+    h.kinds(b);
+    h.chat(a, "?setup");
+    let ball = oss_server::modules::balls::balls(&h.zone, arena)[0];
+    assert_eq!((ball.x, ball.y, ball.carrier), (4000, 4100, None));
+    assert!(h.kinds(b).contains(&s2c::kind::PRIZE_RECEIVE));
+    let texts = h.texts(a);
+    assert!(texts.iter().any(|t| t == "limit 42 now true"), "{texts:?}");
+
+    use oss_server::modules::balls::{BallFire, BallPickup, Goal};
+    h.zone.fire(&BallPickup {
+        arena,
+        player: a,
+        ball: 0,
+    });
+    h.zone.fire(&BallFire {
+        arena,
+        player: a,
+        ball: 0,
+    });
+    h.zone.fire(&Goal {
+        arena,
+        player: a,
+        ball: 0,
+        x: 10,
+        y: 10,
+    });
+    h.tick(2);
+    let texts = h.texts(a);
+    for want in [
+        "ball pickup 0 by alpha-tester",
+        "ball fire 0 by alpha-tester",
+        "goal 0 for 4",
+    ] {
+        assert!(texts.iter().any(|t| t == want), "{want}: {texts:?}");
+    }
 }

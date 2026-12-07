@@ -704,6 +704,8 @@ fn game_action(zone: &mut Zone, arena: ArenaId, module: &str, out: Out) {
                     x: x as i16,
                     y: y as i16,
                     time: now,
+                    // free: no team has touched it
+                    freq: -1,
                     ..Ball::default()
                 },
             );
