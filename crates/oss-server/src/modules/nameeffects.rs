@@ -360,6 +360,8 @@ pub enum NameEffectError {
 /// The loaded catalogue (a zone resource).
 struct NameEffects {
     catalog: Catalog,
+    /// The module, for its timers.
+    owner: Owner,
 }
 
 /// The effect an online player wears (a player extension).
@@ -369,6 +371,11 @@ struct Worn(u8);
 /// When the player's pack last had a `HELLO` answered.
 #[derive(Debug, Clone, Copy)]
 struct HelloAnswered(Ticks);
+
+/// A `HELLO` that came within a second of the last answer, waiting for the
+/// second to be up, in this arena (a player extension). One per player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HelloWaiting(ArenaId);
 
 fn catalog(zone: &Zone) -> Option<&Catalog> {
     zone.res.get::<NameEffects>().map(|s| &s.catalog)
@@ -544,6 +551,7 @@ fn on_enter(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
 fn on_leave(zone: &mut Zone, player: PlayerId, arena: Option<ArenaId>) {
     if let Some(p) = zone.players.get_mut(player) {
         p.ext.remove::<HelloAnswered>();
+        p.ext.remove::<HelloWaiting>();
     }
     let Some(arena) = arena else {
         return;
@@ -556,7 +564,9 @@ fn on_leave(zone: &mut Zone, player: PlayerId, arena: Option<ArenaId>) {
 }
 
 /// `DATA` from a client on the pack: a `HELLO` is answered with the table,
-/// at most once a second; anything else is ignored.
+/// at most once a second. One within a second of the last answer waits for
+/// the second to be up (one waiting answer per player, dropped if the player
+/// leaves the arena first). Anything else is ignored.
 fn on_data(zone: &mut Zone, ev: &ExtensionData) {
     if catalog(zone).is_none_or(|c| c.pack != ev.pack_id)
         || NameEffectsMessage::decode(&ev.payload) != Ok(NameEffectsMessage::Hello)
@@ -567,13 +577,40 @@ fn on_data(zone: &mut Zone, ev: &ExtensionData) {
         return;
     };
     let now = zone.now();
-    let recent = zone
-        .players
-        .get(ev.player)
-        .and_then(|p| p.ext.get::<HelloAnswered>())
-        .is_some_and(|h| now.since(h.0) < TICKS_PER_SECOND);
-    if !recent {
-        send_table(zone, ev.player, arena);
+    let Some(p) = zone.players.get_mut(ev.player) else {
+        return;
+    };
+    let since = p.ext.get::<HelloAnswered>().map(|h| now.since(h.0));
+    match since {
+        Some(since) if since < TICKS_PER_SECOND => {
+            if p.ext.get::<HelloWaiting>().is_some() {
+                return;
+            }
+            p.ext.insert(HelloWaiting(arena));
+            let Some(owner) = zone.res.get::<NameEffects>().map(|s| s.owner) else {
+                return;
+            };
+            let player = ev.player;
+            zone.set_timer(owner, TICKS_PER_SECOND - since, 0, move |z| {
+                answer_waiting(z, player);
+                false
+            });
+        }
+        _ => send_table(zone, ev.player, arena),
+    }
+}
+
+/// Answers a waiting `HELLO`, if the player is still in the arena it came
+/// from.
+fn answer_waiting(zone: &mut Zone, player: PlayerId) {
+    let Some(p) = zone.players.get_mut(player) else {
+        return;
+    };
+    let Some(HelloWaiting(arena)) = p.ext.remove::<HelloWaiting>() else {
+        return;
+    };
+    if p.arena == Some(arena) {
+        send_table(zone, player, arena);
     }
 }
 
@@ -714,7 +751,7 @@ impl Module for NameEffectsModule {
             tracing::warn!(target: "nameeffects", "settings: {w}");
         }
         tracing::info!(target: "nameeffects", effects = catalog.effects.len(), pack = %catalog.pack, "name effects loaded");
-        zone.res.insert(NameEffects { catalog });
+        zone.res.insert(NameEffects { catalog, owner: me });
         zone.on::<PlayerAction>(me, Scope::Global, |z, ev| match (ev.action, ev.arena) {
             (Action::Connect, _) => on_connect(z, ev.player),
             (Action::EnterArena, Some(arena)) => on_enter(z, ev.player, arena),
@@ -723,6 +760,7 @@ impl Module for NameEffectsModule {
                 if let Some(p) = z.players.get_mut(ev.player) {
                     p.ext.remove::<Worn>();
                     p.ext.remove::<HelloAnswered>();
+                    p.ext.remove::<HelloWaiting>();
                 }
             }
             _ => {}
@@ -754,6 +792,7 @@ impl Module for NameEffectsModule {
             set_worn(zone, id, None);
             if let Some(p) = zone.players.get_mut(id) {
                 p.ext.remove::<HelloAnswered>();
+                p.ext.remove::<HelloWaiting>();
             }
         }
         zone.res.remove::<NameEffects>();

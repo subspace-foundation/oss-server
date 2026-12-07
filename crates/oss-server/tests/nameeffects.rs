@@ -97,7 +97,7 @@ fn result_json<T>(
 fn message_vectors() {
     let doc: serde_json::Value = serde_json::from_str(MESSAGES).expect("json");
     let cases = doc["cases"].as_array().expect("cases");
-    assert_eq!(cases.len(), 31, "the vendored messages.json has 31 cases");
+    assert_eq!(cases.len(), 32, "the vendored messages.json has 32 cases");
     for case in cases {
         let id = case["id"].as_str().expect("id");
         let got = match case["op"].as_str().expect("op") {
@@ -462,7 +462,7 @@ fn entering_and_leaving_an_arena() {
 }
 
 #[test]
-fn hello_is_answered_at_most_once_a_second() {
+fn hello_is_answered_at_most_once_a_second_and_never_dropped() {
     let dir = temp_zone();
     let mut h = H::new(&dir);
     let a = h.join("Ace", Client::Packed);
@@ -470,18 +470,39 @@ fn hello_is_answered_at_most_once_a_second() {
     h.command(a, "?nameeffect 1");
     h.take(a);
     h.take(b);
+    let all = || vec![NameEffectsMessage::All(vec![(a.0, 1)])];
 
-    // Just entered: the table went out then, so a HELLO at once waits.
+    // Just entered: the table went out then, so a HELLO at once waits for
+    // the second to be up, and a second one while it waits adds nothing.
+    h.data(b, &[nameeffects::codec::HELLO]);
     h.data(b, &[nameeffects::codec::HELLO]);
     assert!(h.take(b).msgs.is_empty());
-    h.tick(100);
-    h.data(b, &[nameeffects::codec::HELLO]);
-    assert_eq!(h.take(b).msgs, [NameEffectsMessage::All(vec![(a.0, 1)])]);
-    h.data(b, &[nameeffects::codec::HELLO]);
-    assert!(h.take(b).msgs.is_empty(), "a second within the second");
+    h.tick(50);
+    assert!(h.take(b).msgs.is_empty(), "not before the second is up");
+    h.tick(60);
+    assert_eq!(h.take(b).msgs, all(), "answered once, when it is up");
     assert!(h.take(a).msgs.is_empty(), "the answer goes to Bee alone");
 
+    // A second later a HELLO is answered at once.
+    h.tick(100);
+    h.data(b, &[nameeffects::codec::HELLO]);
+    assert_eq!(h.take(b).msgs, all());
+    h.tick(200);
+    assert!(h.take(b).msgs.is_empty(), "nothing waits after an answer");
+
+    // A waiting answer is dropped when the player leaves the arena: the
+    // next arena's entry sends its own table.
+    h.data(b, &[nameeffects::codec::HELLO]);
+    assert_eq!(h.take(b).msgs, all(), "over a second since the last");
+    h.data(b, &[nameeffects::codec::HELLO]);
+    h.go(b, "elsewhere");
+    assert_eq!(h.take(b).msgs, [NameEffectsMessage::All(vec![])]);
+    h.tick(200);
+    assert!(h.take(b).msgs.is_empty(), "the waiting answer was dropped");
+
     // Anything else from a client changes nothing.
+    h.go(b, "");
+    h.take(b);
     h.tick(100);
     h.data(
         b,
@@ -490,6 +511,7 @@ fn hello_is_answered_at_most_once_a_second() {
             .expect("encode"),
     );
     h.data(b, &[0x7f, 1, 2]);
+    h.tick(200);
     assert!(h.take(a).msgs.is_empty());
     assert!(h.take(b).msgs.is_empty());
     assert_eq!(nameeffects::worn(&h.zone, a), Some(1));

@@ -1568,7 +1568,7 @@
     },
     {
       "id": "decode-over-150",
-      "description": "A count of 151 is malformed, before any entry is read.",
+      "description": "A count of 151 is malformed: the count is checked before the length, so the missing entries do not make it truncated.",
       "section": "errors",
       "op": "decode",
       "input": {
@@ -1641,6 +1641,21 @@
       "tags": [
         "negative",
         "security"
+      ]
+    },
+    {
+      "id": "decode-short-before-entries",
+      "description": "The length is checked before the entries: two promised, one present (and its pid 0xFFFF) is truncated, not malformed.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1202ffff01"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
       ]
     },
     {
