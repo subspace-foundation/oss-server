@@ -18,6 +18,9 @@ privcmd_sg_tinfo
 cmd_aa
 cmd_az
 
+; add and remove bots with the Bots pack (the bots module)
+managebots
+
 cmd_attmod
 
 cmd_moveflag

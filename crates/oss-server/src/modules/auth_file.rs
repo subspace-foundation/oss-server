@@ -97,6 +97,12 @@ fn passwd(zone: &mut Zone) -> Option<Arc<crate::config::ConfigFile>> {
     zone.cfg.open(None, "passwd.conf").ok()
 }
 
+/// Whether `passwd.conf` lists `name` under `[Users]` (any entry, locked
+/// ones included): the `bots` module keeps such names for their owners.
+pub fn has_user(zone: &mut Zone, name: &str) -> bool {
+    passwd(zone).is_some_and(|f| f.get("users", name).is_some())
+}
+
 /// What the command line said about logins that no config file covers.
 ///
 /// The runtime puts one of these in the zone's resources before the modules
