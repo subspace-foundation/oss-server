@@ -757,3 +757,245 @@ fn hostile_compressed_frames_are_dropped_and_the_zone_carries_on() {
     h.frame(p, c2s_compressed(&inner));
     assert_eq!(ext_frames(&h.packets(p)).len(), 1);
 }
+
+// ---- a long pack list (`pack_list`, spec page `extension-packet` 0.8.0) ------
+
+/// A zone whose catalog holds `n` packs, the first three required, each
+/// with its own invented archive. Returns the files and each pack's id, hash
+/// and required flag, in catalog order.
+/// Zone files: path and contents.
+type Files = Vec<(String, Vec<u8>)>;
+/// A catalog pack: id, archive hash, required.
+type CatalogPack = (String, [u8; 32], bool);
+
+fn big_catalog(n: usize) -> (Files, Vec<CatalogPack>) {
+    let mut files: Files = Vec::new();
+    let mut packs = Vec::new();
+    for i in 0..n {
+        let id = format!("example.catalog-pack-{i:02}");
+        let zip = format!("PK\x05\x06 invented archive {i}").into_bytes();
+        packs.push((id.clone(), sha256(&zip), i < 3));
+        files.push((format!("packs/{id}-1.0.0.zip"), zip));
+    }
+    let list = |req: bool| {
+        packs
+            .iter()
+            .filter(|(_, _, r)| *r == req)
+            .map(|(id, _, _)| format!("{id} 1.0.0"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    files.push((
+        "conf/global.conf".into(),
+        format!(
+            "[Packs]\nRequired = {}\nOptional = {}\n",
+            list(true),
+            list(false)
+        )
+        .into_bytes(),
+    ));
+    for (path, data) in base_files() {
+        if !path.starts_with("conf/global.conf") && !path.starts_with("arenas/orphan") {
+            files.push((path.into(), data.to_vec()));
+        }
+    }
+    (files, packs)
+}
+
+fn temp_zone_owned(files: &Files) -> TempDir {
+    let refs: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(p, d)| (p.as_str(), d.as_slice()))
+        .collect();
+    temp_zone(&refs)
+}
+
+fn caps_with(caps: Capabilities) -> Frame {
+    Frame::control(Message::Caps(Caps {
+        ext_protocol: 1,
+        api_version: 1,
+        caps,
+        packs: vec![],
+    }))
+}
+
+/// The extension frames the player was sent, with `COMPRESSED` ones
+/// unwrapped, each with its size on the wire before unwrapping.
+fn frames_unwrapped(packets: &[Vec<u8>]) -> Vec<(Frame, usize)> {
+    packets
+        .iter()
+        .filter(|d| d.first() == Some(&ext::TYPE))
+        .map(|d| {
+            let f = Frame::decode(d, Via::Sized).expect("server sends valid frames");
+            match &f.message {
+                Message::Compressed(body) => (
+                    Frame::decode(&unpack(body), Via::Sized).expect("valid inner frame"),
+                    d.len(),
+                ),
+                _ => (f, d.len()),
+            }
+        })
+        .collect()
+}
+
+/// Runs the handshake with `offer` and returns the CAPS_ACK and the
+/// `PACK_LIST` frames that followed it, with their sizes.
+fn handshake(
+    h: &mut H,
+    p: PlayerId,
+    offer: Capabilities,
+) -> (ext::CapsAck, Vec<(ext::PackList, usize)>) {
+    h.packets(p);
+    h.frame(p, caps_with(offer));
+    let mut got = frames_unwrapped(&h.packets(p)).into_iter();
+    let Some((
+        Frame {
+            message: Message::CapsAck(ack),
+            ..
+        },
+        _,
+    )) = got.next()
+    else {
+        panic!("the first frame is not CAPS_ACK");
+    };
+    let lists = got
+        .map(|(f, n)| match f.message {
+            Message::PackList(l) => (l, n),
+            other => panic!("expected only PACK_LIST after CAPS_ACK, got {other:?}"),
+        })
+        .collect();
+    (ack, lists)
+}
+
+#[test]
+fn a_pack_list_client_is_offered_all_24_packs() {
+    let (files, packs) = big_catalog(24);
+    let dir = temp_zone_owned(&files);
+    let mut h = H::new(&dir);
+    // with and without a larger datagram: frames of up to 1168 or 480 bytes
+    for (name, max_datagram, max_frame) in [
+        ("list-tester-a", Some(1200), 1168),
+        ("list-tester-b", None, 480),
+    ] {
+        let p = h.login(name);
+        let (ack, lists) = handshake(
+            &mut h,
+            p,
+            Capabilities {
+                compress: vec![ext::compression::ZSTD],
+                max_datagram,
+                pack_list: true,
+                ..Capabilities::default()
+            },
+        );
+        assert!(ack.caps.pack_list);
+        assert!(
+            ack.packs.is_empty(),
+            "CAPS_ACK lists no packs with pack_list"
+        );
+        assert!(lists.len() > 1, "24 packs take several frames");
+        let mut list = ext::PackListBuilder::new();
+        for (l, size) in &lists {
+            assert!(*size <= max_frame, "{size} > {max_frame}");
+            list.add(l).expect("a valid list");
+        }
+        assert!(list.is_complete());
+        let got = list.into_packs();
+        assert_eq!(got.len(), 24);
+        for (i, (id, sha, required)) in packs.iter().enumerate() {
+            let a = &got[i];
+            assert_eq!(
+                (&a.pack.id, a.pack.sha256, a.required),
+                (id, *sha, *required)
+            );
+            assert_eq!(usize::from(a.pack_idx), i);
+        }
+
+        // the last pack is offered: it downloads, and its DATA is routed
+        let last = &got[23];
+        h.frame(
+            p,
+            Frame::control(Message::PackWant {
+                sha256: last.pack.sha256,
+            }),
+        );
+        let blob = ext_frames(&h.packets(p));
+        assert!(
+            matches!(&blob[..], [Frame { message: Message::PackBlob { sha256, .. }, .. }] if *sha256 == last.pack.sha256),
+            "{blob:?}"
+        );
+        h.frame(p, Frame::data(last.pack_idx, vec![1, 2]));
+        assert_eq!(
+            ext_frames(&h.packets(p)),
+            vec![Frame::data(last.pack_idx, vec![2, 1])]
+        );
+    }
+}
+
+#[test]
+fn a_client_without_pack_list_gets_the_packs_that_fit() {
+    let (files, packs) = big_catalog(24);
+    let dir = temp_zone_owned(&files);
+    let mut h = H::new(&dir);
+    let p = h.login("old-client-tester");
+    let (ack, lists) = handshake(&mut h, p, Capabilities::default());
+    assert!(lists.is_empty(), "no PACK_LIST without the grant");
+    assert!(!ack.caps.pack_list);
+    let n = ack.packs.len();
+    assert!((3..24).contains(&n), "a cut list, {n} packs");
+    // required first, then the optional ones in catalog order
+    for (i, a) in ack.packs.iter().enumerate() {
+        assert_eq!(a.pack.id, packs[i].0);
+        assert_eq!(a.required, i < 3);
+    }
+    // a pack left out is not offered to this client
+    h.frame(
+        p,
+        Frame::control(Message::PackWant {
+            sha256: packs[23].1,
+        }),
+    );
+    let got = ext_frames(&h.packets(p));
+    assert!(
+        matches!(
+            &got[..],
+            [Frame {
+                message: Message::PackUnavailable { reason: 1, .. },
+                ..
+            }]
+        ),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn a_pack_list_client_of_a_zone_without_packs_gets_an_empty_list() {
+    let files: Files = base_files()
+        .into_iter()
+        .filter(|(p, _)| !p.starts_with("arenas/"))
+        .map(|(p, d)| {
+            if p == "conf/global.conf" {
+                (p.into(), b"[Chat]\nMessageReliable = 1\n".to_vec())
+            } else {
+                (p.into(), d.to_vec())
+            }
+        })
+        .collect();
+    let dir = temp_zone_owned(&files);
+    let mut h = H::new(&dir);
+    let p = h.login("empty-list-tester");
+    let (ack, lists) = handshake(
+        &mut h,
+        p,
+        Capabilities {
+            pack_list: true,
+            ..Capabilities::default()
+        },
+    );
+    assert!(ack.caps.pack_list && ack.packs.is_empty());
+    let [(l, _)] = &lists[..] else {
+        panic!("expected one PACK_LIST, got {lists:?}");
+    };
+    assert_eq!(l.total, 0);
+    assert!(l.packs.is_empty());
+}
