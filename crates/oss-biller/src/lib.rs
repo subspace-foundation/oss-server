@@ -102,6 +102,11 @@ pub fn zone_password(bytes: &[u8]) -> Result<String, String> {
 }
 
 /// Biller settings.
+///
+/// Fields are added as the biller grows ([`BillerConfig::zones`] was), so
+/// code outside this repository should build it with
+/// `..BillerConfig::default()` after the fields it sets; a full struct
+/// literal stops compiling at the next new field.
 #[derive(Debug, Clone)]
 pub struct BillerConfig {
     /// Password zones must send in their connect packet (`Billing:Password`),
@@ -119,6 +124,12 @@ pub struct BillerConfig {
 
 /// Looks up the zone a connect password belongs to, so every zone can have
 /// its own password and be refused on its own.
+///
+/// Implementors must compare passwords in constant time, and should keep
+/// only hashes of them, not the passwords. The key [`ZonePasswords::zone_for`]
+/// returns is logged, as the zone's name in the biller's log lines, so it
+/// must not be a secret: use a zone id, never the password or something
+/// made from it.
 pub trait ZonePasswords: Send + Sync {
     /// The zone's key for `password` (as received, one character a byte), or
     /// `None` to refuse the zone.
