@@ -60,9 +60,14 @@ switches are 1 (on) or 0 (off).
 
 ## How it sees a win
 
-Version 0.3.0 of the server API doesn't tell modules when a team wins
-the flag game. That arrives with `flag.win` in 0.4.0. Until then the module
-looks at the flags ten times a second. When every flag on the map is owned
-by one team, and then every flag is reset off the map, that team has won.
-So the arena's `Flag:WinDelay` must be longer than a tenth of a second (its
-default is two seconds).
+Version 0.3.0 of the server API doesn't tell modules when a team wins the
+flag game; that comes with `flag.win` in 0.4.0. Until then the module looks
+at the flags ten times a second. When every flag in play is on the map and
+owned by one team, and then none is owned by that team and none is carried,
+the flag game has reset them for that team's win. Flags that respawn after a
+win are neutral, so the win is seen even if they come back before the next
+look. A `FlagCount` range works too: slots not in play are left out.
+
+Two limits until `flag.win`: the arena's `Flag:WinDelay` must be longer than
+a tenth of a second (its default is two seconds), and a staff flag reset
+while one team owns every flag counts as that team's win.
