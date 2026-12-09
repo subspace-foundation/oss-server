@@ -9,6 +9,7 @@ use std::rc::Rc;
 use oss_sandbox::{Limits, Value};
 use oss_server::lua::api::{BallView, FlagView, Out, PlayerInfo, Shared, Target};
 use oss_server::lua::engine::{Engine, Step, chat_kind};
+use oss_server::lua::ledger::{Access, Book, Cap, Purse};
 use oss_server::lua::map::Region;
 use oss_server::lua::settings::{self, SettingsError};
 use serde_json::{Value as Json, json};
@@ -17,6 +18,7 @@ const API: &str = include_str!("vectors/extensions/lua-server-api/api.json");
 const GAME_EVENTS: &str = include_str!("vectors/extensions/lua-server-api/game-events.json");
 const GAME_MODES: &str = include_str!("vectors/extensions/lua-server-api/game-modes.json");
 const API_0_4: &str = include_str!("vectors/extensions/lua-server-api/api-0-4.json");
+const API_0_5: &str = include_str!("vectors/extensions/lua-server-api/api-0-5.json");
 const SETTINGS: &str = include_str!("vectors/extensions/lua-server-api/settings.json");
 const SANDBOX: [(&str, &str, usize); 5] = [
     (
@@ -137,6 +139,28 @@ fn out_json(o: &Out) -> Json {
         Out::CommandAdd(name) => json!({ "command_add": name }),
         Out::Hud(payload) | Out::HudMark { payload, .. } => json!({ "hud": hex(payload) }),
         Out::HudState(state) => json!({ "hud": hex(&state.encode()) }),
+        Out::Wallet {
+            pid,
+            money,
+            exp,
+            reason,
+            notice,
+            ..
+        } => json!({ "wallet": {
+            "pid": pid, "money": money, "exp": exp, "reason": reason,
+            "notice": notice.as_ref().map(|n| json!({ "kind": n.kind, "text": n.text })),
+        } }),
+        Out::Item {
+            pid,
+            key,
+            ship,
+            delta,
+            count,
+            reason,
+            ..
+        } => json!({ "item": {
+            "pid": pid, "key": key, "ship": ship, "delta": delta, "count": count, "reason": reason,
+        } }),
     }
 }
 
@@ -243,6 +267,7 @@ fn shared(host: &Json) -> Rc<RefCell<Shared>> {
                 .collect(),
         );
     }
+    ledger(host, &mut s);
     if let Some(store) = host["store"].as_object() {
         s.store = store
             .iter()
@@ -250,6 +275,79 @@ fn shared(host: &Json) -> Rc<RefCell<Shared>> {
             .collect();
     }
     Rc::new(RefCell::new(s))
+}
+
+/// The test ledger (0.5.0): `ledger`, `pstore` and `store_mode`.
+fn ledger(host: &Json, s: &mut Shared) {
+    s.module = "test".to_owned();
+    s.store_none = host["store_mode"].as_str() == Some("none");
+    if let Some(ps) = host["pstore"].as_object() {
+        let mut p = s.pstore.borrow_mut();
+        for (name, kv) in ps {
+            p.data.insert(
+                name.to_ascii_lowercase(),
+                kv.as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_owned()))
+                    .collect(),
+            );
+        }
+    }
+    let l = &host["ledger"];
+    if !l.is_object() {
+        return;
+    }
+    let n = |j: &Json, d: u32| j.as_u64().map_or(d, |v| v as u32);
+    s.access = l["access"].as_object().map(|a| Access {
+        earn_per_player_hour: n(&a["earn_per_player_hour"], 0),
+        spend_per_player_hour: n(&a["spend_per_player_hour"], 0),
+        items: a["items"]
+            .as_array()
+            .map(|i| i.iter().map(|k| k.as_str().unwrap().to_owned()).collect())
+            .unwrap_or_default(),
+        items_per_player_hour: n(&a["items_per_player_hour"], 0),
+    });
+    let c = Cap::default();
+    let mut book = Book {
+        here: l["here"].as_bool().unwrap_or(true),
+        fail: l["fail"].as_bool().unwrap_or(false),
+        cap: Cap {
+            money: n(&l["cap"]["money"], c.money),
+            exp: n(&l["cap"]["exp"], c.exp),
+            items: n(&l["cap"]["items"], c.items),
+        },
+        catalog: l["catalog"]
+            .as_object()
+            .map(|o| {
+                o.iter()
+                    .map(|(k, v)| (k.clone(), v.as_u64().unwrap() as u16))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ..Book::default()
+    };
+    for (pid, w) in l["wallets"].as_object().into_iter().flatten() {
+        let pid: u16 = pid.parse().unwrap();
+        let Some(p) = s.players.iter().find(|p| p.pid == pid) else {
+            continue;
+        };
+        let mut purse = Purse {
+            name: p.name.to_ascii_lowercase(),
+            ship: p.ship,
+            money: w["money"].as_u64().unwrap() as u32,
+            exp: w["exp"].as_u64().unwrap() as u32,
+            ..Purse::default()
+        };
+        for (hull, items) in w["items"].as_object().into_iter().flatten() {
+            let hull: usize = hull.parse().unwrap();
+            for (k, c) in items.as_object().unwrap() {
+                purse.hulls[hull].insert(k.clone(), c.as_u64().unwrap() as u16);
+            }
+        }
+        book.purses.insert(pid, purse);
+    }
+    s.ledger = Some(Rc::new(RefCell::new(book)));
 }
 
 fn game(engine: &mut Engine, kind: &str, d: &Json, now: u64) -> Step {
@@ -434,6 +532,11 @@ fn server_game_mode_vectors() {
 #[test]
 fn server_api_0_4_vectors() {
     check("api-0-4", API_0_4, 57);
+}
+
+#[test]
+fn server_api_0_5_vectors() {
+    check("api-0-5", API_0_5, 57);
 }
 
 #[test]

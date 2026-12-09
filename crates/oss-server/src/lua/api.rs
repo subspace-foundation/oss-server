@@ -303,6 +303,38 @@ pub enum Out {
     /// The arena's HUD state from `hud.state`, encoded when it is sent so
     /// its clock is current.
     HudState(super::hud::State),
+    /// A wallet change the ledger allowed (0.5.0): what the ledger stores.
+    Wallet {
+        /// Player.
+        pid: u16,
+        /// Money moved, negative for a debit.
+        money: i64,
+        /// Experience moved, negative for a debit.
+        exp: i64,
+        /// The module's reason.
+        reason: String,
+        /// The `REWARD` notice, if any.
+        notice: Option<super::ledger::Notice>,
+        /// When, on the book's clock (ms).
+        at: i64,
+    },
+    /// An item change the ledger allowed (0.5.0).
+    Item {
+        /// Player.
+        pid: u16,
+        /// Item key.
+        key: String,
+        /// Hull, 0-7.
+        ship: u8,
+        /// Items moved, negative for a take.
+        delta: i32,
+        /// The hull's count afterwards.
+        count: u16,
+        /// The module's reason.
+        reason: String,
+        /// When, on the book's clock (ms).
+        at: i64,
+    },
 }
 
 /// The module's data that outlives a version of its script: saved data, the
@@ -338,6 +370,20 @@ pub struct Shared {
     sends: (u64, u32),
     /// Host second and actions in it.
     pub(crate) actions: (u64, u32),
+    /// The module's name, as the ledger records it (0.5.0).
+    pub module: String,
+    /// The ledger as the arena's modules see it now; `None`: none.
+    pub ledger: Option<Rc<RefCell<super::ledger::Book>>>,
+    /// The module's ledger access; `None`: none.
+    pub access: Option<super::ledger::Access>,
+    /// Host times of the module's recent changing ledger calls.
+    pub(crate) changes: std::collections::VecDeque<u64>,
+    /// The module has changed a balance (staff are told when it stops).
+    pub used_ledger: bool,
+    /// The module's per-player data, zone-wide.
+    pub pstore: Rc<RefCell<super::ledger::PlayerStore>>,
+    /// The module keeps no saved data (a bundle's `store = "none"`).
+    pub store_none: bool,
 }
 
 impl Shared {
@@ -572,6 +618,9 @@ impl Api for ServerApi {
             "get",
             lua.create_function(move |lua, key: mlua::Value| {
                 let key = store_key(&key)?;
+                if s.borrow().store_none {
+                    return Ok(mlua::Value::Nil);
+                }
                 match s.borrow().store.get(&key) {
                     Some(v) => Ok(mlua::Value::String(lua.create_string(v)?)),
                     None => Ok(mlua::Value::Nil),
@@ -591,6 +640,9 @@ impl Api for ServerApi {
                     _ => return Err(runtime("a saved value must be a string or nil")),
                 };
                 let mut sh = s.borrow_mut();
+                if sh.store_none {
+                    return Err(runtime("this module keeps no saved data"));
+                }
                 let old = sh.store.get(&key).map_or(0, |v| key.len() + v.len());
                 let new = value.as_ref().map_or(0, |v| key.len() + v.len());
                 if sh.store_size() - old + new > MAX_STORE {
@@ -605,6 +657,7 @@ impl Api for ServerApi {
             })?,
         )?;
         env.raw_set("store", store)?;
+        super::ledger::install(self, lua, env, host)?;
         super::game::install(self, lua, env, host)
     }
 }

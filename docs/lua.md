@@ -149,7 +149,7 @@ runs, and the module gets them, typed, in `settings`:
   load, and `?luastatus` says which setting.
 - A manifest is refused, and the module doesn't load, when it is not valid
   TOML, breaks a rule of the spec, has an `id` other than the module's
-  folder name, or needs a newer API than the server's (0.4).
+  folder name, or needs a newer API than the server's (0.5).
 - The manifest's `pack` is the module's pack when `[Lua] Modules` names
   none.
 
@@ -167,6 +167,58 @@ its tile count, `map.pick(name)` a random tile's centre (a spawn point), and
 not a win, and a flag game a module runs with `flags.take` decides its own.
 `server.arena_message(text, sound)` plays a sound with the message on
 classic clients.
+
+## Money, items and per-player data
+
+Since API 0.5.0 a module can pay and charge players and give and take their
+items through the zone's ledger, the `items` module (see
+[ADR 0001](adr/0001-native-ledger.md)). It never writes a balance: it calls
+`wallet.credit`, `wallet.debit`, `items.give` and `items.take` (and reads
+with `wallet.get` and `items.count`), and the ledger checks each call, stores
+it as a ledger row with the module's name and reason, and tells the player
+(a pack holder gets `REWARD` and `INVENTORY`). A refused call returns `nil`
+and a code such as `short` or `rate`, and changes nothing.
+
+A module has no access until the arena's configuration gives it some:
+
+```ini
+; arena.conf
+[Modules]
+AttachModules = items        ; the ledger runs here
+[Ledger]
+MoneyPerCall = 1000000       ; the most one call may move (defaults shown)
+ExpPerCall = 1000000
+ItemsPerCall = 1000
+[Ledger.streaks]             ; one section per module
+EarnPerPlayerHour = 500      ; money, and separately exp, per player per hour; 0 = no credits
+SpendPerPlayerHour = 0       ; 0 = no debits
+Items = gate-badge fuel      ; the item keys it may count, give and take
+ItemsPerPlayerHour = 3       ; items given per player per hour; 0 = no gives
+```
+
+These are the four values of a feature bundle's `[uses] ledger`. Items are
+named by their key in the catalogue:
+
+```ini
+; global.conf
+[Item7]
+Name = Gate Badge
+Key = gate-badge             ; 1-32 of a-z, 0-9, _ and -
+```
+
+An item without a `Key` can't be reached from Lua. The hourly limits are
+rolling windows taken from the ledger rows, so they hold across reloads,
+reconnects and restarts. A module's changing calls are also limited to 20 a
+second. Calls are answered from the ledger as it was when the call began;
+the change is stored right after the call, in one transaction. If storing
+fails then, the change is dropped, and online staff who see moderator chat
+are told. They are also told when a module that has changed a balance is
+stopped: unloaded, or disabled for overruns.
+
+`pstore.get(pid, key)` and `pstore.set(pid, key, value)` keep up to 4 KiB of
+strings per player and module, keyed by the player's name, in the persist
+database (`lua_pstore`), so a streak or a chosen look follows the player
+into any arena the module runs in.
 
 ## Example
 
@@ -188,4 +240,5 @@ same way as `ctf` runs the announcer.
 `crates/oss-server/tests/lua_vectors.rs` runs the spec's conformance vectors
 for the server API, and `crates/oss-server/tests/gamehud_vectors.rs` those of
 the game HUD messages. `crates/oss-server/tests/lua_zone.rs` runs modules in a
-test zone.
+test zone, and `crates/oss-server/tests/lua_ledger.rs` a module using the
+ledger and per-player data.
