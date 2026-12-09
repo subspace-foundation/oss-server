@@ -2,7 +2,10 @@
 //! and time online from a fixed arena configuration, the ledger row each
 //! payment writes, saturation at both ends, the staff wallet commands and
 //! their capabilities, and the in-place upgrade of an older wallet database.
-//! Every name and amount here is invented for the test.
+//! Kills are real death packets; flag pickups and wins and goals are fired
+//! as the events flagcore and balls raise (synthetic: those need a map and
+//! carried flags or balls). Every name and amount here is invented for the
+//! test.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -63,6 +66,20 @@ MinPlayers = 2
 A = 1
 ";
 
+/// Time spent spectating counts, and a kill costs money.
+const SPECTIME: &str = "\
+[Modules]
+AttachModules = items rewards
+[Rewards]
+KillMoney = -5000
+OnlineMoney = 2
+OnlineInterval = 2
+OnlineSpectators = 1
+MinPlayers = 1
+[Misc]
+A = 1
+";
+
 /// Rewards attached without items: pays nothing.
 const NO_ITEMS: &str = "\
 [Modules]
@@ -107,17 +124,22 @@ fn temp_zone() -> TempDir {
     let dir = std::env::temp_dir().join(format!("oss-rewards-{}-{nanos}-{n}", std::process::id()));
     std::fs::create_dir(&dir).expect("a directory of this name already exists");
     let owned = TempDir(dir);
-    // Staff groups need a checked password: the staff member has one.
+    // Staff groups need a checked password: the staff members have one.
     let passwd = format!(
-        "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n[Users]\ntest-boss = {}\n",
-        oss_server::modules::auth_file::hash_password("test-boss", "x")
+        "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n[Users]\ntest-boss = {}\narena-boss = {}\n",
+        oss_server::modules::auth_file::hash_password("test-boss", "x"),
+        oss_server::modules::auth_file::hash_password("arena-boss", "x"),
     );
-    let files: [(&str, &str); 6] = [
+    let files: [(&str, &str); 7] = [
         ("conf/global.conf", GLOBAL),
         ("conf/passwd.conf", &passwd),
         ("conf/groupdef.conf", GROUPS),
-        ("conf/staff.conf", "[(global)]\ntest-boss = smod\n"),
+        (
+            "conf/staff.conf",
+            "[(global)]\ntest-boss = smod\n[noitems]\narena-boss = smod\n",
+        ),
         ("arenas/(default)/arena.conf", ARENA),
+        ("arenas/spectime/arena.conf", SPECTIME),
         ("arenas/noitems/arena.conf", NO_ITEMS),
     ];
     for (path, data) in files {
@@ -267,7 +289,20 @@ impl H {
         )
     }
 
+    /// `killed` reports being killed by `killer` (a real death packet).
     fn kill(&mut self, killer: PlayerId, killed: PlayerId) {
+        let mut buf = Vec::new();
+        c2s::Death {
+            killer: killer.0 as i16,
+            bounty: 0,
+        }
+        .encode(&mut buf);
+        self.send(killed, &buf);
+        self.tick(1);
+    }
+
+    /// The kill event as `game` raises it, for victims that send no packet.
+    fn kill_event(&mut self, killer: PlayerId, killed: PlayerId) {
         let arena = self.arena(killer);
         self.zone.fire(&KillAnnounced {
             arena,
@@ -321,7 +356,7 @@ fn teammate_and_self_kills_pay_nothing() {
     let a = h.join("alpha-pilot", None, 0);
     let b = h.join("beta-pilot", None, 0);
     h.kill(a, b);
-    h.kill(a, a);
+    h.kill_event(a, a);
     assert_eq!(h.wallet(a), (1000, 0));
     assert_eq!(ledger(&h, "alpha-pilot").len(), 1, "only the start row");
 }
@@ -428,24 +463,91 @@ fn a_goal_pays_the_scorer_and_their_teammates() {
     );
 }
 
+/// How many `online` rows `name` has.
+fn online_rows(h: &H, name: &str) -> usize {
+    ledger(h, name).iter().filter(|r| r.4 == "online").count()
+}
+
 #[test]
-fn time_online_pays_every_interval_in_a_ship() {
+fn time_online_pays_every_interval_in_a_ship_and_pauses_while_spectating() {
     let dir = temp_zone();
     let mut h = H::new(&dir);
     let a = h.join("alpha-pilot", None, 0);
+    let b = h.join("beta-pilot", None, 1);
     let s = h.join("spec-pilot", None, 0);
     h.ship(s, 8);
+    // Past the first payment's stagger (at most OnlineInterval - 1 seconds).
+    h.tick(1200);
+    let (a0, b0) = (
+        online_rows(&h, "alpha-pilot"),
+        online_rows(&h, "beta-pilot"),
+    );
+    assert!(a0 >= 1 && b0 >= 1);
+    // OnlineInterval = 3 seconds: three payments in any nine seconds.
     let before = h.wallet(a);
-    // OnlineInterval = 3 seconds: three payments in nine seconds.
     h.tick(900);
+    assert_eq!(online_rows(&h, "alpha-pilot"), a0 + 3);
+    assert_eq!(online_rows(&h, "beta-pilot"), b0 + 3);
     assert_eq!(h.wallet(a), (before.0 + 15, before.1 + 3));
     assert_eq!(h.wallet(s), (1000, 0), "spectators earn nothing by default");
+    assert!(h.wallet(b).0 > 1000, "the second ship earns too");
     let rows = ledger(&h, "alpha-pilot");
-    assert!(
-        rows.iter()
-            .take(3)
-            .all(|r| r.4 == "online" && r.0 == 5 && r.2 == 1)
+    assert_eq!(rows[0], (5, rows[0].1, 1, rows[0].3, "online".to_string()));
+
+    // A brief spectate pauses the count; it isn't reset. Pay at second 3
+    // of the count: spectate after second 2 for 10 seconds, come back, and
+    // the next payment comes one counted second later.
+    let paid = online_rows(&h, "alpha-pilot");
+    while online_rows(&h, "alpha-pilot") == paid {
+        h.tick(100);
+    }
+    h.tick(200);
+    h.ship(a, 8);
+    h.set_freq(a, 0);
+    h.tick(1000);
+    let paused = online_rows(&h, "alpha-pilot");
+    assert_eq!(paused, paid + 1, "no payment while spectating");
+    h.ship(a, 0);
+    h.set_freq(a, 0);
+    h.tick(100);
+    assert_eq!(
+        online_rows(&h, "alpha-pilot"),
+        paused + 1,
+        "the count carried over"
     );
+}
+
+#[test]
+fn time_online_needs_min_players() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-pilot", None, 0);
+    h.tick(3000);
+    assert_eq!(h.wallet(a), (1000, 0), "a lone ship earns nothing");
+    assert_eq!(online_rows(&h, "alpha-pilot"), 0);
+}
+
+#[test]
+fn online_spectators_count_when_the_arena_says_so_and_a_negative_reward_stops_at_0() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-pilot", Some("spectime"), 0);
+    let s = h.join("spec-pilot", Some("spectime"), 1);
+    h.ship(s, 8);
+    h.set_freq(s, 1);
+    h.tick(1000);
+    assert!(online_rows(&h, "spec-pilot") >= 3, "spectating counts here");
+    assert!(online_rows(&h, "alpha-pilot") >= 3);
+    // KillMoney = -5000 here: a kill costs, down to 0 and no further.
+    let b = h.join("beta-pilot", Some("spectime"), 1);
+    let before = h.wallet(a).0;
+    assert!(before < 5000);
+    h.kill(a, b);
+    let kill = ledger(&h, "alpha-pilot")
+        .into_iter()
+        .find(|r| r.4 == "kill")
+        .expect("a kill row");
+    assert_eq!(kill, (-i64::from(before), 0, 0, 0, "kill".to_string()));
 }
 
 #[test]
@@ -478,19 +580,95 @@ fn balances_saturate_at_both_ends() {
 }
 
 #[test]
-fn staff_commands_need_their_capability() {
+fn every_staff_command_is_refused_without_the_capability_in_both_forms() {
     let dir = temp_zone();
     let mut h = H::new(&dir);
     let a = h.join("alpha-pilot", None, 0);
     let b = h.join("beta-pilot", None, 1);
-    h.command_to(a, b, "?give 500");
-    h.command(a, "?setmoney beta-pilot:9");
-    h.command(a, "?showmoney beta-pilot:");
+    for cmd in ["give 500", "giveexp 50", "setmoney 9", "showmoney"] {
+        h.command_to(a, b, &format!("?{cmd}"));
+        let (name, args) = cmd.split_once(' ').unwrap_or((cmd, ""));
+        h.command(a, &format!("?{name} beta-pilot:{args}"));
+    }
     assert_eq!(h.wallet(b), (1000, 0));
+    assert_eq!(ledger(&h, "beta-pilot").len(), 1, "only the start row");
     assert!(
         h.take(a).iter().all(|l| !l.contains("beta-pilot")),
         "nothing about the wallet is shown"
     );
+}
+
+#[test]
+fn staff_of_one_arena_cannot_touch_wallets_even_their_own() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let boss = h.join("arena-boss", Some("noitems"), 0);
+    let b = h.join("beta-pilot", None, 1);
+    let c = h.join("gamma-pilot", Some("noitems"), 1);
+    h.take(boss);
+    h.command(boss, "?give beta-pilot:5000");
+    h.command(boss, "?give arena-boss:777777");
+    h.command(boss, "?giveexp gamma-pilot:5");
+    h.command(boss, "?setmoney arena-boss:9");
+    h.command_to(boss, c, "?give 5000");
+    h.command_to(boss, boss, "?give 5000");
+    h.command(boss, "?showmoney beta-pilot:");
+    let refusal = "Wallets are zone-wide: this needs zone-wide staff rights.";
+    assert_eq!(h.take(boss), vec![refusal.to_string(); 7]);
+    assert_eq!(h.wallet(boss), (1000, 0));
+    assert_eq!(h.wallet(b), (1000, 0));
+    assert_eq!(h.wallet(c), (1000, 0));
+    // Their own wallet, with no target, needs only the command's capability.
+    h.command(boss, "?showmoney");
+    let lines = h.take(boss);
+    assert_eq!(lines[0], "arena-boss has 1000. Experience: 0.");
+}
+
+#[test]
+fn a_fake_victim_pays_nothing() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-pilot", None, 0);
+    let b = h.join("beta-pilot", None, 1);
+    let f = h.join("fake-pilot", None, 1);
+    h.zone.players.get_mut(f).expect("player").kind = ClientKind::Fake;
+    h.kill_event(a, f);
+    assert_eq!(h.wallet(a), (1000, 0));
+    h.kill(a, b);
+    assert_eq!(h.wallet(a), (1025, 3));
+}
+
+#[test]
+fn the_bundled_groups_give_wallet_commands_to_mod_smod_sysop_and_god() {
+    use oss_server::modules::capman::Capabilities;
+    let mut src = oss_server::default_zone::source();
+    src.insert(
+        "conf/staff.conf",
+        "[(global)]\nsome-mod = mod\nsome-smod = smod\nsome-sysop = sysop\nsome-god = god\n",
+    );
+    let mut zone = ServerBuilder::with_source(src).build_zone().expect("zone");
+    assert!(zone.modules.is_loaded("rewards"));
+    let cm = zone.iface::<dyn Capabilities>().expect("capman");
+    for prefix in ["cmd", "privcmd"] {
+        for (cmd, lowest) in [
+            ("showmoney", "some-mod"),
+            ("give", "some-smod"),
+            ("giveexp", "some-smod"),
+            ("setmoney", "some-smod"),
+        ] {
+            let cap = format!("{prefix}_{cmd}");
+            let names = ["some-mod", "some-smod", "some-sysop", "some-god"];
+            let from = names.iter().position(|n| *n == lowest).expect("listed");
+            for (i, name) in names.iter().enumerate() {
+                assert_eq!(
+                    cm.has_capability_by_name(&mut zone, name, &cap),
+                    i >= from,
+                    "{name} {cap}"
+                );
+            }
+            assert!(!cm.has_capability_by_name(&mut zone, "a-player", &cap));
+        }
+    }
 }
 
 #[test]
@@ -600,12 +778,17 @@ fn an_older_wallet_database_is_upgraded_in_place() {
     assert_eq!(h.wallet(a), (700, 0), "money kept, experience starts at 0");
     assert_eq!(items::hull(&h.zone, a, 0).len(), 1, "the hull is kept");
     h.kill(a, b);
-    assert_eq!(
-        ledger(&h, "alpha-pilot"),
-        vec![
-            (25, 725, 3, 3, "kill".to_string()),
-            (-300, 700, 0, 0, "buy".to_string()),
-            (1000, 1000, 0, 0, "start".to_string()),
-        ]
-    );
+    let upgraded = vec![
+        (25, 725, 3, 3, "kill".to_string()),
+        (-300, 700, 0, 0, "buy".to_string()),
+        (1000, 1000, 0, 0, "start".to_string()),
+    ];
+    assert_eq!(ledger(&h, "alpha-pilot"), upgraded);
+    // A second start finds the new columns there and changes nothing.
+    drop(h);
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-pilot", None, 0);
+    assert_eq!(h.wallet(a), (725, 3));
+    assert_eq!(items::hull(&h.zone, a, 0).len(), 1);
+    assert_eq!(ledger(&h, "alpha-pilot"), upgraded);
 }

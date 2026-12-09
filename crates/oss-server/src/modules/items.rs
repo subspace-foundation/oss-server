@@ -250,6 +250,12 @@ struct Change<'a> {
 
 fn write(db: &Connection, c: &Change<'_>) -> rusqlite::Result<()> {
     let tx = db.unchecked_transaction()?;
+    write_in(&tx, c)?;
+    tx.commit()
+}
+
+/// Writes one change inside the caller's transaction.
+fn write_in(tx: &Connection, c: &Change<'_>) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO items_wallet (name, money, exp) VALUES (?1, ?2, ?3)
          ON CONFLICT (name) DO UPDATE SET money = excluded.money, exp = excluded.exp",
@@ -287,7 +293,7 @@ fn write(db: &Connection, c: &Change<'_>) -> rusqlite::Result<()> {
             ],
         )?;
     }
-    tx.commit()
+    Ok(())
 }
 
 /// What [`read`] finds: money, experience and hulls.
@@ -652,11 +658,9 @@ pub fn exp(zone: &Zone, player: PlayerId) -> Option<u32> {
 }
 
 /// Adds `money` to a player's money and `exp` to their experience (negative
-/// takes away), each saturating at 0 and `u32::MAX`, as one ledger row with
-/// `reason` holding the changes as they were made after saturating. Sends
-/// the pack holder `INVENTORY` when money changed. Returns the new money and
+/// takes away): [`change_wallets`] for one player. Returns the new money and
 /// experience, or `None` if the player has no wallet or the change could not
-/// be stored (nothing changes then). A change of nothing writes no row.
+/// be stored (nothing changes then).
 pub fn change_wallet(
     zone: &mut Zone,
     player: PlayerId,
@@ -664,38 +668,90 @@ pub fn change_wallet(
     exp: i64,
     reason: &str,
 ) -> Option<(u32, u32)> {
-    let w = wallet(zone, player)?;
-    let new_money = clamp_u32(i64::from(w.money).saturating_add(money));
-    let new_exp = clamp_u32(i64::from(w.exp).saturating_add(exp));
-    let change = Change {
-        key: &w.key,
-        money: new_money,
-        delta: i64::from(new_money) - i64::from(w.money),
-        exp: new_exp,
-        exp_delta: i64::from(new_exp) - i64::from(w.exp),
-        ship: 0,
-        hull: None,
-        reason,
-        item: (0, 0),
-    };
-    if change.delta == 0 && change.exp_delta == 0 {
-        return Some((new_money, new_exp));
-    }
-    let money_moved = change.delta != 0;
-    match persist::with_db(zone, |db| write(db, &change)) {
-        Some(Ok(())) => {}
-        other => {
-            tracing::warn!(target: "items", pid = player.0, "wallet change not stored: {other:?}");
-            return None;
+    change_wallets(zone, &[(player, money, exp)], reason)
+        .into_iter()
+        .next()
+        .flatten()
+}
+
+/// Applies `(player, money, exp)` changes, each saturating at 0 and
+/// `u32::MAX`, as one database transaction: one ledger row per player whose
+/// wallet moved, holding the changes as made after saturating, all with
+/// `reason`. A player listed twice gets both changes, in order. Sends
+/// `INVENTORY` to each pack holder whose money moved. Returns each entry's
+/// new money and experience, or `None` for a player with no wallet. If the
+/// transaction can't be stored, nothing changes and every entry is `None`.
+pub fn change_wallets(
+    zone: &mut Zone,
+    changes: &[(PlayerId, i64, i64)],
+    reason: &str,
+) -> Vec<Option<(u32, u32)>> {
+    // (player, key, money before, exp before, money after, exp after)
+    let mut rows: Vec<(PlayerId, String, u32, u32, u32, u32)> = Vec::new();
+    let mut out = Vec::with_capacity(changes.len());
+    for &(player, money, exp) in changes {
+        let current = rows
+            .iter()
+            .rev()
+            .find(|r| r.0 == player)
+            .map(|r| (r.4, r.5))
+            .or_else(|| wallet(zone, player).map(|w| (w.money, w.exp)));
+        let (Some((m0, e0)), Some(key)) = (current, wallet(zone, player).map(|w| w.key.clone()))
+        else {
+            out.push(None);
+            continue;
+        };
+        let m1 = clamp_u32(i64::from(m0).saturating_add(money));
+        let e1 = clamp_u32(i64::from(e0).saturating_add(exp));
+        out.push(Some((m1, e1)));
+        if (m1, e1) != (m0, e0) {
+            rows.push((player, key, m0, e0, m1, e1));
         }
     }
-    let w = wallet_mut(zone, player)?;
-    w.money = new_money;
-    w.exp = new_exp;
-    if money_moved {
-        send_inventory(zone, player);
+    if rows.is_empty() {
+        return out;
     }
-    Some((new_money, new_exp))
+    let stored = persist::with_db(zone, |db| {
+        let tx = db.unchecked_transaction()?;
+        for (_, key, m0, e0, m1, e1) in &rows {
+            write_in(
+                &tx,
+                &Change {
+                    key,
+                    money: *m1,
+                    delta: i64::from(*m1) - i64::from(*m0),
+                    exp: *e1,
+                    exp_delta: i64::from(*e1) - i64::from(*e0),
+                    ship: 0,
+                    hull: None,
+                    reason,
+                    item: (0, 0),
+                },
+            )?;
+        }
+        tx.commit()
+    });
+    match stored {
+        Some(Ok(())) => {}
+        other => {
+            tracing::warn!(target: "items", payees = rows.len(), %reason, "wallet changes not stored: {other:?}");
+            return vec![None; changes.len()];
+        }
+    }
+    let mut moved = Vec::new();
+    for (player, _, m0, _, m1, e1) in rows {
+        if let Some(w) = wallet_mut(zone, player) {
+            w.money = m1;
+            w.exp = e1;
+        }
+        if m1 != m0 && !moved.contains(&player) {
+            moved.push(player);
+        }
+    }
+    for p in moved {
+        send_inventory(zone, p);
+    }
+    out
 }
 
 // ---- effects ----------------------------------------------------------------

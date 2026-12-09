@@ -5,7 +5,8 @@
 //! too; in other arenas it pays nothing. Every amount is read from the
 //! arena's `[Rewards]` section when the event happens, so a settings change
 //! applies at once. Each amount defaults to 0: attaching the module changes
-//! nothing until the arena sets some.
+//! nothing until the arena sets some. A negative amount takes away (a
+//! penalty), never below 0.
 //!
 //! ```ini
 //! [Rewards]
@@ -19,26 +20,33 @@
 //! GoalExp = 0
 //! GoalTeamMoney = 0      ; to the scorer's teammates in ships
 //! GoalTeamExp = 0
-//! OnlineMoney = 0        ; every OnlineInterval seconds in the arena
+//! OnlineMoney = 0        ; every OnlineInterval seconds of play
 //! OnlineExp = 0
 //! OnlineInterval = 0     ; seconds; 0 = off
-//! OnlineSpectators = 0   ; 1: spectators earn the online reward too
-//! MinPlayers = 2         ; event rewards need this many players in ships
+//! OnlineSpectators = 0   ; 1: time spent spectating counts too
+//! MinPlayers = 2         ; every reward needs this many players in ships
 //! ```
 //!
-//! A kill of a teammate, or of oneself, pays nothing. `MinPlayers` applies to
-//! the event rewards (kills, flags and goals), not to time online. A player's
-//! online time counts in seconds spent in the arena (in a ship unless
-//! `OnlineSpectators`), carries over between payments, and starts again on
-//! entering the arena.
+//! Nothing is paid while fewer than `MinPlayers` players (fake players not
+//! counted) are in ships in the arena; that holds for time online too, so a
+//! lone ship can't earn by idling. A kill pays nothing when the victim is a
+//! teammate, the killer themself or a fake player.
 //!
-//! Every reward is one call to [`items::change_wallet`], so it writes one
-//! ledger row holding both the money and the experience it paid, and
-//! balances saturate at 0 and `u32::MAX`.
+//! **Time online** counts the seconds a player spends in the arena in a ship
+//! (or spectating too, with `OnlineSpectators = 1`) while `MinPlayers` is
+//! met. The count pauses, and is kept, while the player spectates or the
+//! arena is below `MinPlayers`; it restarts from 0 when they leave the arena.
+//! Each payment takes `OnlineInterval` counted seconds. A player's first
+//! payment comes up to `OnlineInterval - 1` seconds later than that (by
+//! player id), so players who arrive together are not all paid on the same
+//! tick; after that they are paid every `OnlineInterval` counted seconds.
 //!
-//! **Staff commands** (load-wide, gated by capabilities through `cmdman`:
-//! `cmd_<name>` when typed in public with a `name:` target, `privcmd_<name>`
-//! when sent privately to the player):
+//! Payments go through [`items::change_wallets`]: each payee gets one ledger
+//! row holding both the money and the experience paid, a payment to many
+//! players (a flag win, a goal's team, one second's online payments) is one
+//! database transaction, and balances saturate at 0 and `u32::MAX`.
+//!
+//! **Staff commands**, loaded zone-wide:
 //!
 //! - `?give <amount> [reason]` adds money (a negative amount takes it away);
 //! - `?giveexp <amount> [reason]` does the same for experience;
@@ -46,12 +54,22 @@
 //! - `?showmoney [count]` shows money, experience and the last ledger rows
 //!   (default 10, at most 50); without a target, the sender's own.
 //!
-//! The target is the player a command is sent to privately, or the
-//! `name:` in front of the arguments (`?give Some Pilot:500 event prize`).
-//! Only players who are online have a wallet to change. The ledger reason
-//! records which staff member made the change.
+//! The target is the player a command is sent to privately, or the `name:`
+//! in front of the arguments (`?give Some Pilot:500 event prize`). Only
+//! players who are online have a wallet to change.
+//!
+//! Wallets are zone-wide, so these commands need the capability twice:
+//! `cmdman` checks the sender's current group as for any command
+//! (`cmd_<name>`, `privcmd_<name>` or `rprivcmd_<name>`), and the module
+//! checks that their **global** group (the `[(global)]` section of the staff
+//! list) has `cmd_<name>` or, sent privately, `privcmd_<name>`. Staff named
+//! only for one arena can't change or read wallets, not even their own.
+//! `?showmoney` with no target, for one's own wallet, needs only the first
+//! check. The bundled groupdefs give `showmoney` to mod and everything to
+//! smod; sysop and god include smod's lines. The ledger reason records which
+//! staff member made each change.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::arena::ArenaId;
 use crate::commands::{Invocation, Target};
@@ -62,6 +80,7 @@ use crate::timers::TimerId;
 use crate::zone::Zone;
 
 use super::balls::Goal;
+use super::capman::Capabilities;
 use super::chat::message;
 use super::flagcore::{FlagGain, FlagReset, GainHow};
 use super::game::KillAnnounced;
@@ -108,6 +127,12 @@ fn setting(zone: &Zone, arena: ArenaId, key: &str, default: i32) -> i32 {
         .map_or(default, |a| a.cfg.get_int("Rewards", key, default))
 }
 
+fn is_fake(zone: &Zone, p: PlayerId) -> bool {
+    zone.players
+        .get(p)
+        .is_none_or(|p| p.kind == ClientKind::Fake)
+}
+
 /// Players in `arena` who are in a ship (not spectating, not fake).
 fn in_ships(zone: &Zone, arena: ArenaId) -> Vec<(PlayerId, u16)> {
     zone.players
@@ -122,18 +147,21 @@ fn in_ships(zone: &Zone, arena: ArenaId) -> Vec<(PlayerId, u16)> {
         .collect()
 }
 
-/// Whether event rewards are paid in `arena` now: `items` runs there and at
-/// least `MinPlayers` are in ships.
-fn events_pay(zone: &Zone, arena: ArenaId) -> bool {
+/// Whether rewards are paid in `arena` now: `items` runs there and at least
+/// `MinPlayers` are in ships.
+fn pays(zone: &Zone, arena: ArenaId) -> bool {
     let min = setting(zone, arena, "MinPlayers", DEFAULT_MIN_PLAYERS);
     items::runs_in(zone, arena)
-        && i64::try_from(in_ships(zone, arena).len()).unwrap_or(0) >= i64::from(min)
+        && i64::try_from(in_ships(zone, arena).len()).unwrap_or(i64::MAX) >= i64::from(min)
 }
 
-fn pay(zone: &mut Zone, player: PlayerId, a: Amount, reason: &str) {
-    if !a.is_zero() {
-        items::change_wallet(zone, player, a.money, a.exp, reason);
+/// Pays `a` to every player in `to`, in one transaction.
+fn pay(zone: &mut Zone, to: &[PlayerId], a: Amount, reason: &str) {
+    if a.is_zero() || to.is_empty() {
+        return;
     }
+    let changes: Vec<(PlayerId, i64, i64)> = to.iter().map(|&p| (p, a.money, a.exp)).collect();
+    items::change_wallets(zone, &changes, reason);
 }
 
 fn freq_of(zone: &Zone, player: PlayerId) -> Option<u16> {
@@ -141,7 +169,7 @@ fn freq_of(zone: &Zone, player: PlayerId) -> Option<u16> {
 }
 
 fn on_kill(zone: &mut Zone, ev: &KillAnnounced) {
-    if ev.killer == ev.killed || !events_pay(zone, ev.arena) {
+    if ev.killer == ev.killed || is_fake(zone, ev.killed) || !pays(zone, ev.arena) {
         return;
     }
     let (Some(kf), Some(df)) = (freq_of(zone, ev.killer), freq_of(zone, ev.killed)) else {
@@ -151,64 +179,54 @@ fn on_kill(zone: &mut Zone, ev: &KillAnnounced) {
         return;
     }
     let a = amount(zone, ev.arena, "Kill");
-    pay(zone, ev.killer, a, "kill");
+    pay(zone, &[ev.killer], a, "kill");
 }
 
 fn on_flag_gain(zone: &mut Zone, ev: &FlagGain) {
-    if !matches!(ev.how, GainHow::Pickup) || !events_pay(zone, ev.arena) {
+    if !matches!(ev.how, GainHow::Pickup) || !pays(zone, ev.arena) {
         return;
     }
     let a = amount(zone, ev.arena, "FlagPickup");
-    pay(zone, ev.player, a, "flag pickup");
+    pay(zone, &[ev.player], a, "flag pickup");
 }
 
 fn on_flag_reset(zone: &mut Zone, ev: &FlagReset) {
-    if ev.freq < 0 || !events_pay(zone, ev.arena) {
+    if ev.freq < 0 || !pays(zone, ev.arena) {
         return;
     }
     let a = amount(zone, ev.arena, "FlagWin");
-    if a.is_zero() {
-        return;
-    }
     let winners: Vec<PlayerId> = in_ships(zone, ev.arena)
         .into_iter()
         .filter(|&(_, f)| i32::from(f) == i32::from(ev.freq))
         .map(|(p, _)| p)
         .collect();
-    for p in winners {
-        pay(zone, p, a, "flag win");
-    }
+    pay(zone, &winners, a, "flag win");
 }
 
 fn on_goal(zone: &mut Zone, ev: &Goal) {
-    if !events_pay(zone, ev.arena) {
+    if !pays(zone, ev.arena) {
         return;
     }
     let Some(freq) = freq_of(zone, ev.player) else {
         return;
     };
     let scorer = amount(zone, ev.arena, "Goal");
-    pay(zone, ev.player, scorer, "goal");
+    pay(zone, &[ev.player], scorer, "goal");
     let team = amount(zone, ev.arena, "GoalTeam");
-    if team.is_zero() {
-        return;
-    }
     let mates: Vec<PlayerId> = in_ships(zone, ev.arena)
         .into_iter()
         .filter(|&(p, f)| f == freq && p != ev.player)
         .map(|(p, _)| p)
         .collect();
-    for p in mates {
-        pay(zone, p, team, "goal team");
-    }
+    pay(zone, &mates, team, "goal team");
 }
 
-/// Per arena: the online timer and each player's seconds towards the next
-/// online reward.
+/// Per arena: the online timer and each player's counted seconds towards
+/// the next online payment (negative at first: the stagger).
 #[derive(Default)]
 struct Online {
     timer: Option<TimerId>,
-    seconds: HashMap<PlayerId, u32>,
+    seconds: HashMap<PlayerId, i64>,
 }
 
 /// Runs once a second for an attached arena.
@@ -216,12 +234,9 @@ fn online_tick(zone: &mut Zone, arena: ArenaId) -> bool {
     if zone.arenas.get(arena).is_none() {
         return false;
     }
-    let interval = setting(zone, arena, "OnlineInterval", 0);
+    let interval = i64::from(setting(zone, arena, "OnlineInterval", 0));
     let a = amount(zone, arena, "Online");
-    let Ok(interval) = u32::try_from(interval) else {
-        return true;
-    };
-    if interval == 0 || a.is_zero() || !items::runs_in(zone, arena) {
+    if interval <= 0 || a.is_zero() || !items::runs_in(zone, arena) {
         if let Some(o) = zone
             .arenas
             .get_mut(arena)
@@ -232,17 +247,20 @@ fn online_tick(zone: &mut Zone, arena: ArenaId) -> bool {
         return true;
     }
     let spectators = setting(zone, arena, "OnlineSpectators", 0) != 0;
-    let here: Vec<PlayerId> = zone
-        .players
-        .iter()
-        .filter(|p| {
-            p.status == PlayerStatus::Playing
-                && p.arena == Some(arena)
-                && p.kind != ClientKind::Fake
-                && (spectators || !p.ship.is_spec())
-        })
-        .map(|p| p.id)
-        .collect();
+    let paying = pays(zone, arena);
+    // Everyone in the arena keeps their count; the eligible add a second.
+    let mut present: HashSet<PlayerId> = HashSet::new();
+    let mut counting: Vec<PlayerId> = Vec::new();
+    for p in zone.players.iter() {
+        if p.status != PlayerStatus::Playing || p.arena != Some(arena) || p.kind == ClientKind::Fake
+        {
+            continue;
+        }
+        present.insert(p.id);
+        if paying && (spectators || !p.ship.is_spec()) {
+            counting.push(p.id);
+        }
+    }
     let Some(o) = zone
         .arenas
         .get_mut(arena)
@@ -250,19 +268,20 @@ fn online_tick(zone: &mut Zone, arena: ArenaId) -> bool {
     else {
         return true;
     };
-    o.seconds.retain(|p, _| here.contains(p));
+    o.seconds.retain(|p, _| present.contains(p));
     let mut due = Vec::new();
-    for &p in &here {
-        let s = o.seconds.entry(p).or_default();
+    for p in counting {
+        let s = o
+            .seconds
+            .entry(p)
+            .or_insert_with(|| -(i64::from(p.0) % interval));
         *s += 1;
         if *s >= interval {
             *s = 0;
             due.push(p);
         }
     }
-    for p in due {
-        pay(zone, p, a, "online");
-    }
+    pay(zone, &due, a, "online");
     true
 }
 
@@ -293,6 +312,23 @@ fn name_of(zone: &Zone, p: PlayerId) -> String {
         .map_or_else(|| "?".to_string(), |p| p.name.clone())
 }
 
+/// Whether the sender's global group has the command's capability: wallets
+/// are zone-wide, so a group given only for one arena is not enough.
+fn global_staff(zone: &mut Zone, inv: &Invocation<'_>) -> bool {
+    let prefix = match inv.target {
+        Target::Player(_) => "privcmd",
+        _ => "cmd",
+    };
+    let cap = format!("{prefix}_{}", inv.name);
+    let name = name_of(zone, inv.sender);
+    match zone.iface::<dyn Capabilities>() {
+        Some(cm) => cm.has_capability_by_name(zone, &name, &cap),
+        None => true,
+    }
+}
+
+const NOT_GLOBAL: &str = "Wallets are zone-wide: this needs zone-wide staff rights.";
+
 /// `<amount> [reason]`.
 fn amount_and_reason(params: &str) -> Option<(&str, &str)> {
     let params = params.trim();
@@ -320,6 +356,9 @@ enum Adjust {
 
 fn c_adjust(zone: &mut Zone, inv: &Invocation<'_>, kind: Adjust) {
     let me = inv.sender;
+    if !global_staff(zone, inv) {
+        return message(zone, me, NOT_GLOBAL);
+    }
     let (who, rest) = match target(zone, inv) {
         Ok(t) => t,
         Err(e) => return message(zone, me, &e),
@@ -367,7 +406,11 @@ fn c_adjust(zone: &mut Zone, inv: &Invocation<'_>, kind: Adjust) {
     let why = staff_reason(zone, inv, what, reason);
     match items::change_wallet(zone, who, money, exp, &why) {
         Some((m, e)) => {
-            tracing::info!(target: "rewards", by = %name_of(zone, me), to = %name, money, exp, "wallet changed by staff");
+            let (dm, de) = (
+                i64::from(m) - i64::from(now_money),
+                i64::from(e) - i64::from(now_exp),
+            );
+            tracing::info!(target: "rewards", by = %name_of(zone, me), to = %name, money = dm, exp = de, "wallet changed by staff");
             message(zone, me, &format!("{name} now has {m}. Experience: {e}."));
         }
         None => message(
@@ -388,6 +431,9 @@ fn c_showmoney(zone: &mut Zone, inv: &Invocation<'_>) {
         },
         _ => (me, inv.params.trim()),
     };
+    if who != me && !global_staff(zone, inv) {
+        return message(zone, me, NOT_GLOBAL);
+    }
     let count = if rest.is_empty() {
         SHOW_DEFAULT
     } else {
