@@ -124,6 +124,8 @@ struct Seen {
     hud: Vec<Hud>,
     /// Warps, in tiles.
     warps: Vec<(i16, i16)>,
+    /// Ship resets.
+    resets: usize,
 }
 
 struct H {
@@ -303,6 +305,7 @@ impl H {
                     seen.chat
                         .push((String::from_utf8_lossy(&c.text).into_owned(), c.sound));
                 }
+                Some(&s2c::kind::SHIP_RESET) => seen.resets += 1,
                 Some(&s2c::kind::WARP_TO) => {
                     let w = WarpTo::decode(&d).expect("warp");
                     seen.warps.push((w.x, w.y));
@@ -637,6 +640,60 @@ fn a_reload_mid_round_starts_afresh() {
     assert!(v.said("Round 1: Team 0 escorts"), "{:?}", v.chat);
     assert_eq!(v.progress(), 0);
     h.assert_running(att);
+}
+
+/// A round start in a big arena stays within the action quota: each player
+/// is reset and warped once, and all of them before play starts, even with
+/// no setup time.
+#[test]
+fn a_round_start_in_a_big_arena_moves_everyone_once_before_play() {
+    let dir = zone("SetupSecs = 0\n");
+    let mut h = H::new(&dir);
+    let eye = h.join("eye-tester", false, None);
+    let players: Vec<(PlayerId, u16)> = (0..40)
+        .map(|i| {
+            let freq = (i % 2) as u16;
+            (h.join(&format!("tester-{i}"), false, Some(freq)), freq)
+        })
+        .collect();
+    h.tick(300);
+    for &(p, _) in &players {
+        h.take(p);
+    }
+    h.take(eye);
+    h.command(eye, "?escortrestart");
+
+    let mut moved = vec![(0usize, 0usize, None::<(i16, i16)>); players.len()];
+    let mut go = None;
+    for step in 0..200 {
+        for (i, &(p, _)) in players.iter().enumerate() {
+            let seen = h.take(p);
+            moved[i].0 += seen.resets;
+            moved[i].1 += seen.warps.len();
+            if let Some(&w) = seen.warps.first() {
+                moved[i].2 = Some(w);
+                assert!(go.is_none(), "tester-{i} moved after play started");
+            }
+        }
+        if go.is_none() && h.take(eye).chat.iter().any(|(t, _)| t.starts_with("Go!")) {
+            go = Some(step);
+        }
+        h.tick(10);
+    }
+    assert!(go.is_some(), "play started");
+    for (i, &(_, freq)) in players.iter().enumerate() {
+        let (resets, warps, at) = moved[i];
+        assert_eq!((resets, warps), (1, 1), "tester-{i}");
+        let first = if freq == 0 {
+            "AttackStart"
+        } else {
+            "DefendFirst"
+        };
+        assert!(
+            in_region(first, at.expect("a warp")),
+            "tester-{i} at {at:?}"
+        );
+    }
 }
 
 /// A ship or team change in play puts the player at their side's spawn.

@@ -60,9 +60,11 @@ A stage may list several regions; one is picked at random each time.
 Neither side goes past its last stage.
 
 At the start of a round every player in a ship is reset and moved to their
-first spawn, four players every 100 ms. That keeps a full arena within the
-100 actions a second a module may take, so in a big arena the last players
-are moved up to a second or two into the setup.
+first spawn, three players every 100 ms. That is 60 of the 100 actions a
+second a module may take, leaving room for the HUD and for respawns; a
+player the limit still turns away is tried again a moment later. In a big
+arena this takes a few seconds, and the setup doesn't end before everyone
+has been moved, however short `SetupSecs` is.
 
 ## Commands
 

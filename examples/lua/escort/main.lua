@@ -46,8 +46,9 @@ local MAX_MARKS = 15
 -- an alert (held, going back) is said at most once in this time
 local ALERT_MS = 5000
 -- the players a round start resets and warps each step: two actions each,
--- well under the 100 a second a module may take
-local RESETS_PER_STEP = 4
+-- 60 a second, leaving room in the 100 a second a module may take for the
+-- HUD and for respawns; one the quota refuses is tried again next step
+local RESETS_PER_STEP = 3
 
 -- ---- the route ---------------------------------------------------------
 
@@ -187,35 +188,50 @@ local function stage_of(freq)
   end
 end
 
+-- Warps a player to their side's spawn: `false` only if the action quota
+-- refused it.
 local function spawn(pid, freq)
   local stage = stage_of(freq)
   if not stage then
-    return
+    return true
   end
   -- one warp a moment: a ship change from spectator mode also spawns
   local now = server.now()
   if G.warped[pid] == now then
-    return
+    return true
   end
   local x, y = map.pick(stage[math.random(#stage)])
-  if x then
-    G.warped[pid] = now
-    player.warp(pid, x, y)
+  if not x then
+    return true
   end
+  if not player.warp(pid, x, y) then
+    return false
+  end
+  G.warped[pid] = now
+  return true
 end
 
--- Resets and warps the next few players the round's start queued.
+-- Resets and warps the next few players the round's start queued. A player
+-- stays at the head of the queue until both went through, so one the quota
+-- refuses is tried again next step, and none is done twice.
 local function drain()
-  for _ = 1, RESETS_PER_STEP do
-    local q = table.remove(G.queue, 1)
-    if not q then
-      return
-    end
+  local done = 0
+  while done < RESETS_PER_STEP and #G.queue > 0 do
+    local q = G.queue[1]
     local p = server.player(q.pid)
     if p and p.ship ~= SPECTATOR and p.freq == q.freq then
-      player.reset(q.pid)
-      spawn(q.pid, q.freq)
+      if not q.reset then
+        if not player.reset(q.pid) then
+          return
+        end
+        q.reset = true
+      end
+      if not spawn(q.pid, q.freq) then
+        return
+      end
+      done = done + 1
     end
+    table.remove(G.queue, 1)
   end
 end
 
@@ -342,6 +358,10 @@ local function step()
     return
   end
   if G.phase == 'setup' then
+    -- the setup lasts until everyone is at their spawn
+    if #G.queue > 0 then
+      G.phase_ends = math.max(G.phase_ends, now + STEP_MS)
+    end
     if now >= G.phase_ends then
       G.phase = 'playing'
       G.phase_ends = now + S.round_ms
