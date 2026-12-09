@@ -21,6 +21,8 @@ clap = { version = "4", features = ["derive"] }
 md-5 = "0.10"
 sha2 = "0.10"
 flate2 = "1"
+# pack archives: each entry's CRC-32 (modules::pack_archive)
+crc32fast = "1"
 rusqlite = { version = "0.41", features = ["bundled"] }
 axum = { version = "0.8", features = ["ws"] }
 serde = { version = "1", features = ["derive"] }

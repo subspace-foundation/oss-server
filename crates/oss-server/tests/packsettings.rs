@@ -6,6 +6,7 @@
 //! name. Every name here is invented for the test.
 
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oss_proto::Packet;
@@ -19,6 +20,7 @@ use sha2::{Digest, Sha256};
 
 use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::core as core_mod;
+use oss_server::modules::pack_archive;
 use oss_server::modules::packsettings;
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId};
@@ -28,8 +30,10 @@ use oss_server::zone::Zone;
 
 const RACE: &str = "example.race";
 const OTHER: &str = "example.other";
-const ARCHIVE_RACE: &[u8] = b"an invented race archive";
-const ARCHIVE_OTHER: &[u8] = b"an invented other archive";
+static ARCHIVE_RACE: LazyLock<Vec<u8>> =
+    LazyLock::new(|| pack_archive::build_archive(RACE, "1.0.0", "", &[]));
+static ARCHIVE_OTHER: LazyLock<Vec<u8>> =
+    LazyLock::new(|| pack_archive::build_archive(OTHER, "1.0.0", "", &[]));
 /// `passwd.conf`'s hash of the invented staff login `keeper` / `x`.
 const KEEPER_HASH: &str = "ed2e7ed23c22c5651ce22dffe5a737e2";
 
@@ -187,7 +191,7 @@ impl H {
     /// `mod`; `name` is then ignored.
     fn client(&mut self, name: &str, offer: bool, staff: bool, arena: Option<&str>) -> PlayerId {
         let p = self.login(if staff { "keeper" } else { name });
-        let packs = [(RACE, ARCHIVE_RACE), (OTHER, ARCHIVE_OTHER)]
+        let packs = [(RACE, &ARCHIVE_RACE[..]), (OTHER, &ARCHIVE_OTHER[..])]
             .iter()
             .map(|(id, a)| PackEntry {
                 id: (*id).into(),

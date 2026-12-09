@@ -19,6 +19,7 @@ use oss_proto::wire::FixedStr;
 use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::chat;
 use oss_server::modules::core as core_mod;
+use oss_server::modules::pack_archive;
 use oss_server::modules::voice::{PHRASE_PACK_ID, PHRASES_PATH};
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId};
@@ -30,34 +31,6 @@ const TABLE: &str = "voice\t1\tTest voice\nvoice\t2\tOther voice\n\
 menu\tg\tGlobal\nsay\tgh\tglobal\tHi\tHi!\n\
 menu\tt\tTarget\nsay\tta\tteam\tTarget\tTarget at {square}!\n\
 menu\td\tDefend\nsay\tdb\tteam\tDefend the base!\tDefend the base!\n";
-
-/// A zip holding one stored file, as the zip format lays it out.
-fn stored_zip(name: &str, data: &[u8]) -> Vec<u8> {
-    let n = (name.len() as u16).to_le_bytes();
-    let len = (data.len() as u32).to_le_bytes();
-    let mut z = Vec::new();
-    z.extend_from_slice(b"PK\x03\x04\x14\0\0\0\0\0\0\0\0\0\0\0\0\0");
-    z.extend_from_slice(&len);
-    z.extend_from_slice(&len);
-    z.extend_from_slice(&n);
-    z.extend_from_slice(&[0, 0]);
-    z.extend_from_slice(name.as_bytes());
-    z.extend_from_slice(data);
-    let cd = z.len() as u32;
-    z.extend_from_slice(b"PK\x01\x02\x14\0\x14\0\0\0\0\0\0\0\0\0\0\0\0\0");
-    z.extend_from_slice(&len);
-    z.extend_from_slice(&len);
-    z.extend_from_slice(&n);
-    z.extend_from_slice(&[0; 12]);
-    z.extend_from_slice(&0u32.to_le_bytes());
-    z.extend_from_slice(name.as_bytes());
-    let cd_len = z.len() as u32 - cd;
-    z.extend_from_slice(b"PK\x05\x06\0\0\0\0\x01\0\x01\0");
-    z.extend_from_slice(&cd_len.to_le_bytes());
-    z.extend_from_slice(&cd.to_le_bytes());
-    z.extend_from_slice(&[0, 0]);
-    z
-}
 
 struct TempDir(PathBuf);
 
@@ -270,8 +243,14 @@ fn nack(reason: u8, seconds: Option<u16>) -> VoiceMessage {
     VoiceMessage::Nack { reason, seconds }
 }
 
+/// The phrase pack, one the zone's pack checks take.
 fn archive() -> Vec<u8> {
-    stored_zip(PHRASES_PATH, TABLE.as_bytes())
+    pack_archive::build_archive(
+        PHRASE_PACK_ID,
+        "1.0.0",
+        "",
+        &[(PHRASES_PATH, TABLE.as_bytes())],
+    )
 }
 
 #[test]
@@ -426,7 +405,13 @@ fn a_player_who_may_not_chat_or_an_arena_with_voice_off_gets_not_allowed() {
 
 #[test]
 fn a_pack_with_a_broken_table_says_nothing_and_the_zone_runs_on() {
-    let zip = stored_zip(PHRASES_PATH, b"voice\t1\tA\nsay\ttr\tteam\tRed\tRed!\n");
+    // a pack the zone's checks take, with a phrase table the voice module can't
+    let zip = pack_archive::build_archive(
+        PHRASE_PACK_ID,
+        "1.0.0",
+        "",
+        &[(PHRASES_PATH, b"voice\t1\tA\nsay\ttr\tteam\tRed\tRed!\n")],
+    );
     let dir = temp_zone(&zip);
     let mut h = H::new(&dir, &zip);
     let alpha = h.join("alpha-tester", Some(true), None, 0);

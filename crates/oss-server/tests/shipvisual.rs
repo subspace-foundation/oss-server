@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oss_proto::Packet;
@@ -18,6 +19,7 @@ use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::arenaman::{ArenaAction, ArenaActionKind};
 use oss_server::modules::core as core_mod;
 use oss_server::modules::game::set_ship_and_freq;
+use oss_server::modules::pack_archive;
 use oss_server::modules::shipvisual::{Malformed, Recipient, Subject, Visual, fanout};
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId, Ship};
@@ -107,8 +109,9 @@ fn fanout_vectors() {
 
 // ---- over the loopback ----------------------------------------------------------
 
-/// An invented stand-in for the pack archive: an empty zip's end record.
-const ARCHIVE: &[u8] = b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+/// An invented pack archive, one the zone's pack checks take.
+static ARCHIVE: LazyLock<Vec<u8>> =
+    LazyLock::new(|| pack_archive::build_archive("example.big-hull", "1.0.0", "", &[]));
 const PACK: &str = "example.big-hull";
 const JAVELIN: u8 = 1;
 
@@ -146,14 +149,18 @@ fn temp_zone() -> TempDir {
             "arenas/(default)/arena.conf",
             b"[ShipVisual]\nJavelinRadius = 28\nJavelinSheet = example.big-hull:3\n[Javelin]\nRadius = 28\n",
         ),
-        ("packs/example.big-hull-1.0.0.zip", ARCHIVE),
+        ("packs/example.big-hull-1.0.0.zip", &ARCHIVE[..]),
     ];
     for (path, data) in files {
         let p = owned.0.join(path);
         std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
         std::fs::write(p, data).expect("write");
     }
-    std::fs::write(owned.0.join("packs/example.other-1.0.0.zip"), b"PK other").expect("write");
+    std::fs::write(
+        owned.0.join("packs/example.other-1.0.0.zip"),
+        pack_archive::build_archive("example.other", "1.0.0", "", &[]),
+    )
+    .expect("write");
     owned
 }
 
@@ -253,7 +260,7 @@ impl H {
                 vec![PackEntry {
                     id: PACK.into(),
                     version: [1, 0, 0],
-                    sha256: sha256(ARCHIVE),
+                    sha256: sha256(&ARCHIVE[..]),
                 }]
             } else {
                 vec![]

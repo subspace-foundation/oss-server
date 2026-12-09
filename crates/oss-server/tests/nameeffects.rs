@@ -6,6 +6,7 @@
 //! and archive here is invented for the test.
 
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oss_proto::Packet;
@@ -20,6 +21,7 @@ use oss_server::modules::capman::Groups;
 use oss_server::modules::core as core_mod;
 use oss_server::modules::grants;
 use oss_server::modules::nameeffects::{self, codec::NameEffectsError, codec::NameEffectsMessage};
+use oss_server::modules::pack_archive;
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId};
 use oss_server::runtime::ServerBuilder;
@@ -121,8 +123,9 @@ fn message_vectors() {
 
 // ---- the module over the loopback ------------------------------------------------
 
-/// An invented stand-in for the pack archive: an empty zip's end record.
-const ARCHIVE: &[u8] = b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+/// An invented pack archive, one the zone's pack checks take.
+static ARCHIVE: LazyLock<Vec<u8>> =
+    LazyLock::new(|| pack_archive::build_archive("example.test-fx", "1.0.0", "", &[]));
 const PACK: &str = "example.test-fx";
 /// The pack's index in a holding client's session: the only pack offered.
 const PACK_IDX: u16 = 0;
@@ -179,7 +182,7 @@ fn temp_zone() -> TempDir {
         ),
         ("conf/staff.conf", b"[(global)]\nkeeper = sysop\n"),
         ("arenas/(default)/arena.conf", b""),
-        ("packs/example.test-fx-1.0.0.zip", ARCHIVE),
+        ("packs/example.test-fx-1.0.0.zip", &ARCHIVE[..]),
     ];
     for (path, data) in files {
         let p = owned.0.join(path);
@@ -280,7 +283,7 @@ impl H {
                 vec![PackEntry {
                     id: PACK.into(),
                     version: [1, 0, 0],
-                    sha256: sha256(ARCHIVE),
+                    sha256: sha256(&ARCHIVE[..]),
                 }]
             } else {
                 vec![]

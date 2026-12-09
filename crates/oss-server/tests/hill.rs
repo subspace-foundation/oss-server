@@ -4,6 +4,7 @@
 //! test.
 
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oss_proto::Packet;
@@ -16,6 +17,7 @@ use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::core as core_mod;
 use oss_server::modules::hill::codec::{EventKind, HillError, HillMessage, State};
 use oss_server::modules::hill::{DEFAULT_PACK_ID, Game, Settings};
+use oss_server::modules::pack_archive;
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId, Ship};
 use oss_server::runtime::ServerBuilder;
@@ -268,8 +270,9 @@ fn state_rows_are_highest_first_and_at_most_eight() {
 
 // ---- a zone running the hill ----------------------------------------------------
 
-/// An invented stand-in for the pack archive: an empty zip's end record.
-const ARCHIVE: &[u8] = b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+/// An invented pack archive, one the zone's pack checks take.
+static ARCHIVE: LazyLock<Vec<u8>> =
+    LazyLock::new(|| pack_archive::build_archive("foundation.hill", "1.0.0", "", &[]));
 
 struct TempDir(PathBuf);
 
@@ -305,7 +308,7 @@ fn temp_zone() -> TempDir {
             b"[Hill]\nX = 100\nY = 100\nRadius = 5\nCaptureSecs = 2\nTarget = 3\nPauseSecs = 1\n",
         ),
         ("arenas/nohill/arena.conf", b"[Misc]\nA = 1\n"),
-        ("packs/foundation.hill-1.0.0.zip", ARCHIVE),
+        ("packs/foundation.hill-1.0.0.zip", &ARCHIVE[..]),
     ];
     for (path, data) in files {
         let p = owned.0.join(path);
@@ -384,7 +387,7 @@ impl H {
                 packs: vec![PackEntry {
                     id: DEFAULT_PACK_ID.into(),
                     version: [1, 0, 0],
-                    sha256: sha256(ARCHIVE),
+                    sha256: sha256(&ARCHIVE[..]),
                 }],
             }));
             let bytes = caps.encode(Via::DATAGRAM).expect("encode");

@@ -3,6 +3,7 @@
 //! hurt the zone. Every name, pack and archive here is invented for the test.
 
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oss_proto::Packet;
@@ -13,6 +14,7 @@ use oss_proto::wire::FixedStr;
 
 use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::core as core_mod;
+use oss_server::modules::pack_archive;
 use oss_server::modules::voice::PACK_ID;
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId};
@@ -20,8 +22,9 @@ use oss_server::runtime::ServerBuilder;
 use oss_server::time::Ticks;
 use oss_server::zone::Zone;
 
-/// An invented stand-in for the pack archive: an empty zip's end record.
-const ARCHIVE: &[u8] = b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+/// An invented pack archive, one the zone's pack checks take.
+static ARCHIVE: LazyLock<Vec<u8>> =
+    LazyLock::new(|| pack_archive::build_archive("example.voice-menu", "1.0.0", "", &[]));
 
 struct TempDir(PathBuf);
 
@@ -57,7 +60,7 @@ fn temp_zone() -> TempDir {
             "arenas/fourclips/arena.conf",
             b"[VoiceMenu]\nClips = 4\nInterval = 50\n",
         ),
-        ("packs/example.voice-menu-1.0.0.zip", ARCHIVE),
+        ("packs/example.voice-menu-1.0.0.zip", &ARCHIVE[..]),
     ];
     for (path, data) in files {
         let p = owned.0.join(path);
@@ -156,7 +159,7 @@ impl H {
                 vec![PackEntry {
                     id: PACK_ID.into(),
                     version: [1, 0, 0],
-                    sha256: sha256(ARCHIVE),
+                    sha256: sha256(&ARCHIVE[..]),
                 }]
             } else {
                 vec![]

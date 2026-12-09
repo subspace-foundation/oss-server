@@ -1,0 +1,815 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "pack-format",
+  "spec_version": "0.3.0",
+  "description": "Validating manifest.toml, with the message each problem must produce.",
+  "cases": [
+    {
+      "id": "minimal",
+      "description": "Only the required fields.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "manifest": {
+            "pack_id": "example.voice-menu",
+            "version": "1.0.0",
+            "api_version": 1,
+            "name": "Voice Menu",
+            "description": "Open a menu, pick a clip, play it for the arena.",
+            "authors": [],
+            "license": null,
+            "homepage": null,
+            "entry": null,
+            "min_ext_protocol": 1,
+            "requires": [],
+            "conflicts": [],
+            "cosmetic": false,
+            "files": null
+          }
+        }
+      }
+    },
+    {
+      "id": "all-fields",
+      "description": "Every optional field set.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\nauthors = [\"Zone Team\", \"Another Author\"]\nlicense = \"MIT\"\nhomepage = \"https://example.invalid/voice-menu\"\nentry = \"scripts/main.lua\"\nmin_ext_protocol = 1\nrequires = [\"example.lights\"]\nconflicts = [\"example.old-voice\"]\n\n[files]\n\"scripts/main.lua\" = \"abababababababababababababababababababababababababababababababab\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "manifest": {
+            "pack_id": "example.voice-menu",
+            "version": "1.0.0",
+            "api_version": 1,
+            "name": "Voice Menu",
+            "description": "Open a menu, pick a clip, play it for the arena.",
+            "authors": [
+              "Zone Team",
+              "Another Author"
+            ],
+            "license": "MIT",
+            "homepage": "https://example.invalid/voice-menu",
+            "entry": "scripts/main.lua",
+            "min_ext_protocol": 1,
+            "requires": [
+              "example.lights"
+            ],
+            "conflicts": [
+              "example.old-voice"
+            ],
+            "cosmetic": false,
+            "files": {
+              "scripts/main.lua": "abababababababababababababababababababababababababababababababab"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "unknown-field-ignored",
+      "description": "Unknown fields are ignored, so later versions can add them.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\ncolour = \"blue\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "manifest": {
+            "pack_id": "example.voice-menu",
+            "version": "1.0.0",
+            "api_version": 1,
+            "name": "Voice Menu",
+            "description": "Open a menu, pick a clip, play it for the arena.",
+            "authors": [],
+            "license": null,
+            "homepage": null,
+            "entry": null,
+            "min_ext_protocol": 1,
+            "requires": [],
+            "conflicts": [],
+            "cosmetic": false,
+            "files": null
+          }
+        }
+      }
+    },
+    {
+      "id": "toml-syntax",
+      "description": "A missing closing quote.",
+      "section": "validation-messages",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\nlicense = \"MIT\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "toml_syntax",
+          "where": "manifest.toml",
+          "message": "manifest.toml is not valid TOML."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "missing-pack-id",
+      "description": "No pack_id.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "version = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "missing_field",
+          "where": "pack_id",
+          "message": "manifest.toml is missing the required field \"pack_id\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "missing-version",
+      "description": "No version.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "missing_field",
+          "where": "version",
+          "message": "manifest.toml is missing the required field \"version\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "missing-api-version",
+      "description": "No api_version.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "missing_field",
+          "where": "api_version",
+          "message": "manifest.toml is missing the required field \"api_version\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "missing-name",
+      "description": "No name.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 1\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "missing_field",
+          "where": "name",
+          "message": "manifest.toml is missing the required field \"name\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "missing-description",
+      "description": "No description.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "missing_field",
+          "where": "description",
+          "message": "manifest.toml is missing the required field \"description\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "pack-id-uppercase-and-bang",
+      "description": "The example from the authoring guide.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"Shop!\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "invalid_pack_id",
+          "where": "pack_id",
+          "message": "pack_id \"Shop!\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64)."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "pack-id-too-long",
+      "description": "65 characters.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "invalid_pack_id",
+          "where": "pack_id",
+          "message": "pack_id \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64)."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "pack-id-number",
+      "description": "pack_id given as a number.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = 7\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "wrong_type",
+          "where": "pack_id",
+          "message": "pack_id must be text."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "version-two-parts",
+      "description": "Not three parts.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "invalid_version",
+          "where": "version",
+          "message": "version \"1.0\" is not a version like \"1.0.0\" (each part at most 65535)."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "version-leading-zero",
+      "description": "Leading zeros are not allowed.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.02.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "invalid_version",
+          "where": "version",
+          "message": "version \"1.02.0\" is not a version like \"1.0.0\" (each part at most 65535)."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "version-too-big",
+      "description": "A part above 65535 does not fit the wire.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.65536.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "invalid_version",
+          "where": "version",
+          "message": "version \"1.65536.0\" is not a version like \"1.0.0\" (each part at most 65535)."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "api-version-zero",
+      "description": "api_version 0.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 0\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "out_of_range",
+          "where": "api_version",
+          "message": "api_version must be a whole number from 1 to 255."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "api-version-float",
+      "description": "api_version 1.0 is not a whole number.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 1.0\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "wrong_type",
+          "where": "api_version",
+          "message": "api_version must be a whole number."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "api-version-string",
+      "description": "api_version given as text.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = \"1\"\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "wrong_type",
+          "where": "api_version",
+          "message": "api_version must be a whole number."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "name-empty",
+      "description": "An empty name.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_length",
+          "where": "name",
+          "message": "name must be 1 to 64 characters long."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "description-too-long",
+      "description": "281 characters.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_length",
+          "where": "description",
+          "message": "description must be 1 to 280 characters long."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "name-counts-characters",
+      "description": "64 non-ASCII characters are allowed: length counts characters, not bytes.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "manifest": {
+            "pack_id": "example.voice-menu",
+            "version": "1.0.0",
+            "api_version": 1,
+            "name": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+            "description": "Open a menu, pick a clip, play it for the arena.",
+            "authors": [],
+            "license": null,
+            "homepage": null,
+            "entry": null,
+            "min_ext_protocol": 1,
+            "requires": [],
+            "conflicts": [],
+            "cosmetic": false,
+            "files": null
+          }
+        }
+      }
+    },
+    {
+      "id": "authors-not-list",
+      "description": "authors given as one string.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\nauthors = \"Zone Team\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "wrong_type",
+          "where": "authors",
+          "message": "authors must be a list of text."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "authors-too-many",
+      "description": "17 authors.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\nauthors = [\"a0\", \"a1\", \"a2\", \"a3\", \"a4\", \"a5\", \"a6\", \"a7\", \"a8\", \"a9\", \"a10\", \"a11\", \"a12\", \"a13\", \"a14\", \"a15\", \"a16\"]\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "too_many",
+          "where": "authors",
+          "message": "authors may list at most 16 entries."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "homepage-not-web",
+      "description": "A homepage that is not a web address.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\nhomepage = \"ftp://example.invalid\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_homepage",
+          "where": "homepage",
+          "message": "homepage must be a web address starting with https:// or http://."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "entry-outside-scripts",
+      "description": "entry outside scripts/.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\nentry = \"assets/main.lua\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_entry",
+          "where": "entry",
+          "message": "entry \"assets/main.lua\" must be a .lua file under scripts/."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "entry-escapes",
+      "description": "entry climbing out with ..",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\nentry = \"scripts/../main.lua\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_entry",
+          "where": "entry",
+          "message": "entry \"scripts/../main.lua\" must be a .lua file under scripts/."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "min-ext-protocol-zero",
+      "description": "min_ext_protocol 0.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\nmin_ext_protocol = 0\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "out_of_range",
+          "where": "min_ext_protocol",
+          "message": "min_ext_protocol must be a whole number from 1 to 255."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "requires-bad-id",
+      "description": "requires naming an invalid pack id.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\nrequires = [\"Lights\"]\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "invalid_pack_id",
+          "where": "requires",
+          "message": "requires entry \"Lights\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64)."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "conflicts-self",
+      "description": "A pack conflicting with itself.",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\nconflicts = [\"example.voice-menu\"]\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "self_reference",
+          "where": "conflicts",
+          "message": "conflicts cannot name this pack itself (\"example.voice-menu\")."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "files-bad-path",
+      "description": "[files] with an escaping path.",
+      "section": "files-and-hashes",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n\n[files]\n\"../x.lua\" = \"abababababababababababababababababababababababababababababababab\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_files_path",
+          "where": "files",
+          "message": "[files] lists \"../x.lua\", which is not a valid pack path."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "files-lists-manifest",
+      "description": "[files] may not list manifest.toml itself.",
+      "section": "files-and-hashes",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n\n[files]\n\"manifest.toml\" = \"abababababababababababababababababababababababababababababababab\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_files_path",
+          "where": "files",
+          "message": "[files] lists \"manifest.toml\", which is not a valid pack path."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "files-bad-hash",
+      "description": "An upper-case hash.",
+      "section": "files-and-hashes",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n\n[files]\n\"scripts/main.lua\" = \"ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_files_hash",
+          "where": "files",
+          "message": "[files] entry \"scripts/main.lua\" must be a 64-character lowercase SHA-256."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "api-too-new",
+      "description": "api_version 2 on an API 1 client.",
+      "section": "compatibility-gates",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 2\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n",
+        "api_version": 1,
+        "ext_protocol": 1
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "api_unsupported",
+          "where": "api_version",
+          "message": "This pack needs script API 2, but this client supports API 1."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "protocol-too-new",
+      "description": "min_ext_protocol 2 on a protocol 1 client.",
+      "section": "compatibility-gates",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.voice-menu\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\nmin_ext_protocol = 2\n",
+        "api_version": 1,
+        "ext_protocol": 1
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "protocol_unsupported",
+          "where": "min_ext_protocol",
+          "message": "This pack needs extension protocol 2, but this client supports protocol 1."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "first-problem-wins",
+      "description": "Two problems: the one in the earlier field is reported.",
+      "section": "validation-messages",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"Bad\"\nversion = \"x\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "invalid_pack_id",
+          "where": "pack_id",
+          "message": "pack_id \"Bad\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64)."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "cosmetic-true",
+      "description": "A cosmetic pack.",
+      "section": "cosmetic-packs",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.name-glow\"\nversion = \"1.0.0\"\napi_version = 2\nname = \"Name glow\"\ndescription = \"Makes names glow.\"\ncosmetic = true\n",
+        "api_version": 2
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "manifest": {
+            "pack_id": "example.name-glow",
+            "version": "1.0.0",
+            "api_version": 2,
+            "name": "Name glow",
+            "description": "Makes names glow.",
+            "authors": [],
+            "license": null,
+            "homepage": null,
+            "entry": null,
+            "min_ext_protocol": 1,
+            "requires": [],
+            "conflicts": [],
+            "cosmetic": true,
+            "files": null
+          }
+        }
+      }
+    },
+    {
+      "id": "cosmetic-not-boolean",
+      "description": "cosmetic must be a boolean, not text.",
+      "section": "cosmetic-packs",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.radio\"\nversion = \"1.0.0\"\napi_version = 2\nname = \"Radio\"\ndescription = \"Plays a looping track.\"\ncosmetic = \"yes\"\n",
+        "api_version": 2
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "wrong_type",
+          "where": "cosmetic",
+          "message": "cosmetic must be true or false."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}

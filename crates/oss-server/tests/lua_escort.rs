@@ -5,6 +5,7 @@
 //! out; a HUD pack client gets the beacon and the track.
 
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oss_proto::Packet;
@@ -15,6 +16,7 @@ use oss_proto::wire::FixedStr;
 use oss_server::lua::hud::{self, Message as Hud, Motion, Track};
 use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::core as core_mod;
+use oss_server::modules::pack_archive;
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId};
 use oss_server::runtime::ServerBuilder;
@@ -31,7 +33,9 @@ const MAP: &[u8] = include_bytes!("../../../zone/arenas/escort/escort.lvl");
 
 /// The HUD pack, with an invented archive (an empty zip's end record).
 const HUD_PACK: &str = "foundation.escort-hud";
-const HUD_ARCHIVE: &[u8] = b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+/// An invented pack archive, one the zone's pack checks take.
+static HUD_ARCHIVE: LazyLock<Vec<u8>> =
+    LazyLock::new(|| pack_archive::build_archive(HUD_PACK, "1.0.0", "", &[]));
 
 /// The arena's own `[escort]` lines (commented out there), uncommented, and
 /// quicker rounds.
@@ -207,7 +211,7 @@ impl H {
                 packs: vec![PackEntry {
                     id: HUD_PACK.into(),
                     version: [1, 0, 0],
-                    sha256: sha256(HUD_ARCHIVE),
+                    sha256: sha256(&HUD_ARCHIVE[..]),
                 }],
             }));
             self.zone

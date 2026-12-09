@@ -12,6 +12,13 @@ check the same cases; `tests/extension.rs` checks the case count.
   `tests/shipvisual.rs` runs it and checks the case count.
 - `pack-format/zone-declaration.json`: the `parse_packs_setting` operation,
   which `oss_server::modules::extension::parse_packs_setting` implements.
+- `pack-format/archive.json` and `pack-format/manifest.json`, with the
+  archives they name in `fixtures/pack-format/` (copied at commit
+  `2ded7835ed49c5eec79eb83e9f730c09bc20c477`, pack-format 0.3.0): the
+  `validate_archive` and `validate_manifest` operations, which
+  `oss_server::modules::pack_archive::{check_archive, check_manifest}`
+  implement; `tests/pack_archive_vectors.rs` runs them and checks the case
+  counts.
 
 The frame codec's own vectors run in oss-core (`oss-proto`).
 - `zone-link/` (copied from the spec branch adding zone-link 0.1.0, draft):

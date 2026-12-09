@@ -1,0 +1,858 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "pack-format",
+  "spec_version": "0.3.0",
+  "description": "Validating pack archives, including hostile ones.",
+  "cases": [
+    {
+      "id": "valid-voice-menu",
+      "description": "The Voice Menu example pack.",
+      "section": "archive-layout",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/voice-menu.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "0c6837f36d3af7e6f1ea0b5eba18878af657934805022e1851a02b0636ffaade",
+          "content_hash_hex": "e6ae554c87d0daee7586d14354742b281c5b73ecd14ac2bf5b969c8c2d7f7878",
+          "entry": "scripts/main.lua",
+          "manifest": {
+            "pack_id": "example.voice-menu",
+            "version": "1.0.0",
+            "api_version": 1,
+            "name": "Voice Menu",
+            "description": "Open a menu, pick a clip, play it for the arena.",
+            "authors": [],
+            "license": null,
+            "homepage": null,
+            "entry": null,
+            "min_ext_protocol": 1,
+            "requires": [],
+            "conflicts": [],
+            "cosmetic": false,
+            "files": {
+              "scripts/main.lua": "785528ad181e6ab868bd16bada3ef474eb3c71355d00072f7a68f5be1af834eb",
+              "sounds/clip1.wav": "c38b5a652b34accc29e08e9828d6b993f54523fa801cf0d9d75536499a3c86cf",
+              "sounds/clip2.wav": "2c38a492492775ea68e4f3b70f761f664bb995e3870d82d21f14247d3f0af87c",
+              "sounds/clip3.wav": "45a898eca997314f690c10e116a6311e416d7431f861ad777beadbb84f9d1fab"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "valid-directory-entries",
+      "description": "Directory entries are allowed and ignored.",
+      "section": "archive-layout",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/voice-menu-with-dirs.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "aec76f6a9662886652d04d38d363438eda04203f6573af751be62e1de9d6e94e",
+          "content_hash_hex": "e6ae554c87d0daee7586d14354742b281c5b73ecd14ac2bf5b969c8c2d7f7878",
+          "entry": "scripts/main.lua",
+          "manifest": {
+            "pack_id": "example.voice-menu",
+            "version": "1.0.0",
+            "api_version": 1,
+            "name": "Voice Menu",
+            "description": "Open a menu, pick a clip, play it for the arena.",
+            "authors": [],
+            "license": null,
+            "homepage": null,
+            "entry": null,
+            "min_ext_protocol": 1,
+            "requires": [],
+            "conflicts": [],
+            "cosmetic": false,
+            "files": {
+              "scripts/main.lua": "785528ad181e6ab868bd16bada3ef474eb3c71355d00072f7a68f5be1af834eb",
+              "sounds/clip1.wav": "c38b5a652b34accc29e08e9828d6b993f54523fa801cf0d9d75536499a3c86cf",
+              "sounds/clip2.wav": "2c38a492492775ea68e4f3b70f761f664bb995e3870d82d21f14247d3f0af87c",
+              "sounds/clip3.wav": "45a898eca997314f690c10e116a6311e416d7431f861ad777beadbb84f9d1fab"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "valid-asset-only",
+      "description": "A pack with no scripts has no entry.",
+      "section": "archive-layout",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/asset-only.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "960c087842bff6785b0787e346ff6bdeaab14bcd49a075f5baaebe64530add69",
+          "content_hash_hex": "734e9c88d6cefd2422883f16ae4bc8ba6400b4a115710fc562e9e4799b24cc89",
+          "entry": null,
+          "manifest": {
+            "pack_id": "example.skin",
+            "version": "0.2.0",
+            "api_version": 1,
+            "name": "Example skin",
+            "description": "Replaces one ship sheet and one sound.",
+            "authors": [],
+            "license": null,
+            "homepage": null,
+            "entry": null,
+            "min_ext_protocol": 1,
+            "requires": [],
+            "conflicts": [],
+            "cosmetic": false,
+            "files": {
+              "assets/graphics/ship1.png": "0ce10457f3151ba42d8c53601b8774a0740ec662a93dddd326aa1d785fea6dc0",
+              "sounds/explode0.wav": "7a1e0cee76bd615b21ff58c78f25f34184c94fb2c66fccc9d2995d2bc678cfaa"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "valid-explicit-entry",
+      "description": "entry names a script other than scripts/main.lua.",
+      "section": "manifest-fields",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/explicit-entry.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "dfaa489634d7b983157c4cf1dfbbd5e35f5293bc6d7ad9d92dd2771a0d0032d9",
+          "content_hash_hex": "9cf2ba1a82357fcd9a43ee8c7646cb3ed72e96a87bd9258f8fe9ee66738dee96",
+          "entry": "scripts/menu.lua",
+          "manifest": {
+            "pack_id": "example.voice-menu",
+            "version": "1.0.0",
+            "api_version": 1,
+            "name": "Voice Menu",
+            "description": "Open a menu, pick a clip, play it for the arena.",
+            "authors": [],
+            "license": null,
+            "homepage": null,
+            "entry": "scripts/menu.lua",
+            "min_ext_protocol": 1,
+            "requires": [],
+            "conflicts": [],
+            "cosmetic": false,
+            "files": {
+              "scripts/menu.lua": "785528ad181e6ab868bd16bada3ef474eb3c71355d00072f7a68f5be1af834eb",
+              "sounds/clip1.wav": "c38b5a652b34accc29e08e9828d6b993f54523fa801cf0d9d75536499a3c86cf",
+              "sounds/clip2.wav": "2c38a492492775ea68e4f3b70f761f664bb995e3870d82d21f14247d3f0af87c",
+              "sounds/clip3.wav": "45a898eca997314f690c10e116a6311e416d7431f861ad777beadbb84f9d1fab"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "not-zip",
+      "description": "Plain text is not a pack.",
+      "section": "archive-checks",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/not-a-zip.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "not_zip",
+          "where": null,
+          "message": "The pack is not a readable zip archive."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "too-many-files",
+      "description": "257 files including manifest.toml.",
+      "section": "limits",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/too-many-files.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "too_many_files",
+          "where": null,
+          "message": "The pack has 257 files; packs may have at most 256."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "unsupported-method",
+      "description": "A file compressed with bzip2.",
+      "section": "zip-rules",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/bzip2.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "unsupported_zip",
+          "where": "sounds/clip1.wav",
+          "message": "sounds/clip1.wav is encrypted or uses a compression method other than stored or deflate."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encrypted",
+      "description": "A file marked as encrypted.",
+      "section": "zip-rules",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/encrypted-flag.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "unsupported_zip",
+          "where": "scripts/main.lua",
+          "message": "scripts/main.lua is encrypted or uses a compression method other than stored or deflate."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "symlink",
+      "description": "A symbolic link, even with an innocent name.",
+      "section": "zip-rules",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/symlink.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "symlink",
+          "where": "scripts/main.lua",
+          "message": "scripts/main.lua is a symbolic link; packs may not contain links."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "unsafe-parent",
+      "description": "A path climbing out with ...",
+      "section": "paths",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/slip-parent.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "unsafe_path",
+          "where": "scripts/../../evil.lua",
+          "message": "scripts/../../evil.lua is not a valid pack path: use relative paths with \"/\" and only lowercase letters, digits, \".\", \"_\" and \"-\"."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "unsafe-absolute",
+      "description": "An absolute path.",
+      "section": "paths",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/slip-absolute.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "unsafe_path",
+          "where": "/scripts/main.lua",
+          "message": "/scripts/main.lua is not a valid pack path: use relative paths with \"/\" and only lowercase letters, digits, \".\", \"_\" and \"-\"."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "unsafe-backslash",
+      "description": "A backslash separator.",
+      "section": "paths",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/slip-backslash.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "unsafe_path",
+          "where": "scripts\\..\\evil.lua",
+          "message": "scripts\\..\\evil.lua is not a valid pack path: use relative paths with \"/\" and only lowercase letters, digits, \".\", \"_\" and \"-\"."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "unsafe-drive",
+      "description": "A drive letter.",
+      "section": "paths",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/slip-drive.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "unsafe_path",
+          "where": "c:/scripts/main.lua",
+          "message": "c:/scripts/main.lua is not a valid pack path: use relative paths with \"/\" and only lowercase letters, digits, \".\", \"_\" and \"-\"."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "unsafe-uppercase",
+      "description": "An upper-case letter, which could collide on case-insensitive disks.",
+      "section": "paths",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/slip-uppercase.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "unsafe_path",
+          "where": "scripts/Main.lua",
+          "message": "scripts/Main.lua is not a valid pack path: use relative paths with \"/\" and only lowercase letters, digits, \".\", \"_\" and \"-\"."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "unsafe-empty-component",
+      "description": "An empty path component.",
+      "section": "paths",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/slip-empty-component.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "unsafe_path",
+          "where": "scripts//main.lua",
+          "message": "scripts//main.lua is not a valid pack path: use relative paths with \"/\" and only lowercase letters, digits, \".\", \"_\" and \"-\"."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "duplicate-path",
+      "description": "The same path twice; readers disagree on which wins.",
+      "section": "zip-rules",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/duplicate.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "duplicate_path",
+          "where": "scripts/main.lua",
+          "message": "scripts/main.lua appears more than once in the pack."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "unexpected-top-level",
+      "description": "A folder outside the standard layout.",
+      "section": "archive-layout",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/unexpected-top.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "unexpected_path",
+          "where": "notes/readme.txt",
+          "message": "notes/readme.txt is outside manifest.toml, scripts/, assets/ and sounds/."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "native-code",
+      "description": "A native library.",
+      "section": "file-types",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/native-code.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "file_type",
+          "where": "assets/helper.dll",
+          "message": "assets/helper.dll has a file type packs may not contain."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "nested-zip",
+      "description": "A zip inside the pack.",
+      "section": "file-types",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/nested-zip.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "file_type",
+          "where": "assets/more.zip",
+          "message": "assets/more.zip has a file type packs may not contain."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "script-outside-scripts",
+      "description": "A .lua file under sounds/.",
+      "section": "file-types",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/lua-in-sounds.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "file_type",
+          "where": "sounds/sneaky.lua",
+          "message": "sounds/sneaky.lua has a file type packs may not contain."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "script-too-large",
+      "description": "A script one byte over 256 KiB.",
+      "section": "limits",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/big-script.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "script_too_large",
+          "where": "scripts/main.lua",
+          "message": "scripts/main.lua is 262145 bytes; scripts may be at most 256 KiB (262144 bytes)."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "unpacks-too-large",
+      "description": "Declared sizes add up to one byte over 16 MiB.",
+      "section": "limits",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/unpacks-too-large.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "too_large_unpacked",
+          "where": null,
+          "message": "The pack unpacks to 16777816 bytes; packs may unpack to at most 16 MiB (16777216 bytes)."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "missing-manifest",
+      "description": "No manifest.toml.",
+      "section": "archive-layout",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/no-manifest.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "missing_manifest",
+          "where": null,
+          "message": "The pack has no manifest.toml at its root."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-crc",
+      "description": "A file whose contents do not match its CRC.",
+      "section": "zip-rules",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/bad-crc.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "corrupt",
+          "where": "sounds/clip2.wav",
+          "message": "sounds/clip2.wav is damaged: its contents do not match the zip directory."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "lying-size",
+      "description": "A file that inflates past its declared size of 10 bytes.",
+      "section": "zip-rules",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/lying-size.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "corrupt",
+          "where": "assets/liar.txt",
+          "message": "assets/liar.txt is damaged: its contents do not match the zip directory."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "manifest-invalid",
+      "description": "A manifest error is reported as in validate_manifest.",
+      "section": "archive-checks",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/bad-manifest.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "invalid_pack_id",
+          "where": "pack_id",
+          "message": "pack_id \"Voice Menu!\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64)."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "missing-files-table",
+      "description": "No [files] table.",
+      "section": "files-and-hashes",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/no-files-table.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "missing_files_table",
+          "where": "files",
+          "message": "manifest.toml has no [files] table; run the pack tool to fill it."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "file-not-listed",
+      "description": "A file missing from [files].",
+      "section": "files-and-hashes",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/unlisted-file.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "file_not_listed",
+          "where": "sounds/clip4.wav",
+          "message": "sounds/clip4.wav is in the pack but not listed in [files]."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "file-missing",
+      "description": "[files] lists a file the pack lacks.",
+      "section": "files-and-hashes",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/listed-missing.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "file_missing",
+          "where": "sounds/clip4.wav",
+          "message": "sounds/clip4.wav is listed in [files] but missing from the pack."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hash-mismatch",
+      "description": "A file changed after [files] was written.",
+      "section": "files-and-hashes",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/hash-mismatch.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "hash_mismatch",
+          "where": "sounds/clip3.wav",
+          "message": "sounds/clip3.wav does not match its hash in [files]."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "missing-entry",
+      "description": "entry names a script that is not in the pack.",
+      "section": "manifest-fields",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/missing-entry.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "missing_entry",
+          "where": "scripts/menu.lua",
+          "message": "scripts/menu.lua is listed as entry but missing from the pack."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "api-too-new",
+      "description": "A pack for script API 2 on an API 1 client.",
+      "section": "compatibility-gates",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/api-2.zip",
+        "api_version": 1,
+        "ext_protocol": 1
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "api_unsupported",
+          "where": "api_version",
+          "message": "This pack needs script API 2, but this client supports API 1."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "api-supported",
+      "description": "The same pack on a client with API 2.",
+      "section": "compatibility-gates",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/api-2.zip",
+        "api_version": 2,
+        "ext_protocol": 1
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "4fc27075307a1a96758defa2fc503d9156f43dfbf4fe3d93a1752d0e4b3c100a",
+          "content_hash_hex": "e6ae554c87d0daee7586d14354742b281c5b73ecd14ac2bf5b969c8c2d7f7878",
+          "entry": "scripts/main.lua",
+          "manifest": {
+            "pack_id": "example.voice-menu",
+            "version": "1.0.0",
+            "api_version": 2,
+            "name": "Voice Menu",
+            "description": "x",
+            "authors": [],
+            "license": null,
+            "homepage": null,
+            "entry": null,
+            "min_ext_protocol": 1,
+            "requires": [],
+            "conflicts": [],
+            "cosmetic": false,
+            "files": {
+              "scripts/main.lua": "785528ad181e6ab868bd16bada3ef474eb3c71355d00072f7a68f5be1af834eb",
+              "sounds/clip1.wav": "c38b5a652b34accc29e08e9828d6b993f54523fa801cf0d9d75536499a3c86cf",
+              "sounds/clip2.wav": "2c38a492492775ea68e4f3b70f761f664bb995e3870d82d21f14247d3f0af87c",
+              "sounds/clip3.wav": "45a898eca997314f690c10e116a6311e416d7431f861ad777beadbb84f9d1fab"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "ogg-api-2",
+      "description": "Ogg Vorbis music in an API 2 pack.",
+      "section": "file-types",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/ogg-api-2.zip",
+        "api_version": 2,
+        "ext_protocol": 1
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "be9e1bfad1a5f958d990f0111d771f26cb49f1b253b249619ca7eb9c37713556",
+          "content_hash_hex": "5dd17aec2e8d94db563ae954089eb01cb9581d93feb762d5f2831eb521e7fb55",
+          "entry": "scripts/main.lua",
+          "manifest": {
+            "pack_id": "example.radio",
+            "version": "1.0.0",
+            "api_version": 2,
+            "name": "Radio",
+            "description": "Plays a looping track.",
+            "authors": [],
+            "license": null,
+            "homepage": null,
+            "entry": null,
+            "min_ext_protocol": 1,
+            "requires": [],
+            "conflicts": [],
+            "cosmetic": false,
+            "files": {
+              "scripts/main.lua": "dbc6dbd0868154145bad807bced7361fc25cb3d14cfb458f7e5441b5a0f6fa9f",
+              "sounds/theme.ogg": "a0e60c51e16b6df700d1c99f363ac974a77f142062d8fe98db6c0fca29049f4f"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "ogg-api-1",
+      "description": "Ogg Vorbis in an API 1 pack is refused, so the pack still loads only where WAV is all there is.",
+      "section": "file-types",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/ogg-api-1.zip",
+        "api_version": 2,
+        "ext_protocol": 1
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "needs_api_2",
+          "where": "sounds/theme.ogg",
+          "message": "sounds/theme.ogg is Ogg Vorbis audio, which needs api_version 2 or later."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "ogg-api-too-new",
+      "description": "On an API 1 client the API 2 pack with Ogg is refused by the API gate first.",
+      "section": "archive-checks",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/ogg-api-2.zip",
+        "api_version": 1,
+        "ext_protocol": 1
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "api_unsupported",
+          "where": "api_version",
+          "message": "This pack needs script API 2, but this client supports API 1."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}
