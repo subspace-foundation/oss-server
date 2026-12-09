@@ -1198,6 +1198,132 @@ fn the_hud_goes_to_the_default_pack_when_none_is_set() {
     assert!(h.take(echo_only).1.is_empty());
 }
 
+/// A manifest for `module` naming `hud` as its HUD pack.
+fn hud_manifest(module: &str, hud: &str) -> String {
+    format!(
+        "id = \"{module}\"\nname = \"Game\"\nversion = \"1.0.0\"\napi = \"0.4.0\"\n\
+         summary = \"A test game.\"\nhud = \"{hud}\"\n"
+    )
+}
+
+/// The holders of each of the two test packs, and of both.
+fn hud_players(h: &mut H) -> (PlayerId, PlayerId) {
+    let echo: &[(&str, &[u8])] = &[(PACK, ARCHIVE)];
+    let round: &[(&str, &[u8])] = &[(HUD_PACK, HUD_ARCHIVE)];
+    let e = h.join_with("echo-holder", Some(echo), None);
+    let r = h.join_with("round-holder", Some(round), None);
+    h.take(e);
+    h.take(r);
+    (e, r)
+}
+
+/// With no `[Lua] HudPack`, a module's HUD goes to the pack its manifest
+/// names (lua-server-api 0.4.0, "Module manifest"): state, banners, points
+/// and markers alike, and not to the default pack.
+#[test]
+fn a_modules_hud_goes_to_the_pack_its_manifest_names() {
+    let src = format!(
+        "{HUD_MODULE}\ncommand.add('spin', '', function() hud.marker(1, {{ kind = 'zone', x = 9, y = 9 }}) end)"
+    );
+    let dir = temp_zone("game", &[("game", &src)]);
+    manifest(&dir, "game", &hud_manifest("game", PACK));
+    let mut h = H::new(&dir);
+    let (e, r) = hud_players(&mut h);
+    h.chat(e, "?hud 4");
+    h.chat(e, "?hud bang");
+    h.chat(e, "?spin");
+    h.tick(10);
+    let got = hud_msgs(&mut h, e);
+    assert_eq!(rounds(&got), vec![4]);
+    assert_eq!(banners(&got).len(), 1);
+    assert_eq!(marks(&got).0, vec![(1, Some(9))]);
+    assert!(
+        h.take(r).1.is_empty(),
+        "the default pack's holder got the HUD"
+    );
+}
+
+/// `[Lua] HudPack` still wins over a manifest's `hud`.
+#[test]
+fn the_arenas_hud_pack_wins_over_the_manifest() {
+    let dir = temp_zone_with(
+        "game",
+        &format!("HudPack = {HUD_PACK}\n"),
+        &[("game", HUD_MODULE)],
+    );
+    manifest(&dir, "game", &hud_manifest("game", PACK));
+    let mut h = H::new(&dir);
+    let (e, r) = hud_players(&mut h);
+    h.chat(r, "?hud 5");
+    h.chat(r, "?hud bang");
+    h.tick(10);
+    let got = hud_msgs(&mut h, r);
+    assert_eq!(rounds(&got), vec![5]);
+    assert_eq!(banners(&got).len(), 1);
+    assert!(
+        h.take(e).1.is_empty(),
+        "the manifest's pack's holder got the HUD"
+    );
+}
+
+/// A reload picks up a changed manifest `hud`: the new version's HUD goes
+/// to the pack it names now.
+#[test]
+fn a_reload_follows_a_changed_manifest_hud() {
+    let dir = temp_zone("game", &[("game", HUD_MODULE)]);
+    manifest(&dir, "game", &hud_manifest("game", PACK));
+    let mut h = H::new(&dir);
+    let (e, r) = hud_players(&mut h);
+    h.chat(e, "?hud 2");
+    h.tick(10);
+    assert_eq!(rounds(&hud_msgs(&mut h, e)), vec![2]);
+    manifest(&dir, "game", &hud_manifest("game", HUD_PACK));
+    h.chat(e, "?luareload");
+    h.take(e);
+    h.take(r);
+    h.chat(e, "?hud 8");
+    h.tick(10);
+    assert_eq!(rounds(&hud_msgs(&mut h, r)), vec![8]);
+    assert!(rounds(&hud_msgs(&mut h, e)).is_empty());
+}
+
+/// Two modules in one arena naming different HUD packs: each module's
+/// messages go to its own pack's holders only (docs/lua.md).
+#[test]
+fn two_modules_with_different_hud_packs_each_reach_their_own() {
+    let other = "\
+command.add('spin', '', function(p, args)
+  hud.state({ phase = 'playing', round = 40 + tonumber(args) })
+  hud.banner('Other!', { style = 'info' })
+  hud.marker(2, { kind = 'object', x = 20, y = 20 })
+end)";
+    let dir = temp_zone("game other", &[("game", HUD_MODULE), ("other", other)]);
+    manifest(&dir, "game", &hud_manifest("game", PACK));
+    // `other` has no manifest: the default pack
+    let mut h = H::new(&dir);
+    let (e, r) = hud_players(&mut h);
+    h.chat(e, "?hud 3");
+    h.chat(e, "?hud bang");
+    h.chat(e, "?spin 2");
+    h.tick(10);
+    let to_echo = hud_msgs(&mut h, e);
+    let to_round = hud_msgs(&mut h, r);
+    assert_eq!(rounds(&to_echo), vec![3], "{to_echo:?}");
+    assert_eq!(rounds(&to_round), vec![42], "{to_round:?}");
+    let texts = |m: &[oss_server::lua::hud::Message]| -> Vec<String> {
+        banners(m).into_iter().map(|(_, t)| t).collect()
+    };
+    assert_eq!(texts(&to_echo), vec!["Capture!".to_string()]);
+    assert_eq!(texts(&to_round), vec!["Other!".to_string()]);
+    assert!(marks(&to_echo).0.is_empty());
+    assert_eq!(marks(&to_round).0, vec![(2, Some(20))]);
+
+    // each pack keeps its own state, refreshed on its own
+    h.tick(510);
+    assert_eq!(rounds(&hud_msgs(&mut h, e)), vec![3]);
+    assert_eq!(rounds(&hud_msgs(&mut h, r)), vec![42]);
+}
+
 #[test]
 fn a_module_stopped_for_overruns_keeps_no_hud_state() {
     let src = "\
