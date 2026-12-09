@@ -37,8 +37,8 @@ pub struct ArenaMap {
 pub struct MapRegion {
     /// Name.
     pub name: String,
-    /// Its tiles.
-    pub tiles: RegionBitmap,
+    /// Its tiles, shared (a bitmap is 128 KB).
+    pub tiles: Arc<RegionBitmap>,
     /// Marked as a base.
     pub is_base: bool,
     /// Antiwarp doesn't work here.
@@ -65,7 +65,7 @@ impl ArenaMap {
                             .filter_map(|r| match r.tiles() {
                                 Ok(tiles) => Some(MapRegion {
                                     name: r.name().unwrap_or_default().to_owned(),
-                                    tiles,
+                                    tiles: Arc::new(tiles),
                                     is_base: r.is_base(),
                                     no_antiwarp: r.no_antiwarp(),
                                     no_weapons: r.no_weapons(),

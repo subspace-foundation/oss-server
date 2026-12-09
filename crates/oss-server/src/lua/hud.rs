@@ -328,6 +328,15 @@ pub enum Message {
         /// The scorer.
         pid: Option<u16>,
     },
+    /// `HUD_MARKER`: marker `id` set, or removed (`None`).
+    Marker {
+        /// 0–15.
+        id: u8,
+        /// The marker.
+        marker: Option<Marker>,
+    },
+    /// `HUD_TRACK`: the track set, or removed (`None`).
+    Track(Option<Track>),
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -473,8 +482,90 @@ pub fn decode(payload: &[u8]) -> Result<Message, HudError> {
                 pid: (pid != NO_FREQ).then_some(pid),
             })
         }
+        HUD_MARKER => {
+            let id = r.u8()?;
+            let kind = r.u8()?;
+            let freq = r.u16()?;
+            let (x, y) = (r.u16()?, r.u16()?);
+            let state = r.u8()?;
+            let radius = r.u16()?;
+            if id >= MAX_MARKERS {
+                return Err(HudError::Malformed);
+            }
+            let kind = match kind {
+                0 => return Ok(Message::Marker { id, marker: None }),
+                1 => MarkerKind::Object,
+                2 => MarkerKind::Zone,
+                3 => MarkerKind::Waypoint,
+                _ => return Err(HudError::Malformed),
+            };
+            let freq = team(freq)?;
+            let state = motion(state)?;
+            if x > MAX_POS || y > MAX_POS || radius > MAX_POS {
+                return Err(HudError::Malformed);
+            }
+            Ok(Message::Marker {
+                id,
+                marker: Some(Marker {
+                    kind,
+                    freq,
+                    x,
+                    y,
+                    state,
+                    radius,
+                }),
+            })
+        }
+        HUD_TRACK => {
+            let progress = r.u16()?;
+            let freq = r.u16()?;
+            let state = r.u8()?;
+            let pushers = r.u8()?;
+            let reached = r.u8()?;
+            let count = r.u8()?;
+            if state == 255 {
+                return Ok(Message::Track(None));
+            }
+            let freq = team(freq)?;
+            let state = motion(state)?;
+            if usize::from(count) > MAX_STOPS || reached > count {
+                return Err(HudError::Malformed);
+            }
+            let mut stops = Vec::with_capacity(usize::from(count));
+            for _ in 0..count {
+                stops.push(r.u16()?);
+            }
+            if !stops_ok(&stops) {
+                return Err(HudError::Malformed);
+            }
+            Ok(Message::Track(Some(Track {
+                progress,
+                freq,
+                state,
+                pushers,
+                reached,
+                stops,
+            })))
+        }
         _ => Err(HudError::UnknownMsg),
     }
+}
+
+/// The largest position or radius, in pixels.
+const MAX_POS: u16 = 16383;
+
+fn motion(b: u8) -> Result<Motion, HudError> {
+    Ok(match b {
+        0 => Motion::Idle,
+        1 => Motion::Moving,
+        2 => Motion::Contested,
+        3 => Motion::Returning,
+        _ => return Err(HudError::Malformed),
+    })
+}
+
+fn stops_ok(stops: &[u16]) -> bool {
+    stops.windows(2).all(|w| w[0] < w[1])
 }
 
 impl Message {
@@ -498,6 +589,21 @@ impl Message {
             Self::Point { freq, delta, pid } => {
                 *freq <= 9999 && *delta != 0 && *pid != Some(NO_FREQ)
             }
+            Self::Marker { id, marker } => {
+                *id < MAX_MARKERS
+                    && marker.is_none_or(|m| {
+                        m.freq.is_none_or(|f| f <= 9999)
+                            && m.x <= MAX_POS
+                            && m.y <= MAX_POS
+                            && m.radius <= MAX_POS
+                    })
+            }
+            Self::Track(t) => t.as_ref().is_none_or(|t| {
+                t.freq.is_none_or(|f| f <= 9999)
+                    && t.stops.len() <= MAX_STOPS
+                    && usize::from(t.reached) <= t.stops.len()
+                    && stops_ok(&t.stops)
+            }),
         };
         if !ok {
             return Err(HudError::Malformed);
@@ -512,6 +618,8 @@ impl Message {
                 text,
             } => banner(*style, *freq, *ms, text),
             Self::Point { freq, delta, pid } => point(*freq, *delta, *pid),
+            Self::Marker { id, marker } => self::marker(*id, marker.as_ref()),
+            Self::Track(t) => track(t.as_ref()),
         })
     }
 }
@@ -623,6 +731,143 @@ impl<P: Copy + Eq + std::hash::Hash> Feed<P> {
     }
 }
 
+/// What a [`Marks`] slot holds: one of the 16 markers, or the track.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Mark {
+    /// Marker `id`.
+    Marker(u8),
+    /// The track.
+    Track,
+}
+
+#[derive(Debug)]
+struct Slot<P> {
+    owner: String,
+    payload: Vec<u8>,
+    /// What was last sent, empty before the first send.
+    shown: Vec<u8>,
+    /// False for a removal, which goes once and is then forgotten.
+    live: bool,
+    pending: bool,
+    last: Option<u64>,
+    sent: HashSet<P>,
+}
+
+/// When an arena's markers and track go to whom (`game-hud` 0.2.0): each
+/// on change at most every [`MIN_GAP_MS`] (the latest value replacing one
+/// not yet sent), and the current ones to a pack holder who hasn't had
+/// them (one who just entered or loaded the pack) at the next check.
+#[derive(Debug)]
+pub struct Marks<P> {
+    slots: std::collections::BTreeMap<Mark, Slot<P>>,
+}
+
+impl<P> Default for Marks<P> {
+    fn default() -> Self {
+        Self {
+            slots: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+impl<P: Copy + Eq + std::hash::Hash> Marks<P> {
+    /// `owner` set `mark` to `payload` (`live` false for a removal). The
+    /// payload last sent, set again before the next send, is no change.
+    pub fn set(&mut self, owner: &str, mark: Mark, payload: Vec<u8>, live: bool) {
+        match self.slots.get_mut(&mark) {
+            Some(s) if s.payload == payload => owner.clone_into(&mut s.owner),
+            Some(s) => {
+                owner.clone_into(&mut s.owner);
+                s.pending = payload != s.shown;
+                s.payload = payload;
+                s.live = live;
+            }
+            // a removal of something never shown has no one to tell
+            None if !live => {}
+            None => {
+                self.slots.insert(
+                    mark,
+                    Slot {
+                        owner: owner.to_owned(),
+                        payload,
+                        shown: Vec::new(),
+                        live,
+                        pending: true,
+                        last: None,
+                        sent: HashSet::new(),
+                    },
+                );
+            }
+        }
+    }
+
+    /// Removes the markers and track `owner` set, for everyone who has
+    /// them, at the next check.
+    pub fn drop_owner(&mut self, owner: &str) {
+        for (mark, s) in &mut self.slots {
+            if s.owner == owner && s.live {
+                s.payload = match mark {
+                    Mark::Marker(id) => marker(*id, None),
+                    Mark::Track => track(None),
+                };
+                s.live = false;
+                s.pending = !s.shown.is_empty();
+                s.last = None;
+            }
+        }
+    }
+
+    /// `p` left the arena: it gets the current ones again when it is back.
+    pub fn forget(&mut self, p: P) {
+        for s in self.slots.values_mut() {
+            s.sent.remove(&p);
+        }
+    }
+
+    /// Whether there is nothing to send or keep.
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    /// The payloads and who gets each at `now_ms`, out of the arena's pack
+    /// `holders`, in marker order then the track.
+    pub fn due(&mut self, now_ms: u64, holders: &HashSet<P>) -> Vec<(Vec<u8>, Vec<P>)> {
+        let mut out = Vec::new();
+        for s in self.slots.values_mut() {
+            let gap = s.last.map_or(u64::MAX, |l| now_ms.saturating_sub(l));
+            let to: Vec<P> = if s.pending && gap >= MIN_GAP_MS {
+                s.pending = false;
+                s.last = Some(now_ms);
+                s.shown.clone_from(&s.payload);
+                // a removal goes to those who had the marker
+                let to: Vec<P> = if s.live {
+                    holders.iter().copied().collect()
+                } else {
+                    s.sent
+                        .iter()
+                        .filter(|p| holders.contains(p))
+                        .copied()
+                        .collect()
+                };
+                s.sent.clone_from(holders);
+                to
+            } else if s.live && !s.pending {
+                s.sent.retain(|p| holders.contains(p));
+                let new: Vec<P> = holders.difference(&s.sent).copied().collect();
+                s.sent.extend(new.iter().copied());
+                new
+            } else {
+                Vec::new()
+            };
+            if !to.is_empty() {
+                out.push((s.payload.clone(), to));
+            }
+        }
+        self.slots.retain(|_, s| s.live || s.pending);
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -643,6 +888,78 @@ mod tests {
             p.sort_unstable();
             (b, p)
         })
+    }
+
+    fn mk(x: u16) -> Vec<u8> {
+        marker(
+            0,
+            Some(&Marker {
+                kind: MarkerKind::Object,
+                freq: None,
+                x,
+                y: 0,
+                state: Motion::Idle,
+                radius: 0,
+            }),
+        )
+    }
+
+    #[test]
+    fn a_marker_goes_at_most_ten_a_second_with_its_latest_value() {
+        let mut m = Marks::<u16>::default();
+        m.set("m", Mark::Marker(0), mk(1), true);
+        assert_eq!(m.due(0, &set(&[1])), vec![(mk(1), vec![1])]);
+        m.set("m", Mark::Marker(0), mk(2), true);
+        m.set("m", Mark::Marker(0), mk(3), true);
+        assert!(m.due(50, &set(&[1])).is_empty());
+        assert_eq!(m.due(100, &set(&[1])), vec![(mk(3), vec![1])]);
+        // each marker and the track keep their own pace
+        m.set("m", Mark::Marker(0), mk(4), true);
+        m.set("m", Mark::Track, track(None), true);
+        assert_eq!(m.due(150, &set(&[1])), vec![(track(None), vec![1])]);
+        assert_eq!(m.due(200, &set(&[1])), vec![(mk(4), vec![1])]);
+        // the same value again is no change, even by way of another
+        m.set("m", Mark::Marker(0), mk(4), true);
+        assert!(m.due(400, &set(&[1])).is_empty());
+        m.set("m", Mark::Marker(0), mk(5), true);
+        m.set("m", Mark::Marker(0), mk(4), true);
+        assert!(m.due(500, &set(&[1])).is_empty());
+    }
+
+    #[test]
+    fn a_new_holder_gets_the_current_marks() {
+        let mut m = Marks::<u16>::default();
+        m.set("m", Mark::Marker(0), mk(1), true);
+        m.due(0, &set(&[1]));
+        assert_eq!(m.due(10, &set(&[1, 2])), vec![(mk(1), vec![2])]);
+        assert!(m.due(20, &set(&[1, 2])).is_empty());
+        m.forget(2);
+        assert_eq!(m.due(30, &set(&[1, 2])), vec![(mk(1), vec![2])]);
+    }
+
+    #[test]
+    fn a_removal_goes_once_to_those_who_had_it() {
+        let mut m = Marks::<u16>::default();
+        m.set("m", Mark::Marker(0), mk(1), true);
+        m.due(0, &set(&[1]));
+        m.set("m", Mark::Marker(0), marker(0, None), false);
+        assert_eq!(m.due(100, &set(&[1, 2])), vec![(marker(0, None), vec![1])]);
+        assert!(m.is_empty());
+        assert!(m.due(200, &set(&[1, 2, 3])).is_empty());
+        // removing what was never shown sends nothing
+        m.set("m", Mark::Marker(5), marker(5, None), false);
+        assert!(m.is_empty());
+    }
+
+    #[test]
+    fn a_stopped_owners_marks_are_removed_at_once() {
+        let mut m = Marks::<u16>::default();
+        m.set("a", Mark::Marker(0), mk(1), true);
+        m.set("b", Mark::Marker(1), marker(1, None), true);
+        m.due(0, &set(&[1]));
+        m.drop_owner("a");
+        assert_eq!(m.due(10, &set(&[1])), vec![(marker(0, None), vec![1])]);
+        assert!(!m.is_empty());
     }
 
     #[test]

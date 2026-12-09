@@ -1768,3 +1768,205 @@ fn a_flag_game_win_runs_flag_win_once_after_the_rewards() {
         .collect();
     assert_eq!(texts, ["rewarded", "win 3 1000"], "{texts:?}");
 }
+
+/// After a `?luareload`, a win still runs `flag.win` once, after the
+/// rewards, while the flags are off the map: it runs inside the reset, so no
+/// timer (the game's next flag spawn among them) can come first.
+#[test]
+fn a_flag_game_win_after_a_reload_runs_flag_win_once_with_the_flags_off_the_map() {
+    let main = "on('flag.win', function(freq, points)
+  local placed = 0
+  for _, f in ipairs(flags.list()) do if f.x then placed = placed + 1 end end
+  server.arena_message('win ' .. freq .. ' ' .. points .. ' placed ' .. placed)
+end)";
+    let conf = "[Modules]\nAttachModules = fg_wz\n\
+         [Flag]\nFlagCount = 2\nSpawnX = 512\nSpawnY = 512\nSpawnRadius = 5\nDropRadius = 1\nWinDelay = 50\n";
+    let dir = temp_zone_with("watch", conf, &[("watch", main)]);
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    let b = h.join("beta-tester", false);
+    h.set_ship(a, 1);
+    h.set_ship(b, 2);
+    oss_server::modules::game::set_freq(&mut h.zone, a, 3);
+    oss_server::modules::game::set_freq(&mut h.zone, b, 1);
+    // stands for the rewards: an arena handler registered after the host's
+    let arena = h.arena();
+    h.zone.on::<oss_server::modules::flagcore::FlagReset>(
+        oss_server::registry::Owner(9999),
+        oss_server::registry::Scope::Arena(arena),
+        move |z, _| oss_server::modules::chat::message(z, a, "rewarded"),
+    );
+    h.tick(500);
+    // a reload, then the win
+    h.chat(a, "?luareload");
+    h.tick(10);
+    h.take(a);
+    h.at(a, 300, 300);
+    touch_flag(&mut h, a, 0);
+    touch_flag(&mut h, a, 1);
+    drop_flags(&mut h, a);
+    h.tick(300);
+    let texts: Vec<String> = h
+        .texts(a)
+        .into_iter()
+        .filter(|t| t == "rewarded" || t.starts_with("win "))
+        .collect();
+    assert_eq!(texts, ["rewarded", "win 3 1000 placed 0"], "{texts:?}");
+}
+
+/// `?hud x` moves marker 0 to `x` (twice, the first soon replaced), `?hud`
+/// alone removes it; `?spin n` sets the track with `n` pushers.
+const MARKS_MODULE: &str = "\
+command.add('hud', '', function(p, args)
+  if args == '' then
+    hud.marker(0, nil)
+  else
+    hud.marker(0, { kind = 'object', x = tonumber(args) - 1, y = 8 })
+    hud.marker(0, { kind = 'object', x = tonumber(args), y = 8 })
+  end
+end)
+command.add('spin', '', function(p, args)
+  hud.track({ progress = 0.5, stops = { 0.25, 0.75 }, pushers = tonumber(args) })
+end)";
+
+fn marks_zone(src: &str) -> TempDir {
+    temp_zone_with("game", &format!("HudPack = {PACK}\n"), &[("game", src)])
+}
+
+/// The markers (`id`, `x`, or `None` for a removal) and the tracks'
+/// pushers (`None` for a removal) in `msgs`.
+/// Markers as `(id, x)` and tracks as their pushers, `None` for removals.
+type Marks = (Vec<(u8, Option<u16>)>, Vec<Option<u8>>);
+
+fn marks(msgs: &[oss_server::lua::hud::Message]) -> Marks {
+    use oss_server::lua::hud::Message;
+    let mut m = Vec::new();
+    let mut t = Vec::new();
+    for msg in msgs {
+        match msg {
+            Message::Marker { id, marker } => m.push((*id, marker.as_ref().map(|k| k.x))),
+            Message::Track(tr) => t.push(tr.as_ref().map(|tr| tr.pushers)),
+            _ => {}
+        }
+    }
+    (m, t)
+}
+
+#[test]
+fn markers_go_at_most_ten_a_second_with_their_latest_value() {
+    let dir = marks_zone(MARKS_MODULE);
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    let classic = h.join("classic-pilot", false);
+    h.take(a);
+    h.take(classic);
+    h.chat(a, "?hud 100");
+    h.chat(a, "?spin 2");
+    h.tick(10);
+    assert_eq!(
+        marks(&hud_msgs(&mut h, a)),
+        (vec![(0, Some(100))], vec![Some(2)])
+    );
+    // changes between two checks (100 ms apart) go as the latest only
+    h.chat(a, "?hud 200");
+    h.chat(a, "?hud 300");
+    h.tick(10);
+    assert_eq!(marks(&hud_msgs(&mut h, a)), (vec![(0, Some(300))], vec![]));
+    // the same value again is not sent
+    h.chat(a, "?hud 300");
+    h.tick(20);
+    assert_eq!(marks(&hud_msgs(&mut h, a)), (vec![], vec![]));
+    h.chat(a, "?hud");
+    h.tick(20);
+    assert_eq!(marks(&hud_msgs(&mut h, a)), (vec![(0, None)], vec![]));
+    assert!(h.take(classic).1.is_empty());
+}
+
+#[test]
+fn a_player_entering_gets_the_current_markers_and_track() {
+    let dir = marks_zone(MARKS_MODULE);
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    h.chat(a, "?hud 100");
+    h.chat(a, "?spin 4");
+    h.tick(10);
+    let b = h.join("beta-tester", true);
+    h.tick(10);
+    assert_eq!(
+        marks(&hud_msgs(&mut h, b)),
+        (vec![(0, Some(100))], vec![Some(4)])
+    );
+    // a removed marker is not sent to a newcomer
+    h.chat(a, "?hud");
+    h.tick(20);
+    let c = h.join("gamma-tester", true);
+    h.tick(10);
+    assert_eq!(marks(&hud_msgs(&mut h, c)), (vec![], vec![Some(4)]));
+}
+
+#[test]
+fn markers_and_the_track_go_with_their_module() {
+    let src = format!(
+        "{MARKS_MODULE}\non('module.unload', function() hud.marker(5, {{ kind = 'zone', x = 1, y = 1 }}) end)"
+    );
+    let dir = marks_zone(&src);
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    h.chat(a, "?hud 100");
+    h.chat(a, "?spin 1");
+    h.tick(10);
+    h.take(a);
+    std::fs::write(
+        dir.0.join("arenas/(default)/arena.conf"),
+        format!("[Lua]\nModules =\nHudPack = {PACK}\n"),
+    )
+    .expect("write");
+    oss_server::modules::arenaman::reload_config(&mut h.zone);
+    h.tick(20);
+    assert_eq!(marks(&hud_msgs(&mut h, a)), (vec![(0, None)], vec![None]));
+    let b = h.join("beta-tester", true);
+    h.tick(20);
+    assert_eq!(marks(&hud_msgs(&mut h, b)), (vec![], vec![]));
+}
+
+#[test]
+fn a_reload_replaces_the_old_versions_markers() {
+    let dir = marks_zone(MARKS_MODULE);
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    h.chat(a, "?hud 100");
+    h.chat(a, "?spin 1");
+    h.tick(10);
+    h.take(a);
+    std::fs::write(
+        dir.0.join("lua/game/main.lua"),
+        "hud.marker(0, { kind = 'object', x = 50, y = 8 })",
+    )
+    .expect("write");
+    h.chat(a, "?luareload");
+    h.tick(20);
+    // marker 0 moves; the track the new version doesn't set goes
+    assert_eq!(
+        marks(&hud_msgs(&mut h, a)),
+        (vec![(0, Some(50))], vec![None])
+    );
+}
+
+#[test]
+fn a_player_loading_the_hud_pack_gets_the_markers_and_track() {
+    let dir = marks_zone(MARKS_MODULE);
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    h.chat(a, "?hud 100");
+    h.chat(a, "?spin 3");
+    h.tick(10);
+    let b = h.join_with("beta-tester", Some(&[]), None);
+    h.tick(20);
+    assert!(h.take(b).1.is_empty());
+    h.want_pack(b, ARCHIVE);
+    h.tick(10);
+    assert_eq!(
+        marks(&hud_msgs(&mut h, b)),
+        (vec![(0, Some(100))], vec![Some(3)])
+    );
+}

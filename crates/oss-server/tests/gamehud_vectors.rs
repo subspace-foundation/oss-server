@@ -1,10 +1,33 @@
-//! The game HUD codec (spec page `game-hud` 0.1.0) against the spec's
+//! The game HUD codec (spec page `game-hud` 0.2.0) against the spec's
 //! vectors.
 
-use oss_server::lua::hud::{self, Clock, HudError, Message, Phase, State, Style};
+use oss_server::lua::hud::{
+    self, Clock, HudError, Marker, MarkerKind, Message, Motion, Phase, State, Style, Track,
+};
 use serde_json::{Value, json};
 
 const MESSAGES: &str = include_str!("vectors/extensions/game-hud/messages.json");
+const MARKERS: &str = include_str!("vectors/extensions/game-hud/markers.json");
+
+const KINDS: [(MarkerKind, &str); 3] = [
+    (MarkerKind::Object, "object"),
+    (MarkerKind::Zone, "zone"),
+    (MarkerKind::Waypoint, "waypoint"),
+];
+const MOTIONS: [(Motion, &str); 4] = [
+    (Motion::Idle, "idle"),
+    (Motion::Moving, "moving"),
+    (Motion::Contested, "contested"),
+    (Motion::Returning, "returning"),
+];
+
+fn motion_name(m: Motion) -> &'static str {
+    MOTIONS.iter().find(|x| x.0 == m).expect("motion").1
+}
+
+fn u16_of(v: &Value) -> u16 {
+    u16::try_from(v.as_u64().expect("number")).unwrap_or(u16::MAX)
+}
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -58,6 +81,22 @@ fn to_json(m: &Message) -> Value {
         Message::Point { freq, delta, pid } => json!({
             "msg": "point", "freq": freq, "delta": delta, "pid": opt(*pid),
         }),
+        Message::Marker { id, marker: None } => {
+            json!({ "msg": "marker", "id": id, "kind": "remove" })
+        }
+        Message::Marker {
+            id,
+            marker: Some(m),
+        } => json!({
+            "msg": "marker", "id": id,
+            "kind": KINDS.iter().find(|k| k.0 == m.kind).expect("kind").1,
+            "freq": opt(m.freq), "x": m.x, "y": m.y, "state": motion_name(m.state), "radius": m.radius,
+        }),
+        Message::Track(None) => json!({ "msg": "track", "state": "none" }),
+        Message::Track(Some(t)) => json!({
+            "msg": "track", "progress": t.progress, "freq": opt(t.freq), "state": motion_name(t.state),
+            "pushers": t.pushers, "reached": t.reached, "stops": t.stops,
+        }),
     }
 }
 
@@ -65,8 +104,56 @@ fn freq(v: &Value) -> Option<u16> {
     v.as_u64().map(|f| u16::try_from(f).expect("freq"))
 }
 
-fn from_json(v: &Value) -> Message {
-    match v["msg"].as_str().expect("msg") {
+/// The message a vector encodes; a field no message can hold (an unknown
+/// state, an id past 255) is malformed.
+fn from_json(v: &Value) -> Result<Message, HudError> {
+    let motion = |v: &Value| {
+        MOTIONS
+            .iter()
+            .find(|m| m.1 == v)
+            .map(|m| m.0)
+            .ok_or(HudError::Malformed)
+    };
+    Ok(match v["msg"].as_str().expect("msg") {
+        "marker" => {
+            let id =
+                u8::try_from(v["id"].as_u64().expect("id")).map_err(|_| HudError::Malformed)?;
+            if v["kind"] == "remove" {
+                Message::Marker { id, marker: None }
+            } else {
+                Message::Marker {
+                    id,
+                    marker: Some(Marker {
+                        kind: KINDS
+                            .iter()
+                            .find(|k| k.1 == v["kind"])
+                            .ok_or(HudError::Malformed)?
+                            .0,
+                        freq: freq(&v["freq"]),
+                        x: u16_of(&v["x"]),
+                        y: u16_of(&v["y"]),
+                        state: motion(&v["state"])?,
+                        radius: u16_of(&v["radius"]),
+                    }),
+                }
+            }
+        }
+        "track" if v["state"] == "none" => Message::Track(None),
+        "track" => Message::Track(Some(Track {
+            progress: u16_of(&v["progress"]),
+            freq: freq(&v["freq"]),
+            state: motion(&v["state"])?,
+            pushers: u8::try_from(v["pushers"].as_u64().expect("pushers"))
+                .map_err(|_| HudError::Malformed)?,
+            reached: u8::try_from(v["reached"].as_u64().expect("reached"))
+                .map_err(|_| HudError::Malformed)?,
+            stops: v["stops"]
+                .as_array()
+                .expect("stops")
+                .iter()
+                .map(u16_of)
+                .collect(),
+        })),
         "state" => Message::State(State {
             phase: PHASES.iter().find(|p| p.1 == v["phase"]).expect("phase").0,
             round: v["round"].as_u64().expect("round") as u16,
@@ -104,7 +191,7 @@ fn from_json(v: &Value) -> Message {
             pid: freq(&v["pid"]),
         },
         m => panic!("unknown msg {m}"),
-    }
+    })
 }
 
 fn result<T>(r: Result<T, HudError>, ok: impl FnOnce(T) -> Value) -> Value {
@@ -116,9 +203,18 @@ fn result<T>(r: Result<T, HudError>, ok: impl FnOnce(T) -> Value) -> Value {
 
 #[test]
 fn game_hud_messages() {
-    let doc: Value = serde_json::from_str(MESSAGES).expect("json");
+    check(MESSAGES, 64);
+}
+
+#[test]
+fn game_hud_markers() {
+    check(MARKERS, 45);
+}
+
+fn check(file: &str, count: usize) {
+    let doc: Value = serde_json::from_str(file).expect("json");
     let cases = doc["cases"].as_array().expect("cases");
-    assert_eq!(cases.len(), 64);
+    assert_eq!(cases.len(), count);
     for c in cases {
         let got = match c["op"].as_str().expect("op") {
             "decode" => result(
@@ -126,7 +222,7 @@ fn game_hud_messages() {
                 |m| to_json(&m),
             ),
             "encode" => result(
-                from_json(&c["input"]["message"]).encode(),
+                from_json(&c["input"]["message"]).and_then(|m| m.encode()),
                 |b| json!({ "payload_hex": hex(&b) }),
             ),
             op => panic!("unknown op {op}"),

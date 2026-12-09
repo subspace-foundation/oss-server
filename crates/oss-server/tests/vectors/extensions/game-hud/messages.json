@@ -731,11 +731,11 @@
     },
     {
       "id": "decode-unknown-type",
-      "description": "Type 0x04 is not on this page.",
+      "description": "Type 0x06 is not on this page.",
       "section": "payload",
       "op": "decode",
       "input": {
-        "payload_hex": "04"
+        "payload_hex": "06"
       },
       "expect": {
         "error": "unknown_msg"

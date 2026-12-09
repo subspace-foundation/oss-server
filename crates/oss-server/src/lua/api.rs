@@ -290,6 +290,16 @@ pub enum Out {
     CommandAdd(String),
     /// A `HUD_BANNER` or `HUD_POINT` payload from `hud.banner` or `hud.point`.
     Hud(Vec<u8>),
+    /// A `HUD_MARKER` or `HUD_TRACK` payload from `hud.marker` or
+    /// `hud.track`, kept and paced per marker and for the track.
+    HudMark {
+        /// Which marker, or the track.
+        mark: super::hud::Mark,
+        /// The payload.
+        payload: Vec<u8>,
+        /// False for a removal.
+        live: bool,
+    },
     /// The arena's HUD state from `hud.state`, encoded when it is sent so
     /// its clock is current.
     HudState(super::hud::State),
