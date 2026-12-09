@@ -23,6 +23,10 @@ use oss_server::zone::Zone;
 /// An invented stand-in for the pack archive: an empty zip's end record.
 const ARCHIVE: &[u8] = b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
 const PACK: &str = "example.echo";
+/// The default game HUD pack, with its own invented archive (an empty zip
+/// whose end record carries a one-byte comment).
+const HUD_PACK: &str = "foundation.round-hud";
+const HUD_ARCHIVE: &[u8] = b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01\0h";
 
 struct TempDir(PathBuf);
 
@@ -50,7 +54,9 @@ fn temp_zone_with(setting: &str, arena_conf: &str, modules: &[(&str, &str)]) -> 
     std::fs::create_dir(&dir).expect("a directory of this name already exists");
     let owned = TempDir(dir);
     let arena = format!("[Lua]\nModules = {setting}\n{arena_conf}");
-    let global = format!("[Chat]\nMessageReliable = 1\n[Packs]\nOptional = {PACK} 1.0.0\n");
+    let global = format!(
+        "[Chat]\nMessageReliable = 1\n[Packs]\nOptional = {PACK} 1.0.0, {HUD_PACK} 1.0.0\n"
+    );
     let mut files: Vec<(String, Vec<u8>)> = vec![
         ("conf/global.conf".into(), global.into_bytes()),
         (
@@ -59,12 +65,13 @@ fn temp_zone_with(setting: &str, arena_conf: &str, modules: &[(&str, &str)]) -> 
         ),
         (
             "conf/groupdef.conf".into(),
-            b"[default]\ncmd_luareload = 1\ncmd_luastatus = 1\ncmd_jointeam = 1\ncmd_ping = 1\ncmd_grab = 1\ncmd_lose = 1\ncmd_setup = 1\n"
+            b"[default]\ncmd_luareload = 1\ncmd_luastatus = 1\ncmd_jointeam = 1\ncmd_ping = 1\ncmd_grab = 1\ncmd_lose = 1\ncmd_setup = 1\ncmd_hud = 1\n"
                 .to_vec(),
         ),
         ("conf/staff.conf".into(), Vec::new()),
         ("arenas/(default)/arena.conf".into(), arena.into_bytes()),
         (format!("packs/{PACK}-1.0.0.zip"), ARCHIVE.to_vec()),
+        (format!("packs/{HUD_PACK}-1.0.0.zip"), HUD_ARCHIVE.to_vec()),
     ];
     for (name, src) in modules {
         files.push((format!("lua/{name}/main.lua"), src.as_bytes().to_vec()));
@@ -134,6 +141,18 @@ impl H {
     }
 
     fn join(&mut self, name: &str, packed: bool) -> PlayerId {
+        let packs: &[(&str, &[u8])] = &[(PACK, ARCHIVE)];
+        self.join_with(name, packed.then_some(packs), None)
+    }
+
+    /// Joins `arena` (the default one if `None`); with `packs`, after the
+    /// extension handshake saying it holds those `(id, archive)` packs.
+    fn join_with(
+        &mut self,
+        name: &str,
+        packs: Option<&[(&str, &[u8])]>,
+        arena: Option<&str>,
+    ) -> PlayerId {
         let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
         let mut buf = Vec::new();
         Login {
@@ -159,16 +178,19 @@ impl H {
         .encode(&mut buf);
         self.zone.handle_packet(p, &buf);
         self.tick(10);
-        if packed {
+        if let Some(packs) = packs {
             let caps = Frame::control(Message::Caps(Caps {
                 ext_protocol: 1,
                 api_version: 1,
                 caps: Capabilities::default(),
-                packs: vec![PackEntry {
-                    id: PACK.into(),
-                    version: [1, 0, 0],
-                    sha256: sha256(ARCHIVE),
-                }],
+                packs: packs
+                    .iter()
+                    .map(|(id, zip)| PackEntry {
+                        id: (*id).into(),
+                        version: [1, 0, 0],
+                        sha256: sha256(zip),
+                    })
+                    .collect(),
             }));
             let bytes = caps.encode(Via::DATAGRAM).expect("encode");
             self.zone.handle_packet(p, &bytes);
@@ -179,13 +201,28 @@ impl H {
             ship: 8,
             x_res: 1024,
             y_res: 768,
-            arena_type: -1,
+            arena_type: if arena.is_some() {
+                c2s::arena_type::NAMED
+            } else {
+                -1
+            },
+            arena: FixedStr::new(arena.unwrap_or("").as_bytes()),
             ..Default::default()
         }
         .encode(&mut buf);
         self.zone.handle_packet(p, &buf);
         self.tick(20);
         p
+    }
+
+    /// `p` asks for the archive `zip` and so comes to hold it.
+    fn want_pack(&mut self, p: PlayerId, zip: &[u8]) {
+        let f = Frame::control(Message::PackWant {
+            sha256: sha256(zip),
+        });
+        self.zone
+            .handle_packet(p, &f.encode(Via::DATAGRAM).expect("encode"));
+        self.tick(1);
     }
 
     fn chat(&mut self, p: PlayerId, text: &str) {
@@ -851,4 +888,299 @@ on('ball.goal', function(p, b, freq) server.arena_message('goal ' .. b.id .. ' f
     ] {
         assert!(texts.iter().any(|t| t == want), "{want}: {texts:?}");
     }
+}
+
+/// A module that sets the HUD from `?hud <round>`, or sends a banner and a
+/// point with `?hud bang`.
+const HUD_MODULE: &str = "\
+command.add('hud', '', function(p, args)
+  if args == 'bang' then
+    hud.banner('Capture!', { style = 'win', freq = 1 })
+    hud.point(1, 1, p.pid)
+  else
+    hud.state({ phase = 'playing', round = tonumber(args) - 1 })
+    hud.state({ phase = 'playing', round = tonumber(args) })
+  end
+end)";
+
+fn hud_zone() -> TempDir {
+    temp_zone_with(
+        "game",
+        &format!("HudPack = {PACK}\n"),
+        &[("game", HUD_MODULE)],
+    )
+}
+
+fn hud_msgs(h: &mut H, p: PlayerId) -> Vec<oss_server::lua::hud::Message> {
+    h.take(p)
+        .1
+        .iter()
+        .map(|d| oss_server::lua::hud::decode(d).expect("a game HUD message"))
+        .collect()
+}
+
+fn rounds(msgs: &[oss_server::lua::hud::Message]) -> Vec<u16> {
+    msgs.iter()
+        .filter_map(|m| match m {
+            oss_server::lua::hud::Message::State(s) => Some(s.round),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_hud_state_reaches_pack_holders_on_change_and_every_five_seconds() {
+    let dir = hud_zone();
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    let classic = h.join("classic-pilot", false);
+    h.take(a);
+    h.take(classic);
+    h.chat(a, "?hud 3");
+    h.tick(10);
+    // two calls in one go: only the last state is sent, once
+    assert_eq!(rounds(&hud_msgs(&mut h, a)), vec![3]);
+    assert!(h.take(classic).1.is_empty());
+
+    // a change right after waits for the 100 ms gap
+    h.chat(a, "?hud 5");
+    h.chat(a, "?hud 7");
+    h.tick(10);
+    assert_eq!(rounds(&hud_msgs(&mut h, a)), vec![7]);
+
+    // nothing changes: a refresh within five seconds, not before
+    h.tick(400);
+    assert!(hud_msgs(&mut h, a).is_empty());
+    h.tick(110);
+    assert_eq!(rounds(&hud_msgs(&mut h, a)), vec![7]);
+}
+
+#[test]
+fn a_player_entering_gets_the_hud_state_at_once() {
+    let dir = hud_zone();
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    h.chat(a, "?hud 2");
+    h.tick(10);
+    let b = h.join("beta-tester", true);
+    h.tick(10);
+    assert_eq!(rounds(&hud_msgs(&mut h, b)), vec![2]);
+}
+
+#[test]
+fn hud_banners_and_points_go_at_once_to_pack_holders_only() {
+    use oss_server::lua::hud::{Message, Style};
+    let dir = hud_zone();
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    let classic = h.join("classic-pilot", false);
+    h.take(a);
+    h.take(classic);
+    h.chat(a, "?hud bang");
+    let msgs = hud_msgs(&mut h, a);
+    assert_eq!(
+        msgs,
+        vec![
+            Message::Banner {
+                style: Style::Win,
+                freq: Some(1),
+                ms: 3000,
+                text: b"Capture!".to_vec(),
+            },
+            Message::Point {
+                freq: 1,
+                delta: 1,
+                pid: Some(a.0),
+            },
+        ]
+    );
+    assert!(h.take(classic).1.is_empty());
+}
+
+#[test]
+fn the_hud_state_stops_with_its_module() {
+    let dir = hud_zone();
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    h.chat(a, "?hud 1");
+    h.tick(10);
+    h.take(a);
+    std::fs::write(
+        dir.0.join("arenas/(default)/arena.conf"),
+        format!("[Lua]\nModules =\nHudPack = {PACK}\n"),
+    )
+    .expect("write");
+    oss_server::modules::arenaman::reload_config(&mut h.zone);
+    h.tick(600);
+    assert!(hud_msgs(&mut h, a).is_empty());
+}
+
+#[test]
+fn a_reload_drops_the_old_versions_hud_state() {
+    let dir = hud_zone();
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    h.chat(a, "?hud 1");
+    h.tick(10);
+    std::fs::write(dir.0.join("lua/game/main.lua"), "print('no hud')").expect("write");
+    h.chat(a, "?luareload");
+    h.take(a);
+    h.tick(600);
+    assert!(hud_msgs(&mut h, a).is_empty());
+}
+
+#[test]
+fn a_hud_state_set_while_unloading_goes_with_the_module() {
+    let src =
+        format!("{HUD_MODULE}\non('module.unload', function() hud.state({{ round = 99 }}) end)");
+    let dir = temp_zone_with("game", &format!("HudPack = {PACK}\n"), &[("game", &src)]);
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    h.chat(a, "?hud 1");
+    h.tick(10);
+    std::fs::write(
+        dir.0.join("arenas/(default)/arena.conf"),
+        format!("[Lua]\nModules =\nHudPack = {PACK}\n"),
+    )
+    .expect("write");
+    oss_server::modules::arenaman::reload_config(&mut h.zone);
+    h.take(a);
+    h.tick(600);
+    assert!(hud_msgs(&mut h, a).is_empty());
+}
+
+#[test]
+fn the_old_versions_unload_does_not_set_the_new_versions_hud() {
+    let src =
+        format!("{HUD_MODULE}\non('module.unload', function() hud.state({{ round = 99 }}) end)");
+    let dir = temp_zone_with("game", &format!("HudPack = {PACK}\n"), &[("game", &src)]);
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    h.chat(a, "?hud 1");
+    h.tick(10);
+    std::fs::write(dir.0.join("lua/game/main.lua"), "print('no hud')").expect("write");
+    h.chat(a, "?luareload");
+    h.take(a);
+    h.tick(600);
+    assert!(hud_msgs(&mut h, a).is_empty());
+}
+
+fn clock_ms(msgs: &[oss_server::lua::hud::Message]) -> Vec<u32> {
+    msgs.iter()
+        .filter_map(|m| match m {
+            oss_server::lua::hud::Message::State(s) => s.clock.map(|c| c.ms),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_running_hud_clock_is_sent_as_it_stands() {
+    let src = "command.add('hud', '', function() hud.state({ phase = 'playing', timer = 60 }) end)";
+    let dir = temp_zone_with("game", &format!("HudPack = {PACK}\n"), &[("game", src)]);
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    h.chat(a, "?hud");
+    h.tick(10);
+    let first = clock_ms(&hud_msgs(&mut h, a));
+    assert_eq!(first.len(), 1);
+    assert!((59_800..=60_000).contains(&first[0]), "{first:?}");
+    // a late joiner sees the time left
+    h.tick(200);
+    let b = h.join("beta-tester", true);
+    h.tick(10);
+    let late = clock_ms(&hud_msgs(&mut h, b));
+    assert_eq!(late.len(), 1);
+    assert!(late[0] < first[0] - 2000, "{late:?} after {first:?}");
+    // and so does the refresh
+    h.tick(300);
+    let refresh = clock_ms(&hud_msgs(&mut h, a));
+    assert_eq!(refresh.len(), 1);
+    assert!(
+        (first[0] - 5200..=first[0] - 4800).contains(&refresh[0]),
+        "{refresh:?} after {first:?}"
+    );
+}
+
+#[test]
+fn hud_text_that_is_not_utf8_is_an_error() {
+    let src = "\
+command.add('hud', '', function(p)
+  local banner = pcall(hud.banner, '\\255\\254')
+  local state = pcall(hud.state, { objective = '\\255' })
+  server.message(p.pid, 'banner ' .. tostring(banner) .. ' state ' .. tostring(state))
+end)";
+    let dir = temp_zone_with("game", &format!("HudPack = {PACK}\n"), &[("game", src)]);
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    h.take(a);
+    h.chat(a, "?hud");
+    h.tick(10);
+    let (texts, data) = h.take(a);
+    assert!(
+        texts.iter().any(|t| t == "banner false state false"),
+        "{texts:?}"
+    );
+    assert!(data.is_empty());
+}
+
+#[test]
+fn a_player_loading_the_hud_pack_gets_the_state() {
+    let dir = hud_zone();
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    h.chat(a, "?hud 4");
+    h.tick(10);
+    // handshake done, no pack yet: nothing
+    let b = h.join_with("beta-tester", Some(&[]), None);
+    h.tick(20);
+    assert!(h.take(b).1.is_empty());
+    h.want_pack(b, ARCHIVE);
+    h.tick(10);
+    assert_eq!(rounds(&hud_msgs(&mut h, b)), vec![4]);
+}
+
+#[test]
+fn another_arena_gets_none_of_the_hud() {
+    let dir = hud_zone();
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    let packs: &[(&str, &[u8])] = &[(PACK, ARCHIVE)];
+    let elsewhere = h.join_with("beta-tester", Some(packs), Some("elsewhere"));
+    assert_ne!(h.player(a).arena, h.player(elsewhere).arena);
+    h.take(elsewhere);
+    h.chat(a, "?hud 2");
+    h.chat(a, "?hud bang");
+    h.tick(600);
+    assert!(h.take(elsewhere).1.is_empty());
+}
+
+#[test]
+fn a_destroyed_arena_leaves_no_hud_behind() {
+    let dir = hud_zone();
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    h.chat(a, "?hud 2");
+    h.tick(10);
+    h.leave(a);
+    h.tick(600);
+    // the arena comes back with its module started afresh: no state yet
+    let b = h.join("beta-tester", true);
+    h.tick(600);
+    assert!(hud_msgs(&mut h, b).is_empty());
+}
+
+#[test]
+fn the_hud_goes_to_the_default_pack_when_none_is_set() {
+    let dir = temp_zone("game", &[("game", HUD_MODULE)]);
+    let mut h = H::new(&dir);
+    let packs: &[(&str, &[u8])] = &[(PACK, ARCHIVE), (HUD_PACK, HUD_ARCHIVE)];
+    let a = h.join_with("alpha-tester", Some(packs), None);
+    let echo_only = h.join("beta-tester", true);
+    h.take(a);
+    h.take(echo_only);
+    h.chat(a, "?hud 6");
+    h.tick(10);
+    assert_eq!(rounds(&hud_msgs(&mut h, a)), vec![6]);
+    assert!(h.take(echo_only).1.is_empty());
 }
