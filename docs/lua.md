@@ -46,7 +46,7 @@ and for an arena:
 ```ini
 ; arena.conf
 [Lua]
-HudPack = foundation.round-hud  ; the pack hud.* messages go to
+HudPack = foundation.round-hud  ; the pack hud.* messages go to, for every module
 ```
 
 Paths are relative to the zone directory. Saved data is kept only for
@@ -107,8 +107,13 @@ read its own settings.
   `flag.pickup` for the killer. For every other reason, the flag lands where
   the carrier was, as the spec says.
 - `hud.*` sends the [game HUD](https://github.com/subspace-foundation/subspace-extensions/blob/main/spec/game-hud.md)
-  messages to the arena's players who hold the HUD pack, named by
-  `[Lua] HudPack` (default `foundation.round-hud`). Banners and points go
+  messages to the arena's players who hold the module's HUD pack: the one
+  `[Lua] HudPack` names, for every module in the arena; else the one the
+  module's manifest names (`hud = "..."` in `module.toml`); else
+  `foundation.round-hud`. Each module's messages go to its own HUD pack, so
+  in an arena where two modules name different packs, each pack's holders
+  get only that module's state, banners, points, markers and track. Two
+  modules with the same pack share its feed. Banners and points go
   at once. The state goes when it changes (at most 10 times a second), every
   5 seconds, and to a player who enters the arena or loads the pack, each
   time with a running clock as it stands then. It ends when its module stops
@@ -120,9 +125,10 @@ read its own settings.
   Each marker and the track go when they change, at most 10 times a second
   (the latest value replacing one not yet sent), and to a player who enters
   the arena or loads the pack. They go when their module stops or reloads;
-  calls in a `module.unload` handler are ignored. The markers are the
-  arena's, not each module's: two modules setting the same id share it, and
-  it shows (and goes with) whichever set it last.
+  calls in a `module.unload` handler are ignored. The markers are the HUD
+  pack's in the arena, not each module's: two modules with the same pack
+  setting the same id share it, and it shows (and goes with) whichever set
+  it last. The same holds for the state.
   Players without the pack see none of it, so a mode should also say what
   happens in arena messages.
 
