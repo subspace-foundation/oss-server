@@ -5,6 +5,7 @@
 //! name here is invented for the test.
 
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -18,13 +19,16 @@ use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::bots::{self, BotProcess, Launch, Launcher, PACK_ID};
 use oss_server::modules::core as core_mod;
 use oss_server::modules::directory;
+use oss_server::modules::pack_archive;
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId, PlayerStatus, Ship};
 use oss_server::runtime::ServerBuilder;
 use oss_server::time::Ticks;
 use oss_server::zone::Zone;
 
-const ARCHIVE: &[u8] = b"an invented archive: the module never reads it";
+/// An invented pack archive, one the zone's pack checks take.
+static ARCHIVE: LazyLock<Vec<u8>> =
+    LazyLock::new(|| pack_archive::build_archive(PACK_ID, "1.0.0", "", &[]));
 
 struct TempDir(PathBuf);
 
@@ -62,7 +66,7 @@ fn temp_zone(staff: bool, bots_conf: &str) -> TempDir {
         ("conf/groupdef.conf", groupdef.as_bytes()),
         ("conf/staff.conf", b""),
         ("arenas/(default)/arena.conf", b"[Misc]\nA = 1\n"),
-        (&format!("packs/{PACK_ID}-1.0.0.zip"), ARCHIVE),
+        (&format!("packs/{PACK_ID}-1.0.0.zip"), &ARCHIVE[..]),
     ];
     for (path, data) in files {
         let p = owned.0.join(path);
@@ -214,7 +218,7 @@ impl H {
                 vec![PackEntry {
                     id: PACK_ID.into(),
                     version: [1, 0, 0],
-                    sha256: sha256(ARCHIVE),
+                    sha256: sha256(&ARCHIVE[..]),
                 }]
             } else {
                 vec![]

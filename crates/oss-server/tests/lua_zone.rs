@@ -4,6 +4,7 @@
 //! zone, when they run away.
 
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oss_proto::Packet;
@@ -14,19 +15,23 @@ use oss_proto::s2c::{self, ChatBody, S2CChat};
 use oss_proto::wire::FixedStr;
 use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::core as core_mod;
+use oss_server::modules::pack_archive;
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId};
 use oss_server::runtime::ServerBuilder;
 use oss_server::time::Ticks;
 use oss_server::zone::Zone;
 
-/// An invented stand-in for the pack archive: an empty zip's end record.
-const ARCHIVE: &[u8] = b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+/// An invented pack archive, one the zone's pack checks take.
+static ARCHIVE: LazyLock<Vec<u8>> =
+    LazyLock::new(|| pack_archive::build_archive(PACK, "1.0.0", "", &[]));
 const PACK: &str = "example.echo";
 /// The default game HUD pack, with its own invented archive (an empty zip
 /// whose end record carries a one-byte comment).
 const HUD_PACK: &str = "foundation.round-hud";
-const HUD_ARCHIVE: &[u8] = b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01\0h";
+/// An invented pack archive, one the zone's pack checks take.
+static HUD_ARCHIVE: LazyLock<Vec<u8>> =
+    LazyLock::new(|| pack_archive::build_archive(HUD_PACK, "1.0.0", "", &[]));
 
 struct TempDir(PathBuf);
 
@@ -141,7 +146,7 @@ impl H {
     }
 
     fn join(&mut self, name: &str, packed: bool) -> PlayerId {
-        let packs: &[(&str, &[u8])] = &[(PACK, ARCHIVE)];
+        let packs: &[(&str, &[u8])] = &[(PACK, &ARCHIVE[..])];
         self.join_with(name, packed.then_some(packs), None)
     }
 
@@ -1148,7 +1153,7 @@ fn a_player_loading_the_hud_pack_gets_the_state() {
     let b = h.join_with("beta-tester", Some(&[]), None);
     h.tick(20);
     assert!(h.take(b).1.is_empty());
-    h.want_pack(b, ARCHIVE);
+    h.want_pack(b, &ARCHIVE[..]);
     h.tick(10);
     assert_eq!(rounds(&hud_msgs(&mut h, b)), vec![4]);
 }
@@ -1158,7 +1163,7 @@ fn another_arena_gets_none_of_the_hud() {
     let dir = hud_zone();
     let mut h = H::new(&dir);
     let a = h.join("alpha-tester", true);
-    let packs: &[(&str, &[u8])] = &[(PACK, ARCHIVE)];
+    let packs: &[(&str, &[u8])] = &[(PACK, &ARCHIVE[..])];
     let elsewhere = h.join_with("beta-tester", Some(packs), Some("elsewhere"));
     assert_ne!(h.player(a).arena, h.player(elsewhere).arena);
     h.take(elsewhere);
@@ -1187,7 +1192,7 @@ fn a_destroyed_arena_leaves_no_hud_behind() {
 fn the_hud_goes_to_the_default_pack_when_none_is_set() {
     let dir = temp_zone("game", &[("game", HUD_MODULE)]);
     let mut h = H::new(&dir);
-    let packs: &[(&str, &[u8])] = &[(PACK, ARCHIVE), (HUD_PACK, HUD_ARCHIVE)];
+    let packs: &[(&str, &[u8])] = &[(PACK, &ARCHIVE[..]), (HUD_PACK, &HUD_ARCHIVE[..])];
     let a = h.join_with("alpha-tester", Some(packs), None);
     let echo_only = h.join("beta-tester", true);
     h.take(a);
@@ -1208,8 +1213,8 @@ fn hud_manifest(module: &str, hud: &str) -> String {
 
 /// The holders of each of the two test packs, and of both.
 fn hud_players(h: &mut H) -> (PlayerId, PlayerId) {
-    let echo: &[(&str, &[u8])] = &[(PACK, ARCHIVE)];
-    let round: &[(&str, &[u8])] = &[(HUD_PACK, HUD_ARCHIVE)];
+    let echo: &[(&str, &[u8])] = &[(PACK, &ARCHIVE[..])];
+    let round: &[(&str, &[u8])] = &[(HUD_PACK, &HUD_ARCHIVE[..])];
     let e = h.join_with("echo-holder", Some(echo), None);
     let r = h.join_with("round-holder", Some(round), None);
     h.take(e);
@@ -2088,7 +2093,7 @@ fn a_player_loading_the_hud_pack_gets_the_markers_and_track() {
     let b = h.join_with("beta-tester", Some(&[]), None);
     h.tick(20);
     assert!(h.take(b).1.is_empty());
-    h.want_pack(b, ARCHIVE);
+    h.want_pack(b, &ARCHIVE[..]);
     h.tick(10);
     assert_eq!(
         marks(&hud_msgs(&mut h, b)),

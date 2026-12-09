@@ -22,6 +22,7 @@ use oss_server::modules::balls::Goal;
 use oss_server::modules::core as core_mod;
 use oss_server::modules::flagcore::{FlagGain, FlagReset, GainHow};
 use oss_server::modules::items::{self, LedgerEntry};
+use oss_server::modules::pack_archive;
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId};
 use oss_server::runtime::ServerBuilder;
@@ -112,34 +113,14 @@ impl Drop for TempDir {
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
-/// A stored zip with one file: the pack archive the zone offers.
+/// The pack archive the zone offers: one the zone's pack checks take.
 fn pack_zip() -> Vec<u8> {
-    let name = b"README.txt";
-    let data = b"test shop pack";
-    let n = (name.len() as u16).to_le_bytes();
-    let len = (data.len() as u32).to_le_bytes();
-    let mut z = Vec::new();
-    z.extend_from_slice(b"PK\x03\x04\x14\0\0\0\0\0\0\0\0\0\0\0\0\0");
-    z.extend_from_slice(&len);
-    z.extend_from_slice(&len);
-    z.extend_from_slice(&n);
-    z.extend_from_slice(&[0, 0]);
-    z.extend_from_slice(name);
-    z.extend_from_slice(data);
-    let cd = z.len() as u32;
-    z.extend_from_slice(b"PK\x01\x02\x14\0\x14\0\0\0\0\0\0\0\0\0\0\0\0\0");
-    z.extend_from_slice(&len);
-    z.extend_from_slice(&len);
-    z.extend_from_slice(&n);
-    z.extend_from_slice(&[0; 12]);
-    z.extend_from_slice(&0u32.to_le_bytes());
-    z.extend_from_slice(name);
-    let cd_len = z.len() as u32 - cd;
-    z.extend_from_slice(b"PK\x05\x06\0\0\0\0\x01\0\x01\0");
-    z.extend_from_slice(&cd_len.to_le_bytes());
-    z.extend_from_slice(&cd.to_le_bytes());
-    z.extend_from_slice(&[0, 0]);
-    z
+    pack_archive::build_archive(
+        "example.shop",
+        "1.0.0",
+        "",
+        &[("assets/readme.txt", b"test shop pack")],
+    )
 }
 
 fn temp_zone() -> TempDir {

@@ -3,6 +3,7 @@
 //! Every name, pack and archive here is invented for the test.
 
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oss_proto::Packet;
@@ -15,6 +16,7 @@ use oss_server::module::{Module, ModuleError};
 use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::core as core_mod;
 use oss_server::modules::extension::{self, ExtensionData, parse_packs_setting};
+use oss_server::modules::pack_archive;
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId};
 use oss_server::registry::{Owner, Scope};
@@ -23,8 +25,9 @@ use oss_server::time::Ticks;
 use oss_server::zone::Zone;
 
 const PACK_ID: &str = "example.voice-menu";
-/// An invented stand-in for a pack archive: an empty zip's end record.
-const ARCHIVE: &[u8] = b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+/// An invented pack archive for `PACK_ID`, one the zone's checks take.
+static ARCHIVE: LazyLock<Vec<u8>> =
+    LazyLock::new(|| pack_archive::build_archive(PACK_ID, "1.0.0", "", &[]));
 
 struct TempDir(PathBuf);
 
@@ -217,7 +220,7 @@ fn base_files() -> Vec<(&'static str, &'static [u8])> {
             "arenas/orphan/arena.conf",
             b"[Packs]\nRequired = example.lights 1.0.0\n",
         ),
-        ("packs/example.voice-menu-1.0.0.zip", ARCHIVE),
+        ("packs/example.voice-menu-1.0.0.zip", &ARCHIVE[..]),
         (
             "packs/example.lights-1.0.0.zip",
             b"PK\x05\x06 invented lights",
@@ -229,7 +232,7 @@ fn base_files() -> Vec<(&'static str, &'static [u8])> {
 fn two_caps_clients_complete_the_handshake_and_download_the_pack() {
     let dir = temp_zone(&base_files());
     let mut h = H::new(&dir);
-    let want = sha256(ARCHIVE);
+    let want = sha256(&ARCHIVE[..]);
     for name in ["alpha-tester", "beta-tester"] {
         let p = h.login(name);
         h.packets(p);
@@ -277,7 +280,7 @@ fn two_caps_clients_complete_the_handshake_and_download_the_pack() {
             panic!("expected one PACK_BLOB, got {got:?}");
         };
         assert_eq!(*blob_sha, want);
-        assert_eq!(zip, ARCHIVE);
+        assert_eq!(zip, &ARCHIVE[..]);
         assert_eq!(sha256(zip), want, "the archive matches its hash");
         assert!(extension::has_pack(&h.zone, p, PACK_ID));
 
@@ -383,7 +386,7 @@ fn a_client_listing_the_pack_in_caps_enters_at_once() {
         caps(vec![PackEntry {
             id: PACK_ID.into(),
             version: [1, 0, 0],
-            sha256: sha256(ARCHIVE),
+            sha256: sha256(&ARCHIVE[..]),
         }]),
     );
     h.go(p, Some("needpack"));
@@ -404,7 +407,7 @@ fn a_stale_listed_pack_does_not_count_as_held() {
 
     let p = h.login("stale-pilot");
     let stale = sha256(b"an older build of the pack");
-    assert_ne!(stale, sha256(ARCHIVE));
+    assert_ne!(stale, sha256(&ARCHIVE[..]));
     h.frame(
         p,
         caps(vec![PackEntry {
@@ -421,7 +424,7 @@ fn a_stale_listed_pack_does_not_count_as_held() {
     h.frame(
         p,
         Frame::control(Message::PackWant {
-            sha256: sha256(ARCHIVE),
+            sha256: sha256(&ARCHIVE[..]),
         }),
     );
     h.tick(20);
@@ -773,7 +776,7 @@ fn big_catalog(n: usize) -> (Files, Vec<CatalogPack>) {
     let mut packs = Vec::new();
     for i in 0..n {
         let id = format!("example.catalog-pack-{i:02}");
-        let zip = format!("PK\x05\x06 invented archive {i}").into_bytes();
+        let zip = pack_archive::build_archive(&id, "1.0.0", "", &[]);
         packs.push((id.clone(), sha256(&zip), i < 3));
         files.push((format!("packs/{id}-1.0.0.zip"), zip));
     }
@@ -1059,70 +1062,29 @@ fn zip(files: &[(&str, &[u8])], deflate: bool) -> Vec<u8> {
     out
 }
 
-const MANIFEST: &[u8] = b"id = \"example.trails\"\nversion = \"1.0.0\"\napi_version = 2\n";
-const COSMETIC_MANIFEST: &[u8] =
-    b"id = \"example.trails\"\nversion = \"1.0.0\"\napi_version = 2\ncosmetic = true\n";
-
 #[test]
-fn the_cosmetic_flag_is_read_from_the_manifest() {
-    use extension::manifest_cosmetic;
-    for deflate in [false, true] {
-        let files = |m: &'static [u8]| -> Vec<(&'static str, &'static [u8])> {
-            vec![("scripts/main.lua", b"-- nothing"), ("manifest.toml", m)]
-        };
-        assert_eq!(
-            manifest_cosmetic(&zip(&files(COSMETIC_MANIFEST), deflate)),
-            Some(true)
-        );
-        assert_eq!(
-            manifest_cosmetic(&zip(&files(MANIFEST), deflate)),
-            Some(false)
-        );
-        assert_eq!(
-            manifest_cosmetic(&zip(&files(b"cosmetic = false\n"), deflate)),
-            Some(false)
-        );
-        // not a boolean, not TOML, or no manifest at the top: unreadable
-        assert_eq!(
-            manifest_cosmetic(&zip(&files(b"cosmetic = \"yes\"\n"), deflate)),
-            None
-        );
-        assert_eq!(
-            manifest_cosmetic(&zip(&files(b"cosmetic = = \n"), deflate)),
-            None
-        );
-        assert_eq!(
-            manifest_cosmetic(&zip(&[("pack/manifest.toml", COSMETIC_MANIFEST)], deflate)),
-            None
-        );
-    }
-    assert_eq!(manifest_cosmetic(ARCHIVE), None);
-    assert_eq!(manifest_cosmetic(b""), None);
-    assert_eq!(manifest_cosmetic(b"PK\x05\x06 not much of a zip"), None);
-    // a cut-off archive never panics
-    let whole = zip(&[("manifest.toml", COSMETIC_MANIFEST)], true);
-    for n in 0..whole.len() {
-        let _ = manifest_cosmetic(&whole[..n]);
-    }
+fn the_cosmetic_flag_comes_from_the_checked_manifest() {
+    let pack = |extra: &str| pack_archive::build_archive("example.trails", "1.0.0", extra, &[]);
+    let cosmetic = |zip: &[u8]| {
+        pack_archive::check_listed(zip, "example.trails", "1.0.0").map(|p| p.manifest.cosmetic)
+    };
+    assert_eq!(cosmetic(&pack("cosmetic = true")), Ok(true));
+    assert_eq!(cosmetic(&pack("cosmetic = false")), Ok(false));
+    assert_eq!(cosmetic(&pack("")), Ok(false));
+    // not a boolean: the pack is refused, not taken as not cosmetic
+    let refused = cosmetic(&pack("cosmetic = \"yes\"")).expect_err("refused");
+    assert_eq!(refused.code(), "wrong_type");
 }
 
 /// A zone whose `needpack` arena requires `example.trails`, cosmetic or not,
 /// plus `also` (more `, id version` entries), with the `[Extensions]`
 /// line `wait`.
 fn trails_zone(cosmetic: bool, wait: &str, also: &str) -> (TempDir, [u8; 32]) {
-    let archive = zip(
-        &[
-            (
-                "manifest.toml",
-                if cosmetic {
-                    COSMETIC_MANIFEST
-                } else {
-                    MANIFEST
-                },
-            ),
-            ("scripts/main.lua", b"-- nothing"),
-        ],
-        true,
+    let archive = pack_archive::build_archive(
+        "example.trails",
+        "1.0.0",
+        if cosmetic { "cosmetic = true" } else { "" },
+        &[("scripts/main.lua", b"-- nothing")],
     );
     let global = format!(
         "[Chat]\nMessageReliable = 1\n[Extensions]\n{wait}\n[Packs]\nRequired = example.trails 1.0.0\nOptional = example.voice-menu 1.0.0\n"
@@ -1226,7 +1188,7 @@ fn asking_for_a_pack_restarts_the_wait() {
     h.frame(
         p,
         Frame::control(Message::PackWant {
-            sha256: sha256(ARCHIVE),
+            sha256: sha256(&ARCHIVE[..]),
         }),
     );
     h.tick(20);
@@ -1298,16 +1260,155 @@ fn a_later_request_for_the_arena_gets_a_fresh_wait() {
     assert_eq!(h.arena_name(p).as_deref(), Some("needpack"));
 }
 
+// ---- the pack format's archive checks (oss-server#141) ----------------------
+
+/// The base zone with `example.voice-menu` served as `archive`, listed in
+/// `global.conf` under `list` (`Required` or `Optional`), beside a good
+/// optional `example.lights`.
+fn zone_serving(archive: &[u8], list: &str) -> (TempDir, [u8; 32]) {
+    let lights = pack_archive::build_archive("example.lights", "1.0.0", "", &[]);
+    let global = format!(
+        "[Chat]\nMessageReliable = 1\n[Packs]\n{list} = example.voice-menu 1.0.0\n{}\n",
+        if list == "Optional" {
+            "Optional = example.voice-menu 1.0.0, example.lights 1.0.0"
+        } else {
+            "Optional = example.lights 1.0.0"
+        }
+    );
+    let mut files: Vec<(&str, &[u8])> = base_files()
+        .into_iter()
+        .filter(|(p, _)| {
+            !p.starts_with("conf/global")
+                && !p.starts_with("packs/")
+                && !p.starts_with("arenas/orphan")
+        })
+        .collect();
+    files.push(("conf/global.conf", global.as_bytes()));
+    files.push(("packs/example.voice-menu-1.0.0.zip", archive));
+    files.push(("packs/example.lights-1.0.0.zip", &lights));
+    (temp_zone(&files), sha256(&lights))
+}
+
+/// Archives for `example.voice-menu 1.0.0` that the checks refuse, each
+/// with the code it fails on.
+fn refused_archives() -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        // an empty zip: no manifest
+        (
+            "missing_manifest",
+            b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0".to_vec(),
+        ),
+        // a path that climbs out of the folder
+        (
+            "unsafe_path",
+            zip(
+                &[("manifest.toml", b"x = 1\n"), ("../escape.lua", b"--")],
+                true,
+            ),
+        ),
+        // a file the manifest's [files] doesn't list
+        ("file_not_listed", {
+            let good = pack_archive::build_archive(PACK_ID, "1.0.0", "", &[]);
+            let manifest = read_manifest(&good);
+            zip(
+                &[("manifest.toml", &manifest), ("scripts/main.lua", b"--")],
+                false,
+            )
+        }),
+        // the manifest is another version than the file name and [Packs]
+        (
+            "pack_mismatch",
+            pack_archive::build_archive(PACK_ID, "1.0.1", "", &[]),
+        ),
+    ]
+}
+
+/// The (stored) `manifest.toml` of an archive `build_archive` made: its
+/// first entry.
+fn read_manifest(zip: &[u8]) -> Vec<u8> {
+    let name = u16::from_le_bytes([zip[26], zip[27]]) as usize;
+    let size = u32::from_le_bytes(zip[22..26].try_into().unwrap()) as usize;
+    zip[30 + name..30 + name + size].to_vec()
+}
+
 #[test]
-fn an_oversized_stored_manifest_is_not_read() {
-    let mut big = COSMETIC_MANIFEST.to_vec();
-    big.extend(std::iter::repeat_n(b'#', 70 * 1024));
-    let mut z = zip(&[("manifest.toml", &big)], false);
-    assert_eq!(extension::manifest_cosmetic(&z), None);
-    // the directory understates the inflated size; the entry's own length
-    // is still too much to read
-    let eocd = z.len() - 22;
-    let cd = u32::from_le_bytes(z[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
-    z[cd + 24..cd + 28].copy_from_slice(&100u32.to_le_bytes());
-    assert_eq!(extension::manifest_cosmetic(&z), None);
+fn the_refused_archives_fail_on_their_codes() {
+    for (code, archive) in refused_archives() {
+        let e = pack_archive::check_listed(&archive, PACK_ID, "1.0.0").expect_err(code);
+        assert_eq!(e.code(), code);
+    }
+    // a deflated pack is taken like a stored one
+    let stored =
+        pack_archive::build_archive(PACK_ID, "1.0.0", "", &[("scripts/main.lua", b"-- a")]);
+    let deflated = zip(
+        &[
+            ("manifest.toml", &read_manifest(&stored)),
+            ("scripts/main.lua", b"-- a"),
+        ],
+        true,
+    );
+    let pack = pack_archive::check_listed(&deflated, PACK_ID, "1.0.0").expect("taken");
+    assert_eq!(pack.entry.as_deref(), Some("scripts/main.lua"));
+}
+
+#[test]
+fn a_required_pack_that_fails_its_checks_is_not_offered_and_its_arena_refuses_everyone() {
+    for (code, archive) in refused_archives() {
+        let (dir, lights) = zone_serving(&archive, "Required");
+        let mut h = H::new(&dir);
+        let anchor = h.login("anchor-pilot");
+        h.go(anchor, None);
+        let p = h.login("caps-pilot");
+        h.frame(p, caps(vec![]));
+        let offered = ack_packs(&mut h, p);
+        assert!(
+            offered.iter().all(|a| a.pack.id != PACK_ID),
+            "{code}: the refused pack is not offered"
+        );
+        assert!(
+            offered
+                .iter()
+                .any(|a| a.pack.sha256 == lights && !a.required),
+            "{code}: the zone's other packs still are"
+        );
+        // needpack requires it: nobody can satisfy the arena
+        h.go(p, Some("needpack"));
+        h.tick(20);
+        assert_eq!(
+            h.arena_name(p).as_deref(),
+            Some("0"),
+            "{code}: sent elsewhere"
+        );
+    }
+}
+
+#[test]
+fn an_optional_pack_that_fails_its_checks_is_left_out_and_its_arena_still_opens() {
+    for (code, archive) in refused_archives() {
+        let (dir, lights) = zone_serving(&archive, "Optional");
+        let mut h = H::new(&dir);
+        let p = h.login("caps-pilot");
+        h.frame(p, caps(vec![]));
+        let offered = ack_packs(&mut h, p);
+        assert_eq!(
+            offered.iter().map(|a| a.pack.sha256).collect::<Vec<_>>(),
+            vec![lights],
+            "{code}: only the good pack is offered"
+        );
+    }
+}
+
+#[test]
+fn a_pack_that_passes_is_offered_as_listed() {
+    let good = pack_archive::build_archive(PACK_ID, "1.0.0", "", &[("scripts/main.lua", b"-- a")]);
+    let (dir, _) = zone_serving(&good, "Required");
+    let mut h = H::new(&dir);
+    let p = h.login("caps-pilot");
+    h.frame(p, caps(vec![]));
+    let offered = ack_packs(&mut h, p);
+    assert!(
+        offered
+            .iter()
+            .any(|a| a.pack.id == PACK_ID && a.pack.sha256 == sha256(&good) && a.required)
+    );
 }

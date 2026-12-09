@@ -1039,6 +1039,7 @@ dependencies = [
  "axum",
  "base64",
  "clap",
+ "crc32fast",
  "flate2",
  "futures-util",
  "hmac 0.12.1",

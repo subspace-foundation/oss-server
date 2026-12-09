@@ -45,6 +45,7 @@ pub mod nameeffects;
 pub mod notify;
 pub mod objects;
 pub mod obscene;
+pub mod pack_archive;
 pub mod packsettings;
 pub mod periodic;
 pub mod persist;

@@ -49,9 +49,13 @@
 //! or an arena's `arena.conf`, it is offered as optional and holds no one out
 //! of an arena, and the zone's log says so once.
 //!
-//! The full archive checks of the pack format (zip safety, manifest id and
-//! version) are not done here yet: the module checks that the file exists,
-//! hashes it, and reads `cosmetic` from its `manifest.toml`.
+//! Every listed archive goes through the pack format's archive checks
+//! ([`super::pack_archive`]: zip safety, paths, file types, limits, the
+//! manifest, `[files]` hashes), and its manifest's `pack_id` and `version`
+//! must be the ones its `[Packs]` entry and file name give. A required pack
+//! that fails is logged as an error with the spec's message, and every arena
+//! that requires it refuses everyone; an optional one is left out of the
+//! catalog with a warning (spec page `pack-format`, "Zone declaration").
 //!
 //! # Capabilities
 //!
@@ -132,6 +136,7 @@ use crate::zone::Zone;
 
 use super::arenaman::{ArenaAction, ArenaActionKind};
 use super::core::{Action, ArenaEntryGate, PlayerAction};
+use super::pack_archive;
 
 /// Default folder for pack archives, relative to the zone directory.
 pub const DEFAULT_PACK_DIR: &str = "packs";
@@ -303,6 +308,8 @@ struct Catalog {
     pack_wait: u64,
     /// Packs in the order they joined, with whether any list requires them.
     packs: Vec<(Arc<ZonePack>, bool)>,
+    /// Listed packs that failed their checks: id, version and why.
+    failed: Vec<(String, String, String)>,
 }
 
 /// The catalog's pack for an arena's `[Packs]` entry.
@@ -316,21 +323,44 @@ fn catalog_pack(zone: &Zone, r: &PackRef) -> Option<Arc<ZonePack>> {
     })
 }
 
-/// Reads and hashes `<dir>/<id>-<version>.zip`, adding it to the catalog.
-/// `[Packs]` parsing already refused a pack id listed twice.
+/// Reads `<dir>/<id>-<version>.zip` and runs the pack format's checks on it
+/// ([`pack_archive::check_listed`]), adding it to the catalog if it passes.
+/// A required pack that fails is an error in the log, an optional one a
+/// warning. `[Packs]` parsing already refused a pack id listed twice.
 fn load_pack(zone: &mut Zone, r: &PackRef, required: bool) -> Option<Arc<ZonePack>> {
     let version = parse_version(&r.version)?;
     let dir = zone.res.get_or_default::<Catalog>().dir.clone();
     let path = dir.join(format!("{}-{}.zip", r.pack_id, r.version));
-    let Some(zip) = zone.cfg.source().read(&path) else {
-        tracing::error!(target: "extension", file = %path.display(), "pack archive not found");
-        return None;
+    let checked = match zone.cfg.source().read(&path) {
+        None => {
+            tracing::error!(target: "extension", file = %path.display(), "pack archive not found");
+            Err("the pack archive is not in the zone's pack folder".to_string())
+        }
+        Some(zip) => match pack_archive::check_listed(&zip, &r.pack_id, &r.version) {
+            Ok(pack) => Ok((zip, pack)),
+            Err(e) => {
+                if required {
+                    tracing::error!(target: "extension", file = %path.display(), code = e.code(), "required pack refused: {e}");
+                } else {
+                    tracing::warn!(target: "extension", file = %path.display(), code = e.code(), "optional pack left out: {e}");
+                }
+                Err(e.to_string())
+            }
+        },
     };
-    let sha256: [u8; 32] = Sha256::digest(&zip).into();
-    let cosmetic = manifest_cosmetic(&zip).unwrap_or_else(|| {
-        tracing::warn!(target: "extension", file = %path.display(), "no readable manifest.toml in the pack; taken as not cosmetic");
-        false
-    });
+    let (zip, checked) = match checked {
+        Ok(c) => c,
+        Err(why) => {
+            zone.res.get_or_default::<Catalog>().failed.push((
+                r.pack_id.clone(),
+                r.version.clone(),
+                why,
+            ));
+            return None;
+        }
+    };
+    let sha256 = checked.archive_sha256;
+    let cosmetic = checked.manifest.cosmetic;
     let required = if required && cosmetic {
         tracing::warn!(target: "extension", pack = %r.pack_id, version = %r.version, "required pack is cosmetic; offered as optional");
         false
@@ -365,75 +395,15 @@ fn load_pack(zone: &mut Zone, r: &PackRef, required: bool) -> Option<Arc<ZonePac
     Some(pack)
 }
 
-/// The largest `manifest.toml` read for its `cosmetic` flag, inflated.
-const MAX_MANIFEST: u64 = 64 * 1024;
-
-/// `cosmetic` from the `manifest.toml` at the top of the zip `b`: `Some`
-/// with the flag (`false` when absent), or `None` when there is no readable
-/// manifest. A minimal reader: the end record, the central directory, one
-/// stored or deflated entry, bounded in size; nothing here trusts the
-/// archive further, and the client runs the format's full checks.
-pub fn manifest_cosmetic(b: &[u8]) -> Option<bool> {
-    let u16_at = |at: usize| -> Option<usize> {
-        Some(usize::from(u16::from_le_bytes(
-            b.get(at..at.checked_add(2)?)?.try_into().ok()?,
-        )))
-    };
-    let u32_at = |at: usize| -> Option<usize> {
-        usize::try_from(u32::from_le_bytes(
-            b.get(at..at.checked_add(4)?)?.try_into().ok()?,
-        ))
-        .ok()
-    };
-    const EOCD: usize = 0x0605_4b50;
-    const CENTRAL: usize = 0x0201_4b50;
-    const LOCAL: usize = 0x0403_4b50;
-    let lowest = b.len().saturating_sub(22 + 0xFFFF);
-    let eocd = (lowest..=b.len().checked_sub(22)?)
-        .rev()
-        .find(|&i| u32_at(i) == Some(EOCD))?;
-    let count = u16_at(eocd + 10)?;
-    let mut at = u32_at(eocd + 16)?;
-    for _ in 0..count {
-        if u32_at(at)? != CENTRAL {
-            return None;
-        }
-        let name_len = u16_at(at + 28)?;
-        let next = at + 46 + name_len + u16_at(at + 30)? + u16_at(at + 32)?;
-        if b.get(at + 46..at + 46 + name_len)? != b"manifest.toml" {
-            at = next;
-            continue;
-        }
-        let method = u16_at(at + 10)?;
-        let compressed = u32_at(at + 20)?;
-        let size = u32_at(at + 24)? as u64;
-        let local = u32_at(at + 42)?;
-        if u32_at(local)? != LOCAL || size > MAX_MANIFEST || compressed as u64 > MAX_MANIFEST {
-            return None;
-        }
-        let start = local + 30 + u16_at(local + 26)? + u16_at(local + 28)?;
-        let data = b.get(start..start.checked_add(compressed)?)?;
-        let text = match method {
-            0 => data.to_vec(),
-            8 => {
-                use std::io::Read;
-                let mut out = Vec::new();
-                flate2::read::DeflateDecoder::new(data)
-                    .take(MAX_MANIFEST)
-                    .read_to_end(&mut out)
-                    .ok()?;
-                out
-            }
-            _ => return None,
-        };
-        let doc: toml::Table = std::str::from_utf8(&text).ok()?.parse().ok()?;
-        return match doc.get("cosmetic") {
-            None => Some(false),
-            Some(toml::Value::Boolean(c)) => Some(*c),
-            Some(_) => None,
-        };
-    }
-    None
+/// Why a listed pack isn't in the catalog: it failed its checks (the
+/// message), or `None` when the zone's `[Packs]` doesn't list it.
+fn failed_pack(zone: &Zone, r: &PackRef) -> Option<String> {
+    zone.res.get::<Catalog>().and_then(|c| {
+        c.failed
+            .iter()
+            .find(|(id, v, _)| *id == r.pack_id && *v == r.version)
+            .map(|(_, _, why)| why.clone())
+    })
 }
 
 fn read_setting(cfg: &crate::config::ConfigFile) -> Result<PacksSetting, PacksError> {
@@ -732,14 +702,28 @@ fn on_arena(zone: &mut Zone, arena: ArenaId, kind: ArenaActionKind) {
                             }
                             Some(p) => needs.required.push(p.sha256),
                             None => {
-                                tracing::error!(target: "extension", arena = arena.0, pack = %r.pack_id, version = %r.version, "required pack is not in the zone's [Packs] in global.conf");
+                                match failed_pack(zone, r) {
+                                    Some(why) => {
+                                        tracing::error!(target: "extension", arena = arena.0, pack = %r.pack_id, version = %r.version, "required pack failed its checks: {why}")
+                                    }
+                                    None => {
+                                        tracing::error!(target: "extension", arena = arena.0, pack = %r.pack_id, version = %r.version, "required pack is not in the zone's [Packs] in global.conf")
+                                    }
+                                }
                                 needs.broken = true;
                             }
                         }
                     }
                     for r in &setting.optional {
                         if catalog_pack(zone, r).is_none() {
-                            tracing::warn!(target: "extension", arena = arena.0, pack = %r.pack_id, version = %r.version, "optional pack is not in the zone's [Packs] in global.conf; skipped");
+                            match failed_pack(zone, r) {
+                                Some(why) => {
+                                    tracing::warn!(target: "extension", arena = arena.0, pack = %r.pack_id, version = %r.version, "optional pack failed its checks; skipped: {why}")
+                                }
+                                None => {
+                                    tracing::warn!(target: "extension", arena = arena.0, pack = %r.pack_id, version = %r.version, "optional pack is not in the zone's [Packs] in global.conf; skipped")
+                                }
+                            }
                         }
                     }
                 }
@@ -1367,6 +1351,7 @@ impl Module for ExtensionModule {
             ))
             .0,
             packs: Vec::new(),
+            failed: Vec::new(),
         });
         match read_setting(&global) {
             Ok(setting) => {
