@@ -1209,3 +1209,179 @@ command.add('spin', '', function() while true do end end)";
     h.tick(600);
     assert!(hud_msgs(&mut h, a).is_empty());
 }
+
+/// The example module `examples/lua/flag-announcer`.
+const ANNOUNCER: &str = include_str!("../../../examples/lua/flag-announcer/main.lua");
+
+fn touch_flag(h: &mut H, p: PlayerId, fid: i16) {
+    let mut buf = Vec::new();
+    c2s::PickupFlag { flag_id: fid }.encode(&mut buf);
+    h.zone.handle_packet(p, &buf);
+    h.tick(2);
+}
+
+fn drop_flags(h: &mut H, p: PlayerId) {
+    h.zone.handle_packet(p, &[c2s::kind::DROP_FLAGS]);
+    h.tick(2);
+}
+
+fn banners(msgs: &[oss_server::lua::hud::Message]) -> Vec<(oss_server::lua::hud::Style, String)> {
+    msgs.iter()
+        .filter_map(|m| match m {
+            oss_server::lua::hud::Message::Banner { style, text, .. } => {
+                Some((*style, String::from_utf8_lossy(text).into_owned()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The flag-announcer example over the classic warzone flag game: a
+/// pack-holding client gets banners, points and the state with round wins;
+/// a classic client gets the same words as arena messages.
+#[test]
+fn the_flag_announcer_tells_a_classic_flag_game() {
+    use oss_server::lua::hud::{Message, Style};
+    let conf = format!(
+        "HudPack = {PACK}\n[Modules]\nAttachModules = fg_wz\n\
+         [Flag]\nFlagCount = 2\nSpawnX = 512\nSpawnY = 512\nSpawnRadius = 5\nDropRadius = 1\nWinDelay = 50\n\
+         [flag-announcer]\nBannerSecs = 2\n"
+    );
+    let dir = temp_zone_with("flag-announcer", &conf, &[("flag-announcer", ANNOUNCER)]);
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    let b = h.join("beta-tester", false);
+    h.set_ship(a, 1);
+    h.set_ship(b, 2);
+    oss_server::modules::game::set_freq(&mut h.zone, a, 0);
+    oss_server::modules::game::set_freq(&mut h.zone, b, 1);
+    // the flags spawn
+    h.tick(500);
+    let start = hud_msgs(&mut h, a);
+    assert!(
+        start.iter().any(|m| matches!(m, Message::State(s)
+            if s.round == 1 && s.objective == b"Own every flag to win the round"
+                && s.clock.is_some_and(|c| c.running && c.up))),
+        "{start:?}"
+    );
+    h.take(b);
+
+    // a picks up flag 0 and drops it
+    h.at(a, 300, 300);
+    touch_flag(&mut h, a, 0);
+    drop_flags(&mut h, a);
+    let got = banners(&hud_msgs(&mut h, a));
+    assert_eq!(
+        got,
+        vec![
+            (Style::Info, "alpha-tester has a flag for Team 0".to_owned()),
+            (Style::Info, "Team 0 dropped a flag".to_owned()),
+        ]
+    );
+    let classic = h.texts(b);
+    for t in [
+        "alpha-tester has a flag for Team 0",
+        "Team 0 dropped a flag",
+    ] {
+        assert!(classic.iter().any(|c| c == t), "{t}: {classic:?}");
+    }
+
+    // a owns both flags on the map: Team 0 wins the round
+    touch_flag(&mut h, a, 1);
+    drop_flags(&mut h, a);
+    h.take(a);
+    h.take(b);
+    h.tick(100);
+    let msgs = hud_msgs(&mut h, a);
+    assert_eq!(
+        banners(&msgs),
+        vec![(Style::Win, "Team 0 wins round 1".to_owned())]
+    );
+    assert!(msgs.contains(&Message::Point {
+        freq: 0,
+        delta: 1,
+        pid: None
+    }));
+    assert!(
+        msgs.iter().any(|m| matches!(m, Message::State(s)
+            if s.round == 2 && s.scores == vec![(0, 1)])),
+        "{msgs:?}"
+    );
+    assert!(h.texts(b).iter().any(|t| t == "Team 0 wins round 1"));
+
+    // the next game: b kills a, who carries a flag
+    h.tick(500);
+    touch_flag(&mut h, a, 0);
+    h.take(a);
+    h.take(b);
+    let mut buf = Vec::new();
+    c2s::Death {
+        killer: b.0 as i16,
+        bounty: 10,
+    }
+    .encode(&mut buf);
+    h.zone.handle_packet(a, &buf);
+    h.tick(2);
+    let got = banners(&hud_msgs(&mut h, a));
+    assert!(
+        got.contains(&(
+            Style::Alert,
+            "beta-tester took a flag from alpha-tester".to_owned()
+        )),
+        "{got:?}"
+    );
+    assert!(
+        h.texts(b)
+            .iter()
+            .any(|t| t == "beta-tester took a flag from alpha-tester")
+    );
+}
+
+/// The bundled zone's ctf arena, written out with `--init-zone` and its
+/// commented `[Lua]` lines uncommented, runs the flag-announcer module.
+#[test]
+fn the_bundled_ctf_arena_runs_the_announcer_once_uncommented() {
+    let n = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("oss-lua-ctf-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    let dir = TempDir(path);
+    oss_server::default_zone::write_to(&dir.0).expect("init zone");
+    let conf = dir.0.join("arenas/ctf/arena.conf");
+    let text = std::fs::read_to_string(&conf).expect("ctf arena.conf");
+    let uncommented: String = text
+        .lines()
+        .map(|l| match l.strip_prefix("; ") {
+            Some(rest) if rest.starts_with("[ ") || rest.contains(" = ") => rest,
+            _ => l,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(uncommented.contains("\n[ Lua ]\nModules = flag-announcer\n"));
+    std::fs::write(&conf, uncommented).expect("write");
+    let groupdef = dir.0.join("conf/groupdef.conf");
+    let mut g = std::fs::read_to_string(&groupdef).expect("groupdef");
+    g.push_str("\n[default]\ncmd_luastatus = 1\n");
+    std::fs::write(&groupdef, g).expect("write");
+    // any name and password, as in the other test zones
+    let passwd = dir.0.join("conf/passwd.conf");
+    let mut c = std::fs::read_to_string(&passwd).expect("passwd.conf");
+    c.push_str("\n[General]\nAllowAnyLogin = yes\n");
+    std::fs::write(&passwd, c).expect("write");
+
+    // the zone as written, with its own modules.conf
+    let mut h = H {
+        zone: ServerBuilder::new(&dir.0).build_zone().expect("zone"),
+        lo: Loopback::default(),
+        t: 0,
+    };
+    let a = h.join_with("alpha-tester", None, Some("ctf"));
+    h.take(a);
+    h.chat(a, "?luastatus");
+    let texts = h.texts(a);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.starts_with("flag-announcer") && t.contains("running")),
+        "{texts:?}"
+    );
+}
