@@ -1,0 +1,266 @@
+id = "escort"
+name = "Escort"
+version = "0.1.0"
+api = "0.4.0"
+summary = "Attackers escort a beacon along a route through checkpoints; defenders hold it off until time runs out."
+hud = "foundation.escort-hud"
+
+# ---- Map ----
+
+[[setting]]
+key = "Route"
+type = "path"
+label = "Beacon route"
+help = "The tiles the beacon travels through, start to end, as x, y tiles separated by ';'. It goes straight from each to the next."
+group = "Map"
+min = 2
+max = 64
+
+[[setting]]
+key = "Checkpoints"
+type = "stops"
+path = "Route"
+label = "Checkpoints"
+help = "The route points that are checkpoints, counted from 0. The last route point is always one: it ends the round, listed or not."
+group = "Map"
+min = 1
+max = 16
+
+[[setting]]
+key = "AttackerSpawns"
+type = "staged_regions"
+label = "Attacker spawns"
+help = "Where attackers come back into play: stages separated by ';', each one or more regions. Later stages open as checkpoints are reached."
+group = "Map"
+max = 8
+
+[[setting]]
+key = "AttackerAdvance"
+type = "int"
+label = "Checkpoints per attacker stage"
+help = "How many checkpoints move the attackers on to their next spawn stage. 0 keeps them at the first."
+group = "Map"
+min = 0
+max = 16
+default = 2
+
+[[setting]]
+key = "DefenderSpawns"
+type = "staged_regions"
+label = "Defender spawns"
+help = "Where defenders come back into play: one stage before the first checkpoint, then one more for each checkpoint reached."
+group = "Map"
+max = 16
+
+# ---- Teams ----
+
+[[setting]]
+key = "TeamA"
+type = "freq"
+label = "First team"
+help = "The team that attacks in round 1."
+group = "Teams"
+default = 0
+
+[[setting]]
+key = "TeamB"
+type = "freq"
+label = "Second team"
+help = "The team that defends in round 1."
+group = "Teams"
+default = 1
+
+[[setting]]
+key = "SwapSides"
+type = "bool"
+label = "Swap sides each round"
+group = "Teams"
+default = true
+
+# ---- Timing ----
+
+[[setting]]
+key = "SetupSecs"
+type = "int"
+label = "Setup time"
+help = "Seconds before the beacon can move, for both sides to take position."
+group = "Timing"
+unit = "seconds"
+min = 0
+max = 300
+default = 20
+
+[[setting]]
+key = "RoundSecs"
+type = "int"
+label = "Time to the first checkpoint"
+help = "Seconds on the clock when the round starts."
+group = "Timing"
+unit = "seconds"
+min = 10
+max = 3600
+default = 240
+
+[[setting]]
+key = "CheckpointSecs"
+type = "int"
+label = "Time per checkpoint"
+help = "Seconds added to the clock for each checkpoint reached."
+group = "Timing"
+unit = "seconds"
+min = 0
+max = 600
+default = 90
+
+[[setting]]
+key = "Overtime"
+type = "bool"
+label = "Overtime"
+help = "When the clock runs out with an attacker at the beacon, the round goes on until none is."
+group = "Timing"
+default = true
+
+[[setting]]
+key = "OvertimeGraceSecs"
+type = "number"
+label = "Overtime grace"
+help = "How long overtime waits, once no attacker is at the beacon, before the defenders win."
+group = "Timing"
+unit = "seconds"
+min = 0
+max = 30
+default = 2
+show_if = { key = "Overtime", equals = true }
+
+[[setting]]
+key = "OverSecs"
+type = "int"
+label = "Pause between rounds"
+group = "Timing"
+unit = "seconds"
+min = 1
+max = 120
+default = 10
+
+# ---- Beacon ----
+
+[[setting]]
+key = "PushRadius"
+type = "int"
+label = "Escort radius"
+help = "How near the beacon, in pixels, a player has to be to move it or to hold it."
+group = "Beacon"
+unit = "pixels"
+min = 16
+max = 1024
+default = 96
+
+[[setting]]
+key = "Speed"
+type = "number"
+label = "Speed"
+help = "How fast one attacker moves the beacon."
+group = "Beacon"
+unit = "pixels/s"
+min = 1
+max = 1000
+default = 40
+
+[[setting]]
+key = "PusherBonus"
+type = "number"
+label = "Speed per extra attacker"
+help = "Each attacker beyond the first adds this share of the speed, up to the cap."
+group = "Beacon"
+min = 0
+max = 4
+default = 0.25
+
+[[setting]]
+key = "MaxPushers"
+type = "int"
+label = "Attackers counted"
+help = "The most attackers that add speed."
+group = "Beacon"
+min = 1
+max = 16
+default = 3
+
+[[setting]]
+key = "RollbackDelaySecs"
+type = "number"
+label = "Rollback delay"
+help = "Seconds the beacon waits, with no attacker at it, before it starts back toward the last checkpoint."
+group = "Beacon"
+unit = "seconds"
+min = 0
+max = 300
+default = 10
+
+[[setting]]
+key = "RollbackSpeed"
+type = "number"
+label = "Rollback speed"
+help = "How fast the beacon goes back. It never goes back past the last checkpoint reached."
+group = "Beacon"
+unit = "pixels/s"
+min = 0
+max = 1000
+default = 20
+
+# ---- Scoring ----
+
+[[setting]]
+key = "CheckpointPoints"
+type = "int"
+label = "Points per checkpoint"
+help = "Points for each attacker at the beacon when it reaches a checkpoint."
+group = "Scoring"
+min = 0
+max = 100000
+default = 100
+
+[[setting]]
+key = "WinPoints"
+type = "int"
+label = "Points for a win"
+help = "Points for each player in a ship on the winning team."
+group = "Scoring"
+min = 0
+max = 100000
+default = 500
+
+# ---- Sounds (classic clients) ----
+
+[[setting]]
+key = "SoundCheckpoint"
+type = "int"
+label = "Checkpoint sound"
+help = "The sound number classic clients play with a checkpoint message, 0 for none."
+group = "Sounds"
+advanced = true
+min = 0
+max = 255
+default = 2
+
+[[setting]]
+key = "SoundAlert"
+type = "int"
+label = "Alert sound"
+help = "The sound with an alert: the beacon held, going back, or overtime."
+group = "Sounds"
+advanced = true
+min = 0
+max = 255
+default = 1
+
+[[setting]]
+key = "SoundWin"
+type = "int"
+label = "Win sound"
+help = "The sound with the end of a round."
+group = "Sounds"
+advanced = true
+min = 0
+max = 255
+default = 7

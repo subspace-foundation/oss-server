@@ -1526,7 +1526,6 @@ fn hud_holders(zone: &Zone, arena: ArenaId, pack: &str) -> std::collections::Has
         .collect()
 }
 
-/// Sends each arena's HUD state to those who are due it.
 /// Sends the arenas' markers and track that are due.
 fn send_marks(zone: &mut Zone) {
     let Some(arenas) = with_zone(zone, |zl| {
@@ -1554,6 +1553,7 @@ fn send_marks(zone: &mut Zone) {
     }
 }
 
+/// Sends each arena's HUD state, markers and track to those who are due them.
 fn send_hud_states(zone: &mut Zone) {
     send_marks(zone);
     let Some(arenas) = with_zone(zone, |zl| {

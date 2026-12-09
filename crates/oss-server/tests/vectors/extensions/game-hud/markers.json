@@ -6,7 +6,7 @@
   "cases": [
     {
       "id": "decode-marker-worked-example",
-      "description": "HUD_MARKER: the page's example, a moving cart of freq 0 with a 96-pixel radius.",
+      "description": "HUD_MARKER: the page's example, a moving beacon of freq 0 with a 96-pixel radius.",
       "section": "hud_marker-s2c-0x04",
       "op": "decode",
       "input": {
