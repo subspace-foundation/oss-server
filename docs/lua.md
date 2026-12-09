@@ -115,7 +115,9 @@ read its own settings.
   Each marker and the track go when they change, at most 10 times a second
   (the latest value replacing one not yet sent), and to a player who enters
   the arena or loads the pack. They go when their module stops or reloads;
-  calls in a `module.unload` handler are ignored.
+  calls in a `module.unload` handler are ignored. The markers are the
+  arena's, not each module's: two modules setting the same id share it, and
+  it shows (and goes with) whichever set it last.
   Players without the pack see none of it, so a mode should also say what
   happens in arena messages.
 
@@ -162,6 +164,13 @@ announces an arena's classic flag game (pickups, drops, carrier kills and
 round wins) in arena messages and on the game HUD. The bundled zone's `ctf`
 arena is set up for it, with its `[Lua]` lines commented out: write the zone
 out with `--init-zone`, uncomment them, and run it with `--zone`.
+
+[`examples/lua/escort`](../examples/lua/escort/README.md) is a whole game
+mode: one team escorts a beacon along a route through checkpoints while the
+other holds it off. It declares its settings in a manifest, reads the map's
+regions for its spawns, and draws the beacon and its progress with
+`hud.marker` and `hud.track`. The bundled zone's `escort` arena runs it the
+same way as `ctf` runs the announcer.
 
 ## Tests
 
