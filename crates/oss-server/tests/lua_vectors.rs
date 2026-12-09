@@ -432,12 +432,12 @@ fn server_game_mode_vectors() {
 
 #[test]
 fn server_api_0_4_vectors() {
-    check("api-0-4", API_0_4, 55);
+    check("api-0-4", API_0_4, 57);
 }
 
 #[test]
 fn server_settings_vectors() {
-    check("settings", SETTINGS, 90);
+    check("settings", SETTINGS, 101);
 }
 
 /// A runaway handler's requests to the zone are dropped; its prints stay.

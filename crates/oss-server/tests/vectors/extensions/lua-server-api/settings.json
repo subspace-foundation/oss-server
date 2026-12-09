@@ -2011,6 +2011,147 @@
       ]
     },
     {
+      "id": "api-newer-patch",
+      "description": "A module written for a newer patch version of the same minor loads.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.1\"\n"
+      },
+      "expect": {
+        "ok": {
+          "values": {},
+          "warnings": []
+        }
+      }
+    },
+    {
+      "id": "bad-manifest-pack-upper",
+      "description": "A manifest is refused: pack upper.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\npack = \"Example.Pack\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-manifest-hud-space",
+      "description": "A manifest is refused: hud space.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\nhud = \"example hud\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-manifest-pack-65",
+      "description": "A manifest is refused: pack 65.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\npack = \"ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-manifest-hud-not-text",
+      "description": "A manifest is refused: hud not text.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\nhud = 3\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "pack-and-hud",
+      "description": "Pack ids in pack and hud are allowed.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\npack = \"example.mode-data\"\nhud = \"example.round_hud-2\"\n"
+      },
+      "expect": {
+        "ok": {
+          "values": {},
+          "warnings": []
+        }
+      }
+    },
+    {
+      "id": "key-spelled-twice",
+      "description": "A key spelled two ways: the bytewise-first spelling is read, the other is unknown.",
+      "section": "reading-settings",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 1\n",
+        "config": {
+          "n": "3",
+          "N": "2"
+        }
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "N": 2
+          },
+          "warnings": [
+            {
+              "key": "n",
+              "problem": "unknown"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "show-if-valid",
+      "description": "show_if.equals of the target's type is allowed.",
+      "section": "settings-schema",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"On\"\ntype = \"bool\"\nlabel = \"On label\"\ndefault = false\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 1\nshow_if = { key = \"On\", equals = true }\n\n[[setting]]\nkey = \"R\"\ntype = \"region\"\nlabel = \"R label\"\nshow_if = { key = \"On\", equals = false }\n",
+        "config": {
+          "R": "Base"
+        },
+        "regions": [
+          "Base"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "On": false,
+            "N": 1,
+            "R": "Base"
+          },
+          "warnings": []
+        }
+      }
+    },
+    {
       "id": "api-older-minor",
       "description": "A module written for an older minor version loads.",
       "section": "module-manifest",
@@ -2422,6 +2563,51 @@
       "op": "parse_settings",
       "input": {
         "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"K\"\ntype = \"stops\"\nlabel = \"K label\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-show-if-wrong-type",
+      "description": "A schema is refused: show if wrong type.",
+      "section": "settings-schema",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"On\"\ntype = \"bool\"\nlabel = \"On label\"\ndefault = false\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 1\nshow_if = { key = \"On\", equals = 1 }\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-show-if-out-of-range",
+      "description": "A schema is refused: show if out of range.",
+      "section": "settings-schema",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"M\"\ntype = \"int\"\nlabel = \"M label\"\nmin = 1\nmax = 3\ndefault = 1\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 1\nshow_if = { key = \"M\", equals = 9 }\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-show-if-map-bound-form",
+      "description": "A schema is refused: show if map bound form.",
+      "section": "settings-schema",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"P\"\ntype = \"point\"\nlabel = \"P label\"\ndefault = [1, 1]\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 1\nshow_if = { key = \"P\", equals = \"1, 1\" }\n"
       },
       "expect": {
         "error": "bad_manifest"

@@ -2927,6 +2927,106 @@
       }
     },
     {
+      "id": "hud-track-stops-round-equal",
+      "description": "Stops that round to the same position are a runtime error.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.track({ stops = { 0.5, 0.500001 } })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-track-stops-round-apart",
+      "description": "Stops that round to neighbouring positions are allowed.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return hud.track({ stops = { 0.5, 0.50002 } })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "hud": "050000ffff0000000200800180"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
       "id": "hud-track-seventeen-stops",
       "description": "Seventeen stops is a limit error.",
       "section": "hud",

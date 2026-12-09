@@ -324,10 +324,21 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, SettingsError> {
         ));
     }
     let summary = get_str(&m, "summary", 0, 200, false)?;
+    // pack ids, as the pack format has them
     let opt = |k: &str| -> Result<Option<String>, SettingsError> {
         match m.get(k) {
             None => Ok(None),
-            Some(_) => get_str(&m, k, 1, 64, true).map(Some),
+            Some(toml::Value::String(v))
+                if (1..=64).contains(&v.len())
+                    && v.bytes().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b)
+                    }) =>
+            {
+                Ok(Some(v.clone()))
+            }
+            Some(_) => bad(format!(
+                "{k} must be a pack id: lower-case letters, digits, '.', '_' or '-' (at most 64)"
+            )),
         }
     };
     let (pack, hud) = (opt("pack")?, opt("hud")?);
@@ -379,12 +390,20 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, SettingsError> {
     for (s, raw) in settings.iter().zip(&list) {
         let t = raw.as_table().expect("checked above");
         if let Some(si) = t.get("show_if") {
+            // another setting, and a value of its type
             let ok = si.as_table().is_some_and(|si| {
-                si.contains_key("equals")
-                    && si
-                        .get("key")
-                        .and_then(toml::Value::as_str)
-                        .is_some_and(|k| k != s.key && settings.iter().any(|o| o.key == k))
+                let target = si
+                    .get("key")
+                    .and_then(toml::Value::as_str)
+                    .filter(|k| *k != s.key)
+                    .and_then(|k| settings.iter().find(|o| o.key == k));
+                match (target, si.get("equals")) {
+                    (Some(o), Some(eq)) if o.kind.map_bound() => toml_shape(&o.kind, eq).is_some(),
+                    (Some(o), Some(eq)) => {
+                        from_toml(&o.kind, eq, &BTreeSet::new(), &BTreeMap::new()).is_some()
+                    }
+                    _ => false,
+                }
             });
             if !ok {
                 return bad(format!(
@@ -683,12 +702,14 @@ pub fn read(
         .collect();
     let mut conf: BTreeMap<&str, &str> = BTreeMap::new();
     let mut unknown = Vec::new();
+    // in bytewise order: a key spelled two ways is read by its first
+    // spelling, and the others are unknown
     for (k, v) in config {
         match by_lower.get(&k.to_ascii_lowercase()) {
-            Some(key) => {
+            Some(key) if !conf.contains_key(key) => {
                 conf.insert(key, v);
             }
-            None => unknown.push(k.clone()),
+            _ => unknown.push(k.clone()),
         }
     }
     let mut out = Read::default();
