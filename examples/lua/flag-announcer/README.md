@@ -45,29 +45,26 @@ still get every announcement as an arena message.
 
 ## Settings
 
-From the arena's `[flag-announcer]` section. Each one is a whole number; the
-switches are 1 (on) or 0 (off).
+From the arena's `[flag-announcer]` section, declared with their types in
+`module.toml`, so the server checks them before the module runs: a value
+it can't read (say `BannerSecs = 90`) falls back to the default, and
+`?luastatus` shows a warning for it. Switches take `1`/`0`, `yes`/`no`,
+`true`/`false` or `on`/`off`.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `AnnouncePickup` | 1 | Announce flag pickups and carrier kills. |
-| `AnnounceDrop` | 1 | Announce flag drops. A carrier's death is announced as the kill instead. |
-| `AnnounceWin` | 1 | Announce round and game wins. |
-| `ShowCarrier` | 1 | Name the carrier and the killer, rather than only their teams. |
+| `AnnouncePickup` | on | Announce flag pickups and carrier kills. |
+| `AnnounceDrop` | on | Announce flag drops. A carrier's death is announced as the kill instead. |
+| `AnnounceWin` | on | Announce round and game wins. |
+| `ShowCarrier` | on | Name the carrier and the killer, rather than only their teams. |
 | `BannerSecs` | 3 | How long a banner shows, in seconds (1–60). |
-| `ScoreWins` | 1 | Show each team's round wins on the HUD (the 8 teams with the most). |
-| `WinsToEnd` | 0 | Round wins that end the game; 0 means it never ends. |
+| `ScoreWins` | on | Show each team's round wins on the HUD (the 8 teams with the most). |
+| `WinsToEnd` | 0 | Round wins that end the game (0–1000); 0 means it never ends. |
 
 ## How it sees a win
 
-Version 0.3.0 of the server API doesn't tell modules when a team wins the
-flag game; that comes with `flag.win` in 0.4.0. Until then the module looks
-at the flags ten times a second. When every flag in play is on the map and
-owned by one team, and then none is owned by that team and none is carried,
-the flag game has reset them for that team's win. Flags that respawn after a
-win are neutral, so the win is seen even if they come back before the next
-look. A `FlagCount` range works too: slots not in play are left out.
-
-Two limits until `flag.win`: the arena's `Flag:WinDelay` must be longer than
-a tenth of a second (its default is two seconds), and a staff flag reset
-while one team owns every flag counts as that team's win.
+The server tells it: `flag.win` runs when a team wins the arena's flag
+game. A staff flag reset is no win, and a flag game a module runs itself
+decides its own wins, so neither is announced. While a finished game shows
+its result (the 10 seconds after `WinsToEnd` is reached), round wins are
+not counted by the announcer, though the flag game still rewards them.

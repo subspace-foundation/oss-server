@@ -30,6 +30,10 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   lua-server-api 0.3.0): the `run` operation with the `server` profile, which
   `oss_server::lua` implements; `tests/lua_vectors.rs` runs them and checks
   the case counts.
+- `lua-server-api/api-0-4.json` and `settings.json` (copied at commit
+  `8d300e643e1a5adfedb54d5deb52e5968c4622bb`, lua-server-api 0.4.0): the `run` operation and
+  `parse_settings`, which `oss_server::lua::settings::parse_settings`
+  implements; `tests/lua_vectors.rs` runs them and checks the case counts.
 - `lua-sandbox/*.json` and `fixtures/lua-sandbox/*.lua` (copied at commit
   `d257c9ef748ff1692e3a26f898f134b2a1af270c`, lua-sandbox 0.2.0): the `run` operation with
   the `common` profile, which every profile must pass; `tests/lua_vectors.rs`

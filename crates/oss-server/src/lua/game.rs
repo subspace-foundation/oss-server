@@ -298,6 +298,7 @@ pub(crate) fn install(api: &ServerApi, lua: &Lua, env: &Table, host: &Host) -> m
     install_commands(ver, sh, lua, env, host, commands)?;
     install_config(sh, lua, env)?;
     install_hud(ver, sh, lua, env, host)?;
+    super::map::install(sh, lua, env)?;
     Ok(())
 }
 
@@ -672,5 +673,96 @@ fn install_hud(ver: &Ver, sh: &Sh, lua: &Lua, env: &Table, host: &Host) -> mlua:
             },
         )?,
     )?;
+    let (v, s, h) = (ver.clone(), sh.clone(), host.clone());
+    t.raw_set(
+        "marker",
+        lua.create_function(move |_, (id, m): (LuaValue, LuaValue)| {
+            let id = int_in(&id, "the marker id", 0, i64::from(hud::MAX_MARKERS) - 1)? as u8;
+            let m = match m {
+                LuaValue::Nil => None,
+                LuaValue::Table(t) => Some(hud_marker(&t)?),
+                _ => return Err(runtime("hud.marker takes a table or nil")),
+            };
+            Ok(act(&v, &s, &h, Out::Hud(hud::marker(id, m.as_ref()))))
+        })?,
+    )?;
+    let (v, s, h) = (ver.clone(), sh.clone(), host.clone());
+    t.raw_set(
+        "track",
+        lua.create_function(move |_, t: LuaValue| {
+            let tr = match t {
+                LuaValue::Nil => None,
+                LuaValue::Table(t) => Some(hud_track(&t)?),
+                _ => return Err(runtime("hud.track takes a table or nil")),
+            };
+            Ok(act(&v, &s, &h, Out::Hud(hud::track(tr.as_ref()))))
+        })?,
+    )?;
     env.raw_set("hud", t)
+}
+
+fn motion(t: &Table) -> mlua::Result<hud::Motion> {
+    match t.raw_get::<LuaValue>("state")? {
+        LuaValue::Nil => Ok(hud::Motion::Idle),
+        v => hud::Motion::parse(&string(&v, "the state")?)
+            .ok_or_else(|| runtime("the state is idle, moving, contested or returning")),
+    }
+}
+
+fn hud_marker(t: &Table) -> mlua::Result<hud::Marker> {
+    let kind = match t.raw_get::<LuaValue>("kind")? {
+        LuaValue::Nil => hud::MarkerKind::Object,
+        v => hud::MarkerKind::parse(&string(&v, "the kind")?)
+            .ok_or_else(|| runtime("the kind is object, zone or waypoint"))?,
+    };
+    let x = int_in(&t.raw_get("x")?, "x", 0, MAX_COORD)? as u16;
+    let y = int_in(&t.raw_get("y")?, "y", 0, MAX_COORD)? as u16;
+    Ok(hud::Marker {
+        kind,
+        freq: opt_int(&t.raw_get("freq")?, "the frequency", 0, MAX_FREQ)?.map(|f| f as u16),
+        x,
+        y,
+        state: motion(t)?,
+        radius: opt_int(&t.raw_get("radius")?, "the radius", 0, MAX_COORD)?.unwrap_or(0) as u16,
+    })
+}
+
+fn hud_track(t: &Table) -> mlua::Result<hud::Track> {
+    let progress = match t.raw_get::<LuaValue>("progress")? {
+        LuaValue::Nil => 0,
+        v => hud::fraction(num_in(&v, "the progress", 0.0, 1.0)?),
+    };
+    let mut stops = Vec::new();
+    match t.raw_get::<LuaValue>("stops")? {
+        LuaValue::Nil => {}
+        LuaValue::Table(list) => {
+            let n = list.raw_len();
+            if n > hud::MAX_STOPS {
+                return Err(limit(format!("more than {} stops", hud::MAX_STOPS)));
+            }
+            let mut last = None;
+            for i in 1..=n {
+                let s = num_in(&list.raw_get(i)?, "a stop", 0.0, 1.0)?;
+                if last.is_some_and(|l| s <= l) {
+                    return Err(runtime("the stops must be in increasing order"));
+                }
+                last = Some(s);
+                stops.push(hud::fraction(s));
+            }
+            if stops.windows(2).any(|w| w[0] >= w[1]) {
+                return Err(runtime("two stops are too close to tell apart"));
+            }
+        }
+        _ => return Err(runtime("stops must be a list")),
+    }
+    let reached =
+        opt_int(&t.raw_get("reached")?, "reached", 0, stops.len() as i64)?.unwrap_or(0) as u8;
+    Ok(hud::Track {
+        progress,
+        freq: opt_int(&t.raw_get("freq")?, "the frequency", 0, MAX_FREQ)?.map(|f| f as u16),
+        state: motion(t)?,
+        pushers: opt_int(&t.raw_get("pushers")?, "pushers", 0, 255)?.unwrap_or(0) as u8,
+        reached,
+        stops,
+    })
 }

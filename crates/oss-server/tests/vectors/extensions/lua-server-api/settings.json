@@ -1,0 +1,3500 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-server-api",
+  "spec_version": "0.4.0",
+  "description": "0.4.0: the module manifest, its settings schema and types, parse_settings, and settings in a running module.",
+  "cases": [
+    {
+      "id": "full-manifest",
+      "description": "Every type, read from the arena's section with spaces and case as the text forms allow.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\nsummary = \"A mode for tests.\"\nhud = \"example.round-hud\"\n\n[[setting]]\nkey = \"RoundSecs\"\ntype = \"int\"\nlabel = \"RoundSecs label\"\ngroup = \"Timing\"\nunit = \"seconds\"\nmin = 60\nmax = 3600\ndefault = 300\n\n[[setting]]\nkey = \"Speed\"\ntype = \"number\"\nlabel = \"Speed label\"\nmin = 0.5\nmax = 4\ndefault = 1.5\n\n[[setting]]\nkey = \"Overtime\"\ntype = \"bool\"\nlabel = \"Overtime label\"\ndefault = true\n\n[[setting]]\nkey = \"Mode\"\ntype = \"choice\"\nlabel = \"Mode label\"\nchoices = [\"Classic\", \"Sudden_death\"]\ndefault = \"Classic\"\n\n[[setting]]\nkey = \"Title\"\ntype = \"text\"\nlabel = \"Title label\"\nmax = 20\ndefault = \"Round\"\n\n[[setting]]\nkey = \"Attackers\"\ntype = \"freq\"\nlabel = \"Attackers label\"\ndefault = 0\n\n[[setting]]\nkey = \"Hold\"\ntype = \"region\"\nlabel = \"Hold label\"\n\n[[setting]]\nkey = \"Corridors\"\ntype = \"regions\"\nlabel = \"Corridors label\"\nmin = 2\nmax = 3\n\n[[setting]]\nkey = \"DefSpawns\"\ntype = \"staged_regions\"\nlabel = \"DefSpawns label\"\nmax = 4\n\n[[setting]]\nkey = \"Start\"\ntype = \"point\"\nlabel = \"Start label\"\n\n[[setting]]\nkey = \"Track\"\ntype = \"path\"\nlabel = \"Track label\"\nmin = 3\n\n[[setting]]\nkey = \"Checkpoints\"\ntype = \"stops\"\nlabel = \"Checkpoints label\"\npath = \"Track\"\nmin = 1\nmax = 4\n\n[[setting]]\nkey = \"OtSecs\"\ntype = \"int\"\nlabel = \"OtSecs label\"\ndefault = 60\nadvanced = true\nshow_if = { key = \"Overtime\", equals = true }\n",
+        "config": {
+          "RoundSecs": "600",
+          "Speed": "2.25",
+          "Overtime": "No",
+          "Mode": "sudden_DEATH",
+          "Title": "  Final round ",
+          "Attackers": "1",
+          "Hold": " Hill ",
+          "Corridors": "Base , Spot",
+          "DefSpawns": "DefA; DefB, DefC ;DefA",
+          "Start": "64, 32",
+          "Track": "10,10; 20 ,10; 20, 30; 40,30",
+          "Checkpoints": "1, 3",
+          "OtSecs": "90"
+        },
+        "regions": [
+          "Base",
+          "Hill",
+          "Spot",
+          "spawn_a",
+          "spawn_b",
+          "DefA",
+          "DefB",
+          "DefC"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "RoundSecs": 600,
+            "Speed": 2.25,
+            "Overtime": false,
+            "Mode": "Sudden_death",
+            "Title": "Final round",
+            "Attackers": 1,
+            "Hold": "Hill",
+            "Corridors": [
+              "Base",
+              "Spot"
+            ],
+            "DefSpawns": [
+              [
+                "DefA"
+              ],
+              [
+                "DefB",
+                "DefC"
+              ],
+              [
+                "DefA"
+              ]
+            ],
+            "Start": {
+              "x": 1032,
+              "y": 520
+            },
+            "Track": [
+              {
+                "x": 168,
+                "y": 168
+              },
+              {
+                "x": 328,
+                "y": 168
+              },
+              {
+                "x": 328,
+                "y": 488
+              },
+              {
+                "x": 648,
+                "y": 488
+              }
+            ],
+            "OtSecs": 90,
+            "Checkpoints": [
+              1,
+              3
+            ]
+          },
+          "warnings": []
+        }
+      }
+    },
+    {
+      "id": "defaults",
+      "description": "Settings the section does not give take their defaults, without warnings.",
+      "section": "reading-settings",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\nsummary = \"A mode for tests.\"\nhud = \"example.round-hud\"\n\n[[setting]]\nkey = \"RoundSecs\"\ntype = \"int\"\nlabel = \"RoundSecs label\"\ngroup = \"Timing\"\nunit = \"seconds\"\nmin = 60\nmax = 3600\ndefault = 300\n\n[[setting]]\nkey = \"Speed\"\ntype = \"number\"\nlabel = \"Speed label\"\nmin = 0.5\nmax = 4\ndefault = 1.5\n\n[[setting]]\nkey = \"Overtime\"\ntype = \"bool\"\nlabel = \"Overtime label\"\ndefault = true\n\n[[setting]]\nkey = \"Mode\"\ntype = \"choice\"\nlabel = \"Mode label\"\nchoices = [\"Classic\", \"Sudden_death\"]\ndefault = \"Classic\"\n\n[[setting]]\nkey = \"Title\"\ntype = \"text\"\nlabel = \"Title label\"\nmax = 20\ndefault = \"Round\"\n\n[[setting]]\nkey = \"Attackers\"\ntype = \"freq\"\nlabel = \"Attackers label\"\ndefault = 0\n\n[[setting]]\nkey = \"Hold\"\ntype = \"region\"\nlabel = \"Hold label\"\n\n[[setting]]\nkey = \"Corridors\"\ntype = \"regions\"\nlabel = \"Corridors label\"\nmin = 2\nmax = 3\n\n[[setting]]\nkey = \"DefSpawns\"\ntype = \"staged_regions\"\nlabel = \"DefSpawns label\"\nmax = 4\n\n[[setting]]\nkey = \"Start\"\ntype = \"point\"\nlabel = \"Start label\"\n\n[[setting]]\nkey = \"Track\"\ntype = \"path\"\nlabel = \"Track label\"\nmin = 3\n\n[[setting]]\nkey = \"Checkpoints\"\ntype = \"stops\"\nlabel = \"Checkpoints label\"\npath = \"Track\"\nmin = 1\nmax = 4\n\n[[setting]]\nkey = \"OtSecs\"\ntype = \"int\"\nlabel = \"OtSecs label\"\ndefault = 60\nadvanced = true\nshow_if = { key = \"Overtime\", equals = true }\n",
+        "config": {
+          "Hold": " Hill ",
+          "Corridors": "Base , Spot",
+          "DefSpawns": "DefA; DefB, DefC ;DefA",
+          "Start": "64, 32",
+          "Track": "10,10; 20 ,10; 20, 30; 40,30",
+          "Checkpoints": "1, 3"
+        },
+        "regions": [
+          "Base",
+          "Hill",
+          "Spot",
+          "spawn_a",
+          "spawn_b",
+          "DefA",
+          "DefB",
+          "DefC"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "RoundSecs": 300,
+            "Speed": 1.5,
+            "Overtime": true,
+            "Mode": "Classic",
+            "Title": "Round",
+            "Attackers": 0,
+            "Hold": "Hill",
+            "Corridors": [
+              "Base",
+              "Spot"
+            ],
+            "DefSpawns": [
+              [
+                "DefA"
+              ],
+              [
+                "DefB",
+                "DefC"
+              ],
+              [
+                "DefA"
+              ]
+            ],
+            "Start": {
+              "x": 1032,
+              "y": 520
+            },
+            "Track": [
+              {
+                "x": 168,
+                "y": 168
+              },
+              {
+                "x": 328,
+                "y": 168
+              },
+              {
+                "x": 328,
+                "y": 488
+              },
+              {
+                "x": 648,
+                "y": 488
+              }
+            ],
+            "OtSecs": 60,
+            "Checkpoints": [
+              1,
+              3
+            ]
+          },
+          "warnings": []
+        }
+      }
+    },
+    {
+      "id": "missing-map-bound",
+      "description": "A map-bound setting with no value and no default does not load.",
+      "section": "reading-settings",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\nsummary = \"A mode for tests.\"\nhud = \"example.round-hud\"\n\n[[setting]]\nkey = \"RoundSecs\"\ntype = \"int\"\nlabel = \"RoundSecs label\"\ngroup = \"Timing\"\nunit = \"seconds\"\nmin = 60\nmax = 3600\ndefault = 300\n\n[[setting]]\nkey = \"Speed\"\ntype = \"number\"\nlabel = \"Speed label\"\nmin = 0.5\nmax = 4\ndefault = 1.5\n\n[[setting]]\nkey = \"Overtime\"\ntype = \"bool\"\nlabel = \"Overtime label\"\ndefault = true\n\n[[setting]]\nkey = \"Mode\"\ntype = \"choice\"\nlabel = \"Mode label\"\nchoices = [\"Classic\", \"Sudden_death\"]\ndefault = \"Classic\"\n\n[[setting]]\nkey = \"Title\"\ntype = \"text\"\nlabel = \"Title label\"\nmax = 20\ndefault = \"Round\"\n\n[[setting]]\nkey = \"Attackers\"\ntype = \"freq\"\nlabel = \"Attackers label\"\ndefault = 0\n\n[[setting]]\nkey = \"Hold\"\ntype = \"region\"\nlabel = \"Hold label\"\n\n[[setting]]\nkey = \"Corridors\"\ntype = \"regions\"\nlabel = \"Corridors label\"\nmin = 2\nmax = 3\n\n[[setting]]\nkey = \"DefSpawns\"\ntype = \"staged_regions\"\nlabel = \"DefSpawns label\"\nmax = 4\n\n[[setting]]\nkey = \"Start\"\ntype = \"point\"\nlabel = \"Start label\"\n\n[[setting]]\nkey = \"Track\"\ntype = \"path\"\nlabel = \"Track label\"\nmin = 3\n\n[[setting]]\nkey = \"Checkpoints\"\ntype = \"stops\"\nlabel = \"Checkpoints label\"\npath = \"Track\"\nmin = 1\nmax = 4\n\n[[setting]]\nkey = \"OtSecs\"\ntype = \"int\"\nlabel = \"OtSecs label\"\ndefault = 60\nadvanced = true\nshow_if = { key = \"Overtime\", equals = true }\n",
+        "config": {
+          "RoundSecs": "600",
+          "Speed": "2.25",
+          "Overtime": "No",
+          "Mode": "sudden_DEATH",
+          "Title": "  Final round ",
+          "Attackers": "1",
+          "Corridors": "Base , Spot",
+          "DefSpawns": "DefA; DefB, DefC ;DefA",
+          "Start": "64, 32",
+          "Track": "10,10; 20 ,10; 20, 30; 40,30",
+          "Checkpoints": "1, 3",
+          "OtSecs": "90"
+        },
+        "regions": [
+          "Base",
+          "Hill",
+          "Spot",
+          "spawn_a",
+          "spawn_b",
+          "DefA",
+          "DefB",
+          "DefC"
+        ]
+      },
+      "expect": {
+        "error": "unbound"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-bound-unknown-region",
+      "description": "A map-bound value naming a region the map lacks, with no default, does not load.",
+      "section": "reading-settings",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\nsummary = \"A mode for tests.\"\nhud = \"example.round-hud\"\n\n[[setting]]\nkey = \"RoundSecs\"\ntype = \"int\"\nlabel = \"RoundSecs label\"\ngroup = \"Timing\"\nunit = \"seconds\"\nmin = 60\nmax = 3600\ndefault = 300\n\n[[setting]]\nkey = \"Speed\"\ntype = \"number\"\nlabel = \"Speed label\"\nmin = 0.5\nmax = 4\ndefault = 1.5\n\n[[setting]]\nkey = \"Overtime\"\ntype = \"bool\"\nlabel = \"Overtime label\"\ndefault = true\n\n[[setting]]\nkey = \"Mode\"\ntype = \"choice\"\nlabel = \"Mode label\"\nchoices = [\"Classic\", \"Sudden_death\"]\ndefault = \"Classic\"\n\n[[setting]]\nkey = \"Title\"\ntype = \"text\"\nlabel = \"Title label\"\nmax = 20\ndefault = \"Round\"\n\n[[setting]]\nkey = \"Attackers\"\ntype = \"freq\"\nlabel = \"Attackers label\"\ndefault = 0\n\n[[setting]]\nkey = \"Hold\"\ntype = \"region\"\nlabel = \"Hold label\"\n\n[[setting]]\nkey = \"Corridors\"\ntype = \"regions\"\nlabel = \"Corridors label\"\nmin = 2\nmax = 3\n\n[[setting]]\nkey = \"DefSpawns\"\ntype = \"staged_regions\"\nlabel = \"DefSpawns label\"\nmax = 4\n\n[[setting]]\nkey = \"Start\"\ntype = \"point\"\nlabel = \"Start label\"\n\n[[setting]]\nkey = \"Track\"\ntype = \"path\"\nlabel = \"Track label\"\nmin = 3\n\n[[setting]]\nkey = \"Checkpoints\"\ntype = \"stops\"\nlabel = \"Checkpoints label\"\npath = \"Track\"\nmin = 1\nmax = 4\n\n[[setting]]\nkey = \"OtSecs\"\ntype = \"int\"\nlabel = \"OtSecs label\"\ndefault = 60\nadvanced = true\nshow_if = { key = \"Overtime\", equals = true }\n",
+        "config": {
+          "RoundSecs": "600",
+          "Speed": "2.25",
+          "Overtime": "No",
+          "Mode": "sudden_DEATH",
+          "Title": "  Final round ",
+          "Attackers": "1",
+          "Hold": "Lake",
+          "Corridors": "Base , Spot",
+          "DefSpawns": "DefA; DefB, DefC ;DefA",
+          "Start": "64, 32",
+          "Track": "10,10; 20 ,10; 20, 30; 40,30",
+          "Checkpoints": "1, 3",
+          "OtSecs": "90"
+        },
+        "regions": [
+          "Base",
+          "Hill",
+          "Spot",
+          "spawn_a",
+          "spawn_b",
+          "DefA",
+          "DefB",
+          "DefC"
+        ]
+      },
+      "expect": {
+        "error": "unbound"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-bound-region-case",
+      "description": "Region names match exactly, case included.",
+      "section": "reading-settings",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\nsummary = \"A mode for tests.\"\nhud = \"example.round-hud\"\n\n[[setting]]\nkey = \"RoundSecs\"\ntype = \"int\"\nlabel = \"RoundSecs label\"\ngroup = \"Timing\"\nunit = \"seconds\"\nmin = 60\nmax = 3600\ndefault = 300\n\n[[setting]]\nkey = \"Speed\"\ntype = \"number\"\nlabel = \"Speed label\"\nmin = 0.5\nmax = 4\ndefault = 1.5\n\n[[setting]]\nkey = \"Overtime\"\ntype = \"bool\"\nlabel = \"Overtime label\"\ndefault = true\n\n[[setting]]\nkey = \"Mode\"\ntype = \"choice\"\nlabel = \"Mode label\"\nchoices = [\"Classic\", \"Sudden_death\"]\ndefault = \"Classic\"\n\n[[setting]]\nkey = \"Title\"\ntype = \"text\"\nlabel = \"Title label\"\nmax = 20\ndefault = \"Round\"\n\n[[setting]]\nkey = \"Attackers\"\ntype = \"freq\"\nlabel = \"Attackers label\"\ndefault = 0\n\n[[setting]]\nkey = \"Hold\"\ntype = \"region\"\nlabel = \"Hold label\"\n\n[[setting]]\nkey = \"Corridors\"\ntype = \"regions\"\nlabel = \"Corridors label\"\nmin = 2\nmax = 3\n\n[[setting]]\nkey = \"DefSpawns\"\ntype = \"staged_regions\"\nlabel = \"DefSpawns label\"\nmax = 4\n\n[[setting]]\nkey = \"Start\"\ntype = \"point\"\nlabel = \"Start label\"\n\n[[setting]]\nkey = \"Track\"\ntype = \"path\"\nlabel = \"Track label\"\nmin = 3\n\n[[setting]]\nkey = \"Checkpoints\"\ntype = \"stops\"\nlabel = \"Checkpoints label\"\npath = \"Track\"\nmin = 1\nmax = 4\n\n[[setting]]\nkey = \"OtSecs\"\ntype = \"int\"\nlabel = \"OtSecs label\"\ndefault = 60\nadvanced = true\nshow_if = { key = \"Overtime\", equals = true }\n",
+        "config": {
+          "RoundSecs": "600",
+          "Speed": "2.25",
+          "Overtime": "No",
+          "Mode": "sudden_DEATH",
+          "Title": "  Final round ",
+          "Attackers": "1",
+          "Hold": "hill",
+          "Corridors": "Base , Spot",
+          "DefSpawns": "DefA; DefB, DefC ;DefA",
+          "Start": "64, 32",
+          "Track": "10,10; 20 ,10; 20, 30; 40,30",
+          "Checkpoints": "1, 3",
+          "OtSecs": "90"
+        },
+        "regions": [
+          "Base",
+          "Hill",
+          "Spot",
+          "spawn_a",
+          "spawn_b",
+          "DefA",
+          "DefB",
+          "DefC"
+        ]
+      },
+      "expect": {
+        "error": "unbound"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "invalid-values-warn",
+      "description": "Invalid values fall back to their defaults, each with an invalid warning in manifest order.",
+      "section": "reading-settings",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\nsummary = \"A mode for tests.\"\nhud = \"example.round-hud\"\n\n[[setting]]\nkey = \"RoundSecs\"\ntype = \"int\"\nlabel = \"RoundSecs label\"\ngroup = \"Timing\"\nunit = \"seconds\"\nmin = 60\nmax = 3600\ndefault = 300\n\n[[setting]]\nkey = \"Speed\"\ntype = \"number\"\nlabel = \"Speed label\"\nmin = 0.5\nmax = 4\ndefault = 1.5\n\n[[setting]]\nkey = \"Overtime\"\ntype = \"bool\"\nlabel = \"Overtime label\"\ndefault = true\n\n[[setting]]\nkey = \"Mode\"\ntype = \"choice\"\nlabel = \"Mode label\"\nchoices = [\"Classic\", \"Sudden_death\"]\ndefault = \"Classic\"\n\n[[setting]]\nkey = \"Title\"\ntype = \"text\"\nlabel = \"Title label\"\nmax = 20\ndefault = \"Round\"\n\n[[setting]]\nkey = \"Attackers\"\ntype = \"freq\"\nlabel = \"Attackers label\"\ndefault = 0\n\n[[setting]]\nkey = \"Hold\"\ntype = \"region\"\nlabel = \"Hold label\"\n\n[[setting]]\nkey = \"Corridors\"\ntype = \"regions\"\nlabel = \"Corridors label\"\nmin = 2\nmax = 3\n\n[[setting]]\nkey = \"DefSpawns\"\ntype = \"staged_regions\"\nlabel = \"DefSpawns label\"\nmax = 4\n\n[[setting]]\nkey = \"Start\"\ntype = \"point\"\nlabel = \"Start label\"\n\n[[setting]]\nkey = \"Track\"\ntype = \"path\"\nlabel = \"Track label\"\nmin = 3\n\n[[setting]]\nkey = \"Checkpoints\"\ntype = \"stops\"\nlabel = \"Checkpoints label\"\npath = \"Track\"\nmin = 1\nmax = 4\n\n[[setting]]\nkey = \"OtSecs\"\ntype = \"int\"\nlabel = \"OtSecs label\"\ndefault = 60\nadvanced = true\nshow_if = { key = \"Overtime\", equals = true }\n",
+        "config": {
+          "RoundSecs": "59",
+          "Speed": "4.5",
+          "Overtime": "maybe",
+          "Mode": "Turbo",
+          "Title": "xxxxxxxxxxxxxxxxxxxxx",
+          "Attackers": "10000",
+          "Hold": " Hill ",
+          "Corridors": "Base , Spot",
+          "DefSpawns": "DefA; DefB, DefC ;DefA",
+          "Start": "64, 32",
+          "Track": "10,10; 20 ,10; 20, 30; 40,30",
+          "Checkpoints": "1, 3",
+          "OtSecs": "1e3"
+        },
+        "regions": [
+          "Base",
+          "Hill",
+          "Spot",
+          "spawn_a",
+          "spawn_b",
+          "DefA",
+          "DefB",
+          "DefC"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "RoundSecs": 300,
+            "Speed": 1.5,
+            "Overtime": true,
+            "Mode": "Classic",
+            "Title": "Round",
+            "Attackers": 0,
+            "Hold": "Hill",
+            "Corridors": [
+              "Base",
+              "Spot"
+            ],
+            "DefSpawns": [
+              [
+                "DefA"
+              ],
+              [
+                "DefB",
+                "DefC"
+              ],
+              [
+                "DefA"
+              ]
+            ],
+            "Start": {
+              "x": 1032,
+              "y": 520
+            },
+            "Track": [
+              {
+                "x": 168,
+                "y": 168
+              },
+              {
+                "x": 328,
+                "y": 168
+              },
+              {
+                "x": 328,
+                "y": 488
+              },
+              {
+                "x": 648,
+                "y": 488
+              }
+            ],
+            "OtSecs": 60,
+            "Checkpoints": [
+              1,
+              3
+            ]
+          },
+          "warnings": [
+            {
+              "key": "RoundSecs",
+              "problem": "invalid"
+            },
+            {
+              "key": "Speed",
+              "problem": "invalid"
+            },
+            {
+              "key": "Overtime",
+              "problem": "invalid"
+            },
+            {
+              "key": "Mode",
+              "problem": "invalid"
+            },
+            {
+              "key": "Title",
+              "problem": "invalid"
+            },
+            {
+              "key": "Attackers",
+              "problem": "invalid"
+            },
+            {
+              "key": "OtSecs",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "unknown-keys-warn",
+      "description": "Keys the manifest does not declare give unknown warnings, sorted bytewise, after the invalid ones.",
+      "section": "reading-settings",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\nsummary = \"A mode for tests.\"\nhud = \"example.round-hud\"\n\n[[setting]]\nkey = \"RoundSecs\"\ntype = \"int\"\nlabel = \"RoundSecs label\"\ngroup = \"Timing\"\nunit = \"seconds\"\nmin = 60\nmax = 3600\ndefault = 300\n\n[[setting]]\nkey = \"Speed\"\ntype = \"number\"\nlabel = \"Speed label\"\nmin = 0.5\nmax = 4\ndefault = 1.5\n\n[[setting]]\nkey = \"Overtime\"\ntype = \"bool\"\nlabel = \"Overtime label\"\ndefault = true\n\n[[setting]]\nkey = \"Mode\"\ntype = \"choice\"\nlabel = \"Mode label\"\nchoices = [\"Classic\", \"Sudden_death\"]\ndefault = \"Classic\"\n\n[[setting]]\nkey = \"Title\"\ntype = \"text\"\nlabel = \"Title label\"\nmax = 20\ndefault = \"Round\"\n\n[[setting]]\nkey = \"Attackers\"\ntype = \"freq\"\nlabel = \"Attackers label\"\ndefault = 0\n\n[[setting]]\nkey = \"Hold\"\ntype = \"region\"\nlabel = \"Hold label\"\n\n[[setting]]\nkey = \"Corridors\"\ntype = \"regions\"\nlabel = \"Corridors label\"\nmin = 2\nmax = 3\n\n[[setting]]\nkey = \"DefSpawns\"\ntype = \"staged_regions\"\nlabel = \"DefSpawns label\"\nmax = 4\n\n[[setting]]\nkey = \"Start\"\ntype = \"point\"\nlabel = \"Start label\"\n\n[[setting]]\nkey = \"Track\"\ntype = \"path\"\nlabel = \"Track label\"\nmin = 3\n\n[[setting]]\nkey = \"Checkpoints\"\ntype = \"stops\"\nlabel = \"Checkpoints label\"\npath = \"Track\"\nmin = 1\nmax = 4\n\n[[setting]]\nkey = \"OtSecs\"\ntype = \"int\"\nlabel = \"OtSecs label\"\ndefault = 60\nadvanced = true\nshow_if = { key = \"Overtime\", equals = true }\n",
+        "config": {
+          "RoundSecs": "x",
+          "Speed": "2.25",
+          "Overtime": "No",
+          "Mode": "sudden_DEATH",
+          "Title": "  Final round ",
+          "Attackers": "1",
+          "Hold": " Hill ",
+          "Corridors": "Base , Spot",
+          "DefSpawns": "DefA; DefB, DefC ;DefA",
+          "Start": "64, 32",
+          "Track": "10,10; 20 ,10; 20, 30; 40,30",
+          "Checkpoints": "1, 3",
+          "OtSecs": "90",
+          "Zeta": "1",
+          "alpha": "2",
+          "Beta": "3"
+        },
+        "regions": [
+          "Base",
+          "Hill",
+          "Spot",
+          "spawn_a",
+          "spawn_b",
+          "DefA",
+          "DefB",
+          "DefC"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "RoundSecs": 300,
+            "Speed": 2.25,
+            "Overtime": false,
+            "Mode": "Sudden_death",
+            "Title": "Final round",
+            "Attackers": 1,
+            "Hold": "Hill",
+            "Corridors": [
+              "Base",
+              "Spot"
+            ],
+            "DefSpawns": [
+              [
+                "DefA"
+              ],
+              [
+                "DefB",
+                "DefC"
+              ],
+              [
+                "DefA"
+              ]
+            ],
+            "Start": {
+              "x": 1032,
+              "y": 520
+            },
+            "Track": [
+              {
+                "x": 168,
+                "y": 168
+              },
+              {
+                "x": 328,
+                "y": 168
+              },
+              {
+                "x": 328,
+                "y": 488
+              },
+              {
+                "x": 648,
+                "y": 488
+              }
+            ],
+            "OtSecs": 90,
+            "Checkpoints": [
+              1,
+              3
+            ]
+          },
+          "warnings": [
+            {
+              "key": "RoundSecs",
+              "problem": "invalid"
+            },
+            {
+              "key": "Beta",
+              "problem": "unknown"
+            },
+            {
+              "key": "Zeta",
+              "problem": "unknown"
+            },
+            {
+              "key": "alpha",
+              "problem": "unknown"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "keys-any-case",
+      "description": "Section keys match the manifest's keys without regard to case; values come back under the manifest's spelling.",
+      "section": "reading-settings",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\nsummary = \"A mode for tests.\"\nhud = \"example.round-hud\"\n\n[[setting]]\nkey = \"RoundSecs\"\ntype = \"int\"\nlabel = \"RoundSecs label\"\ngroup = \"Timing\"\nunit = \"seconds\"\nmin = 60\nmax = 3600\ndefault = 300\n\n[[setting]]\nkey = \"Speed\"\ntype = \"number\"\nlabel = \"Speed label\"\nmin = 0.5\nmax = 4\ndefault = 1.5\n\n[[setting]]\nkey = \"Overtime\"\ntype = \"bool\"\nlabel = \"Overtime label\"\ndefault = true\n\n[[setting]]\nkey = \"Mode\"\ntype = \"choice\"\nlabel = \"Mode label\"\nchoices = [\"Classic\", \"Sudden_death\"]\ndefault = \"Classic\"\n\n[[setting]]\nkey = \"Title\"\ntype = \"text\"\nlabel = \"Title label\"\nmax = 20\ndefault = \"Round\"\n\n[[setting]]\nkey = \"Attackers\"\ntype = \"freq\"\nlabel = \"Attackers label\"\ndefault = 0\n\n[[setting]]\nkey = \"Hold\"\ntype = \"region\"\nlabel = \"Hold label\"\n\n[[setting]]\nkey = \"Corridors\"\ntype = \"regions\"\nlabel = \"Corridors label\"\nmin = 2\nmax = 3\n\n[[setting]]\nkey = \"DefSpawns\"\ntype = \"staged_regions\"\nlabel = \"DefSpawns label\"\nmax = 4\n\n[[setting]]\nkey = \"Start\"\ntype = \"point\"\nlabel = \"Start label\"\n\n[[setting]]\nkey = \"Track\"\ntype = \"path\"\nlabel = \"Track label\"\nmin = 3\n\n[[setting]]\nkey = \"Checkpoints\"\ntype = \"stops\"\nlabel = \"Checkpoints label\"\npath = \"Track\"\nmin = 1\nmax = 4\n\n[[setting]]\nkey = \"OtSecs\"\ntype = \"int\"\nlabel = \"OtSecs label\"\ndefault = 60\nadvanced = true\nshow_if = { key = \"Overtime\", equals = true }\n",
+        "config": {
+          "roundsecs": "600",
+          "Speed": "2.25",
+          "Overtime": "No",
+          "Mode": "sudden_DEATH",
+          "Title": "  Final round ",
+          "Attackers": "1",
+          "Hold": " Hill ",
+          "Corridors": "Base , Spot",
+          "DefSpawns": "DefA; DefB, DefC ;DefA",
+          "Start": "64, 32",
+          "TRACK": "10,10; 20 ,10; 20, 30; 40,30",
+          "Checkpoints": "1, 3",
+          "OtSecs": "90"
+        },
+        "regions": [
+          "Base",
+          "Hill",
+          "Spot",
+          "spawn_a",
+          "spawn_b",
+          "DefA",
+          "DefB",
+          "DefC"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "RoundSecs": 600,
+            "Speed": 2.25,
+            "Overtime": false,
+            "Mode": "Sudden_death",
+            "Title": "Final round",
+            "Attackers": 1,
+            "Hold": "Hill",
+            "Corridors": [
+              "Base",
+              "Spot"
+            ],
+            "DefSpawns": [
+              [
+                "DefA"
+              ],
+              [
+                "DefB",
+                "DefC"
+              ],
+              [
+                "DefA"
+              ]
+            ],
+            "Start": {
+              "x": 1032,
+              "y": 520
+            },
+            "Track": [
+              {
+                "x": 168,
+                "y": 168
+              },
+              {
+                "x": 328,
+                "y": 168
+              },
+              {
+                "x": 328,
+                "y": 488
+              },
+              {
+                "x": 648,
+                "y": 488
+              }
+            ],
+            "OtSecs": 90,
+            "Checkpoints": [
+              1,
+              3
+            ]
+          },
+          "warnings": []
+        }
+      }
+    },
+    {
+      "id": "int-a-minus-sign",
+      "description": "int text form: a minus sign.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 5\n\n[[setting]]\nkey = \"F\"\ntype = \"number\"\nlabel = \"F label\"\ndefault = 2\n",
+        "config": {
+          "N": "-12"
+        }
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "N": -12,
+            "F": 2
+          },
+          "warnings": []
+        }
+      }
+    },
+    {
+      "id": "int-a-plus-sign",
+      "description": "int text form: a plus sign.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 5\n\n[[setting]]\nkey = \"F\"\ntype = \"number\"\nlabel = \"F label\"\ndefault = 2\n",
+        "config": {
+          "N": "+5"
+        }
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "N": 5,
+            "F": 2
+          },
+          "warnings": [
+            {
+              "key": "N",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "int-a-fraction",
+      "description": "int text form: a fraction.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 5\n\n[[setting]]\nkey = \"F\"\ntype = \"number\"\nlabel = \"F label\"\ndefault = 2\n",
+        "config": {
+          "N": "1.5"
+        }
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "N": 5,
+            "F": 2
+          },
+          "warnings": [
+            {
+              "key": "N",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "int-empty-text",
+      "description": "int text form: empty text.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 5\n\n[[setting]]\nkey = \"F\"\ntype = \"number\"\nlabel = \"F label\"\ndefault = 2\n",
+        "config": {
+          "N": ""
+        }
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "N": 5,
+            "F": 2
+          },
+          "warnings": [
+            {
+              "key": "N",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "int-the-largest-i32",
+      "description": "int text form: the largest i32.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 5\n\n[[setting]]\nkey = \"F\"\ntype = \"number\"\nlabel = \"F label\"\ndefault = 2\n",
+        "config": {
+          "N": "2147483647"
+        }
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "N": 2147483647,
+            "F": 2
+          },
+          "warnings": []
+        }
+      }
+    },
+    {
+      "id": "int-beyond-i32",
+      "description": "int text form: beyond i32.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 5\n\n[[setting]]\nkey = \"F\"\ntype = \"number\"\nlabel = \"F label\"\ndefault = 2\n",
+        "config": {
+          "N": "2147483648"
+        }
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "N": 5,
+            "F": 2
+          },
+          "warnings": [
+            {
+              "key": "N",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "int-hex",
+      "description": "int text form: hex.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 5\n\n[[setting]]\nkey = \"F\"\ntype = \"number\"\nlabel = \"F label\"\ndefault = 2\n",
+        "config": {
+          "N": "0x10"
+        }
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "N": 5,
+            "F": 2
+          },
+          "warnings": [
+            {
+              "key": "N",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "number-negative-fraction",
+      "description": "number text form: negative fraction.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 5\n\n[[setting]]\nkey = \"F\"\ntype = \"number\"\nlabel = \"F label\"\ndefault = 2\n",
+        "config": {
+          "F": "-0.25"
+        }
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "N": 5,
+            "F": -0.25
+          },
+          "warnings": []
+        }
+      }
+    },
+    {
+      "id": "number-integer",
+      "description": "number text form: integer.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 5\n\n[[setting]]\nkey = \"F\"\ntype = \"number\"\nlabel = \"F label\"\ndefault = 2\n",
+        "config": {
+          "F": "3"
+        }
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "N": 5,
+            "F": 3
+          },
+          "warnings": []
+        }
+      }
+    },
+    {
+      "id": "number-no-leading-digit",
+      "description": "number text form: no leading digit.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 5\n\n[[setting]]\nkey = \"F\"\ntype = \"number\"\nlabel = \"F label\"\ndefault = 2\n",
+        "config": {
+          "F": ".5"
+        }
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "N": 5,
+            "F": 2
+          },
+          "warnings": [
+            {
+              "key": "F",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "number-no-digits-after-the-point",
+      "description": "number text form: no digits after the point.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 5\n\n[[setting]]\nkey = \"F\"\ntype = \"number\"\nlabel = \"F label\"\ndefault = 2\n",
+        "config": {
+          "F": "1."
+        }
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "N": 5,
+            "F": 2
+          },
+          "warnings": [
+            {
+              "key": "F",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "number-an-exponent",
+      "description": "number text form: an exponent.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 5\n\n[[setting]]\nkey = \"F\"\ntype = \"number\"\nlabel = \"F label\"\ndefault = 2\n",
+        "config": {
+          "F": "1e3"
+        }
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "N": 5,
+            "F": 2
+          },
+          "warnings": [
+            {
+              "key": "F",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "number-nan",
+      "description": "number text form: nan.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 5\n\n[[setting]]\nkey = \"F\"\ntype = \"number\"\nlabel = \"F label\"\ndefault = 2\n",
+        "config": {
+          "F": "nan"
+        }
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "N": 5,
+            "F": 2
+          },
+          "warnings": [
+            {
+              "key": "F",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "number-beyond-the-default-range",
+      "description": "number text form: beyond the default range.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 5\n\n[[setting]]\nkey = \"F\"\ntype = \"number\"\nlabel = \"F label\"\ndefault = 2\n",
+        "config": {
+          "F": "1000000001"
+        }
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "N": 5,
+            "F": 2
+          },
+          "warnings": [
+            {
+              "key": "F",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "bool-forms",
+      "description": "bool accepts 1/0, yes/no, true/false and on/off in any case; nothing else.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"B0\"\ntype = \"bool\"\nlabel = \"B0 label\"\ndefault = false\n\n[[setting]]\nkey = \"B1\"\ntype = \"bool\"\nlabel = \"B1 label\"\ndefault = false\n\n[[setting]]\nkey = \"B2\"\ntype = \"bool\"\nlabel = \"B2 label\"\ndefault = false\n\n[[setting]]\nkey = \"B3\"\ntype = \"bool\"\nlabel = \"B3 label\"\ndefault = false\n\n[[setting]]\nkey = \"B4\"\ntype = \"bool\"\nlabel = \"B4 label\"\ndefault = false\n\n[[setting]]\nkey = \"B5\"\ntype = \"bool\"\nlabel = \"B5 label\"\ndefault = false\n\n[[setting]]\nkey = \"B6\"\ntype = \"bool\"\nlabel = \"B6 label\"\ndefault = false\n\n[[setting]]\nkey = \"B7\"\ntype = \"bool\"\nlabel = \"B7 label\"\ndefault = false\n\n[[setting]]\nkey = \"B8\"\ntype = \"bool\"\nlabel = \"B8 label\"\ndefault = false\n",
+        "config": {
+          "B0": "1",
+          "B1": "YES",
+          "B2": "True",
+          "B3": "on",
+          "B4": "0",
+          "B5": "no",
+          "B6": "FALSE",
+          "B7": "Off",
+          "B8": "y"
+        }
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "B0": true,
+            "B1": true,
+            "B2": true,
+            "B3": true,
+            "B4": false,
+            "B5": false,
+            "B6": false,
+            "B7": false,
+            "B8": false
+          },
+          "warnings": [
+            {
+              "key": "B8",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "text-empty",
+      "description": "A text value may be empty.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"T\"\ntype = \"text\"\nlabel = \"T label\"\ndefault = \"x\"\n",
+        "config": {
+          "T": "   "
+        }
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "T": ""
+          },
+          "warnings": []
+        }
+      }
+    },
+    {
+      "id": "text-max-bytes",
+      "description": "text max counts bytes, not characters.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"T\"\ntype = \"text\"\nlabel = \"T label\"\nmax = 4\ndefault = \"x\"\n",
+        "config": {
+          "T": "ééé"
+        }
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "T": "x"
+          },
+          "warnings": [
+            {
+              "key": "T",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "freq-forms",
+      "description": "freq is 0-9999 in digits.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"A\"\ntype = \"freq\"\nlabel = \"A label\"\ndefault = 3\n\n[[setting]]\nkey = \"B\"\ntype = \"freq\"\nlabel = \"B label\"\ndefault = 3\n\n[[setting]]\nkey = \"C\"\ntype = \"freq\"\nlabel = \"C label\"\ndefault = 3\n",
+        "config": {
+          "A": "9999",
+          "B": "-1",
+          "C": "12a"
+        }
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "A": 9999,
+            "B": 3,
+            "C": 3
+          },
+          "warnings": [
+            {
+              "key": "B",
+              "problem": "invalid"
+            },
+            {
+              "key": "C",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "map-bound-defaults",
+      "description": "Map-bound settings with defaults use them, points as tile centres.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"R\"\ntype = \"regions\"\nlabel = \"R label\"\ndefault = [\"Base\"]\n\n[[setting]]\nkey = \"G\"\ntype = \"staged_regions\"\nlabel = \"G label\"\ndefault = [[\"Base\"]]\n\n[[setting]]\nkey = \"P\"\ntype = \"point\"\nlabel = \"P label\"\ndefault = [1, 2]\n\n[[setting]]\nkey = \"W\"\ntype = \"path\"\nlabel = \"W label\"\ndefault = [[0, 0], [1023, 1023]]\n\n[[setting]]\nkey = \"K\"\ntype = \"stops\"\nlabel = \"K label\"\npath = \"W\"\ndefault = [1]\n",
+        "config": {},
+        "regions": [
+          "Base",
+          "Hill",
+          "Spot",
+          "spawn_a",
+          "spawn_b",
+          "DefA",
+          "DefB",
+          "DefC"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "R": [
+              "Base"
+            ],
+            "G": [
+              [
+                "Base"
+              ]
+            ],
+            "P": {
+              "x": 24,
+              "y": 40
+            },
+            "W": [
+              {
+                "x": 8,
+                "y": 8
+              },
+              {
+                "x": 16376,
+                "y": 16376
+              }
+            ],
+            "K": [
+              1
+            ]
+          },
+          "warnings": []
+        }
+      }
+    },
+    {
+      "id": "map-bound-invalid-a-region-twice",
+      "description": "Map-bound value with a region twice falls back to the default with a warning.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"R\"\ntype = \"regions\"\nlabel = \"R label\"\ndefault = [\"Base\"]\n\n[[setting]]\nkey = \"G\"\ntype = \"staged_regions\"\nlabel = \"G label\"\ndefault = [[\"Base\"]]\n\n[[setting]]\nkey = \"P\"\ntype = \"point\"\nlabel = \"P label\"\ndefault = [1, 2]\n\n[[setting]]\nkey = \"W\"\ntype = \"path\"\nlabel = \"W label\"\ndefault = [[0, 0], [1023, 1023]]\n\n[[setting]]\nkey = \"K\"\ntype = \"stops\"\nlabel = \"K label\"\npath = \"W\"\ndefault = [1]\n",
+        "config": {
+          "R": "Base, Base"
+        },
+        "regions": [
+          "Base",
+          "Hill",
+          "Spot",
+          "spawn_a",
+          "spawn_b",
+          "DefA",
+          "DefB",
+          "DefC"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "R": [
+              "Base"
+            ],
+            "G": [
+              [
+                "Base"
+              ]
+            ],
+            "P": {
+              "x": 24,
+              "y": 40
+            },
+            "W": [
+              {
+                "x": 8,
+                "y": 8
+              },
+              {
+                "x": 16376,
+                "y": 16376
+              }
+            ],
+            "K": [
+              1
+            ]
+          },
+          "warnings": [
+            {
+              "key": "R",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "map-bound-invalid-an-empty-name",
+      "description": "Map-bound value with an empty name falls back to the default with a warning.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"R\"\ntype = \"regions\"\nlabel = \"R label\"\ndefault = [\"Base\"]\n\n[[setting]]\nkey = \"G\"\ntype = \"staged_regions\"\nlabel = \"G label\"\ndefault = [[\"Base\"]]\n\n[[setting]]\nkey = \"P\"\ntype = \"point\"\nlabel = \"P label\"\ndefault = [1, 2]\n\n[[setting]]\nkey = \"W\"\ntype = \"path\"\nlabel = \"W label\"\ndefault = [[0, 0], [1023, 1023]]\n\n[[setting]]\nkey = \"K\"\ntype = \"stops\"\nlabel = \"K label\"\npath = \"W\"\ndefault = [1]\n",
+        "config": {
+          "R": "Base,,Hill"
+        },
+        "regions": [
+          "Base",
+          "Hill",
+          "Spot",
+          "spawn_a",
+          "spawn_b",
+          "DefA",
+          "DefB",
+          "DefC"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "R": [
+              "Base"
+            ],
+            "G": [
+              [
+                "Base"
+              ]
+            ],
+            "P": {
+              "x": 24,
+              "y": 40
+            },
+            "W": [
+              {
+                "x": 8,
+                "y": 8
+              },
+              {
+                "x": 16376,
+                "y": 16376
+              }
+            ],
+            "K": [
+              1
+            ]
+          },
+          "warnings": [
+            {
+              "key": "R",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "map-bound-invalid-an-empty-stage",
+      "description": "Map-bound value with an empty stage falls back to the default with a warning.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"R\"\ntype = \"regions\"\nlabel = \"R label\"\ndefault = [\"Base\"]\n\n[[setting]]\nkey = \"G\"\ntype = \"staged_regions\"\nlabel = \"G label\"\ndefault = [[\"Base\"]]\n\n[[setting]]\nkey = \"P\"\ntype = \"point\"\nlabel = \"P label\"\ndefault = [1, 2]\n\n[[setting]]\nkey = \"W\"\ntype = \"path\"\nlabel = \"W label\"\ndefault = [[0, 0], [1023, 1023]]\n\n[[setting]]\nkey = \"K\"\ntype = \"stops\"\nlabel = \"K label\"\npath = \"W\"\ndefault = [1]\n",
+        "config": {
+          "G": "Base; "
+        },
+        "regions": [
+          "Base",
+          "Hill",
+          "Spot",
+          "spawn_a",
+          "spawn_b",
+          "DefA",
+          "DefB",
+          "DefC"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "R": [
+              "Base"
+            ],
+            "G": [
+              [
+                "Base"
+              ]
+            ],
+            "P": {
+              "x": 24,
+              "y": 40
+            },
+            "W": [
+              {
+                "x": 8,
+                "y": 8
+              },
+              {
+                "x": 16376,
+                "y": 16376
+              }
+            ],
+            "K": [
+              1
+            ]
+          },
+          "warnings": [
+            {
+              "key": "G",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "map-bound-invalid-nine-names-in-a-stage",
+      "description": "Map-bound value with nine names in a stage falls back to the default with a warning.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"R\"\ntype = \"regions\"\nlabel = \"R label\"\ndefault = [\"Base\"]\n\n[[setting]]\nkey = \"G\"\ntype = \"staged_regions\"\nlabel = \"G label\"\ndefault = [[\"Base\"]]\n\n[[setting]]\nkey = \"P\"\ntype = \"point\"\nlabel = \"P label\"\ndefault = [1, 2]\n\n[[setting]]\nkey = \"W\"\ntype = \"path\"\nlabel = \"W label\"\ndefault = [[0, 0], [1023, 1023]]\n\n[[setting]]\nkey = \"K\"\ntype = \"stops\"\nlabel = \"K label\"\npath = \"W\"\ndefault = [1]\n",
+        "config": {
+          "G": "Base, Hill, Spot, DefA, DefB, DefC, spawn_a, spawn_b, Base"
+        },
+        "regions": [
+          "Base",
+          "Hill",
+          "Spot",
+          "spawn_a",
+          "spawn_b",
+          "DefA",
+          "DefB",
+          "DefC"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "R": [
+              "Base"
+            ],
+            "G": [
+              [
+                "Base"
+              ]
+            ],
+            "P": {
+              "x": 24,
+              "y": 40
+            },
+            "W": [
+              {
+                "x": 8,
+                "y": 8
+              },
+              {
+                "x": 16376,
+                "y": 16376
+              }
+            ],
+            "K": [
+              1
+            ]
+          },
+          "warnings": [
+            {
+              "key": "G",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "map-bound-invalid-a-tile-beyond-1023",
+      "description": "Map-bound value with a tile beyond 1023 falls back to the default with a warning.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"R\"\ntype = \"regions\"\nlabel = \"R label\"\ndefault = [\"Base\"]\n\n[[setting]]\nkey = \"G\"\ntype = \"staged_regions\"\nlabel = \"G label\"\ndefault = [[\"Base\"]]\n\n[[setting]]\nkey = \"P\"\ntype = \"point\"\nlabel = \"P label\"\ndefault = [1, 2]\n\n[[setting]]\nkey = \"W\"\ntype = \"path\"\nlabel = \"W label\"\ndefault = [[0, 0], [1023, 1023]]\n\n[[setting]]\nkey = \"K\"\ntype = \"stops\"\nlabel = \"K label\"\npath = \"W\"\ndefault = [1]\n",
+        "config": {
+          "P": "1024, 0"
+        },
+        "regions": [
+          "Base",
+          "Hill",
+          "Spot",
+          "spawn_a",
+          "spawn_b",
+          "DefA",
+          "DefB",
+          "DefC"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "R": [
+              "Base"
+            ],
+            "G": [
+              [
+                "Base"
+              ]
+            ],
+            "P": {
+              "x": 24,
+              "y": 40
+            },
+            "W": [
+              {
+                "x": 8,
+                "y": 8
+              },
+              {
+                "x": 16376,
+                "y": 16376
+              }
+            ],
+            "K": [
+              1
+            ]
+          },
+          "warnings": [
+            {
+              "key": "P",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "map-bound-invalid-three-coordinates",
+      "description": "Map-bound value with three coordinates falls back to the default with a warning.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"R\"\ntype = \"regions\"\nlabel = \"R label\"\ndefault = [\"Base\"]\n\n[[setting]]\nkey = \"G\"\ntype = \"staged_regions\"\nlabel = \"G label\"\ndefault = [[\"Base\"]]\n\n[[setting]]\nkey = \"P\"\ntype = \"point\"\nlabel = \"P label\"\ndefault = [1, 2]\n\n[[setting]]\nkey = \"W\"\ntype = \"path\"\nlabel = \"W label\"\ndefault = [[0, 0], [1023, 1023]]\n\n[[setting]]\nkey = \"K\"\ntype = \"stops\"\nlabel = \"K label\"\npath = \"W\"\ndefault = [1]\n",
+        "config": {
+          "P": "1, 2, 3"
+        },
+        "regions": [
+          "Base",
+          "Hill",
+          "Spot",
+          "spawn_a",
+          "spawn_b",
+          "DefA",
+          "DefB",
+          "DefC"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "R": [
+              "Base"
+            ],
+            "G": [
+              [
+                "Base"
+              ]
+            ],
+            "P": {
+              "x": 24,
+              "y": 40
+            },
+            "W": [
+              {
+                "x": 8,
+                "y": 8
+              },
+              {
+                "x": 16376,
+                "y": 16376
+              }
+            ],
+            "K": [
+              1
+            ]
+          },
+          "warnings": [
+            {
+              "key": "P",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "map-bound-invalid-a-negative-tile",
+      "description": "Map-bound value with a negative tile falls back to the default with a warning.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"R\"\ntype = \"regions\"\nlabel = \"R label\"\ndefault = [\"Base\"]\n\n[[setting]]\nkey = \"G\"\ntype = \"staged_regions\"\nlabel = \"G label\"\ndefault = [[\"Base\"]]\n\n[[setting]]\nkey = \"P\"\ntype = \"point\"\nlabel = \"P label\"\ndefault = [1, 2]\n\n[[setting]]\nkey = \"W\"\ntype = \"path\"\nlabel = \"W label\"\ndefault = [[0, 0], [1023, 1023]]\n\n[[setting]]\nkey = \"K\"\ntype = \"stops\"\nlabel = \"K label\"\npath = \"W\"\ndefault = [1]\n",
+        "config": {
+          "P": "-1, 2"
+        },
+        "regions": [
+          "Base",
+          "Hill",
+          "Spot",
+          "spawn_a",
+          "spawn_b",
+          "DefA",
+          "DefB",
+          "DefC"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "R": [
+              "Base"
+            ],
+            "G": [
+              [
+                "Base"
+              ]
+            ],
+            "P": {
+              "x": 24,
+              "y": 40
+            },
+            "W": [
+              {
+                "x": 8,
+                "y": 8
+              },
+              {
+                "x": 16376,
+                "y": 16376
+              }
+            ],
+            "K": [
+              1
+            ]
+          },
+          "warnings": [
+            {
+              "key": "P",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "map-bound-invalid-a-path-of-one-tile",
+      "description": "Map-bound value with a path of one tile falls back to the default with a warning.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"R\"\ntype = \"regions\"\nlabel = \"R label\"\ndefault = [\"Base\"]\n\n[[setting]]\nkey = \"G\"\ntype = \"staged_regions\"\nlabel = \"G label\"\ndefault = [[\"Base\"]]\n\n[[setting]]\nkey = \"P\"\ntype = \"point\"\nlabel = \"P label\"\ndefault = [1, 2]\n\n[[setting]]\nkey = \"W\"\ntype = \"path\"\nlabel = \"W label\"\ndefault = [[0, 0], [1023, 1023]]\n\n[[setting]]\nkey = \"K\"\ntype = \"stops\"\nlabel = \"K label\"\npath = \"W\"\ndefault = [1]\n",
+        "config": {
+          "W": "5, 5"
+        },
+        "regions": [
+          "Base",
+          "Hill",
+          "Spot",
+          "spawn_a",
+          "spawn_b",
+          "DefA",
+          "DefB",
+          "DefC"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "R": [
+              "Base"
+            ],
+            "G": [
+              [
+                "Base"
+              ]
+            ],
+            "P": {
+              "x": 24,
+              "y": 40
+            },
+            "W": [
+              {
+                "x": 8,
+                "y": 8
+              },
+              {
+                "x": 16376,
+                "y": 16376
+              }
+            ],
+            "K": [
+              1
+            ]
+          },
+          "warnings": [
+            {
+              "key": "W",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "map-bound-invalid-stops-not-increasing",
+      "description": "Map-bound value with stops not increasing falls back to the default with a warning.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"R\"\ntype = \"regions\"\nlabel = \"R label\"\ndefault = [\"Base\"]\n\n[[setting]]\nkey = \"G\"\ntype = \"staged_regions\"\nlabel = \"G label\"\ndefault = [[\"Base\"]]\n\n[[setting]]\nkey = \"P\"\ntype = \"point\"\nlabel = \"P label\"\ndefault = [1, 2]\n\n[[setting]]\nkey = \"W\"\ntype = \"path\"\nlabel = \"W label\"\ndefault = [[0, 0], [1023, 1023]]\n\n[[setting]]\nkey = \"K\"\ntype = \"stops\"\nlabel = \"K label\"\npath = \"W\"\ndefault = [1]\n",
+        "config": {
+          "K": "0, 0"
+        },
+        "regions": [
+          "Base",
+          "Hill",
+          "Spot",
+          "spawn_a",
+          "spawn_b",
+          "DefA",
+          "DefB",
+          "DefC"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "R": [
+              "Base"
+            ],
+            "G": [
+              [
+                "Base"
+              ]
+            ],
+            "P": {
+              "x": 24,
+              "y": 40
+            },
+            "W": [
+              {
+                "x": 8,
+                "y": 8
+              },
+              {
+                "x": 16376,
+                "y": 16376
+              }
+            ],
+            "K": [
+              1
+            ]
+          },
+          "warnings": [
+            {
+              "key": "K",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "map-bound-invalid-a-stop-beyond-the-path",
+      "description": "Map-bound value with a stop beyond the path falls back to the default with a warning.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"R\"\ntype = \"regions\"\nlabel = \"R label\"\ndefault = [\"Base\"]\n\n[[setting]]\nkey = \"G\"\ntype = \"staged_regions\"\nlabel = \"G label\"\ndefault = [[\"Base\"]]\n\n[[setting]]\nkey = \"P\"\ntype = \"point\"\nlabel = \"P label\"\ndefault = [1, 2]\n\n[[setting]]\nkey = \"W\"\ntype = \"path\"\nlabel = \"W label\"\ndefault = [[0, 0], [1023, 1023]]\n\n[[setting]]\nkey = \"K\"\ntype = \"stops\"\nlabel = \"K label\"\npath = \"W\"\ndefault = [1]\n",
+        "config": {
+          "K": "2"
+        },
+        "regions": [
+          "Base",
+          "Hill",
+          "Spot",
+          "spawn_a",
+          "spawn_b",
+          "DefA",
+          "DefB",
+          "DefC"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "R": [
+              "Base"
+            ],
+            "G": [
+              [
+                "Base"
+              ]
+            ],
+            "P": {
+              "x": 24,
+              "y": 40
+            },
+            "W": [
+              {
+                "x": 8,
+                "y": 8
+              },
+              {
+                "x": 16376,
+                "y": 16376
+              }
+            ],
+            "K": [
+              1
+            ]
+          },
+          "warnings": [
+            {
+              "key": "K",
+              "problem": "invalid"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "stops-follow-path-value",
+      "description": "Stops are checked against the path value the section gives, which here has a third point the default lacks.",
+      "section": "reading-settings",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"R\"\ntype = \"regions\"\nlabel = \"R label\"\ndefault = [\"Base\"]\n\n[[setting]]\nkey = \"G\"\ntype = \"staged_regions\"\nlabel = \"G label\"\ndefault = [[\"Base\"]]\n\n[[setting]]\nkey = \"P\"\ntype = \"point\"\nlabel = \"P label\"\ndefault = [1, 2]\n\n[[setting]]\nkey = \"W\"\ntype = \"path\"\nlabel = \"W label\"\ndefault = [[0, 0], [1023, 1023]]\n\n[[setting]]\nkey = \"K\"\ntype = \"stops\"\nlabel = \"K label\"\npath = \"W\"\ndefault = [1]\n",
+        "config": {
+          "W": "1,1;2,2;3,3",
+          "K": "2"
+        },
+        "regions": [
+          "Base",
+          "Hill",
+          "Spot",
+          "spawn_a",
+          "spawn_b",
+          "DefA",
+          "DefB",
+          "DefC"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "R": [
+              "Base"
+            ],
+            "G": [
+              [
+                "Base"
+              ]
+            ],
+            "P": {
+              "x": 24,
+              "y": 40
+            },
+            "W": [
+              {
+                "x": 24,
+                "y": 24
+              },
+              {
+                "x": 40,
+                "y": 40
+              },
+              {
+                "x": 56,
+                "y": 56
+              }
+            ],
+            "K": [
+              2
+            ]
+          },
+          "warnings": []
+        }
+      }
+    },
+    {
+      "id": "stops-empty",
+      "description": "An empty stops value is no stops, when min allows it.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"W\"\ntype = \"path\"\nlabel = \"W label\"\ndefault = [[0, 0], [5, 5]]\n\n[[setting]]\nkey = \"K\"\ntype = \"stops\"\nlabel = \"K label\"\npath = \"W\"\ndefault = [1]\n",
+        "config": {
+          "K": ""
+        },
+        "regions": []
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "W": [
+              {
+                "x": 8,
+                "y": 8
+              },
+              {
+                "x": 88,
+                "y": 88
+              }
+            ],
+            "K": []
+          },
+          "warnings": []
+        }
+      }
+    },
+    {
+      "id": "map-bound-default-not-on-map",
+      "description": "A map-bound default naming a region the map lacks is not valid: with no value, the module does not load.",
+      "section": "reading-settings",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"H\"\ntype = \"region\"\nlabel = \"H label\"\ndefault = \"Hill\"\n",
+        "config": {},
+        "regions": [
+          "Base"
+        ]
+      },
+      "expect": {
+        "error": "unbound"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "no-settings",
+      "description": "A manifest without settings gives none, and every section key is unknown.",
+      "section": "reading-settings",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n",
+        "config": {
+          "Old": "1"
+        }
+      },
+      "expect": {
+        "ok": {
+          "values": {},
+          "warnings": [
+            {
+              "key": "Old",
+              "problem": "unknown"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "summary-and-unknown-keys",
+      "description": "Unknown manifest keys are ignored.",
+      "section": "reading-settings",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\nsummary = \"\"\nfuture = { a = 1 }\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 1\nfuture = \"x\"\n",
+        "config": {}
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "N": 1
+          },
+          "warnings": []
+        }
+      }
+    },
+    {
+      "id": "bad-manifest-not-toml",
+      "description": "A manifest is refused: not toml.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-manifest-no-id",
+      "description": "A manifest is refused: no id.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "name = \"X\"\nversion = \"1.0.0\"\napi = \"0.4.0\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-manifest-id-upper",
+      "description": "A manifest is refused: id upper.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"TestMode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-manifest-id-33",
+      "description": "A manifest is refused: id 33.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-manifest-name-empty",
+      "description": "A manifest is refused: name empty.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-manifest-version-bad",
+      "description": "A manifest is refused: version bad.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2\"\napi = \"0.4.0\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-manifest-api-newer-minor",
+      "description": "A manifest is refused: api newer minor.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.5.0\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-manifest-api-other-major",
+      "description": "A manifest is refused: api other major.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"1.0.0\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-manifest-summary-201",
+      "description": "A manifest is refused: summary 201.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\nsummary = \"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "api-newer-patch",
+      "description": "A module written for a newer patch version of the same minor loads.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.1\"\n"
+      },
+      "expect": {
+        "ok": {
+          "values": {},
+          "warnings": []
+        }
+      }
+    },
+    {
+      "id": "bad-manifest-pack-upper",
+      "description": "A manifest is refused: pack upper.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\npack = \"Example.Pack\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-manifest-hud-space",
+      "description": "A manifest is refused: hud space.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\nhud = \"example hud\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-manifest-pack-65",
+      "description": "A manifest is refused: pack 65.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\npack = \"ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-manifest-hud-not-text",
+      "description": "A manifest is refused: hud not text.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\nhud = 3\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "pack-and-hud",
+      "description": "Pack ids in pack and hud are allowed.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\npack = \"example.mode-data\"\nhud = \"example.round_hud-2\"\n"
+      },
+      "expect": {
+        "ok": {
+          "values": {},
+          "warnings": []
+        }
+      }
+    },
+    {
+      "id": "key-spelled-twice",
+      "description": "A key spelled two ways: the bytewise-first spelling is read, the other is unknown.",
+      "section": "reading-settings",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 1\n",
+        "config": {
+          "n": "3",
+          "N": "2"
+        }
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "N": 2
+          },
+          "warnings": [
+            {
+              "key": "n",
+              "problem": "unknown"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "show-if-valid",
+      "description": "show_if.equals of the target's type is allowed.",
+      "section": "settings-schema",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"On\"\ntype = \"bool\"\nlabel = \"On label\"\ndefault = false\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 1\nshow_if = { key = \"On\", equals = true }\n\n[[setting]]\nkey = \"R\"\ntype = \"region\"\nlabel = \"R label\"\nshow_if = { key = \"On\", equals = false }\n",
+        "config": {
+          "R": "Base"
+        },
+        "regions": [
+          "Base"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "On": false,
+            "N": 1,
+            "R": "Base"
+          },
+          "warnings": []
+        }
+      }
+    },
+    {
+      "id": "api-older-minor",
+      "description": "A module written for an older minor version loads.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.3.0\"\n"
+      },
+      "expect": {
+        "ok": {
+          "values": {},
+          "warnings": []
+        }
+      }
+    },
+    {
+      "id": "bad-schema-key-bad-char",
+      "description": "A schema is refused: key bad char.",
+      "section": "settings-schema",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"Round-Secs\"\ntype = \"int\"\nlabel = \"Round-Secs label\"\ndefault = 1\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-key-twice-in-case",
+      "description": "A schema is refused: key twice in case.",
+      "section": "settings-schema",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"Speed\"\ntype = \"int\"\nlabel = \"Speed label\"\ndefault = 1\n\n[[setting]]\nkey = \"speed\"\ntype = \"int\"\nlabel = \"speed label\"\ndefault = 1\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-unknown-type",
+      "description": "A schema is refused: unknown type.",
+      "section": "settings-schema",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"integer\"\nlabel = \"N label\"\ndefault = 1\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-no-label",
+      "description": "A schema is refused: no label.",
+      "section": "settings-schema",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\ndefault = 1\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-help-201",
+      "description": "A schema is refused: help 201.",
+      "section": "settings-schema",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 1\nhelp = \"hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-group-33",
+      "description": "A schema is refused: group 33.",
+      "section": "settings-schema",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 1\ngroup = \"ggggggggggggggggggggggggggggggggg\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-advanced-not-bool",
+      "description": "A schema is refused: advanced not bool.",
+      "section": "settings-schema",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 1\nadvanced = \"yes\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-show-if-unknown-key",
+      "description": "A schema is refused: show if unknown key.",
+      "section": "settings-schema",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 1\nshow_if = { key = \"M\", equals = 1 }\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-show-if-self",
+      "description": "A schema is refused: show if self.",
+      "section": "settings-schema",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 1\nshow_if = { key = \"N\", equals = 1 }\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-int-no-default",
+      "description": "A schema is refused: int no default.",
+      "section": "settings-schema",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-int-default-out-of-range",
+      "description": "A schema is refused: int default out of range.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\nmin = 1\nmax = 5\ndefault = 6\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-int-default-float",
+      "description": "A schema is refused: int default float.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 1.5\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-int-min-above-max",
+      "description": "A schema is refused: int min above max.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\nmin = 5\nmax = 1\ndefault = 3\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-int-max-beyond-i32",
+      "description": "A schema is refused: int max beyond i32.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\nmax = 2147483648\ndefault = 3\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-unit-17",
+      "description": "A schema is refused: unit 17.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\nunit = \"uuuuuuuuuuuuuuuuu\"\ndefault = 3\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-bool-default-int",
+      "description": "A schema is refused: bool default int.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"B\"\ntype = \"bool\"\nlabel = \"B label\"\ndefault = 1\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-choice-none",
+      "description": "A schema is refused: choice none.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"C\"\ntype = \"choice\"\nlabel = \"C label\"\nchoices = []\ndefault = \"a\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-choice-twice-in-case",
+      "description": "A schema is refused: choice twice in case.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"C\"\ntype = \"choice\"\nlabel = \"C label\"\nchoices = [\"Fast\", \"fast\"]\ndefault = \"Fast\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-choice-default-not-a-choice",
+      "description": "A schema is refused: choice default not a choice.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"C\"\ntype = \"choice\"\nlabel = \"C label\"\nchoices = [\"a\", \"b\"]\ndefault = \"A\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-text-max-201",
+      "description": "A schema is refused: text max 201.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"T\"\ntype = \"text\"\nlabel = \"T label\"\nmax = 201\ndefault = \"\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-text-default-too-long",
+      "description": "A schema is refused: text default too long.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"T\"\ntype = \"text\"\nlabel = \"T label\"\nmax = 2\ndefault = \"abc\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-freq-default-10000",
+      "description": "A schema is refused: freq default 10000.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"A\"\ntype = \"freq\"\nlabel = \"A label\"\ndefault = 10000\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-regions-max-17",
+      "description": "A schema is refused: regions max 17.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"R\"\ntype = \"regions\"\nlabel = \"R label\"\nmax = 17\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-path-min-1",
+      "description": "A schema is refused: path min 1.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"W\"\ntype = \"path\"\nlabel = \"W label\"\nmin = 1\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-point-default-form",
+      "description": "A schema is refused: point default form.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"P\"\ntype = \"point\"\nlabel = \"P label\"\ndefault = \"1, 2\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-point-default-beyond-1023",
+      "description": "A schema is refused: point default beyond 1023.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"P\"\ntype = \"point\"\nlabel = \"P label\"\ndefault = [0, 1024]\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-stops-no-path",
+      "description": "A schema is refused: stops no path.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"K\"\ntype = \"stops\"\nlabel = \"K label\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-show-if-wrong-type",
+      "description": "A schema is refused: show if wrong type.",
+      "section": "settings-schema",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"On\"\ntype = \"bool\"\nlabel = \"On label\"\ndefault = false\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 1\nshow_if = { key = \"On\", equals = 1 }\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-show-if-out-of-range",
+      "description": "A schema is refused: show if out of range.",
+      "section": "settings-schema",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"M\"\ntype = \"int\"\nlabel = \"M label\"\nmin = 1\nmax = 3\ndefault = 1\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 1\nshow_if = { key = \"M\", equals = 9 }\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-show-if-map-bound-form",
+      "description": "A schema is refused: show if map bound form.",
+      "section": "settings-schema",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"P\"\ntype = \"point\"\nlabel = \"P label\"\ndefault = [1, 1]\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 1\nshow_if = { key = \"P\", equals = \"1, 1\" }\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-stops-path-not-a-path",
+      "description": "A schema is refused: stops path not a path.",
+      "section": "setting-types",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N\"\ntype = \"int\"\nlabel = \"N label\"\ndefault = 1\n\n[[setting]]\nkey = \"K\"\ntype = \"stops\"\nlabel = \"K label\"\npath = \"N\"\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-schema-too-many-settings",
+      "description": "A schema is refused: too many settings.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N0\"\ntype = \"int\"\nlabel = \"N0 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N1\"\ntype = \"int\"\nlabel = \"N1 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N2\"\ntype = \"int\"\nlabel = \"N2 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N3\"\ntype = \"int\"\nlabel = \"N3 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N4\"\ntype = \"int\"\nlabel = \"N4 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N5\"\ntype = \"int\"\nlabel = \"N5 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N6\"\ntype = \"int\"\nlabel = \"N6 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N7\"\ntype = \"int\"\nlabel = \"N7 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N8\"\ntype = \"int\"\nlabel = \"N8 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N9\"\ntype = \"int\"\nlabel = \"N9 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N10\"\ntype = \"int\"\nlabel = \"N10 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N11\"\ntype = \"int\"\nlabel = \"N11 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N12\"\ntype = \"int\"\nlabel = \"N12 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N13\"\ntype = \"int\"\nlabel = \"N13 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N14\"\ntype = \"int\"\nlabel = \"N14 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N15\"\ntype = \"int\"\nlabel = \"N15 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N16\"\ntype = \"int\"\nlabel = \"N16 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N17\"\ntype = \"int\"\nlabel = \"N17 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N18\"\ntype = \"int\"\nlabel = \"N18 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N19\"\ntype = \"int\"\nlabel = \"N19 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N20\"\ntype = \"int\"\nlabel = \"N20 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N21\"\ntype = \"int\"\nlabel = \"N21 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N22\"\ntype = \"int\"\nlabel = \"N22 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N23\"\ntype = \"int\"\nlabel = \"N23 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N24\"\ntype = \"int\"\nlabel = \"N24 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N25\"\ntype = \"int\"\nlabel = \"N25 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N26\"\ntype = \"int\"\nlabel = \"N26 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N27\"\ntype = \"int\"\nlabel = \"N27 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N28\"\ntype = \"int\"\nlabel = \"N28 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N29\"\ntype = \"int\"\nlabel = \"N29 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N30\"\ntype = \"int\"\nlabel = \"N30 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N31\"\ntype = \"int\"\nlabel = \"N31 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N32\"\ntype = \"int\"\nlabel = \"N32 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N33\"\ntype = \"int\"\nlabel = \"N33 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N34\"\ntype = \"int\"\nlabel = \"N34 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N35\"\ntype = \"int\"\nlabel = \"N35 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N36\"\ntype = \"int\"\nlabel = \"N36 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N37\"\ntype = \"int\"\nlabel = \"N37 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N38\"\ntype = \"int\"\nlabel = \"N38 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N39\"\ntype = \"int\"\nlabel = \"N39 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N40\"\ntype = \"int\"\nlabel = \"N40 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N41\"\ntype = \"int\"\nlabel = \"N41 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N42\"\ntype = \"int\"\nlabel = \"N42 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N43\"\ntype = \"int\"\nlabel = \"N43 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N44\"\ntype = \"int\"\nlabel = \"N44 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N45\"\ntype = \"int\"\nlabel = \"N45 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N46\"\ntype = \"int\"\nlabel = \"N46 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N47\"\ntype = \"int\"\nlabel = \"N47 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N48\"\ntype = \"int\"\nlabel = \"N48 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N49\"\ntype = \"int\"\nlabel = \"N49 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N50\"\ntype = \"int\"\nlabel = \"N50 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N51\"\ntype = \"int\"\nlabel = \"N51 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N52\"\ntype = \"int\"\nlabel = \"N52 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N53\"\ntype = \"int\"\nlabel = \"N53 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N54\"\ntype = \"int\"\nlabel = \"N54 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N55\"\ntype = \"int\"\nlabel = \"N55 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N56\"\ntype = \"int\"\nlabel = \"N56 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N57\"\ntype = \"int\"\nlabel = \"N57 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N58\"\ntype = \"int\"\nlabel = \"N58 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N59\"\ntype = \"int\"\nlabel = \"N59 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N60\"\ntype = \"int\"\nlabel = \"N60 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N61\"\ntype = \"int\"\nlabel = \"N61 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N62\"\ntype = \"int\"\nlabel = \"N62 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N63\"\ntype = \"int\"\nlabel = \"N63 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N64\"\ntype = \"int\"\nlabel = \"N64 label\"\ndefault = 1\n"
+      },
+      "expect": {
+        "error": "bad_manifest"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "sixty-four-settings",
+      "description": "64 settings are allowed.",
+      "section": "module-manifest",
+      "op": "parse_settings",
+      "input": {
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"N0\"\ntype = \"int\"\nlabel = \"N0 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N1\"\ntype = \"int\"\nlabel = \"N1 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N2\"\ntype = \"int\"\nlabel = \"N2 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N3\"\ntype = \"int\"\nlabel = \"N3 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N4\"\ntype = \"int\"\nlabel = \"N4 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N5\"\ntype = \"int\"\nlabel = \"N5 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N6\"\ntype = \"int\"\nlabel = \"N6 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N7\"\ntype = \"int\"\nlabel = \"N7 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N8\"\ntype = \"int\"\nlabel = \"N8 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N9\"\ntype = \"int\"\nlabel = \"N9 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N10\"\ntype = \"int\"\nlabel = \"N10 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N11\"\ntype = \"int\"\nlabel = \"N11 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N12\"\ntype = \"int\"\nlabel = \"N12 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N13\"\ntype = \"int\"\nlabel = \"N13 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N14\"\ntype = \"int\"\nlabel = \"N14 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N15\"\ntype = \"int\"\nlabel = \"N15 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N16\"\ntype = \"int\"\nlabel = \"N16 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N17\"\ntype = \"int\"\nlabel = \"N17 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N18\"\ntype = \"int\"\nlabel = \"N18 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N19\"\ntype = \"int\"\nlabel = \"N19 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N20\"\ntype = \"int\"\nlabel = \"N20 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N21\"\ntype = \"int\"\nlabel = \"N21 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N22\"\ntype = \"int\"\nlabel = \"N22 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N23\"\ntype = \"int\"\nlabel = \"N23 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N24\"\ntype = \"int\"\nlabel = \"N24 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N25\"\ntype = \"int\"\nlabel = \"N25 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N26\"\ntype = \"int\"\nlabel = \"N26 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N27\"\ntype = \"int\"\nlabel = \"N27 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N28\"\ntype = \"int\"\nlabel = \"N28 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N29\"\ntype = \"int\"\nlabel = \"N29 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N30\"\ntype = \"int\"\nlabel = \"N30 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N31\"\ntype = \"int\"\nlabel = \"N31 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N32\"\ntype = \"int\"\nlabel = \"N32 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N33\"\ntype = \"int\"\nlabel = \"N33 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N34\"\ntype = \"int\"\nlabel = \"N34 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N35\"\ntype = \"int\"\nlabel = \"N35 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N36\"\ntype = \"int\"\nlabel = \"N36 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N37\"\ntype = \"int\"\nlabel = \"N37 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N38\"\ntype = \"int\"\nlabel = \"N38 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N39\"\ntype = \"int\"\nlabel = \"N39 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N40\"\ntype = \"int\"\nlabel = \"N40 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N41\"\ntype = \"int\"\nlabel = \"N41 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N42\"\ntype = \"int\"\nlabel = \"N42 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N43\"\ntype = \"int\"\nlabel = \"N43 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N44\"\ntype = \"int\"\nlabel = \"N44 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N45\"\ntype = \"int\"\nlabel = \"N45 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N46\"\ntype = \"int\"\nlabel = \"N46 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N47\"\ntype = \"int\"\nlabel = \"N47 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N48\"\ntype = \"int\"\nlabel = \"N48 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N49\"\ntype = \"int\"\nlabel = \"N49 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N50\"\ntype = \"int\"\nlabel = \"N50 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N51\"\ntype = \"int\"\nlabel = \"N51 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N52\"\ntype = \"int\"\nlabel = \"N52 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N53\"\ntype = \"int\"\nlabel = \"N53 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N54\"\ntype = \"int\"\nlabel = \"N54 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N55\"\ntype = \"int\"\nlabel = \"N55 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N56\"\ntype = \"int\"\nlabel = \"N56 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N57\"\ntype = \"int\"\nlabel = \"N57 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N58\"\ntype = \"int\"\nlabel = \"N58 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N59\"\ntype = \"int\"\nlabel = \"N59 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N60\"\ntype = \"int\"\nlabel = \"N60 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N61\"\ntype = \"int\"\nlabel = \"N61 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N62\"\ntype = \"int\"\nlabel = \"N62 label\"\ndefault = 1\n\n[[setting]]\nkey = \"N63\"\ntype = \"int\"\nlabel = \"N63 label\"\ndefault = 1\n"
+      },
+      "expect": {
+        "ok": {
+          "values": {
+            "N0": 1,
+            "N1": 1,
+            "N2": 1,
+            "N3": 1,
+            "N4": 1,
+            "N5": 1,
+            "N6": 1,
+            "N7": 1,
+            "N8": 1,
+            "N9": 1,
+            "N10": 1,
+            "N11": 1,
+            "N12": 1,
+            "N13": 1,
+            "N14": 1,
+            "N15": 1,
+            "N16": 1,
+            "N17": 1,
+            "N18": 1,
+            "N19": 1,
+            "N20": 1,
+            "N21": 1,
+            "N22": 1,
+            "N23": 1,
+            "N24": 1,
+            "N25": 1,
+            "N26": 1,
+            "N27": 1,
+            "N28": 1,
+            "N29": 1,
+            "N30": 1,
+            "N31": 1,
+            "N32": 1,
+            "N33": 1,
+            "N34": 1,
+            "N35": 1,
+            "N36": 1,
+            "N37": 1,
+            "N38": 1,
+            "N39": 1,
+            "N40": 1,
+            "N41": 1,
+            "N42": 1,
+            "N43": 1,
+            "N44": 1,
+            "N45": 1,
+            "N46": 1,
+            "N47": 1,
+            "N48": 1,
+            "N49": 1,
+            "N50": 1,
+            "N51": 1,
+            "N52": 1,
+            "N53": 1,
+            "N54": 1,
+            "N55": 1,
+            "N56": 1,
+            "N57": 1,
+            "N58": 1,
+            "N59": 1,
+            "N60": 1,
+            "N61": 1,
+            "N62": 1,
+            "N63": 1
+          },
+          "warnings": []
+        }
+      }
+    },
+    {
+      "id": "run-settings",
+      "description": "settings gives the typed values; config keeps the raw text.",
+      "section": "reading-settings",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"RoundSecs\"\ntype = \"int\"\nlabel = \"RoundSecs label\"\ndefault = 300\n\n[[setting]]\nkey = \"Hold\"\ntype = \"region\"\nlabel = \"Hold label\"\n\n[[setting]]\nkey = \"Track\"\ntype = \"path\"\nlabel = \"Track label\"\ndefault = [[1, 1], [2, 1]]\n\n[[setting]]\nkey = \"On\"\ntype = \"bool\"\nlabel = \"On label\"\ndefault = false\n",
+          "config": {
+            "RoundSecs": "600",
+            "Hold": "Hill",
+            "On": "yes"
+          },
+          "regions": {
+            "Base": [
+              [
+                10,
+                10
+              ],
+              [
+                11,
+                10
+              ],
+              [
+                10,
+                11
+              ],
+              [
+                11,
+                11
+              ]
+            ],
+            "Hill": [
+              [
+                300,
+                200
+              ],
+              [
+                302,
+                205
+              ],
+              [
+                301,
+                199
+              ]
+            ],
+            "Spot": [
+              [
+                64,
+                32
+              ]
+            ],
+            "spawn_a": [
+              [
+                5,
+                5
+              ]
+            ],
+            "spawn_b": [
+              [
+                6,
+                5
+              ]
+            ]
+          }
+        },
+        "source": "return settings.RoundSecs, settings.Hold, settings.Track[2].x, settings.On, settings.Missing, settings.roundsecs, config.get('RoundSecs')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              600,
+              "Hill",
+              40,
+              true,
+              null,
+              null,
+              "600"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "run-settings-warnings",
+      "description": "Warnings are effects at the start of the load outcome.",
+      "section": "operations-since-040",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"RoundSecs\"\ntype = \"int\"\nlabel = \"RoundSecs label\"\ndefault = 300\n\n[[setting]]\nkey = \"Hold\"\ntype = \"region\"\nlabel = \"Hold label\"\n\n[[setting]]\nkey = \"Track\"\ntype = \"path\"\nlabel = \"Track label\"\ndefault = [[1, 1], [2, 1]]\n\n[[setting]]\nkey = \"On\"\ntype = \"bool\"\nlabel = \"On label\"\ndefault = false\n",
+          "config": {
+            "RoundSecs": "soon",
+            "Hold": "Base",
+            "Extra": "1"
+          },
+          "regions": {
+            "Base": [
+              [
+                10,
+                10
+              ],
+              [
+                11,
+                10
+              ],
+              [
+                10,
+                11
+              ],
+              [
+                11,
+                11
+              ]
+            ],
+            "Hill": [
+              [
+                300,
+                200
+              ],
+              [
+                302,
+                205
+              ],
+              [
+                301,
+                199
+              ]
+            ],
+            "Spot": [
+              [
+                64,
+                32
+              ]
+            ],
+            "spawn_a": [
+              [
+                5,
+                5
+              ]
+            ],
+            "spawn_b": [
+              [
+                6,
+                5
+              ]
+            ]
+          }
+        },
+        "source": "print(settings.RoundSecs)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "setting_warning": {
+                  "key": "RoundSecs",
+                  "problem": "invalid"
+                }
+              },
+              {
+                "setting_warning": {
+                  "key": "Extra",
+                  "problem": "unknown"
+                }
+              },
+              {
+                "print": "300"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "run-settings-read-only",
+      "description": "Assigning to settings is a runtime error.",
+      "section": "reading-settings",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"RoundSecs\"\ntype = \"int\"\nlabel = \"RoundSecs label\"\ndefault = 300\n\n[[setting]]\nkey = \"Hold\"\ntype = \"region\"\nlabel = \"Hold label\"\n\n[[setting]]\nkey = \"Track\"\ntype = \"path\"\nlabel = \"Track label\"\ndefault = [[1, 1], [2, 1]]\n\n[[setting]]\nkey = \"On\"\ntype = \"bool\"\nlabel = \"On label\"\ndefault = false\n",
+          "config": {
+            "Hold": "Base"
+          },
+          "regions": {
+            "Base": [
+              [
+                10,
+                10
+              ],
+              [
+                11,
+                10
+              ],
+              [
+                10,
+                11
+              ],
+              [
+                11,
+                11
+              ]
+            ],
+            "Hill": [
+              [
+                300,
+                200
+              ],
+              [
+                302,
+                205
+              ],
+              [
+                301,
+                199
+              ]
+            ],
+            "Spot": [
+              [
+                64,
+                32
+              ]
+            ],
+            "spawn_a": [
+              [
+                5,
+                5
+              ]
+            ],
+            "spawn_b": [
+              [
+                6,
+                5
+              ]
+            ]
+          }
+        },
+        "source": "settings.RoundSecs = 5"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "run-settings-new-key",
+      "description": "Adding a key to settings is a runtime error.",
+      "section": "reading-settings",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"RoundSecs\"\ntype = \"int\"\nlabel = \"RoundSecs label\"\ndefault = 300\n\n[[setting]]\nkey = \"Hold\"\ntype = \"region\"\nlabel = \"Hold label\"\n\n[[setting]]\nkey = \"Track\"\ntype = \"path\"\nlabel = \"Track label\"\ndefault = [[1, 1], [2, 1]]\n\n[[setting]]\nkey = \"On\"\ntype = \"bool\"\nlabel = \"On label\"\ndefault = false\n",
+          "config": {
+            "Hold": "Base"
+          },
+          "regions": {
+            "Base": [
+              [
+                10,
+                10
+              ],
+              [
+                11,
+                10
+              ],
+              [
+                10,
+                11
+              ],
+              [
+                11,
+                11
+              ]
+            ],
+            "Hill": [
+              [
+                300,
+                200
+              ],
+              [
+                302,
+                205
+              ],
+              [
+                301,
+                199
+              ]
+            ],
+            "Spot": [
+              [
+                64,
+                32
+              ]
+            ],
+            "spawn_a": [
+              [
+                5,
+                5
+              ]
+            ],
+            "spawn_b": [
+              [
+                6,
+                5
+              ]
+            ]
+          }
+        },
+        "source": "settings.Other = 5"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "run-settings-copies",
+      "description": "A table value is a fresh copy each time.",
+      "section": "reading-settings",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"RoundSecs\"\ntype = \"int\"\nlabel = \"RoundSecs label\"\ndefault = 300\n\n[[setting]]\nkey = \"Hold\"\ntype = \"region\"\nlabel = \"Hold label\"\n\n[[setting]]\nkey = \"Track\"\ntype = \"path\"\nlabel = \"Track label\"\ndefault = [[1, 1], [2, 1]]\n\n[[setting]]\nkey = \"On\"\ntype = \"bool\"\nlabel = \"On label\"\ndefault = false\n",
+          "config": {
+            "Hold": "Base"
+          },
+          "regions": {
+            "Base": [
+              [
+                10,
+                10
+              ],
+              [
+                11,
+                10
+              ],
+              [
+                10,
+                11
+              ],
+              [
+                11,
+                11
+              ]
+            ],
+            "Hill": [
+              [
+                300,
+                200
+              ],
+              [
+                302,
+                205
+              ],
+              [
+                301,
+                199
+              ]
+            ],
+            "Spot": [
+              [
+                64,
+                32
+              ]
+            ],
+            "spawn_a": [
+              [
+                5,
+                5
+              ]
+            ],
+            "spawn_b": [
+              [
+                6,
+                5
+              ]
+            ]
+          }
+        },
+        "source": "local t = settings.Track\nt[1].x = 0\nt[3] = 1\nreturn settings.Track[1].x, #settings.Track, settings.Track ~= settings.Track"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              24,
+              2,
+              true
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "run-settings-unbound",
+      "description": "A module whose map-bound setting has no value does not load.",
+      "section": "operations-since-040",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.4.0\"\n\n[[setting]]\nkey = \"RoundSecs\"\ntype = \"int\"\nlabel = \"RoundSecs label\"\ndefault = 300\n\n[[setting]]\nkey = \"Hold\"\ntype = \"region\"\nlabel = \"Hold label\"\n\n[[setting]]\nkey = \"Track\"\ntype = \"path\"\nlabel = \"Track label\"\ndefault = [[1, 1], [2, 1]]\n\n[[setting]]\nkey = \"On\"\ntype = \"bool\"\nlabel = \"On label\"\ndefault = false\n",
+          "config": {},
+          "regions": {
+            "Base": [
+              [
+                10,
+                10
+              ],
+              [
+                11,
+                10
+              ],
+              [
+                10,
+                11
+              ],
+              [
+                11,
+                11
+              ]
+            ],
+            "Hill": [
+              [
+                300,
+                200
+              ],
+              [
+                302,
+                205
+              ],
+              [
+                301,
+                199
+              ]
+            ],
+            "Spot": [
+              [
+                64,
+                32
+              ]
+            ],
+            "spawn_a": [
+              [
+                5,
+                5
+              ]
+            ],
+            "spawn_b": [
+              [
+                6,
+                5
+              ]
+            ]
+          }
+        },
+        "source": "on('ship_change.request', function() return false end)\nprint('loaded')",
+        "steps": [
+          {
+            "event": "ship_change.request",
+            "args": [
+              {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              2
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "disabled"
+          },
+          "steps": [
+            {
+              "values": [
+                true
+              ],
+              "effects": []
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "run-bad-manifest",
+      "description": "A module with a broken manifest does not load.",
+      "section": "operations-since-040",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.9.0\"\n"
+        },
+        "source": "print('loaded')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "disabled"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "run-no-manifest",
+      "description": "Without a manifest, settings is empty and config works as before.",
+      "section": "reading-settings",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "config": {
+            "RoundSecs": "600"
+          }
+        },
+        "source": "return settings.RoundSecs, config.int('RoundSecs', 1)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              null,
+              600
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    }
+  ]
+}

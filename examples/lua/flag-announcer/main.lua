@@ -6,19 +6,16 @@
 -- the round, a round clock and the round wins per team. Every announcement
 -- also goes out as an arena message, so players without the pack can follow.
 
--- Settings, from the arena's [flag-announcer] section.
-local function flag(key, default)
-  return config.int(key, default) ~= 0
-end
-
+-- Settings, from the arena's [flag-announcer] section, typed and checked by
+-- the server as module.toml declares them.
 local S = {
-  announce_pickup = flag('AnnouncePickup', 1),
-  announce_drop = flag('AnnounceDrop', 1),
-  announce_win = flag('AnnounceWin', 1),
-  show_carrier = flag('ShowCarrier', 1),
-  banner_secs = math.max(1, math.min(60, config.int('BannerSecs', 3))),
-  score_wins = flag('ScoreWins', 1),
-  wins_to_end = math.max(0, config.int('WinsToEnd', 0)),
+  announce_pickup = settings.AnnouncePickup,
+  announce_drop = settings.AnnounceDrop,
+  announce_win = settings.AnnounceWin,
+  show_carrier = settings.ShowCarrier,
+  banner_secs = settings.BannerSecs,
+  score_wins = settings.ScoreWins,
+  wins_to_end = settings.WinsToEnd,
 }
 
 local OBJECTIVE = 'Own every flag to win the round'
@@ -148,43 +145,12 @@ on('player.kill', function(killer, killed, bounty, n)
   end
 end)
 
--- A round is won when one team owns every flag in play and the flag game
--- then resets them all. Until the API tells modules of a win (flag.win, in
--- lua-server-api 0.4.0), the module looks at the flags ten times a second:
--- every flag in play on the map and owned by one team, then none of them
--- owned by that team and none carried, means that team won. (Respawned
--- flags are neutral, so this holds even when new flags come before the
--- next look.) A staff flag reset in that moment counts as a win too. The
--- arena's Flag:WinDelay should be longer than a tenth of a second (its
--- default is two seconds).
-local held_by = nil
-timer.every(100, function()
-  local owner, all_owned, carried, any = nil, true, false, false
-  local still_owned = false
-  for _, f in ipairs(flags.list()) do
-    if f.carrier ~= nil then
-      carried = true
-    end
-    if held_by ~= nil and f.freq == held_by and (f.x ~= nil or f.carrier ~= nil) then
-      still_owned = true
-    end
-    -- a flag neither on the map nor carried isn't in play (a reserved slot
-    -- of a FlagCount range, or a flag waiting to spawn)
-    if f.x ~= nil or f.carrier ~= nil then
-      any = true
-      if f.x == nil or f.freq == nil or (owner ~= nil and f.freq ~= owner) then
-        all_owned = false
-      else
-        owner = f.freq
-      end
-    end
+-- The server tells of a win of its flag game. While a finished game shows
+-- (WinsToEnd), the next game's wins are not counted.
+on('flag.win', function(freq)
+  if not over then
+    won(freq)
   end
-  if held_by ~= nil and not still_owned and not carried and not over then
-    won(held_by)
-    held_by = nil
-    return
-  end
-  held_by = (any and all_owned) and owner or nil
 end)
 
 show()

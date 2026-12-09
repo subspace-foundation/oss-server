@@ -8,6 +8,14 @@ pub const HUD_STATE: u8 = 0x01;
 pub const HUD_BANNER: u8 = 0x02;
 /// `HUD_POINT`.
 pub const HUD_POINT: u8 = 0x03;
+/// `HUD_MARKER` (0.2.0).
+pub const HUD_MARKER: u8 = 0x04;
+/// `HUD_TRACK` (0.2.0).
+pub const HUD_TRACK: u8 = 0x05;
+/// The most markers, ids 0–15.
+pub const MAX_MARKERS: u8 = 16;
+/// The most stops on a track.
+pub const MAX_STOPS: usize = 16;
 /// "No team" in a freq field.
 pub const NO_FREQ: u16 = 0xFFFF;
 
@@ -135,6 +143,137 @@ pub fn point(freq: u16, delta: i16, pid: Option<u16>) -> Vec<u8> {
     b.extend_from_slice(&delta.to_le_bytes());
     b.extend_from_slice(&pid.unwrap_or(NO_FREQ).to_le_bytes());
     b
+}
+
+/// A marker's kind (0 is a removal).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkerKind {
+    /// An object, such as a cart.
+    Object = 1,
+    /// A zone, such as a hill.
+    Zone = 2,
+    /// A place to go.
+    Waypoint = 3,
+}
+
+impl MarkerKind {
+    /// From its name.
+    pub fn parse(s: &[u8]) -> Option<Self> {
+        Some(match s {
+            b"object" => Self::Object,
+            b"zone" => Self::Zone,
+            b"waypoint" => Self::Waypoint,
+            _ => return None,
+        })
+    }
+}
+
+/// A marker's or the track's state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Motion {
+    /// Still.
+    #[default]
+    Idle = 0,
+    /// Moving.
+    Moving = 1,
+    /// Contested.
+    Contested = 2,
+    /// Going back.
+    Returning = 3,
+}
+
+impl Motion {
+    /// From its name.
+    pub fn parse(s: &[u8]) -> Option<Self> {
+        Some(match s {
+            b"idle" => Self::Idle,
+            b"moving" => Self::Moving,
+            b"contested" => Self::Contested,
+            b"returning" => Self::Returning,
+            _ => return None,
+        })
+    }
+}
+
+/// A marker on the map.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Marker {
+    /// Its kind.
+    pub kind: MarkerKind,
+    /// Its team.
+    pub freq: Option<u16>,
+    /// World pixels.
+    pub x: u16,
+    /// World pixels.
+    pub y: u16,
+    /// Its state.
+    pub state: Motion,
+    /// Pixels, 0 for none.
+    pub radius: u16,
+}
+
+/// The `HUD_MARKER` payload: marker `id` set, or removed (`None`).
+pub fn marker(id: u8, m: Option<&Marker>) -> Vec<u8> {
+    let mut b = vec![HUD_MARKER, id];
+    match m {
+        None => {
+            b.push(0);
+            b.extend_from_slice(&NO_FREQ.to_le_bytes());
+            b.extend_from_slice(&[0; 7]);
+        }
+        Some(m) => {
+            b.push(m.kind as u8);
+            b.extend_from_slice(&m.freq.unwrap_or(NO_FREQ).to_le_bytes());
+            b.extend_from_slice(&m.x.to_le_bytes());
+            b.extend_from_slice(&m.y.to_le_bytes());
+            b.push(m.state as u8);
+            b.extend_from_slice(&m.radius.to_le_bytes());
+        }
+    }
+    b
+}
+
+/// Progress along the arena's track.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Track {
+    /// 0–65535.
+    pub progress: u16,
+    /// The team advancing.
+    pub freq: Option<u16>,
+    /// Its state.
+    pub state: Motion,
+    /// Players moving it.
+    pub pushers: u8,
+    /// Stops reached.
+    pub reached: u8,
+    /// Stop positions, increasing.
+    pub stops: Vec<u16>,
+}
+
+/// The `HUD_TRACK` payload: the track set, or removed (`None`).
+pub fn track(t: Option<&Track>) -> Vec<u8> {
+    let mut b = vec![HUD_TRACK];
+    match t {
+        None => {
+            b.extend_from_slice(&0u16.to_le_bytes());
+            b.extend_from_slice(&NO_FREQ.to_le_bytes());
+            b.extend_from_slice(&[255, 0, 0, 0]);
+        }
+        Some(t) => {
+            b.extend_from_slice(&t.progress.to_le_bytes());
+            b.extend_from_slice(&t.freq.unwrap_or(NO_FREQ).to_le_bytes());
+            b.extend_from_slice(&[t.state as u8, t.pushers, t.reached, t.stops.len() as u8]);
+            for s in &t.stops {
+                b.extend_from_slice(&s.to_le_bytes());
+            }
+        }
+    }
+    b
+}
+
+/// `value × 65535` rounded to the nearest integer, halves up (`value` 0–1).
+pub fn fraction(value: f64) -> u16 {
+    (value * 65535.0 + 0.5).floor() as u16
 }
 
 /// `secs × 1000` rounded to the nearest integer, halves up.

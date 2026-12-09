@@ -1,0 +1,67 @@
+id = "flag-announcer"
+name = "Flag announcer"
+version = "0.2.0"
+api = "0.4.0"
+summary = "Announcements and a round HUD for the arena's classic flag game."
+hud = "foundation.round-hud"
+
+[[setting]]
+key = "AnnouncePickup"
+type = "bool"
+label = "Announce pickups"
+help = "Announce flag pickups and carrier kills."
+group = "Announcements"
+default = true
+
+[[setting]]
+key = "AnnounceDrop"
+type = "bool"
+label = "Announce drops"
+help = "Announce flag drops. A carrier's death is announced as the kill instead."
+group = "Announcements"
+default = true
+
+[[setting]]
+key = "AnnounceWin"
+type = "bool"
+label = "Announce wins"
+help = "Announce round and game wins."
+group = "Announcements"
+default = true
+
+[[setting]]
+key = "ShowCarrier"
+type = "bool"
+label = "Name players"
+help = "Name the carrier and the killer, rather than only their teams."
+group = "Announcements"
+default = true
+
+[[setting]]
+key = "BannerSecs"
+type = "int"
+label = "Banner time"
+help = "How long a banner shows."
+group = "HUD"
+unit = "seconds"
+min = 1
+max = 60
+default = 3
+
+[[setting]]
+key = "ScoreWins"
+type = "bool"
+label = "Show round wins"
+help = "Show each team's round wins on the HUD (the 8 teams with the most)."
+group = "HUD"
+default = true
+
+[[setting]]
+key = "WinsToEnd"
+type = "int"
+label = "Wins to end the game"
+help = "Round wins that end the game; 0 means it never ends."
+group = "Game"
+min = 0
+max = 1000
+default = 0
