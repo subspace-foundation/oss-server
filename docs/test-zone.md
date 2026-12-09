@@ -139,6 +139,12 @@ The zone has these settings:
   their wallet moved: a reward notice with the change as made and its reason (a kill,
   time online, an objective, or staff), then the new totals. Buying, selling and using
   send no notice, and classic clients see no change.
+- **Streaks:** `streaks` (also loaded) counts each player's kills in a row and, at the
+  counts an arena sets in `[Streaks] Thresholds`, announces the streak and pays that
+  threshold's `Money` and `Exp` bonus into the items wallet (ledger reason `streak`; a shop
+  pack holder gets a reward notice). A streak ends on death, on leaving the arena and on
+  spectating. Attach it to an arena and set `Thresholds`; it is off otherwise. The other
+  keys are `Repeat`, `EndAnnounce` and `MinPlayers` (see the module's docs).
 - **Directory:** the zone announces itself to no directory server.
 
 **3. The zone service.**

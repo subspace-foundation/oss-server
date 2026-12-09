@@ -57,6 +57,7 @@ pub mod shipvisual;
 pub mod skins;
 pub mod staffcmd;
 pub mod stats;
+pub mod streaks;
 pub mod turf_reward;
 pub mod voice;
 pub mod watchdamage;
@@ -198,6 +199,7 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("packsettings", &[], || packsettings::PackSettingsModule);
     c.register("items", &[], || items::ItemsModule);
     c.register("rewards", &[], || rewards::RewardsModule);
+    c.register("streaks", &[], || streaks::StreaksModule);
     c.register("fg_turf", &["<py> fg_turf"], || fg_turf::FgTurfModule);
     c.register("jackpot", &["scoring:jackpot"], || jackpot::JackpotModule);
     c.register("points_flag", &["scoring:points_flag"], || {
