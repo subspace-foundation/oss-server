@@ -67,8 +67,13 @@ Both commands are for staff: a player needs the capability
 `cmd_luareload` or `cmd_luastatus` (`privcmd_…` when sent privately), as for
 every server command.
 
-Each handler and timer call has an instruction and memory budget. A module
-that overruns its budget three times within a minute is stopped until it is
+Each handler and timer call has an instruction and memory budget: about
+100 000 instructions a call, 1 000 000 a second across a module's calls, and
+8 MiB of Lua data. The budgets count work, not time, so a module gets the same
+room on a busy or slow machine as on a quiet one. Wall-clock time is only a
+backstop for a module that holds the zone's thread far longer than any healthy
+one does: a call may take 50 ms, and a second's calls 200 ms. A module that
+overruns its budget three times within a minute is stopped until it is
 reloaded. Other modules, and the zone itself, keep running. When a call
 overruns, anything it asked the zone to do is dropped; its prints are kept.
 

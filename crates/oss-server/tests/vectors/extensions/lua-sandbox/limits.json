@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "lua-sandbox",
-  "spec_version": "0.1.0",
+  "spec_version": "0.3.0",
   "description": "Source, instruction, memory, string and pattern limits.",
   "cases": [
     {
@@ -264,6 +264,338 @@
             {
               "values": [
                 12502500
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "budget-per-second-under",
+      "description": "50,000 loop iterations a second, in ten calls, for three seconds in a row, are not overruns: the script still runs.",
+      "section": "per-second-budget",
+      "op": "run",
+      "input": {
+        "profile": "common",
+        "source": "function work()\n  local n = 0\n  for i = 1, 5000 do n = n + 1 end\n  return n\nend\n",
+        "steps": [
+          {
+            "at_ms": 0,
+            "call": "work"
+          },
+          {
+            "at_ms": 100,
+            "call": "work"
+          },
+          {
+            "at_ms": 200,
+            "call": "work"
+          },
+          {
+            "at_ms": 300,
+            "call": "work"
+          },
+          {
+            "at_ms": 400,
+            "call": "work"
+          },
+          {
+            "at_ms": 500,
+            "call": "work"
+          },
+          {
+            "at_ms": 600,
+            "call": "work"
+          },
+          {
+            "at_ms": 700,
+            "call": "work"
+          },
+          {
+            "at_ms": 800,
+            "call": "work"
+          },
+          {
+            "at_ms": 900,
+            "call": "work"
+          },
+          {
+            "at_ms": 1000,
+            "call": "work"
+          },
+          {
+            "at_ms": 1100,
+            "call": "work"
+          },
+          {
+            "at_ms": 1200,
+            "call": "work"
+          },
+          {
+            "at_ms": 1300,
+            "call": "work"
+          },
+          {
+            "at_ms": 1400,
+            "call": "work"
+          },
+          {
+            "at_ms": 1500,
+            "call": "work"
+          },
+          {
+            "at_ms": 1600,
+            "call": "work"
+          },
+          {
+            "at_ms": 1700,
+            "call": "work"
+          },
+          {
+            "at_ms": 1800,
+            "call": "work"
+          },
+          {
+            "at_ms": 1900,
+            "call": "work"
+          },
+          {
+            "at_ms": 2000,
+            "call": "work"
+          },
+          {
+            "at_ms": 2100,
+            "call": "work"
+          },
+          {
+            "at_ms": 2200,
+            "call": "work"
+          },
+          {
+            "at_ms": 2300,
+            "call": "work"
+          },
+          {
+            "at_ms": 2400,
+            "call": "work"
+          },
+          {
+            "at_ms": 2500,
+            "call": "work"
+          },
+          {
+            "at_ms": 2600,
+            "call": "work"
+          },
+          {
+            "at_ms": 2700,
+            "call": "work"
+          },
+          {
+            "at_ms": 2800,
+            "call": "work"
+          },
+          {
+            "at_ms": 2900,
+            "call": "work"
+          },
+          {
+            "at_ms": 3500,
+            "call": "work"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                5000
               ],
               "effects": []
             }

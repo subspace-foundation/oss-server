@@ -1026,7 +1026,7 @@ dependencies = [
 [[package]]
 name = "oss-sandbox"
 version = "0.1.0-dev11"
-source = "git+https://github.com/subspace-foundation/oss-client?rev=51101e4f3fdb8a98bec2500198868ef1a87ae256#51101e4f3fdb8a98bec2500198868ef1a87ae256"
+source = "git+https://github.com/subspace-foundation/oss-client?rev=a11e60111d2d60ada30d79f9d0a3fab4edb03deb#a11e60111d2d60ada30d79f9d0a3fab4edb03deb"
 dependencies = [
  "mlua",
  "web-time",
