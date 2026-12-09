@@ -26,7 +26,15 @@ use oss_server::zone::Zone;
 
 /// An invented stand-in for the shop pack's archive: an empty zip's end
 /// record.
-const ARCHIVE: &[u8] = b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+/// The pack archive the zone offers: one the zone's pack checks take.
+static ARCHIVE: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+    oss_server::modules::pack_archive::build_archive(
+        "example.shop",
+        "1.0.0",
+        "",
+        &[("assets/readme.txt", b"test shop pack")],
+    )
+});
 const PACK: &str = "example.shop";
 
 const GLOBAL: &str = "\
@@ -132,7 +140,7 @@ fn temp_zone() -> TempDir {
         ("conf/groupdef.conf", b"[default]\nseemodchat = 1\n"),
         ("conf/staff.conf", b""),
         ("arenas/(default)/arena.conf", ARENA.as_bytes()),
-        ("packs/example.shop-1.0.0.zip", ARCHIVE),
+        ("packs/example.shop-1.0.0.zip", &ARCHIVE[..]),
         ("lua/bank/main.lua", BANK.as_bytes()),
     ];
     for (path, data) in files {
@@ -226,7 +234,7 @@ impl H {
                 packs: vec![PackEntry {
                     id: PACK.into(),
                     version: [1, 0, 0],
-                    sha256: sha256(ARCHIVE),
+                    sha256: sha256(&ARCHIVE[..]),
                 }],
             }));
             self.send(p, &caps.encode(Via::DATAGRAM).expect("encode"));
