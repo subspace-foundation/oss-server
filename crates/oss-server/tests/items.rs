@@ -373,6 +373,7 @@ fn a_pack_holder_gets_the_catalogue_and_inventory_on_entering() {
         ShopMessage::Inventory(Inventory {
             money: 1000,
             ship: 8,
+            exp: Some(0),
             items: vec![]
         })
     );
@@ -381,6 +382,7 @@ fn a_pack_holder_gets_the_catalogue_and_inventory_on_entering() {
         Some(&ShopMessage::Inventory(Inventory {
             money: 1000,
             ship: 0,
+            exp: Some(0),
             items: vec![]
         }))
     );
@@ -411,6 +413,7 @@ fn buying_takes_money_fills_the_hull_and_changes_only_the_owners_settings() {
         ShopMessage::Inventory(Inventory {
             money: 400,
             ship: 0,
+            exp: Some(0),
             items: vec![Stack {
                 item_id: 1,
                 count: 2
@@ -459,6 +462,7 @@ fn effects_survive_ship_changes_death_and_re_entering() {
         vec![ShopMessage::Inventory(Inventory {
             money: 11_000 - 300 - 5000,
             ship: 0,
+            exp: Some(0),
             items: vec![Stack {
                 item_id: 1,
                 count: 1
@@ -803,6 +807,7 @@ fn server_messages_and_garbage_from_a_client_are_dropped() {
         &ShopMessage::Inventory(Inventory {
             money: u32::MAX,
             ship: 0,
+            exp: Some(0),
             items: vec![Stack {
                 item_id: 1,
                 count: 3,

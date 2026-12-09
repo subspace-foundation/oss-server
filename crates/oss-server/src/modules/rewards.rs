@@ -46,6 +46,15 @@
 //! players (a flag win, a goal's team, one second's online payments) is one
 //! database transaction, and balances saturate at 0 and `u32::MAX`.
 //!
+//! **Notices.** A player holding the shop pack, in an arena where the shop
+//! runs, is told why their wallet moved: a `REWARD` (shop 0.2.0) with the
+//! change as made, then the `INVENTORY` with the new totals. Its reason is
+//! `kill` (the text names the ship killed), `play_time` for time online,
+//! `objective` for a flag pickup, a flag win, a goal and a goal's team (the
+//! text says which), and `staff` for `?give`, `?giveexp` and `?setmoney` (the
+//! text is the reason given, if any). A payment that changes nothing, such
+//! as a fine to an empty wallet, sends nothing. Classic clients see no change.
+//!
 //! **Staff commands**, loaded zone-wide:
 //!
 //! - `?give <amount> [reason]` adds money (a negative amount takes it away);
@@ -93,7 +102,8 @@ use super::capman::Capabilities;
 use super::chat::message;
 use super::flagcore::{FlagGain, FlagReset, GainHow};
 use super::game::KillAnnounced;
-use super::items;
+use super::items::{self, Notice};
+use oss_proto::ext::shop::reason;
 
 /// Default `Rewards:MinPlayers`.
 pub const DEFAULT_MIN_PLAYERS: i32 = 2;
@@ -164,13 +174,14 @@ fn pays(zone: &Zone, arena: ArenaId) -> bool {
         && i64::try_from(in_ships(zone, arena).len()).unwrap_or(i64::MAX) >= i64::from(min)
 }
 
-/// Pays `a` to every player in `to`, in one transaction.
-fn pay(zone: &mut Zone, to: &[PlayerId], a: Amount, reason: &str) {
+/// Pays `a` to every player in `to`, in one transaction, with `notice` for
+/// pack holders.
+fn pay(zone: &mut Zone, to: &[PlayerId], a: Amount, why: &str, notice: &Notice) {
     if a.is_zero() || to.is_empty() {
         return;
     }
     let changes: Vec<(PlayerId, i64, i64)> = to.iter().map(|&p| (p, a.money, a.exp)).collect();
-    items::change_wallets(zone, &changes, reason);
+    items::reward_wallets(zone, &changes, why, notice);
 }
 
 fn freq_of(zone: &Zone, player: PlayerId) -> Option<u16> {
@@ -188,7 +199,14 @@ fn on_kill(zone: &mut Zone, ev: &KillAnnounced) {
         return;
     }
     let a = amount(zone, ev.arena, "Kill");
-    pay(zone, &[ev.killer], a, "kill");
+    let victim = name_of(zone, ev.killed);
+    pay(
+        zone,
+        &[ev.killer],
+        a,
+        "kill",
+        &Notice::new(reason::KILL, victim),
+    );
 }
 
 fn on_flag_gain(zone: &mut Zone, ev: &FlagGain) {
@@ -196,7 +214,8 @@ fn on_flag_gain(zone: &mut Zone, ev: &FlagGain) {
         return;
     }
     let a = amount(zone, ev.arena, "FlagPickup");
-    pay(zone, &[ev.player], a, "flag pickup");
+    let n = Notice::new(reason::OBJECTIVE, "flag pickup");
+    pay(zone, &[ev.player], a, "flag pickup", &n);
 }
 
 fn on_flag_reset(zone: &mut Zone, ev: &FlagReset) {
@@ -209,7 +228,8 @@ fn on_flag_reset(zone: &mut Zone, ev: &FlagReset) {
         .filter(|&(_, f)| i32::from(f) == i32::from(ev.freq))
         .map(|(p, _)| p)
         .collect();
-    pay(zone, &winners, a, "flag win");
+    let n = Notice::new(reason::OBJECTIVE, "flag win");
+    pay(zone, &winners, a, "flag win", &n);
 }
 
 fn on_goal(zone: &mut Zone, ev: &Goal) {
@@ -220,14 +240,16 @@ fn on_goal(zone: &mut Zone, ev: &Goal) {
         return;
     };
     let scorer = amount(zone, ev.arena, "Goal");
-    pay(zone, &[ev.player], scorer, "goal");
+    let n = Notice::new(reason::OBJECTIVE, "goal");
+    pay(zone, &[ev.player], scorer, "goal", &n);
     let team = amount(zone, ev.arena, "GoalTeam");
     let mates: Vec<PlayerId> = in_ships(zone, ev.arena)
         .into_iter()
         .filter(|&(p, f)| f == freq && p != ev.player)
         .map(|(p, _)| p)
         .collect();
-    pay(zone, &mates, team, "goal team");
+    let n = Notice::new(reason::OBJECTIVE, "team goal");
+    pay(zone, &mates, team, "goal team", &n);
 }
 
 /// Per arena: the online timer and each player's counted seconds towards
@@ -290,7 +312,7 @@ fn online_tick(zone: &mut Zone, arena: ArenaId) -> bool {
             due.push(p);
         }
     }
-    pay(zone, &due, a, "online");
+    pay(zone, &due, a, "online", &Notice::new(reason::PLAY_TIME, ""));
     true
 }
 
@@ -413,12 +435,18 @@ fn c_adjust(zone: &mut Zone, inv: &Invocation<'_>, kind: Adjust) {
         );
     }
     let why = staff_reason(zone, inv, what, reason);
-    match items::change_wallet(zone, who, money, exp, &why) {
-        Some((m, e)) => {
-            let (dm, de) = (
-                i64::from(m) - i64::from(now_money),
-                i64::from(e) - i64::from(now_exp),
-            );
+    let notice = Notice::new(reason::STAFF, reason);
+    match items::reward_wallets(zone, &[(who, money, exp)], &why, &notice)
+        .into_iter()
+        .next()
+        .flatten()
+    {
+        Some(items::Applied {
+            money: m,
+            exp: e,
+            money_delta: dm,
+            exp_delta: de,
+        }) => {
             tracing::info!(target: "rewards", by = %name_of(zone, me), to = %name, money = dm, exp = de, "wallet changed by staff");
             message(zone, me, &format!("{name} now has {m}. Experience: {e}."));
         }

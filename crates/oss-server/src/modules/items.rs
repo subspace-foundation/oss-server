@@ -1,5 +1,5 @@
 //! `items`: money, per-hull item inventories and a shop (spec page `shop`,
-//! 0.1.0 draft).
+//! 0.2.0 draft).
 //!
 //! Every player has money (a u32) and, for each of the eight ships, a hull
 //! holding items from the zone's catalogue. An item may change its hull's
@@ -42,6 +42,13 @@
 //! [`REPLAY_TICKS`] is answered with the first answer again and not applied
 //! a second time. Shop messages meant for clients are dropped when a client
 //! sends them. Nothing here disconnects anyone.
+//!
+//! **Experience and rewards.** Every `INVENTORY` carries the player's
+//! experience (shop 0.2.0; a 0.1 pack ignores it). A wallet change made with
+//! a [`Notice`] (the `rewards` module's payments and staff commands) first
+//! sends the pack holder a `REWARD` with the change as made, after
+//! saturating, then the `INVENTORY` with the new totals. A change of nothing
+//! sends neither. Buying, selling and using never send `REWARD`.
 //!
 //! **Arenas.** Load the module zone-wide and attach it to the arenas where
 //! the shop runs (`Modules:AttachModules`). Money and hulls are zone-wide;
@@ -589,6 +596,7 @@ fn shop_player(zone: &Zone, player: PlayerId) -> Option<ShopPlayer> {
     let ship = p.ship.0.min(shop::SPECTATOR);
     Some(ShopPlayer {
         money: w.money,
+        exp: Some(w.exp),
         ship,
         items: w.hulls.get(usize::from(ship)).cloned().unwrap_or_default(),
         cooldowns: w.cooldowns.clone(),
@@ -621,6 +629,7 @@ fn inventory_msg(zone: &Zone, player: PlayerId) -> Option<ShopMessage> {
         } else {
             p.items
         },
+        exp: p.exp,
     }))
 }
 
@@ -700,20 +709,77 @@ pub fn change_wallet(
         .into_iter()
         .next()
         .flatten()
+        .map(|a| (a.money, a.exp))
+}
+
+/// Why a wallet change was made, for the `REWARD` notice its pack holders
+/// get: a `shop::reason` value and a short text (cut to
+/// [`shop::MAX_REWARD_TEXT`] bytes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// A `shop::reason` value.
+    pub reason: u8,
+    /// Detail the pack may show, such as the name of the ship killed.
+    pub text: String,
+}
+
+impl Notice {
+    /// A notice with `reason` and `text`.
+    pub fn new(reason: u8, text: impl Into<String>) -> Self {
+        Self {
+            reason,
+            text: text.into(),
+        }
+    }
+}
+
+/// What one wallet change did: the new money and experience, and the
+/// changes as made, after saturating at 0 and `u32::MAX`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Applied {
+    /// Money after the change.
+    pub money: u32,
+    /// Experience after the change.
+    pub exp: u32,
+    /// How much the money changed.
+    pub money_delta: i64,
+    /// How much the experience changed.
+    pub exp_delta: i64,
 }
 
 /// Applies `(player, money, exp)` changes, each saturating at 0 and
 /// `u32::MAX`, as one database transaction: one ledger row per player whose
 /// wallet moved, holding the changes as made after saturating, all with
 /// `reason`. A player listed twice gets both changes, in order. Sends
-/// `INVENTORY` to each pack holder whose money moved. Returns each entry's
-/// new money and experience, or `None` for a player with no wallet. If the
+/// `INVENTORY` to each pack holder whose money or experience moved. Returns
+/// what each entry did, or `None` for a player with no wallet. If the
 /// transaction can't be stored, nothing changes and every entry is `None`.
 pub fn change_wallets(
     zone: &mut Zone,
     changes: &[(PlayerId, i64, i64)],
     reason: &str,
-) -> Vec<Option<(u32, u32)>> {
+) -> Vec<Option<Applied>> {
+    apply_wallets(zone, changes, reason, None)
+}
+
+/// [`change_wallets`], and each pack holder whose wallet moved is sent a
+/// `REWARD` from `notice` with their change as made (summed if they are
+/// listed twice) before the `INVENTORY`.
+pub fn reward_wallets(
+    zone: &mut Zone,
+    changes: &[(PlayerId, i64, i64)],
+    reason: &str,
+    notice: &Notice,
+) -> Vec<Option<Applied>> {
+    apply_wallets(zone, changes, reason, Some(notice))
+}
+
+fn apply_wallets(
+    zone: &mut Zone,
+    changes: &[(PlayerId, i64, i64)],
+    reason: &str,
+    notice: Option<&Notice>,
+) -> Vec<Option<Applied>> {
     // (player, key, money before, exp before, money after, exp after)
     let mut rows: Vec<(PlayerId, String, u32, u32, u32, u32)> = Vec::new();
     let mut out = Vec::with_capacity(changes.len());
@@ -731,7 +797,12 @@ pub fn change_wallets(
         };
         let m1 = clamp_u32(i64::from(m0).saturating_add(money));
         let e1 = clamp_u32(i64::from(e0).saturating_add(exp));
-        out.push(Some((m1, e1)));
+        out.push(Some(Applied {
+            money: m1,
+            exp: e1,
+            money_delta: i64::from(m1) - i64::from(m0),
+            exp_delta: i64::from(e1) - i64::from(e0),
+        }));
         if (m1, e1) != (m0, e0) {
             rows.push((player, key, m0, e0, m1, e1));
         }
@@ -766,20 +837,65 @@ pub fn change_wallets(
             return vec![None; changes.len()];
         }
     }
-    let mut moved = Vec::new();
-    for (player, _, m0, _, m1, e1) in rows {
+    // (player, money moved, exp moved), in the order first listed.
+    let mut moved: Vec<(PlayerId, i64, i64)> = Vec::new();
+    for (player, _, m0, e0, m1, e1) in rows {
         if let Some(w) = wallet_mut(zone, player) {
             w.money = m1;
             w.exp = e1;
         }
-        if m1 != m0 && !moved.contains(&player) {
-            moved.push(player);
+        let (dm, de) = (i64::from(m1) - i64::from(m0), i64::from(e1) - i64::from(e0));
+        match moved.iter_mut().find(|m| m.0 == player) {
+            Some(m) => {
+                m.1 += dm;
+                m.2 += de;
+            }
+            None => moved.push((player, dm, de)),
         }
     }
-    for p in moved {
+    for (p, dm, de) in moved {
+        if let Some(n) = notice {
+            send_reward(zone, p, dm, de, n);
+        }
         send_inventory(zone, p);
     }
     out
+}
+
+/// The first `max` bytes of `s`, cut back to a character boundary.
+fn clip(s: &str, max: usize) -> &str {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Sends `REWARD` to a pack holder in an arena where the shop runs. A delta
+/// beyond the field's `i32` range is sent as the nearest `i32`; a change of
+/// nothing is not sent.
+fn send_reward(zone: &mut Zone, player: PlayerId, money: i64, exp: i64, notice: &Notice) {
+    let sat = |v: i64| i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX });
+    let (money_delta, exp_delta) = (sat(money), sat(exp));
+    if money_delta == 0 && exp_delta == 0 {
+        return;
+    }
+    let Some(arena) = zone.players.get(player).and_then(|p| p.arena) else {
+        return;
+    };
+    if !runs_in(zone, arena) {
+        return;
+    }
+    let Some(pack) = holds_pack(zone, player) else {
+        return;
+    };
+    let m = ShopMessage::Reward(shop::Reward {
+        money_delta,
+        exp_delta,
+        reason: notice.reason,
+        text: clip(&notice.text, shop::MAX_REWARD_TEXT).to_string(),
+    });
+    send_msg(zone, player, &pack, &m);
 }
 
 // ---- effects ----------------------------------------------------------------
