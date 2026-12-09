@@ -50,6 +50,7 @@ pub mod persist;
 pub mod playercmd;
 pub mod points_goal;
 pub mod redirect;
+pub mod rewards;
 pub mod security;
 pub mod shipvisual;
 pub mod skins;
@@ -195,6 +196,7 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("bots", &[], || bots::BotsModule);
     c.register("packsettings", &[], || packsettings::PackSettingsModule);
     c.register("items", &[], || items::ItemsModule);
+    c.register("rewards", &[], || rewards::RewardsModule);
     c.register("fg_turf", &["<py> fg_turf"], || fg_turf::FgTurfModule);
     c.register("jackpot", &["scoring:jackpot"], || jackpot::JackpotModule);
     c.register("points_flag", &["scoring:points_flag"], || {

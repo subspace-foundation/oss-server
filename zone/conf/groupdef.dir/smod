@@ -61,3 +61,11 @@ privcmd_redirect
 privcmd_ban
 cmd_banlist
 cmd_unban
+
+; rewards: change a player's wallet
+cmd_give
+privcmd_give
+cmd_giveexp
+privcmd_giveexp
+cmd_setmoney
+privcmd_setmoney
