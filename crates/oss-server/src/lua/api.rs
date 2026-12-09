@@ -275,8 +275,11 @@ pub enum Out {
     },
     /// `command.add` (added or replaced).
     CommandAdd(String),
-    /// A game HUD message from `hud.*`.
+    /// A `HUD_BANNER` or `HUD_POINT` payload from `hud.banner` or `hud.point`.
     Hud(Vec<u8>),
+    /// The arena's HUD state from `hud.state`, encoded when it is sent so
+    /// its clock is current.
+    HudState(super::hud::State),
 }
 
 /// The module's data that outlives a version of its script: saved data, the

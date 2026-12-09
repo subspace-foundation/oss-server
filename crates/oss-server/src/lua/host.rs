@@ -715,17 +715,17 @@ fn game_action(zone: &mut Zone, arena: ArenaId, module: &str, out: Out) {
                 },
             );
         }
+        Out::HudState(state) => {
+            let now = now_ms(zone);
+            with_zone(zone, |zl| {
+                zl.hud.entry(arena).or_default().set(module, state, now);
+            });
+        }
         Out::Hud(payload) => {
-            if payload.first() == Some(&hud::HUD_STATE) {
-                with_zone(zone, |zl| {
-                    zl.hud.entry(arena).or_default().set(module, payload);
-                });
-            } else {
-                // banners and points go at once
-                let pack = hud_pack(zone, arena);
-                for p in hud_holders(zone, arena, &pack) {
-                    extension::send_data(zone, p, &pack, &payload);
-                }
+            // banners and points go at once
+            let pack = hud_pack(zone, arena);
+            for p in hud_holders(zone, arena, &pack) {
+                extension::send_data(zone, p, &pack, &payload);
             }
         }
         // registered by `settle`
@@ -1002,11 +1002,6 @@ fn stop(zone: &mut Zone, arena: ArenaId, name: &str) {
             .and_then(|zl| zl.arenas.get_mut(&arena))
             .and_then(|m| m.remove(name))
     });
-    with_zone(zone, |zl| {
-        if let Some(f) = zl.hud.get_mut(&arena) {
-            f.drop_owner(name);
-        }
-    });
     if let Some(mut r) = taken {
         let step = r.engine.unload(now);
         save_store(&r);
@@ -1020,6 +1015,12 @@ fn stop(zone: &mut Zone, arena: ArenaId, name: &str) {
             },
         );
     }
+    // after its last effects: nothing it did may bring its state back
+    with_zone(zone, |zl| {
+        if let Some(f) = zl.hud.get_mut(&arena) {
+            f.drop_owner(name);
+        }
+    });
 }
 
 fn running_names(zone: &Zone, arena: ArenaId) -> Vec<String> {
@@ -1098,7 +1099,12 @@ fn on_player(zone: &mut Zone, ev: &PlayerAction) {
             }
         }
         Action::LeaveArena => {
-            with_zone(zone, |zl| zl.dead.remove(&ev.player));
+            with_zone(zone, |zl| {
+                zl.dead.remove(&ev.player);
+                if let Some(f) = zl.hud.get_mut(&arena) {
+                    f.forget(ev.player);
+                }
+            });
             each(zone, arena, None, Some(ev.player), |e, now| {
                 e.fire("player.leave", std::slice::from_ref(&p), now)
             });
@@ -1354,7 +1360,7 @@ fn hud_pack(zone: &Zone, arena: ArenaId) -> String {
 }
 
 /// The players in `arena` who hold `pack`.
-fn hud_holders(zone: &Zone, arena: ArenaId, pack: &str) -> Vec<PlayerId> {
+fn hud_holders(zone: &Zone, arena: ArenaId, pack: &str) -> std::collections::HashSet<PlayerId> {
     zone.players
         .in_arena(arena)
         .filter(|p| p.status == PlayerStatus::Playing)

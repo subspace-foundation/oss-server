@@ -382,18 +382,40 @@ pub const MIN_GAP_MS: u64 = 100;
 /// The most time between two, while there is a state.
 pub const REFRESH_MS: u64 = 5000;
 
+impl State {
+    /// The state `elapsed_ms` after it was set: a running clock has moved,
+    /// down (stopping at 0) or up.
+    pub fn after(&self, elapsed_ms: u64) -> Self {
+        let mut s = self.clone();
+        if let Some(c) = &mut s.clock
+            && c.running
+        {
+            let e = u32::try_from(elapsed_ms).unwrap_or(u32::MAX);
+            c.ms = if c.up {
+                c.ms.saturating_add(e)
+            } else {
+                c.ms.saturating_sub(e)
+            };
+        }
+        s
+    }
+}
+
 /// When an arena's `HUD_STATE` goes to whom: on change at most every
 /// [`MIN_GAP_MS`], at least every [`REFRESH_MS`], and to a pack holder who
 /// hasn't had the current state (one who just entered or loaded the pack)
-/// at the next check.
+/// at the next check. Each send carries the clock as it is then.
 #[derive(Debug)]
 pub struct Feed<P> {
-    state: Option<Vec<u8>>,
+    /// The state and when it was set.
+    state: Option<(State, u64)>,
     owner: String,
     changed: bool,
     last: Option<u64>,
-    sent: std::collections::HashSet<P>,
+    sent: HashSet<P>,
 }
+
+use std::collections::HashSet;
 
 impl<P> Default for Feed<P> {
     fn default() -> Self {
@@ -402,17 +424,21 @@ impl<P> Default for Feed<P> {
             owner: String::new(),
             changed: false,
             last: None,
-            sent: std::collections::HashSet::new(),
+            sent: HashSet::new(),
         }
     }
 }
 
 impl<P: Copy + Eq + std::hash::Hash> Feed<P> {
-    /// The `HUD_STATE` payload `owner` set. The same bytes again are no
-    /// change.
-    pub fn set(&mut self, owner: &str, payload: Vec<u8>) {
-        if self.state.as_deref() != Some(&payload[..]) {
-            self.state = Some(payload);
+    /// The state `owner` set at `now_ms`. A state equal to the current one
+    /// as it stands now (its clock moved on) is no change.
+    pub fn set(&mut self, owner: &str, state: State, now_ms: u64) {
+        let same = self
+            .state
+            .as_ref()
+            .is_some_and(|(s, at)| s.after(now_ms.saturating_sub(*at)) == state);
+        if !same {
+            self.state = Some((state, now_ms));
             self.changed = true;
         }
         owner.clone_into(&mut self.owner);
@@ -428,32 +454,33 @@ impl<P: Copy + Eq + std::hash::Hash> Feed<P> {
         }
     }
 
+    /// `p` left the arena: it gets the state again when it is back.
+    pub fn forget(&mut self, p: P) {
+        self.sent.remove(&p);
+    }
+
     /// Whether there is a state to send.
     pub fn is_empty(&self) -> bool {
         self.state.is_none()
     }
 
-    /// The state and who gets it at `now_ms`, out of the arena's pack
+    /// The payload and who gets it at `now_ms`, out of the arena's pack
     /// `holders`; `None` when nobody does.
-    pub fn due(&mut self, now_ms: u64, holders: &[P]) -> Option<(Vec<u8>, Vec<P>)> {
-        let state = self.state.as_ref()?;
+    pub fn due(&mut self, now_ms: u64, holders: &HashSet<P>) -> Option<(Vec<u8>, Vec<P>)> {
+        let (state, at) = self.state.as_ref()?;
         let gap = self.last.map_or(u64::MAX, |l| now_ms.saturating_sub(l));
         let to: Vec<P> = if (self.changed && gap >= MIN_GAP_MS) || gap >= REFRESH_MS {
             self.changed = false;
             self.last = Some(now_ms);
-            self.sent = holders.iter().copied().collect();
-            holders.to_vec()
+            self.sent.clone_from(holders);
+            holders.iter().copied().collect()
         } else {
             self.sent.retain(|p| holders.contains(p));
-            let new: Vec<P> = holders
-                .iter()
-                .copied()
-                .filter(|p| !self.sent.contains(p))
-                .collect();
+            let new: Vec<P> = holders.difference(&self.sent).copied().collect();
             self.sent.extend(new.iter().copied());
             new
         };
-        (!to.is_empty()).then(|| (state.clone(), to))
+        (!to.is_empty()).then(|| (state.after(now_ms.saturating_sub(*at)).encode(), to))
     }
 }
 
@@ -461,56 +488,119 @@ impl<P: Copy + Eq + std::hash::Hash> Feed<P> {
 mod tests {
     use super::*;
 
-    fn st(round: u16) -> Vec<u8> {
+    fn st(round: u16) -> State {
         State {
             round,
             ..State::default()
         }
-        .encode()
+    }
+
+    fn set(p: &[u16]) -> HashSet<u16> {
+        p.iter().copied().collect()
+    }
+
+    fn sorted(d: Option<(Vec<u8>, Vec<u16>)>) -> Option<(Vec<u8>, Vec<u16>)> {
+        d.map(|(b, mut p)| {
+            p.sort_unstable();
+            (b, p)
+        })
     }
 
     #[test]
     fn changes_go_at_most_ten_a_second() {
         let mut f = Feed::<u16>::default();
-        assert_eq!(f.due(0, &[1]), None);
-        f.set("m", st(1));
-        assert_eq!(f.due(0, &[1]), Some((st(1), vec![1])));
-        f.set("m", st(2));
-        assert_eq!(f.due(50, &[1]), None);
-        assert_eq!(f.due(100, &[1]), Some((st(2), vec![1])));
+        assert_eq!(f.due(0, &set(&[1])), None);
+        f.set("m", st(1), 0);
+        assert_eq!(f.due(0, &set(&[1])), Some((st(1).encode(), vec![1])));
+        f.set("m", st(2), 10);
+        assert_eq!(f.due(50, &set(&[1])), None);
+        assert_eq!(f.due(100, &set(&[1])), Some((st(2).encode(), vec![1])));
         // the same state again is no change
-        f.set("m", st(2));
-        assert_eq!(f.due(300, &[1]), None);
+        f.set("m", st(2), 200);
+        assert_eq!(f.due(300, &set(&[1])), None);
     }
 
     #[test]
     fn the_state_is_refreshed_every_five_seconds() {
         let mut f = Feed::<u16>::default();
-        f.set("m", st(1));
-        assert!(f.due(0, &[1, 2]).is_some());
-        assert_eq!(f.due(4999, &[1, 2]), None);
-        assert_eq!(f.due(5000, &[1, 2]), Some((st(1), vec![1, 2])));
+        f.set("m", st(1), 0);
+        assert!(f.due(0, &set(&[1, 2])).is_some());
+        assert_eq!(f.due(4999, &set(&[1, 2])), None);
+        assert_eq!(
+            sorted(f.due(5000, &set(&[1, 2]))),
+            Some((st(1).encode(), vec![1, 2]))
+        );
     }
 
     #[test]
     fn a_new_holder_gets_the_state_at_once() {
         let mut f = Feed::<u16>::default();
-        f.set("m", st(1));
-        assert!(f.due(0, &[1]).is_some());
-        assert_eq!(f.due(10, &[1, 2]), Some((st(1), vec![2])));
-        assert_eq!(f.due(20, &[1, 2]), None);
+        f.set("m", st(1), 0);
+        assert!(f.due(0, &set(&[1])).is_some());
+        assert_eq!(f.due(10, &set(&[1, 2])), Some((st(1).encode(), vec![2])));
+        assert_eq!(f.due(20, &set(&[1, 2])), None);
         // one who left and came back gets it again
-        assert_eq!(f.due(30, &[1]), None);
-        assert_eq!(f.due(40, &[1, 2]), Some((st(1), vec![2])));
+        assert_eq!(f.due(30, &set(&[1])), None);
+        assert_eq!(f.due(40, &set(&[1, 2])), Some((st(1).encode(), vec![2])));
+        // even between two checks, once forgotten on leaving
+        f.forget(2);
+        assert_eq!(f.due(50, &set(&[1, 2])), Some((st(1).encode(), vec![2])));
     }
 
     #[test]
     fn only_the_owner_drops_the_state() {
         let mut f = Feed::<u16>::default();
-        f.set("a", st(1));
+        f.set("a", st(1), 0);
         assert!(!f.drop_owner("b"));
         assert!(f.drop_owner("a"));
         assert!(f.is_empty());
-        assert_eq!(f.due(0, &[1]), None);
+        assert_eq!(f.due(0, &set(&[1])), None);
+    }
+
+    fn clock(ms: u32, up: bool) -> State {
+        State {
+            clock: Some(Clock {
+                ms,
+                running: true,
+                up,
+            }),
+            ..State::default()
+        }
+    }
+
+    #[test]
+    fn each_send_carries_the_clock_as_it_is_then() {
+        let mut f = Feed::<u16>::default();
+        f.set("m", clock(60_000, false), 1000);
+        assert_eq!(
+            f.due(1000, &set(&[1])),
+            Some((clock(60_000, false).encode(), vec![1]))
+        );
+        // a late joiner and the refresh see the time left, not the time set
+        assert_eq!(
+            f.due(3500, &set(&[1, 2])),
+            Some((clock(57_500, false).encode(), vec![2]))
+        );
+        assert_eq!(
+            sorted(f.due(6000, &set(&[1, 2]))),
+            Some((clock(55_000, false).encode(), vec![1, 2]))
+        );
+        // setting the clock as it now stands is no change; another time is
+        f.set("m", clock(54_000, false), 7000);
+        assert_eq!(f.due(7100, &set(&[1, 2])), None);
+        f.set("m", clock(60_000, false), 7100);
+        assert!(f.due(7200, &set(&[1, 2])).is_some());
+        // a countdown stops at 0; a clock counting up goes on
+        assert_eq!(clock(1000, false).after(5000), clock(0, false));
+        assert_eq!(clock(1000, true).after(5000), clock(6000, true));
+        let stopped = State {
+            clock: Some(Clock {
+                ms: 1000,
+                running: false,
+                up: false,
+            }),
+            ..State::default()
+        };
+        assert_eq!(stopped.after(5000), stopped);
     }
 }

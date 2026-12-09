@@ -548,6 +548,10 @@ fn hud_text(v: &LuaValue, what: &str, allow_empty: bool) -> mlua::Result<Vec<u8>
     if b.is_empty() && !allow_empty {
         return Err(runtime(format!("{what} is empty")));
     }
+    // the game HUD page calls text that isn't UTF-8 malformed
+    if std::str::from_utf8(&b).is_err() {
+        return Err(runtime(format!("{what} is not UTF-8")));
+    }
     Ok(b)
 }
 
@@ -610,7 +614,7 @@ fn install_hud(ver: &Ver, sh: &Sh, lua: &Lua, env: &Table, host: &Host) -> mlua:
         "state",
         lua.create_function(move |_, state: LuaValue| {
             let state = hud_state(&state)?;
-            Ok(act(&v, &s, &h, Out::Hud(state.encode())))
+            Ok(act(&v, &s, &h, Out::HudState(state)))
         })?,
     )?;
     let (v, s, h) = (ver.clone(), sh.clone(), host.clone());

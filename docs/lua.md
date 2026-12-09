@@ -102,8 +102,11 @@ read its own settings.
   messages to the arena's players who hold the HUD pack, named by
   `[Lua] HudPack` (default `foundation.round-hud`). Banners and points go
   at once. The state goes when it changes (at most 10 times a second), every
-  5 seconds, and to a player who enters the arena or loads the pack. It
-  ends when its module stops or reloads, and the new version sets its own.
+  5 seconds, and to a player who enters the arena or loads the pack, each
+  time with a running clock as it stands then. It ends when its module stops
+  or reloads, and the new version sets its own; a `hud.state` call in a
+  `module.unload` handler is ignored. Banner and objective text must be
+  UTF-8.
   Players without the pack see none of it, so a mode should also say what
   happens in arena messages.
 
