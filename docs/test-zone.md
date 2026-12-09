@@ -134,7 +134,11 @@ The zone has these settings:
 - **Rewards:** `rewards` (also loaded) pays money and experience into that wallet for kills,
   flag pickups and wins, goals and time online, with amounts set per arena in `[Rewards]`
   (all 0 by default; see `global.conf`). Attach it next to `items`. Staff use `?give`,
-  `?giveexp`, `?setmoney` and `?showmoney`; every change is a ledger row.
+  `?giveexp`, `?setmoney` and `?showmoney`; every change is a ledger row. A shop pack
+  holder (shop 0.2.0) sees their experience in every inventory update and is told why
+  their wallet moved: a reward notice with the change as made and its reason (a kill,
+  time online, an objective, or staff), then the new totals. Buying, selling and using
+  send no notice, and classic clients see no change.
 - **Directory:** the zone announces itself to no directory server.
 
 **3. The zone service.**

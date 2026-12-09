@@ -358,6 +358,7 @@ fn bots_buy_over_udp_and_get_the_effect() {
         ShopMessage::Inventory(Inventory {
             money: 100,
             ship: 0,
+            exp: Some(0),
             items: vec![Stack {
                 item_id: 1,
                 count: 2

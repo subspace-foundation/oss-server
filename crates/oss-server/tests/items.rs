@@ -11,14 +11,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use oss_proto::Packet;
 use oss_proto::c2s::{self, GoArena, Login};
 use oss_proto::common::chat_type;
-use oss_proto::ext::shop::{Inventory, ShopMessage, Stack, status};
+use oss_proto::ext::shop::{Inventory, Reward, ShopMessage, Stack, reason, status};
 use oss_proto::ext::{self, Capabilities, Caps, Frame, Message, PackEntry, Via};
 use oss_proto::s2c::{self, ChatBody, S2CChat};
 use oss_proto::wire::FixedStr;
 
 use oss_server::clientset::{OverrideKey, S2C_SETTINGS, SETTINGS_LEN, SettingsBlock};
 use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::balls::Goal;
 use oss_server::modules::core as core_mod;
+use oss_server::modules::flagcore::{FlagGain, FlagReset, GainHow};
 use oss_server::modules::items::{self, LedgerEntry};
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId};
@@ -64,6 +66,27 @@ Sell = 10
 Ships = 1 2
 Max = 5
 Props = decoy:1
+";
+
+/// An arena that pays rewards, for the `REWARD` notices (shop 0.2.0).
+const REWARDS: &str = "\
+[Modules]
+AttachModules = items rewards
+[Rewards]
+KillMoney = 25
+KillExp = 3
+FlagPickupMoney = 7
+FlagWinMoney = 400
+FlagWinExp = 40
+GoalMoney = 60
+GoalExp = 6
+GoalTeamMoney = 15
+OnlineMoney = 5
+OnlineExp = 1
+OnlineInterval = 3
+MinPlayers = 2
+[Misc]
+A = 1
 ";
 
 const ARENA: &str = "\
@@ -128,7 +151,7 @@ fn temp_zone() -> TempDir {
     std::fs::create_dir(&dir).expect("a directory of this name already exists");
     let owned = TempDir(dir);
     let zip = pack_zip();
-    let files: [(&str, &[u8]); 7] = [
+    let files: [(&str, &[u8]); 8] = [
         ("conf/global.conf", GLOBAL.as_bytes()),
         (
             "conf/passwd.conf",
@@ -136,11 +159,12 @@ fn temp_zone() -> TempDir {
         ),
         (
             "conf/groupdef.conf",
-            b"[default]\ncmd_go = 1\ncmd_buy = 1\ncmd_sell = 1\ncmd_shop = 1\ncmd_money = 1\ncmd_iteminfo = 1\ncmd_shipitems = 1\n",
+            b"[default]\ncmd_go = 1\ncmd_buy = 1\ncmd_sell = 1\ncmd_shop = 1\ncmd_money = 1\ncmd_iteminfo = 1\ncmd_shipitems = 1\ncmd_give = 1\ncmd_giveexp = 1\ncmd_setmoney = 1\n",
         ),
         ("conf/staff.conf", b""),
         ("arenas/(default)/arena.conf", ARENA.as_bytes()),
         ("arenas/noshop/arena.conf", b"[Misc]\nA = 1\n"),
+        ("arenas/rewards/arena.conf", REWARDS.as_bytes()),
         ("packs/example.shop-1.0.0.zip", &zip),
     ];
     for (path, data) in files {
@@ -174,7 +198,7 @@ struct H {
 impl H {
     fn new(dir: &TempDir) -> Self {
         let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
-        modules.extend(["extension", "items"]);
+        modules.extend(["extension", "items", "rewards"]);
         let zone = ServerBuilder::new(&dir.0)
             .modules(modules)
             .build_zone()
@@ -373,6 +397,7 @@ fn a_pack_holder_gets_the_catalogue_and_inventory_on_entering() {
         ShopMessage::Inventory(Inventory {
             money: 1000,
             ship: 8,
+            exp: Some(0),
             items: vec![]
         })
     );
@@ -381,6 +406,7 @@ fn a_pack_holder_gets_the_catalogue_and_inventory_on_entering() {
         Some(&ShopMessage::Inventory(Inventory {
             money: 1000,
             ship: 0,
+            exp: Some(0),
             items: vec![]
         }))
     );
@@ -411,6 +437,7 @@ fn buying_takes_money_fills_the_hull_and_changes_only_the_owners_settings() {
         ShopMessage::Inventory(Inventory {
             money: 400,
             ship: 0,
+            exp: Some(0),
             items: vec![Stack {
                 item_id: 1,
                 count: 2
@@ -459,6 +486,7 @@ fn effects_survive_ship_changes_death_and_re_entering() {
         vec![ShopMessage::Inventory(Inventory {
             money: 11_000 - 300 - 5000,
             ship: 0,
+            exp: Some(0),
             items: vec![Stack {
                 item_id: 1,
                 count: 1
@@ -803,6 +831,7 @@ fn server_messages_and_garbage_from_a_client_are_dropped() {
         &ShopMessage::Inventory(Inventory {
             money: u32::MAX,
             ship: 0,
+            exp: Some(0),
             items: vec![Stack {
                 item_id: 1,
                 count: 3,
@@ -1009,4 +1038,292 @@ fn items_taken_out_of_the_catalogue_are_reported() {
     assert!(items::withdrawn_items(&h.zone, &cat).is_empty());
     cat.items.retain(|i| i.item_id != 1);
     assert_eq!(items::withdrawn_items(&h.zone, &cat), vec![(1, 1)]);
+}
+
+// ---- shop 0.2.0: exp in INVENTORY, and REWARD -------------------------------
+
+impl H {
+    fn set_freq(&mut self, p: PlayerId, freq: u16) {
+        self.zone.players.get_mut(p).expect("player").freq = freq;
+    }
+
+    fn arena_of(&self, p: PlayerId) -> oss_server::arena::ArenaId {
+        self.zone
+            .players
+            .get(p)
+            .and_then(|x| x.arena)
+            .expect("in an arena")
+    }
+
+    /// `killed` reports being killed by `killer` (a real death packet).
+    fn kill(&mut self, killer: PlayerId, killed: PlayerId) {
+        let mut buf = Vec::new();
+        c2s::Death {
+            killer: killer.0 as i16,
+            bounty: 0,
+        }
+        .encode(&mut buf);
+        self.send(killed, &buf);
+        self.tick(1);
+    }
+}
+
+impl H {
+    /// A public command with raw (Latin-1) text bytes.
+    fn command_bytes(&mut self, p: PlayerId, text: &[u8]) {
+        let mut buf = Vec::new();
+        c2s::C2SChat(ChatBody {
+            kind: chat_type::PUBLIC,
+            sound: 0,
+            pid: 0,
+            text: text.to_vec(),
+        })
+        .encode(&mut buf);
+        self.send(p, &buf);
+    }
+}
+
+fn reward(money_delta: i32, exp_delta: i32, reason: u8, text: &str) -> ShopMessage {
+    ShopMessage::Reward(Reward {
+        money_delta,
+        exp_delta,
+        reason,
+        text: text.into(),
+    })
+}
+
+fn inv(money: u32, exp: u32) -> ShopMessage {
+    ShopMessage::Inventory(Inventory {
+        money,
+        ship: 0,
+        items: vec![],
+        exp: Some(exp),
+    })
+}
+
+/// Two pack holders on different teams and a classic client, in the
+/// rewards arena, with nothing sent to them yet.
+fn reward_arena(h: &mut H) -> (PlayerId, PlayerId, PlayerId) {
+    let a = h.join("alpha-pilot", true, Some("rewards"));
+    let b = h.join("beta-pilot", true, Some("rewards"));
+    let c = h.join("gamma-pilot", false, Some("rewards"));
+    h.set_freq(a, 0);
+    h.set_freq(b, 1);
+    h.set_freq(c, 0);
+    for p in [a, b, c] {
+        h.take(p);
+    }
+    (a, b, c)
+}
+
+#[test]
+fn every_inventory_carries_exp() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, None);
+    items::change_wallet(&mut h.zone, p, 0, 9, "test exp");
+    h.ship(p, 1);
+    let r = h.buy(p, 1, 1);
+    h.tick(1);
+    let s = h.sell(p, 1, 1);
+    h.tick(1);
+    let got = h.take(p);
+    let invs: Vec<&Inventory> = got
+        .shop
+        .iter()
+        .filter_map(|m| match m {
+            ShopMessage::Inventory(i) => Some(i),
+            _ => None,
+        })
+        .collect();
+    // Entering, the first ship, the exp change, the ship change, buy, sell.
+    assert!(invs.len() >= 6, "{got:?}");
+    assert_eq!(invs[0].exp, Some(0), "on entering");
+    assert!(invs[2..].iter().all(|i| i.exp == Some(9)), "{invs:?}");
+    assert!(
+        !got.shop.iter().any(|m| matches!(m, ShopMessage::Reward(_))),
+        "buy and sell never send REWARD: {r} {s}"
+    );
+}
+
+#[test]
+fn a_kill_sends_reward_then_inventory_to_the_killer_only() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let (a, b, c) = reward_arena(&mut h);
+    h.kill(a, b);
+    assert_eq!(
+        h.take(a).shop,
+        vec![reward(25, 3, reason::KILL, "beta-pilot"), inv(1025, 3)]
+    );
+    assert!(h.take(b).shop.is_empty(), "the victim is not paid");
+    // A classic client is paid as before, and sent no shop message.
+    h.kill(c, b);
+    assert_eq!(items::money(&h.zone, c), Some(1025));
+    assert!(h.take(c).shop.is_empty());
+}
+
+#[test]
+fn objectives_send_objective_rewards() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let (a, b, c) = reward_arena(&mut h);
+    let arena = h.arena_of(a);
+    h.zone.fire(&FlagGain {
+        arena,
+        player: a,
+        fid: 0,
+        how: GainHow::Pickup,
+    });
+    h.tick(1);
+    assert_eq!(
+        h.take(a).shop,
+        vec![reward(7, 0, reason::OBJECTIVE, "flag pickup"), inv(1007, 0)]
+    );
+    h.zone.fire(&FlagReset {
+        arena,
+        freq: 1,
+        points: 1000,
+    });
+    h.tick(1);
+    assert_eq!(
+        h.take(b).shop,
+        vec![
+            reward(400, 40, reason::OBJECTIVE, "flag win"),
+            inv(1400, 40)
+        ]
+    );
+    assert!(h.take(a).shop.is_empty(), "the losing team");
+    h.zone.fire(&Goal {
+        arena,
+        player: c,
+        ball: 0,
+        x: 10,
+        y: 10,
+    });
+    h.tick(1);
+    assert!(h.take(c).shop.is_empty(), "a classic scorer");
+    assert_eq!(
+        h.take(a).shop,
+        vec![reward(15, 0, reason::OBJECTIVE, "team goal"), inv(1022, 0)]
+    );
+}
+
+#[test]
+fn time_online_sends_play_time_rewards() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let (a, _, _) = reward_arena(&mut h);
+    h.tick(700);
+    let got = h.take(a).shop;
+    let first = got
+        .iter()
+        .position(|m| matches!(m, ShopMessage::Reward(_)))
+        .expect("a play-time reward");
+    assert_eq!(got[first], reward(5, 1, reason::PLAY_TIME, ""));
+    assert!(matches!(&got[first + 1], ShopMessage::Inventory(i) if i.exp.is_some()));
+}
+
+#[test]
+fn staff_changes_send_clamped_staff_rewards_and_nothing_for_no_change() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let (a, b, _) = reward_arena(&mut h);
+    h.command(a, "?give beta-pilot:250 event prize");
+    assert_eq!(
+        h.take(b).shop,
+        vec![reward(250, 0, reason::STAFF, "event prize"), inv(1250, 0)]
+    );
+    // Taking more than they have takes what there is: the notice says so.
+    h.command(a, "?give beta-pilot:-5000");
+    assert_eq!(
+        h.take(b).shop,
+        vec![reward(-1250, 0, reason::STAFF, ""), inv(0, 0)]
+    );
+    // A fine to an empty wallet changes nothing and sends nothing.
+    h.command(a, "?give beta-pilot:-10");
+    assert!(h.take(b).shop.is_empty());
+    h.command(a, "?giveexp beta-pilot:-4");
+    assert!(h.take(b).shop.is_empty());
+    h.command(a, "?giveexp beta-pilot:12");
+    h.command(a, "?setmoney beta-pilot:70");
+    assert_eq!(
+        h.take(b).shop,
+        vec![
+            reward(0, 12, reason::STAFF, ""),
+            inv(0, 12),
+            reward(70, 0, reason::STAFF, ""),
+            inv(70, 12),
+        ]
+    );
+    let long = "x".repeat(100);
+    h.command(a, &format!("?give beta-pilot:1 {long}"));
+    let got = h.take(b).shop;
+    assert!(
+        matches!(&got[0], ShopMessage::Reward(r) if r.text.len() == 64),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn reward_text_drops_controls_and_is_cut_on_a_character() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let (a, b, _) = reward_arena(&mut h);
+    // "x" then 40 Latin-1 e-acutes (2 bytes each in UTF-8): 81 bytes, cut to
+    // 63 so no character is split.
+    let mut cmd = b"?give beta-pilot:1 x".to_vec();
+    cmd.extend([0xE9; 40]);
+    h.command_bytes(a, &cmd);
+    let text = match &h.take(b).shop[0] {
+        ShopMessage::Reward(r) => r.text.clone(),
+        m => panic!("{m:?}"),
+    };
+    assert_eq!(text.len(), 63);
+    assert_eq!(text, format!("x{}", "\u{e9}".repeat(31)));
+    // C1 controls (Latin-1 0x80-0x9F) are taken out; chat itself already
+    // turns C0 ones into '_'.
+    h.command_bytes(a, b"?give beta-pilot:1 a\x85b\x9bc\x07d");
+    assert_eq!(h.take(b).shop[0], reward(1, 0, reason::STAFF, "abc_d"));
+}
+
+#[test]
+fn a_player_listed_twice_gets_one_summed_reward() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let (a, _, _) = reward_arena(&mut h);
+    let n = items::Notice::new(reason::OTHER, "test");
+    let out = items::reward_wallets(&mut h.zone, &[(a, 10, 1), (a, 5, 2)], "test", &n);
+    assert_eq!(out[0].map(|x| (x.money, x.money_delta)), Some((1010, 10)));
+    assert_eq!(out[1].map(|x| (x.money, x.money_delta)), Some((1015, 5)));
+    h.tick(1);
+    assert_eq!(
+        h.take(a).shop,
+        vec![reward(15, 3, reason::OTHER, "test"), inv(1015, 3)]
+    );
+}
+
+#[test]
+fn reward_deltas_beyond_i32_saturate() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let (a, _, _) = reward_arena(&mut h);
+    let n = items::Notice::new(reason::OTHER, "");
+    let max = i64::from(u32::MAX);
+    items::reward_wallets(&mut h.zone, &[(a, max, max)], "test", &n);
+    h.tick(1);
+    assert_eq!(
+        h.take(a).shop,
+        vec![
+            reward(i32::MAX, i32::MAX, reason::OTHER, ""),
+            inv(u32::MAX, u32::MAX)
+        ]
+    );
+    let out = items::reward_wallets(&mut h.zone, &[(a, -max, 0)], "test", &n);
+    assert_eq!(out[0].map(|x| x.money_delta), Some(-max));
+    h.tick(1);
+    assert_eq!(
+        h.take(a).shop,
+        vec![reward(i32::MIN, 0, reason::OTHER, ""), inv(0, u32::MAX)]
+    );
 }
