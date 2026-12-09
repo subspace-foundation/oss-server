@@ -156,6 +156,10 @@ pub const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../../examples/lua/flag-announcer/main.lua"),
     ),
     (
+        "lua/flag-announcer/module.toml",
+        include_bytes!("../../../examples/lua/flag-announcer/module.toml"),
+    ),
+    (
         "maps/smallmap.lvl",
         include_bytes!("../../../zone/maps/smallmap.lvl"),
     ),
@@ -191,7 +195,6 @@ pub fn write_to(dir: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    /// The embedded list is exactly the `zone/` directory (minus its README).
     /// Every file under `dir`, relative to it, sorted.
     fn files_under(dir: &Path, skip: &[&str]) -> Vec<String> {
         let mut out = Vec::new();
@@ -232,6 +235,8 @@ mod tests {
         );
     }
 
+    /// The embedded list is exactly the `zone/` directory (minus its README),
+    /// besides the `lua/` examples.
     #[test]
     fn embedded_files_match_the_zone_directory() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../zone");

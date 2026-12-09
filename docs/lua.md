@@ -10,12 +10,14 @@ crate, which client packs also run in.
 ## Setting up
 
 Each module is a folder holding a `main.lua`, plus any files under `scripts/`
-for `require`:
+for `require`, and optionally a manifest, `module.toml` (see
+[Settings](#settings)):
 
 ```
 lua/
   greeting/
     main.lua
+    module.toml
 ```
 
 Name the modules an arena runs in its configuration:
@@ -58,7 +60,8 @@ bytes); any other name runs without saved data.
   new names start and removed names stop.
 - A reload that fails to load keeps the version that was running.
 - `?luareload [name]` reloads the arena's modules, or just the named one.
-- `?luastatus` lists each module with its state and last error.
+- `?luastatus` lists each module with its state, its last error and its
+  settings' warnings.
 
 Both commands are for staff: a player needs the capability
 `cmd_luareload` or `cmd_luastatus` (`privcmd_…` when sent privately), as for
@@ -109,6 +112,42 @@ read its own settings.
   UTF-8.
   Players without the pack see none of it, so a mode should also say what
   happens in arena messages.
+
+## Settings
+
+Since API 0.4.0 a module may have a manifest, `module.toml`, that names it
+and declares its settings with their types: whole numbers and numbers with
+ranges, switches, choices, text, teams, and map-bound values (regions, lists
+of regions, staged regions, points, paths and stops along a path). The
+server reads them from the arena's `[<module>]` section before the module
+runs, and the module gets them, typed, in `settings`:
+
+- A value the server can't read, or that is out of range, takes the
+  setting's default, and `?luastatus` shows a warning. So does a key in the
+  section that the manifest doesn't declare (a typo, say).
+- A map-bound setting with no default must be given and must fit the
+  arena's map (a region the map has, say); otherwise the module doesn't
+  load, and `?luastatus` says which setting.
+- A manifest is refused, and the module doesn't load, when it is not valid
+  TOML, breaks a rule of the spec, has an `id` other than the module's
+  folder name, or needs a newer API than the server's (0.4).
+- The manifest's `pack` is the module's pack when `[Lua] Modules` names
+  none.
+
+`config.get` and `config.int` keep working, with or without a manifest. See
+[`examples/lua/flag-announcer/module.toml`](../examples/lua/flag-announcer/module.toml)
+for a manifest.
+
+The map's named regions (eLVL `REGN` chunks) are there too: `map.regions()`
+lists them, `map.region(name)` gives a region's bounding box in pixels and
+its tile count, `map.pick(name)` a random tile's centre (a spawn point), and
+`map.contains(name, x, y)` whether a point is in it.
+
+`flag.win(freq, points)` runs when a team wins the arena's classic flag game
+(`fg_wz`), after the server has rewarded it. A flag reset with no winner is
+not a win, and a flag game a module runs with `flags.take` decides its own.
+`server.arena_message(text, sound)` plays a sound with the message on
+classic clients.
 
 ## Example
 

@@ -402,12 +402,10 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, SettingsError> {
         }
         match &s.default {
             None if !s.kind.map_bound() => return bad(format!("{} needs a default", s.key)),
-            None => {}
-            Some(d) => {
-                if !default_ok(&s.kind, d) {
-                    return bad(format!("{}: the default is not a valid value", s.key));
-                }
+            Some(d) if !default_ok(&s.kind, d) => {
+                return bad(format!("{}: the default is not a valid value", s.key));
             }
+            _ => {}
         }
     }
     Ok(Manifest {

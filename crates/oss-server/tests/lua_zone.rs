@@ -280,6 +280,19 @@ impl H {
         self.take(p).0
     }
 
+    /// The chat lines `p` was sent, with their sound bytes.
+    fn chats(&mut self, p: PlayerId) -> Vec<(String, u8)> {
+        self.lo
+            .take(p)
+            .into_iter()
+            .filter(|(d, _)| d.first() == Some(&s2c::kind::CHAT))
+            .map(|(d, _)| {
+                let c = S2CChat::decode(&d).expect("chat").0;
+                (String::from_utf8_lossy(&c.text).into_owned(), c.sound)
+            })
+            .collect()
+    }
+
     /// The first byte of every packet `p` was sent since the last call.
     fn kinds(&mut self, p: PlayerId) -> Vec<u8> {
         self.lo
@@ -1212,6 +1225,12 @@ command.add('spin', '', function() while true do end end)";
 
 /// The example module `examples/lua/flag-announcer`.
 const ANNOUNCER: &str = include_str!("../../../examples/lua/flag-announcer/main.lua");
+const ANNOUNCER_MANIFEST: &str = include_str!("../../../examples/lua/flag-announcer/module.toml");
+
+/// Writes `module.toml` for `module` in a test zone.
+fn manifest(dir: &TempDir, module: &str, text: &str) {
+    std::fs::write(dir.0.join(format!("lua/{module}/module.toml")), text).expect("write");
+}
 
 fn touch_flag(h: &mut H, p: PlayerId, fid: i16) {
     let mut buf = Vec::new();
@@ -1248,6 +1267,7 @@ fn the_flag_announcer_tells_a_classic_flag_game() {
          [flag-announcer]\nBannerSecs = 2\n"
     );
     let dir = temp_zone_with("flag-announcer", &conf, &[("flag-announcer", ANNOUNCER)]);
+    manifest(&dir, "flag-announcer", ANNOUNCER_MANIFEST);
     let mut h = H::new(&dir);
     let a = h.join("alpha-tester", true);
     let b = h.join("beta-tester", false);
@@ -1384,4 +1404,247 @@ fn the_bundled_ctf_arena_runs_the_announcer_once_uncommented() {
             .any(|t| t.starts_with("flag-announcer") && t.contains("running")),
         "{texts:?}"
     );
+}
+
+/// A level whose regions are `(name, x0..x1, y0..y1)` squares of tiles.
+fn level_with(regions: &[(&str, std::ops::Range<u32>, std::ops::Range<u32>)]) -> Vec<u8> {
+    use oss_formats::{Chunk, Level, Metadata, Region, RegionBitmap};
+    let chunks = regions
+        .iter()
+        .map(|(name, xs, ys)| {
+            let mut tiles = RegionBitmap::new();
+            for x in xs.clone() {
+                for y in ys.clone() {
+                    tiles.set(x, y, true);
+                }
+            }
+            Chunk::Region(Region::new(*name, &tiles))
+        })
+        .collect();
+    Level {
+        metadata: Some(Metadata {
+            reserved: 0,
+            chunks,
+        }),
+        ..Level::default()
+    }
+    .to_bytes()
+}
+
+/// A zone running `module` (`main.lua` and `module.toml`) on a map with
+/// the regions `base` (tiles 100–109) and `hill` (tiles 300–301 by 200).
+fn manifest_zone(module: &str, main: &str, toml: &str, section: &str) -> TempDir {
+    let conf = format!("[General]\nMap = test.lvl\n[{module}]\n{section}");
+    let dir = temp_zone_with(module, &conf, &[(module, main)]);
+    manifest(&dir, module, toml);
+    std::fs::create_dir_all(dir.0.join("maps")).expect("mkdir");
+    std::fs::write(
+        dir.0.join("maps/test.lvl"),
+        level_with(&[("base", 100..110, 100..110), ("hill", 300..302, 200..201)]),
+    )
+    .expect("write");
+    dir
+}
+
+const MODE_TOML: &str = r#"
+id = "mode"
+name = "Test mode"
+version = "0.1.0"
+api = "0.4.0"
+
+[[setting]]
+key = "RoundSecs"
+type = "int"
+label = "Round length"
+min = 10
+max = 600
+default = 60
+
+[[setting]]
+key = "On"
+type = "bool"
+label = "On"
+default = false
+
+[[setting]]
+key = "Hold"
+type = "region"
+label = "Hold area"
+
+[[setting]]
+key = "Track"
+type = "path"
+label = "Track"
+default = [[1, 1], [2, 1], [3, 1]]
+"#;
+
+const MODE_MAIN: &str = "\
+on('player.enter', function(p)
+  server.message(p.pid, settings.RoundSecs .. ' ' .. tostring(settings.On) .. ' '
+    .. settings.Hold .. ' ' .. #settings.Track .. ' ' .. settings.Track[2].x)
+end)";
+
+fn status(h: &mut H, p: PlayerId) -> Vec<String> {
+    h.take(p);
+    h.chat(p, "?luastatus");
+    h.texts(p)
+}
+
+/// A module with a manifest gets its settings typed and checked; a value it
+/// can't read takes the default, and `?luastatus` warns of it and of a key
+/// the manifest doesn't declare.
+#[test]
+fn a_module_reads_typed_settings_and_warns_of_bad_ones() {
+    let dir = manifest_zone(
+        "mode",
+        MODE_MAIN,
+        MODE_TOML,
+        "RoundSecs = 5000\nOn = yes\nHold = hill\nTrack = 4,4; 5,4\nExtra = 1\n",
+    );
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    assert!(h.texts(a).contains(&"60 true hill 2 88".to_owned()));
+    let st = status(&mut h, a);
+    assert!(
+        st.iter()
+            .any(|t| t.starts_with("mode") && t.contains("running")),
+        "{st:?}"
+    );
+    assert!(
+        st.iter()
+            .any(|t| t == "  warning: setting RoundSecs: invalid"),
+        "{st:?}"
+    );
+    assert!(
+        st.iter().any(|t| t == "  warning: setting extra: unknown"),
+        "{st:?}"
+    );
+}
+
+/// A map-bound setting the map can't satisfy stops the module from loading,
+/// and `?luastatus` says which.
+#[test]
+fn a_module_whose_region_the_map_lacks_does_not_run() {
+    let dir = manifest_zone("mode", MODE_MAIN, MODE_TOML, "Hold = lake\n");
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    assert!(h.texts(a).iter().all(|t| !t.contains("hill")));
+    let st = status(&mut h, a);
+    assert!(
+        st.iter()
+            .any(|t| t.starts_with("mode") && t.contains("stopped")),
+        "{st:?}"
+    );
+    assert!(
+        st.iter()
+            .any(|t| t.contains("setting Hold has no valid value")),
+        "{st:?}"
+    );
+}
+
+/// A manifest is refused when its id isn't the module's name, or it needs a
+/// newer API.
+#[test]
+fn a_bad_manifest_stops_the_module() {
+    for (toml, why) in [
+        (
+            MODE_TOML.replace("\"mode\"", "\"other\""),
+            "not the module's name",
+        ),
+        (
+            MODE_TOML.replace("\"0.4.0\"", "\"0.9.0\""),
+            "newer than this server's",
+        ),
+    ] {
+        let dir = manifest_zone("mode", MODE_MAIN, &toml, "Hold = hill\n");
+        let mut h = H::new(&dir);
+        let a = h.join("alpha-tester", false);
+        let st = status(&mut h, a);
+        assert!(st.iter().any(|t| t.contains("stopped")), "{st:?}");
+        assert!(st.iter().any(|t| t.contains(why)), "{why}: {st:?}");
+    }
+}
+
+/// map.* reads the arena map's regions.
+#[test]
+fn map_regions_reach_a_module() {
+    let main = "\
+on('player.enter', function(p)
+  local b = map.region('base')
+  local x, y = map.pick('hill')
+  server.message(p.pid, table.concat(map.regions(), ',') .. ' ' .. b.left .. ' ' .. b.top .. ' '
+    .. b.right .. ' ' .. b.bottom .. ' ' .. b.tiles .. ' ' .. tostring(map.contains('hill', x, y))
+    .. ' ' .. tostring(map.contains('base', 1600, 1760)) .. ' ' .. tostring(map.region('lake')))
+end)";
+    let toml = "id = \"mode\"\nname = \"M\"\nversion = \"0.1.0\"\napi = \"0.4.0\"\n";
+    let dir = manifest_zone("mode", main, toml, "");
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    let texts = h.texts(a);
+    assert!(
+        texts.contains(&"base,hill 1600 1600 1760 1760 100 true false nil".to_owned()),
+        "{texts:?}"
+    );
+}
+
+/// An arena message carries its sound to classic clients.
+#[test]
+fn an_arena_message_carries_its_sound() {
+    let src = "on('player.enter', function(p) server.arena_message('Go', 7) server.arena_message('Hush') end)";
+    let dir = temp_zone("sounds", &[("sounds", src)]);
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    let chats = h.chats(a);
+    assert!(chats.contains(&("Go".to_owned(), 7)), "{chats:?}");
+    assert!(chats.contains(&("Hush".to_owned(), 0)), "{chats:?}");
+}
+
+/// The announcer counts the flag game's wins only: an enemy taking a flag
+/// before the win delay, or a flag reset with no winner, is no win.
+#[test]
+fn the_flag_announcer_sees_no_win_without_one() {
+    use oss_server::lua::hud::Style;
+    let conf = format!(
+        "HudPack = {PACK}\n[Modules]\nAttachModules = fg_wz\n\
+         [Flag]\nFlagCount = 2\nSpawnX = 512\nSpawnY = 512\nSpawnRadius = 5\nDropRadius = 1\nWinDelay = 300\n"
+    );
+    let dir = temp_zone_with("flag-announcer", &conf, &[("flag-announcer", ANNOUNCER)]);
+    manifest(&dir, "flag-announcer", ANNOUNCER_MANIFEST);
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    let b = h.join("beta-tester", false);
+    h.set_ship(a, 1);
+    h.set_ship(b, 2);
+    oss_server::modules::game::set_freq(&mut h.zone, a, 0);
+    oss_server::modules::game::set_freq(&mut h.zone, b, 1);
+    h.tick(500);
+    let wins = |h: &mut H| {
+        banners(&hud_msgs(h, a))
+            .into_iter()
+            .filter(|(s, _)| *s == Style::Win)
+            .count()
+    };
+    wins(&mut h);
+
+    // a owns both flags; b takes one before the win delay is up
+    h.at(a, 300, 300);
+    touch_flag(&mut h, a, 0);
+    touch_flag(&mut h, a, 1);
+    drop_flags(&mut h, a);
+    h.tick(100);
+    h.at(b, 300, 300);
+    touch_flag(&mut h, b, 0);
+    h.tick(400);
+    assert_eq!(wins(&mut h), 0);
+
+    // b drops it: a owns one and b the other; a flag reset with no winner
+    drop_flags(&mut h, b);
+    touch_flag(&mut h, a, 0);
+    drop_flags(&mut h, a);
+    h.tick(100);
+    let arena = h.arena();
+    oss_server::modules::flagcore::flag_reset(&mut h.zone, arena, -1, 0);
+    h.tick(400);
+    assert_eq!(wins(&mut h), 0);
+    assert!(h.texts(b).iter().all(|t| !t.contains("wins")));
 }
