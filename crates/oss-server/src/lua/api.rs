@@ -303,7 +303,7 @@ pub enum Out {
     /// The arena's HUD state from `hud.state`, encoded when it is sent so
     /// its clock is current.
     HudState(super::hud::State),
-    /// A wallet change the ledger allowed (0.5.0): what the ledger stores.
+    /// A wallet change the ledger stored (0.5.0); the host tells the player.
     Wallet {
         /// Player.
         pid: u16,
@@ -315,10 +315,8 @@ pub enum Out {
         reason: String,
         /// The `REWARD` notice, if any.
         notice: Option<super::ledger::Notice>,
-        /// When, on the book's clock (ms).
-        at: i64,
     },
-    /// An item change the ledger allowed (0.5.0).
+    /// An item change the ledger stored (0.5.0).
     Item {
         /// Player.
         pid: u16,
@@ -332,8 +330,6 @@ pub enum Out {
         count: u16,
         /// The module's reason.
         reason: String,
-        /// When, on the book's clock (ms).
-        at: i64,
     },
 }
 
@@ -372,14 +368,21 @@ pub struct Shared {
     pub(crate) actions: (u64, u32),
     /// The module's name, as the ledger records it (0.5.0).
     pub module: String,
-    /// The ledger as the arena's modules see it now; `None`: none.
-    pub ledger: Option<Rc<RefCell<super::ledger::Book>>>,
+    /// The zone's ledger; `None`: none.
+    pub ledger: Option<Rc<RefCell<dyn super::ledger::Store>>>,
+    /// The ledger runs in the module's arena.
+    pub here: bool,
+    /// The per-call cap.
+    pub cap: super::ledger::Cap,
     /// The module's ledger access; `None`: none.
     pub access: Option<super::ledger::Access>,
     /// Host times of the module's recent changing ledger calls.
     pub(crate) changes: std::collections::VecDeque<u64>,
     /// The module has changed a balance (staff are told when it stops).
     pub used_ledger: bool,
+    /// The reasons of changes the ledger couldn't store since the host last
+    /// looked (staff are told).
+    pub failures: Vec<String>,
     /// The module's per-player data, zone-wide.
     pub pstore: Rc<RefCell<super::ledger::PlayerStore>>,
     /// The module keeps no saved data (a bundle's `store = "none"`).
@@ -446,15 +449,19 @@ impl ServerApi {
     /// Turns a call's effects into [`Out`]s, in order.
     ///
     /// After a runaway (`budget` or `memory`) only the prints are kept: what
-    /// the module asked of the zone before it was stopped is not done.
+    /// the module asked of the zone before it was stopped is not done. Its
+    /// ledger changes are kept, though: they were stored during the call, so
+    /// the player is still told.
     pub fn take(&self, effects: &[Effect], hard: bool) -> Vec<Out> {
         let mine = std::mem::take(&mut self.version.borrow_mut().effects);
         effects
             .iter()
             .filter_map(|e| match e {
                 Effect::Print(line) => Some(Out::Print(line.clone())),
-                Effect::Host(_) if hard => None,
-                Effect::Host(i) => mine.get(*i as usize).cloned(),
+                Effect::Host(i) => mine
+                    .get(*i as usize)
+                    .filter(|o| !hard || matches!(o, Out::Wallet { .. } | Out::Item { .. }))
+                    .cloned(),
                 _ => None,
             })
             .collect()

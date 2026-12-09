@@ -53,7 +53,7 @@ use crate::modules::flagcore::{
     self, CARRY_ALL, Cleanup, FlagGain, FlagGame, FlagInfo, FlagLost, FlagResetDone, FlagState,
 };
 use crate::modules::game::{ChangeAdvisor, Kill, RegionChange, ShipFreqChange};
-use crate::modules::items::{self, LedgerChange};
+use crate::modules::items;
 use crate::modules::persist;
 use crate::modules::stats::{Stats, stat};
 use crate::modules::{anticheat, mapdata};
@@ -65,7 +65,7 @@ use oss_proto::s2c::{PrizeReceive, ShipReset, WarpTo};
 use super::api::{BallView, FlagView, Out, PlayerInfo, Shared, Target};
 use super::engine::{Engine, Step};
 use super::hud;
-use super::ledger::{Access, Book, Cap, HOUR_MS, Move, PlayerStore};
+use super::ledger::{Access, Cap, PlayerStore, Store};
 use super::map::{Region, Regions};
 use super::settings::{self, Manifest, SettingsError};
 
@@ -110,9 +110,9 @@ struct ZoneLua {
     marks: HashMap<(ArenaId, String), hud::Marks<PlayerId>>,
     /// Each module's per-player data (zone-wide), players loaded so far.
     pstores: HashMap<String, Rc<RefCell<PlayerStore>>>,
-    /// The last hour's ledger changes by module and stored name, unix ms,
-    /// read from the ledger rows the first time they are needed.
-    moves: HashMap<(String, String), Vec<Move>>,
+    /// Staff alerts by module: when the last was sent (host ms) and how
+    /// many were held back since.
+    alerts: HashMap<String, (u64, u32)>,
 }
 
 impl ZoneLua {
@@ -412,8 +412,10 @@ struct ArenaView {
     commands: std::collections::BTreeSet<String>,
     flag_owner: Option<String>,
     regions: Rc<Regions>,
-    /// The ledger the arena's modules share for this dispatch.
-    book: Rc<RefCell<Book>>,
+    /// The zone's ledger, if `items` is loaded.
+    store: Option<Rc<RefCell<dyn Store>>>,
+    /// The ledger runs in the arena.
+    here: bool,
     /// The per-player data of the modules the view was made for.
     pstores: HashMap<String, Rc<RefCell<PlayerStore>>>,
 }
@@ -505,15 +507,15 @@ fn cap(cfg: &[(String, String, String)]) -> Cap {
 
 /// Where per-player data is kept: one row per module, player and key.
 const PSTORE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS lua_pstore (
-    module TEXT NOT NULL, name TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+    module TEXT NOT NULL, name TEXT NOT NULL, key BLOB NOT NULL, value BLOB NOT NULL,
     PRIMARY KEY (module, name, key))";
 
-fn load_pstore(zone: &Zone, module: &str, name: &str) -> BTreeMap<String, String> {
+fn load_pstore(zone: &Zone, module: &str, name: &str) -> BTreeMap<Vec<u8>, Vec<u8>> {
     persist::with_db(zone, |db| {
         let mut q =
             db.prepare("SELECT key, value FROM lua_pstore WHERE module = ?1 AND name = ?2")?;
         let rows = q.query_map([module, name], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        rows.collect::<rusqlite::Result<BTreeMap<String, String>>>()
+        rows.collect::<rusqlite::Result<BTreeMap<Vec<u8>, Vec<u8>>>>()
     })
     .and_then(Result::ok)
     .unwrap_or_default()
@@ -539,7 +541,7 @@ fn save_pstore(zone: &Zone, module: &str) {
             for (k, v) in ps.data.get(name).into_iter().flatten() {
                 tx.execute(
                     "INSERT INTO lua_pstore (module, name, key, value) VALUES (?1, ?2, ?3, ?4)",
-                    [module, name, k, v],
+                    rusqlite::params![module, name, k, v],
                 )?;
             }
         }
@@ -551,46 +553,13 @@ fn save_pstore(zone: &Zone, module: &str) {
     }
 }
 
-/// The ledger and per-player data the modules `modules` of `arena` see.
-fn ledger_view(
+/// The per-player data of the modules `modules`, with the arena's players
+/// loaded.
+fn pstores(
     zone: &Zone,
-    arena: ArenaId,
     players: &[PlayerInfo],
-    cfg: &[(String, String, String)],
     modules: &[String],
-) -> (Book, HashMap<String, Rc<RefCell<PlayerStore>>>) {
-    let now = items::unix_now_ms();
-    let mut book = Book {
-        here: items::ledger_ready(zone) && items::runs_in(zone, arena),
-        cap: cap(cfg),
-        offset: now - i64::try_from(now_ms(zone)).unwrap_or(0),
-        ..Book::default()
-    };
-    // a view is made every tick: the wallets are read only where a module
-    // may use them
-    let users: Vec<&String> = modules
-        .iter()
-        .filter(|m| access(cfg, m).is_some())
-        .collect();
-    if book.here && !users.is_empty() {
-        book.catalog = items::ledger_catalog(zone);
-        for p in players {
-            if let Some(purse) = items::ledger_purse(zone, PlayerId(p.pid)) {
-                book.purses.insert(p.pid, purse);
-            }
-        }
-        for m in users {
-            for purse in book.purses.values() {
-                let k = (m.clone(), purse.name.clone());
-                let cached = with_zone(zone, |zl| zl.moves.get(&k).cloned()).flatten();
-                let moves = cached
-                    .unwrap_or_else(|| items::ledger_moves(zone, m, &purse.name, now - HOUR_MS));
-                let moves = super::ledger::recent(&moves, now);
-                with_zone(zone, |zl| zl.moves.insert(k.clone(), moves.clone()));
-                book.moves.insert(k, moves);
-            }
-        }
-    }
+) -> HashMap<String, Rc<RefCell<PlayerStore>>> {
     let mut pstores = HashMap::new();
     for m in modules {
         let Some(ps) = with_zone(zone, |zl| zl.pstores.entry(m.clone()).or_default().clone())
@@ -606,7 +575,7 @@ fn ledger_view(
         }
         pstores.insert(m.clone(), ps);
     }
-    (book, pstores)
+    pstores
 }
 
 fn view(zone: &Zone, arena: ArenaId, except: Option<PlayerId>) -> ArenaView {
@@ -653,9 +622,11 @@ fn view_for(
     if let Some(e) = extra.filter(|e| !modules.iter().any(|m| m == e)) {
         modules.push(e.to_owned());
     }
-    let (book, pstores) = ledger_view(zone, arena, &players, &cfg, &modules);
+    let pstores = pstores(zone, &players, &modules);
+    let store = items::accounts(zone).map(|a| a as Rc<RefCell<dyn Store>>);
     ArenaView {
-        book: Rc::new(RefCell::new(book)),
+        here: store.is_some() && items::runs_in(zone, arena),
+        store,
         pstores,
         players,
         name: a.map(|a| a.name.clone()).unwrap_or_default(),
@@ -696,7 +667,9 @@ fn fill(name: &str, own: &BTreeMap<String, String>, sh: &mut Shared, v: &ArenaVi
     sh.regions = v.regions.clone();
     sh.module = name.to_owned();
     sh.access = access(&v.cfg, name);
-    sh.ledger = Some(v.book.clone());
+    sh.ledger = v.store.clone();
+    sh.here = v.here;
+    sh.cap = cap(&v.cfg);
     if let Some(ps) = v.pstores.get(name) {
         sh.pstore = ps.clone();
     }
@@ -870,43 +843,52 @@ fn apply(zone: &mut Zone, mut d: Done) {
                 pid,
                 money,
                 exp,
-                reason,
                 notice,
-                at,
+                ..
             } => {
                 let n = notice.map(|n| items::Notice::new(n.reason(), n.text));
-                let change = LedgerChange::Wallet { money, exp };
-                commit(
-                    zone,
-                    &d.module,
-                    d.arena,
-                    pid,
-                    &change,
-                    &reason,
-                    n.as_ref(),
-                    at,
-                );
+                if let Some(p) = here(zone, d.arena, pid) {
+                    let change = super::ledger::Change::Wallet { money, exp };
+                    items::ledger_notify(zone, p, &change, n.as_ref());
+                }
             }
             Out::Item {
                 pid,
                 key,
                 ship,
                 delta,
-                reason,
-                at,
+                count,
                 ..
             } => {
-                let change = LedgerChange::Item {
-                    key: &key,
-                    ship,
-                    delta,
-                };
-                commit(zone, &d.module, d.arena, pid, &change, &reason, None, at);
+                if let Some(p) = here(zone, d.arena, pid) {
+                    let change = super::ledger::Change::Item {
+                        key,
+                        ship,
+                        delta,
+                        count,
+                    };
+                    items::ledger_notify(zone, p, &change, None);
+                }
             }
             out => game_action(zone, d.arena, &d.module, out),
         }
     }
     save_pstore(zone, &d.module);
+    // changes the ledger couldn't store: the module was answered `failed`
+    let failures = with_running(zone, d.arena, &d.module, |r| {
+        std::mem::take(&mut r.engine.shared().borrow_mut().failures)
+    })
+    .unwrap_or_default();
+    for reason in failures {
+        staff_alert(
+            zone,
+            &d.module,
+            &format!(
+                "Lua module {} in {arena_name}: a ledger change ({reason:?}) could not be stored",
+                d.module
+            ),
+        );
+    }
     with_running(zone, d.arena, &d.module, |r| {
         for l in lines {
             if r.lines.len() == KEEP_LINES {
@@ -947,6 +929,7 @@ fn apply(zone: &mut Zone, mut d: Done) {
         if let Some(why) = why {
             staff_alert(
                 zone,
+                &d.module,
                 &format!(
                     "Lua module {} in {arena_name} stopped ({why}); it pays or charges players",
                     d.module
@@ -957,65 +940,34 @@ fn apply(zone: &mut Zone, mut d: Done) {
     settle(zone, d.arena);
 }
 
-/// Hands a change the ledger allowed to `items`, which stores it and tells
-/// the player, and counts it in the module's hourly windows. A change that
-/// can't be made any more (the player left, or storing failed) is dropped,
-/// logged and reported to staff.
-#[allow(clippy::too_many_arguments)]
-fn commit(
-    zone: &mut Zone,
-    module: &str,
-    arena: ArenaId,
-    pid: u16,
-    change: &LedgerChange<'_>,
-    reason: &str,
-    notice: Option<&items::Notice>,
-    at: i64,
-) {
-    let result = match here(zone, arena, pid) {
-        Some(p) => {
-            let name = items::ledger_purse(zone, p).map(|w| w.name);
-            items::ledger_change(zone, p, module, reason, change, notice).map(|()| name)
-        }
-        None => Err("the player left".to_owned()),
-    };
-    match result {
-        Ok(Some(name)) => {
-            let mv = match *change {
-                LedgerChange::Wallet { money, exp } => Move {
-                    at,
-                    earned_money: money.max(0).unsigned_abs(),
-                    spent_money: money.min(0).unsigned_abs(),
-                    earned_exp: exp.max(0).unsigned_abs(),
-                    spent_exp: exp.min(0).unsigned_abs(),
-                    given: 0,
-                },
-                LedgerChange::Item { delta, .. } => Move {
-                    at,
-                    given: u64::from(delta.max(0).unsigned_abs()),
-                    ..Move::default()
-                },
-            };
-            with_zone(zone, |zl| {
-                zl.moves
-                    .entry((module.to_owned(), name))
-                    .or_default()
-                    .push(mv);
-            });
-        }
-        Ok(None) => {}
-        Err(e) => {
-            let text = format!(
-                "Lua module {module}: a ledger change for player {pid} ({reason}) was not made: {e}"
-            );
-            staff_alert(zone, &text);
-        }
-    }
-}
+/// The most staff alerts one module sends in [`ALERT_EVERY_MS`].
+const ALERT_EVERY_MS: u64 = 60_000;
 
-/// Logs `text` and sends it to online staff who see moderator chat.
-fn staff_alert(zone: &mut Zone, text: &str) {
-    tracing::warn!(target: "lua", "{text}");
+/// Logs `text` and sends it to online staff who see moderator chat: at most
+/// one per module a minute, the next saying how many were held back.
+fn staff_alert(zone: &mut Zone, module: &str, text: &str) {
+    tracing::warn!(target: "lua", module, "{text}");
+    let now = now_ms(zone);
+    let held = with_zone(zone, |zl| {
+        let e = zl.alerts.entry(module.to_owned()).or_insert((0, 0));
+        if e.0 != 0 && now < e.0 + ALERT_EVERY_MS {
+            e.1 += 1;
+            None
+        } else {
+            let held = e.1;
+            *e = (now.max(1), 0);
+            Some(held)
+        }
+    })
+    .flatten();
+    let Some(held) = held else {
+        return;
+    };
+    let text = if held > 0 {
+        format!("{text} (and {held} more alerts from {module} in the last minute)")
+    } else {
+        text.to_owned()
+    };
     let Some(caps) = zone.iface::<dyn Capabilities>() else {
         return;
     };
@@ -1030,7 +982,7 @@ fn staff_alert(zone: &mut Zone, text: &str) {
         .filter(|&p| caps.has_capability(zone, p, CAP_MOD_CHAT))
         .collect();
     if let Some(c) = zone.iface::<dyn Chat>() {
-        c.send_any_message(zone, &staff, chat_type::SERVER_ERROR, 0, -1, text);
+        c.send_any_message(zone, &staff, chat_type::SERVER_ERROR, 0, -1, &text);
     }
 }
 
@@ -1524,6 +1476,7 @@ fn stop(zone: &mut Zone, arena: ArenaId, name: &str) {
             let arena_name = zone.arenas.get(arena).map(|a| a.name.clone());
             staff_alert(
                 zone,
+                name,
                 &format!(
                     "Lua module {name} in {} stopped (unloaded); it pays or charges players",
                     arena_name.unwrap_or_default()

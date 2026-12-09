@@ -81,7 +81,22 @@ pub struct PlayerData {
 #[derive(Default)]
 struct Registry(Vec<(Owner, PlayerData)>);
 
-struct Db(Connection);
+/// The zone's persist database, shared with modules that keep their own
+/// tables ([`with_db`], [`db_handle`]).
+struct Db(DbHandle);
+
+/// A handle on the zone's persist database. Lock it only for the queries at
+/// hand: never across a call into Lua or `zone.fire`.
+pub type DbHandle = std::sync::Arc<std::sync::Mutex<Connection>>;
+
+impl Db {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
+        // a panic mid-query leaves the connection usable: SQLite rolls back
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
 
 /// ASSS `CB_INTERVAL_ENDED`.
 #[derive(Debug, Clone, Copy)]
@@ -114,7 +129,13 @@ pub fn unregister_player_data(zone: &mut Zone, owner: Owner) {
 /// tables beside the player data (create them with `IF NOT EXISTS`). `None`
 /// if `persist` is not loaded.
 pub fn with_db<R>(zone: &Zone, f: impl FnOnce(&Connection) -> R) -> Option<R> {
-    zone.res.get::<Db>().map(|db| f(&db.0))
+    zone.res.get::<Db>().map(|db| f(&db.lock()))
+}
+
+/// The zone's persist database, for a module that keeps it beside the zone
+/// (the `items` ledger). `None` if `persist` is not loaded.
+pub fn db_handle(zone: &Zone) -> Option<DbHandle> {
+    zone.res.get::<Db>().map(|db| db.0.clone())
 }
 
 const GLOBAL_GROUP: &str = "(global)";
@@ -179,8 +200,9 @@ fn load_player(zone: &mut Zone, pid: PlayerId, arena: Option<ArenaId>) {
     for slot in slots(zone, arena) {
         let grp = group(zone, arena, slot.interval);
         let blob: Option<Vec<u8>> = zone.res.get::<Db>().and_then(|db| {
-            let s = serial(&db.0, &grp, slot.interval);
-            db.0.query_row(
+            let db = db.lock();
+            let s = serial(&db, &grp, slot.interval);
+            db.query_row(
                 "SELECT data FROM player_data WHERE name = ?1 AND arenagrp = ?2 AND interval = ?3 AND serial = ?4 AND key = ?5",
                 params![name, grp, slot.interval as i64, s, i64::from(slot.key)],
                 |r| r.get(0),
@@ -206,14 +228,15 @@ fn save_player(zone: &mut Zone, pid: PlayerId, arena: Option<ArenaId>) {
         let Some(db) = zone.res.get::<Db>() else {
             return;
         };
-        let s = serial(&db.0, &grp, slot.interval);
+        let db = db.lock();
+        let s = serial(&db, &grp, slot.interval);
         let r = match blob {
-            Some(b) => db.0.execute(
+            Some(b) => db.execute(
                 "INSERT INTO player_data (name, arenagrp, interval, serial, key, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT (name, arenagrp, interval, serial, key) DO UPDATE SET data = excluded.data",
                 params![name, grp, slot.interval as i64, s, i64::from(slot.key), b],
             ),
-            None => db.0.execute(
+            None => db.execute(
                 "DELETE FROM player_data WHERE name = ?1 AND arenagrp = ?2 AND interval = ?3 AND serial = ?4 AND key = ?5",
                 params![name, grp, slot.interval as i64, s, i64::from(slot.key)],
             ),
@@ -273,13 +296,14 @@ fn end_group_interval(
         save_player(zone, *pid, Some(*a));
     }
     if let Some(db) = zone.res.get::<Db>() {
+        let db = db.lock();
         let r = match &grp {
-            Some(g) => db.0.execute(
+            Some(g) => db.execute(
                 "INSERT INTO serials (arenagrp, interval, serial) VALUES (?1, ?2, 1)
                  ON CONFLICT (arenagrp, interval) DO UPDATE SET serial = serial + 1",
                 params![g, interval as i64],
             ),
-            None => db.0.execute(
+            None => db.execute(
                 "UPDATE serials SET serial = serial + 1 WHERE interval = ?1",
                 params![interval as i64],
             ),
@@ -355,7 +379,8 @@ impl Module for PersistModule {
             module: "persist".into(),
             reason: e.to_string(),
         })?;
-        zone.res.insert(Db(conn));
+        zone.res
+            .insert(Db(std::sync::Arc::new(std::sync::Mutex::new(conn))));
         zone.reg
             .provide::<dyn Persist>(me, Scope::Global, Arc::new(PersistImpl));
         let secs = u64::try_from(zone.cfg.global().get_int("Persist", "SyncSeconds", 180))

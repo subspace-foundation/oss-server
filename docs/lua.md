@@ -209,14 +209,17 @@ Key = gate-badge             ; 1-32 of a-z, 0-9, _ and -
 An item without a `Key` can't be reached from Lua. The hourly limits are
 rolling windows taken from the ledger rows, so they hold across reloads,
 reconnects and restarts. A module's changing calls are also limited to 20 a
-second. Calls are answered from the ledger as it was when the call began;
-the change is stored right after the call, in one transaction. If storing
-fails then, the change is dropped, and online staff who see moderator chat
-are told. They are also told when a module that has changed a balance is
-stopped: unloaded, or disabled for overruns.
+second. A change is stored before the call returns, in one transaction
+with its ledger row, so every later call sees it, including one made from
+an event the module's own action set off. If it can't be stored, the call
+answers `failed` and nothing changes. The player is told (`REWARD`,
+`INVENTORY`) when the module's handler returns. Online staff who see
+moderator chat are told of a change that couldn't be stored, and when a
+module that has changed a balance is stopped (unloaded, or disabled for
+overruns), at most once a minute per module.
 
 `pstore.get(pid, key)` and `pstore.set(pid, key, value)` keep up to 4 KiB of
-strings per player and module, keyed by the player's name, in the persist
+strings (any bytes) per player and module, keyed by the player's name, in the persist
 database (`lua_pstore`), so a streak or a chosen look follows the player
 into any arena the module runs in.
 

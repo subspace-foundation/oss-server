@@ -89,6 +89,17 @@ on('chat.message', function(p, kind, text)
   elseif op == 'note' then pstore.set(id, 'note', arg) say(id, 'noted')
   elseif op == 'read' then say(id, pstore.get(id, 'note'))
   elseif op == 'spin' then while true do end
+  elseif op == 'nest' then
+    nesting = true
+    say(id, 'outer', wallet.debit(id, { money = 200 }, 'outer'))
+    player.set_ship(id, 1)
+  end
+end)
+-- a ship change the module made itself runs this inside its own dispatch
+on('player.ship', function(p)
+  if nesting then
+    nesting = false
+    say(p.pid, 'inner', wallet.debit(p.pid, { money = 200 }, 'inner'))
   end
 end)
 "#;
@@ -438,7 +449,21 @@ fn per_player_data_follows_the_player_across_a_restart() {
 }
 
 #[test]
-fn a_change_that_cannot_be_stored_is_dropped_and_staff_are_told() {
+fn a_nested_dispatch_sees_the_outer_change_and_holds_the_limit() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", false);
+    let got = h.ask(p, "nest");
+    assert!(got.contains(&"outer 200 0".to_owned()), "{got:?}");
+    assert!(
+        got.contains(&"inner nil rate".to_owned()),
+        "the inner debit sees the outer one: {got:?}"
+    );
+    assert_eq!(h.money(p), 800);
+}
+
+#[test]
+fn a_change_that_cannot_be_stored_answers_failed_and_changes_nothing() {
     let dir = temp_zone();
     let mut h = H::new(&dir);
     let p = h.join("alpha-pilot", false);
@@ -448,12 +473,31 @@ fn a_change_that_cannot_be_stored_is_dropped_and_staff_are_told() {
     .expect("persist")
     .expect("rename");
     let got = h.ask(p, "credit 100");
+    assert!(got.contains(&"nil failed".to_owned()), "{got:?}");
     assert!(
         got.iter()
-            .any(|t| t.contains("Lua module bank") && t.contains("was not made")),
-        "{got:?}"
+            .any(|t| t.contains("Lua module bank") && t.contains("\"test pay\"")),
+        "staff are told, the reason quoted: {got:?}"
     );
     assert_eq!(h.money(p), 1000, "nothing changed");
+    assert_eq!(h.ask(p, "get"), ["1000 0"]);
+    // a second failure within the minute is held back, then counted
+    let got = h.ask(p, "credit 100");
+    assert_eq!(got, ["nil failed"], "no second alert: {got:?}");
+    h.tick(6100);
+    let got = h.ask(p, "credit 100");
+    assert!(
+        got.iter().any(|t| t.contains("and 1 more")),
+        "the next alert counts the held one: {got:?}"
+    );
+    // once the store works again, so does the module
+    persist::with_db(&h.zone, |db| {
+        db.execute_batch("ALTER TABLE items_ledger_away RENAME TO items_ledger")
+    })
+    .expect("persist")
+    .expect("rename");
+    assert_eq!(h.ask(p, "credit 100"), ["100 0"]);
+    assert_eq!(h.money(p), 1100);
 }
 
 /// `p` makes the module run away until it is stopped; what `p` was told.

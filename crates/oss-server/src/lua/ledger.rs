@@ -1,14 +1,14 @@
 //! The globals `lua-server-api` 0.5.0 adds: `wallet` and `items`, which go
 //! through the zone's native ledger, and `pstore`, per-player data.
 //!
-//! A module never writes a balance. Before each call the host gives every
-//! module of the arena the same [`Book`]: the wallets of the arena's players,
-//! the catalogue's item keys, the per-call cap and the hourly windows, taken
-//! from the ledger. A call is checked against the book in the order of the
-//! spec's codes; one that passes changes the book, so later calls (of this
-//! module or another in the same dispatch) see it, and records an [`Out`]
-//! that the host hands to the ledger after the call, which stores it in one
-//! transaction and tells the player.
+//! A module never writes a balance. A call is checked, in the order of the
+//! spec's codes, against the zone's ledger itself (a [`Store`]: the `items`
+//! module's accounts in a zone, a [`Book`] in the conformance tests), and
+//! one that passes is stored there, in one transaction, before the call
+//! returns: all of it or, answered `failed`, none of it. Later calls, of
+//! this module or any other, nested or not, see it. The call also records
+//! an [`Out`], from which the host tells the player (`REWARD`, `INVENTORY`)
+//! once the call is over.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -75,13 +75,11 @@ impl Default for Cap {
     }
 }
 
-/// One player's wallet as the ledger holds it.
+/// One player's wallet as a module sees it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Purse {
     /// The name the ledger keeps it under (the windows' key).
     pub name: String,
-    /// The player's ship, 0-7, or 8 spectating.
-    pub ship: u8,
     /// Money.
     pub money: u32,
     /// Experience.
@@ -93,7 +91,7 @@ pub struct Purse {
 /// One change, as the hourly limits count it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Move {
-    /// When, on the book's clock (ms).
+    /// When, on the store's clock (ms).
     pub at: i64,
     /// Money credited.
     pub earned_money: u64,
@@ -107,23 +105,160 @@ pub struct Move {
     pub given: u64,
 }
 
-/// The ledger as the modules of an arena see it during one dispatch.
+impl Move {
+    fn add(&mut self, m: &Move) {
+        self.earned_money += m.earned_money;
+        self.earned_exp += m.earned_exp;
+        self.spent_money += m.spent_money;
+        self.spent_exp += m.spent_exp;
+        self.given += m.given;
+    }
+}
+
+/// The sum of `moves` that count at `t`: every change after `t - HOUR_MS`.
+/// A change stamped later than `t` (the clock stepped back) still counts.
+pub fn window(moves: &[Move], t: i64) -> Move {
+    let mut sum = Move::default();
+    for m in moves.iter().filter(|m| m.at > t - HOUR_MS) {
+        sum.add(m);
+    }
+    sum
+}
+
+/// What a change the ledger allowed does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Money and experience moved (negative for a debit).
+    Wallet {
+        /// Money.
+        money: i64,
+        /// Experience.
+        exp: i64,
+    },
+    /// Items of `key` moved in hull `ship` (negative for a take), leaving
+    /// `count`.
+    Item {
+        /// Item key.
+        key: String,
+        /// Hull, 0-7.
+        ship: u8,
+        /// Items moved.
+        delta: i32,
+        /// The hull's count afterwards.
+        count: u16,
+    },
+}
+
+/// A change to store: whose, by which module, why, when, and what.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commit {
+    /// Player.
+    pub pid: u16,
+    /// The module's name.
+    pub module: String,
+    /// The module's reason.
+    pub reason: String,
+    /// When, on the store's clock.
+    pub at: i64,
+    /// The change.
+    pub change: Change,
+}
+
+/// The ledger a module's calls go to.
+pub trait Store: std::fmt::Debug {
+    /// `pid`'s wallet, if they have one.
+    fn purse(&self, pid: u16) -> Option<Purse>;
+    /// The most one hull holds of `key`, if the catalogue has it.
+    fn most(&self, key: &str) -> Option<u16>;
+    /// The store's clock (ms), never going back; `host` is host time.
+    fn now(&mut self, host: u64) -> i64;
+    /// What `module` moved for the player stored as `name` in the hour
+    /// before `t`.
+    fn window(&mut self, module: &str, name: &str, t: i64) -> Move;
+    /// Stores `c`, all of it or none: the wallet, the hull and the ledger
+    /// row with the module and reason, in one transaction, then counts it
+    /// in the windows. `Err` if it couldn't be stored; nothing changed then.
+    fn commit(&mut self, c: &Commit) -> Result<(), String>;
+}
+
+/// An in-memory ledger: the conformance tests' (`host.ledger`).
 #[derive(Clone, Debug, Default)]
 pub struct Book {
-    /// The ledger runs in the arena.
-    pub here: bool,
     /// Changes can't be stored.
     pub fail: bool,
-    /// The per-call cap.
-    pub cap: Cap,
     /// Item key → the most one hull holds.
     pub catalog: BTreeMap<String, u16>,
-    /// The arena's players with a wallet, by pid.
+    /// Wallets, by pid.
     pub purses: BTreeMap<u16, Purse>,
-    /// The last hour's changes, by module and [`Purse::name`].
+    /// Changes, by module and [`Purse::name`].
     pub moves: HashMap<(String, String), Vec<Move>>,
-    /// The book's clock minus host time, in ms.
-    pub offset: i64,
+}
+
+impl Store for Book {
+    fn purse(&self, pid: u16) -> Option<Purse> {
+        self.purses.get(&pid).cloned()
+    }
+
+    fn most(&self, key: &str) -> Option<u16> {
+        self.catalog.get(key).copied()
+    }
+
+    fn now(&mut self, host: u64) -> i64 {
+        i64::try_from(host).unwrap_or(i64::MAX)
+    }
+
+    fn window(&mut self, module: &str, name: &str, t: i64) -> Move {
+        let k = (module.to_owned(), name.to_owned());
+        window(self.moves.get(&k).map_or(&[], Vec::as_slice), t)
+    }
+
+    fn commit(&mut self, c: &Commit) -> Result<(), String> {
+        if self.fail {
+            return Err("the test ledger fails".into());
+        }
+        let p = self.purses.get_mut(&c.pid).ok_or("no wallet")?;
+        let name = p.name.clone();
+        let mv = apply(p, c)?;
+        self.moves
+            .entry((c.module.clone(), name))
+            .or_default()
+            .push(mv);
+        Ok(())
+    }
+}
+
+/// Applies `c` to `p`; what the hourly limits count of it.
+pub fn apply(p: &mut Purse, c: &Commit) -> Result<Move, String> {
+    let mut mv = Move {
+        at: c.at,
+        ..Move::default()
+    };
+    match &c.change {
+        Change::Wallet { money, exp } => {
+            p.money =
+                u32::try_from(i64::from(p.money) + money).map_err(|_| "money out of range")?;
+            p.exp = u32::try_from(i64::from(p.exp) + exp).map_err(|_| "exp out of range")?;
+            mv.earned_money = money.max(&0).unsigned_abs();
+            mv.spent_money = money.min(&0).unsigned_abs();
+            mv.earned_exp = exp.max(&0).unsigned_abs();
+            mv.spent_exp = exp.min(&0).unsigned_abs();
+        }
+        Change::Item {
+            key,
+            ship,
+            delta,
+            count,
+        } => {
+            let hull = p.hulls.get_mut(usize::from(*ship)).ok_or("no such hull")?;
+            if *count == 0 {
+                hull.remove(key);
+            } else {
+                hull.insert(key.clone(), *count);
+            }
+            mv.given = u64::from(delta.max(&0).unsigned_abs());
+        }
+    }
+    Ok(mv)
 }
 
 /// A REWARD notice a module gave with a change.
@@ -147,11 +282,11 @@ impl Notice {
 }
 
 /// Per-player data of one module, zone-wide: player name (lower case) →
-/// key → value.
+/// key → value, both raw bytes.
 #[derive(Debug, Default)]
 pub struct PlayerStore {
     /// The data of the players loaded so far.
-    pub data: BTreeMap<String, BTreeMap<String, String>>,
+    pub data: BTreeMap<String, BTreeMap<Vec<u8>, Vec<u8>>>,
     /// Players whose data changed since the host last saved it.
     pub dirty: BTreeSet<String>,
 }
@@ -200,20 +335,8 @@ enum Answer {
     Count(u16),
 }
 
-fn window(moves: &[Move], t: i64) -> Move {
-    let mut sum = Move::default();
-    for m in moves.iter().filter(|m| t - HOUR_MS < m.at && m.at <= t) {
-        sum.earned_money += m.earned_money;
-        sum.earned_exp += m.earned_exp;
-        sum.spent_money += m.spent_money;
-        sum.spent_exp += m.spent_exp;
-        sum.given += m.given;
-    }
-    sum
-}
-
-/// Checks a call against the book and, if it passes and changes something,
-/// applies it there and records it. `now` is host time.
+/// Checks a call against the store and, if it passes and changes something,
+/// stores it there and records it. `now` is host time.
 fn call(
     sh: &mut Shared,
     (v, host): (&Rc<RefCell<Version>>, &Host),
@@ -234,27 +357,31 @@ fn call(
     if zero || op.key().is_some_and(|k| !access.items.contains(k)) {
         return Err("not_allowed");
     }
-    let Some(book) = sh.ledger.clone() else {
+    let Some(store) = sh.ledger.clone() else {
         return Err("not_allowed");
     };
-    let mut book = book.borrow_mut();
-    if !book.here {
+    let mut store = store.borrow_mut();
+    if !sh.here {
         return Err("not_here");
     }
-    let Some(purse) = u16::try_from(pid).ok().and_then(|p| book.purses.get(&p)) else {
+    // only the arena's players, then only those with a wallet
+    let player = u16::try_from(pid)
+        .ok()
+        .and_then(|p| sh.players.iter().find(|pl| pl.pid == p));
+    let Some((pid, cur_ship)) = player.map(|pl| (pl.pid, pl.ship)) else {
+        return Err("no_wallet");
+    };
+    let Some(purse) = store.purse(pid) else {
         return Err("no_wallet");
     };
     let most = match op.key() {
-        Some(k) => match book.catalog.get(k) {
-            Some(m) => *m,
-            None => return Err("unknown_item"),
-        },
+        Some(k) => store.most(k).ok_or("unknown_item")?,
         None => 0,
     };
     let ship = match op.ship() {
         Some(s) => s,
-        None if op.key().is_some() && purse.ship >= 8 => return Err("wrong_ship"),
-        None => purse.ship,
+        None if op.key().is_some() && cur_ship >= 8 => return Err("wrong_ship"),
+        None => cur_ship.min(7),
     };
     let held = op
         .key()
@@ -266,7 +393,7 @@ fn call(
         _ => {}
     }
     // cap
-    let cap = book.cap;
+    let cap = sh.cap;
     let over = match op {
         Op::Credit(m, e) | Op::Debit(m, e) => *m > cap.money || *e > cap.exp,
         Op::Give(_, n, _) | Op::Take(_, n, _) => u32::from(*n) > cap.items,
@@ -285,8 +412,7 @@ fn call(
         _ => {}
     }
     // what it would apply
-    let mut mv = Move::default();
-    let (dm, de, count) = match op {
+    let change = match op {
         Op::Credit(m, e) => {
             let am = purse.money.saturating_add(*m) - purse.money;
             let ae = purse.exp.saturating_add(*e) - purse.exp;
@@ -294,36 +420,46 @@ fn call(
                 // nothing to add: no change, no row, no count
                 return Ok(Answer::Pair(0, 0));
             }
-            mv.earned_money = u64::from(am);
-            mv.earned_exp = u64::from(ae);
-            (i64::from(am), i64::from(ae), 0)
+            Change::Wallet {
+                money: i64::from(am),
+                exp: i64::from(ae),
+            }
         }
-        Op::Debit(m, e) => {
-            mv.spent_money = u64::from(*m);
-            mv.spent_exp = u64::from(*e);
-            (-i64::from(*m), -i64::from(*e), 0)
+        Op::Debit(m, e) => Change::Wallet {
+            money: -i64::from(*m),
+            exp: -i64::from(*e),
+        },
+        Op::Give(k, n, _) | Op::Take(k, n, _) => {
+            let give = matches!(op, Op::Give(..));
+            Change::Item {
+                key: k.clone(),
+                ship,
+                delta: if give { i32::from(*n) } else { -i32::from(*n) },
+                count: if give { held + n } else { held - n },
+            }
         }
-        Op::Give(_, n, _) => {
-            mv.given = u64::from(*n);
-            (0, 0, held + n)
-        }
-        Op::Take(_, n, _) => (0, 0, held - n),
-        _ => (0, 0, 0),
+        Op::Get | Op::Count(..) => return Err("no_wallet"),
     };
     // rate
-    let t = i64::try_from(now)
-        .unwrap_or(i64::MAX)
-        .saturating_add(book.offset);
-    let wkey = (sh.module.clone(), purse.name.clone());
-    let sum = window(book.moves.get(&wkey).map_or(&[], Vec::as_slice), t);
+    let t = store.now(now);
+    let mut sum = store.window(&sh.module, &purse.name, t);
+    let mut probe = purse.clone();
+    let c = Commit {
+        pid,
+        module: sh.module.clone(),
+        reason: reason.to_owned(),
+        at: t,
+        change,
+    };
+    sum.add(&apply(&mut probe, &c).map_err(|_| "failed")?);
     let earn = u64::from(access.earn_per_player_hour);
     let spend = u64::from(access.spend_per_player_hour);
-    let past = sum.earned_money + mv.earned_money > earn
-        || sum.earned_exp + mv.earned_exp > earn
-        || sum.spent_money + mv.spent_money > spend
-        || sum.spent_exp + mv.spent_exp > spend
-        || sum.given + mv.given > u64::from(access.items_per_player_hour);
-    if past {
+    if sum.earned_money > earn
+        || sum.earned_exp > earn
+        || sum.spent_money > spend
+        || sum.spent_exp > spend
+        || sum.given > u64::from(access.items_per_player_hour)
+    {
         return Err("rate");
     }
     // busy
@@ -334,47 +470,38 @@ fn call(
         return Err("busy");
     }
     // failed
-    if book.fail {
+    if let Err(e) = store.commit(&c) {
+        tracing::warn!(target: "lua", module = %sh.module, pid, "ledger change not stored: {e}");
+        sh.failures.push(c.reason);
         return Err("failed");
     }
     sh.changes.push_back(now);
     sh.used_ledger = true;
-    mv.at = t;
-    book.moves.entry(wkey).or_default().push(mv);
-    let pid = u16::try_from(pid).unwrap_or(0);
-    let Some(purse) = book.purses.get_mut(&pid) else {
-        return Err("no_wallet");
-    };
-    let reason = reason.to_owned();
-    match op {
-        Op::Credit(..) | Op::Debit(..) => {
-            purse.money = u32::try_from(i64::from(purse.money) + dm).unwrap_or(0);
-            purse.exp = u32::try_from(i64::from(purse.exp) + de).unwrap_or(0);
+    let Commit { reason, change, .. } = c;
+    match change {
+        Change::Wallet { money, exp } => {
             record(
                 v,
                 host,
                 Out::Wallet {
                     pid,
-                    money: dm,
-                    exp: de,
+                    money,
+                    exp,
                     reason,
                     notice,
-                    at: t,
                 },
             );
             Ok(Answer::Pair(
-                u32::try_from(dm.unsigned_abs()).unwrap_or(0),
-                u32::try_from(de.unsigned_abs()).unwrap_or(0),
+                u32::try_from(money.unsigned_abs()).unwrap_or(0),
+                u32::try_from(exp.unsigned_abs()).unwrap_or(0),
             ))
         }
-        _ => {
-            let key = op.key().unwrap_or_default().to_owned();
-            let hull = &mut purse.hulls[usize::from(ship)];
-            if count == 0 {
-                hull.remove(&key);
-            } else {
-                hull.insert(key.clone(), count);
-            }
+        Change::Item {
+            key,
+            ship,
+            delta,
+            count,
+        } => {
             record(
                 v,
                 host,
@@ -382,10 +509,9 @@ fn call(
                     pid,
                     key,
                     ship,
-                    delta: i32::from(count) - i32::from(held),
+                    delta,
                     count,
                     reason,
-                    at: t,
                 },
             );
             Ok(Answer::Count(count))
@@ -560,7 +686,7 @@ pub(crate) fn install(api: &ServerApi, lua: &Lua, env: &Table, host: &Host) -> m
             }
             let ps = sh.pstore.borrow();
             match ps.data.get(&name).and_then(|m| m.get(&key)) {
-                Some(v) => Ok(LuaValue::String(lua.create_string(v)?)),
+                Some(v) => Ok(LuaValue::String(lua.create_string(v.as_slice())?)),
                 None => Ok(LuaValue::Nil),
             }
         })?,
@@ -574,7 +700,7 @@ pub(crate) fn install(api: &ServerApi, lua: &Lua, env: &Table, host: &Host) -> m
             let key = pstore_key(&key)?;
             let value = match &value {
                 LuaValue::Nil => None,
-                LuaValue::String(v) => Some(String::from_utf8_lossy(&v.as_bytes()).into_owned()),
+                LuaValue::String(v) => Some(v.as_bytes().to_vec()),
                 _ => return Err(runtime("a saved value must be a string or nil")),
             };
             if sh.store_none {
@@ -615,21 +741,43 @@ fn player_name(sh: &Shared, p: &LuaValue) -> mlua::Result<String> {
         .ok_or_else(|| runtime("no such player in the arena"))
 }
 
-fn pstore_key(key: &LuaValue) -> mlua::Result<String> {
+fn pstore_key(key: &LuaValue) -> mlua::Result<Vec<u8>> {
     let b = string(key, "a saved-data key")?;
     if b.is_empty() || b.len() > MAX_PSTORE_KEY {
         return Err(runtime(format!(
             "a saved-data key is 1 to {MAX_PSTORE_KEY} bytes"
         )));
     }
-    Ok(String::from_utf8_lossy(&b).into_owned())
+    Ok(b)
 }
 
-/// The changes in `moves` that still count at `t` (book clock).
+/// The changes in `moves` that still count at `t` (store clock).
 pub fn recent(moves: &[Move], t: i64) -> Vec<Move> {
     moves
         .iter()
-        .filter(|m| t - HOUR_MS < m.at)
+        .filter(|m| m.at > t - HOUR_MS)
         .copied()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn earned(at: i64, money: u64) -> Move {
+        Move {
+            at,
+            earned_money: money,
+            ..Move::default()
+        }
+    }
+
+    #[test]
+    fn a_window_counts_the_last_hour_and_rows_stamped_later() {
+        let moves = [earned(0, 1), earned(1000, 10), earned(9_000_000, 100)];
+        // (t - 1h, t]: 0 is out at 3_600_000, 1000 in
+        assert_eq!(window(&moves, 3_600_000).earned_money, 110);
+        // the clock stepped back to 2000: the row stamped later still counts
+        assert_eq!(window(&moves, 2000).earned_money, 111);
+    }
 }

@@ -289,7 +289,12 @@ fn ledger(host: &Json, s: &mut Shared) {
                 kv.as_object()
                     .unwrap()
                     .iter()
-                    .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_owned()))
+                    .map(|(k, v)| {
+                        (
+                            k.as_bytes().to_vec(),
+                            v.as_str().unwrap().as_bytes().to_vec(),
+                        )
+                    })
                     .collect(),
             );
         }
@@ -309,14 +314,14 @@ fn ledger(host: &Json, s: &mut Shared) {
         items_per_player_hour: n(&a["items_per_player_hour"], 0),
     });
     let c = Cap::default();
+    s.here = l["here"].as_bool().unwrap_or(true);
+    s.cap = Cap {
+        money: n(&l["cap"]["money"], c.money),
+        exp: n(&l["cap"]["exp"], c.exp),
+        items: n(&l["cap"]["items"], c.items),
+    };
     let mut book = Book {
-        here: l["here"].as_bool().unwrap_or(true),
         fail: l["fail"].as_bool().unwrap_or(false),
-        cap: Cap {
-            money: n(&l["cap"]["money"], c.money),
-            exp: n(&l["cap"]["exp"], c.exp),
-            items: n(&l["cap"]["items"], c.items),
-        },
         catalog: l["catalog"]
             .as_object()
             .map(|o| {
@@ -334,7 +339,6 @@ fn ledger(host: &Json, s: &mut Shared) {
         };
         let mut purse = Purse {
             name: p.name.to_ascii_lowercase(),
-            ship: p.ship,
             money: w["money"].as_u64().unwrap() as u32,
             exp: w["exp"].as_u64().unwrap() as u32,
             ..Purse::default()
