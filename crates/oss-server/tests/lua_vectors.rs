@@ -37,7 +37,7 @@ const SANDBOX: [(&str, &str, usize); 5] = [
     (
         "limits",
         include_str!("vectors/extensions/lua-sandbox/limits.json"),
-        43,
+        44,
     ),
     (
         "require",
@@ -46,10 +46,11 @@ const SANDBOX: [(&str, &str, usize); 5] = [
     ),
 ];
 
-/// Host time only: the CPU-time checks (SHOULDs on the real clock) are off.
+/// Host time only: the wall-clock backstop (SHOULDs on the real clock) is
+/// off. The instruction budgets stay on.
 fn limits() -> Limits {
     Limits {
-        cpu_per_second: None,
+        wall_per_second: None,
         call_time: None,
         ..Limits::default()
     }
