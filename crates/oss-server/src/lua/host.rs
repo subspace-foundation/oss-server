@@ -61,7 +61,10 @@ use oss_proto::s2c::{PrizeReceive, ShipReset, WarpTo};
 
 use super::api::{BallView, FlagView, Out, PlayerInfo, Shared, Target};
 use super::engine::{Engine, Step};
+use super::hud;
 
+/// The pack game HUD messages go to when `[Lua] HudPack` doesn't say.
+pub const DEFAULT_HUD_PACK: &str = "foundation.round-hud";
 /// `print` lines kept per module for `?luastatus`.
 const KEEP_LINES: usize = 5;
 /// Longest module name.
@@ -85,6 +88,8 @@ struct ZoneLua {
     flag_owner: HashMap<ArenaId, (String, Arc<dyn FlagGame>)>,
     /// The module commands registered for each arena: module → name → help.
     commands: HashMap<ArenaId, BTreeMap<String, BTreeMap<String, String>>>,
+    /// Each arena's game HUD state.
+    hud: HashMap<ArenaId, hud::Feed<PlayerId>>,
 }
 
 thread_local! {
@@ -710,9 +715,18 @@ fn game_action(zone: &mut Zone, arena: ArenaId, module: &str, out: Out) {
                 },
             );
         }
-        Out::Hud(_) => {
-            // The game HUD host comes with the game-hud pack's delivery.
-            tracing::debug!(target: "lua", module, "game HUD message not sent: no HUD host yet");
+        Out::HudState(state) => {
+            let now = now_ms(zone);
+            with_zone(zone, |zl| {
+                zl.hud.entry(arena).or_default().set(module, state, now);
+            });
+        }
+        Out::Hud(payload) => {
+            // banners and points go at once
+            let pack = hud_pack(zone, arena);
+            for p in hud_holders(zone, arena, &pack) {
+                extension::send_data(zone, p, &pack, &payload);
+            }
         }
         // registered by `settle`
         Out::CommandAdd(_) => {}
@@ -911,6 +925,15 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
         });
         if let Some((step, pack)) = step {
             tracing::info!(target: "lua", arena = %arena_name, module = name, ok = step.result.is_ok(), "reloaded");
+            // like its commands and flags, the old version's HUD state goes;
+            // the new one sets its own
+            if step.result.is_ok() {
+                with_zone(zone, |zl| {
+                    if let Some(f) = zl.hud.get_mut(&arena) {
+                        f.drop_owner(name);
+                    }
+                });
+            }
             apply(
                 zone,
                 Done {
@@ -992,6 +1015,12 @@ fn stop(zone: &mut Zone, arena: ArenaId, name: &str) {
             },
         );
     }
+    // after its last effects: nothing it did may bring its state back
+    with_zone(zone, |zl| {
+        if let Some(f) = zl.hud.get_mut(&arena) {
+            f.drop_owner(name);
+        }
+    });
 }
 
 fn running_names(zone: &Zone, arena: ArenaId) -> Vec<String> {
@@ -1035,6 +1064,7 @@ fn stop_all(zone: &mut Zone, arena: ArenaId) {
         ZONES.with(|z| {
             if let Some(zl) = z.borrow_mut().get_mut(&k) {
                 zl.arenas.remove(&arena);
+                zl.hud.remove(&arena);
             }
         });
     }
@@ -1069,7 +1099,12 @@ fn on_player(zone: &mut Zone, ev: &PlayerAction) {
             }
         }
         Action::LeaveArena => {
-            with_zone(zone, |zl| zl.dead.remove(&ev.player));
+            with_zone(zone, |zl| {
+                zl.dead.remove(&ev.player);
+                if let Some(f) = zl.hud.get_mut(&arena) {
+                    f.forget(ev.player);
+                }
+            });
             each(zone, arena, None, Some(ev.player), |e, now| {
                 e.fire("player.leave", std::slice::from_ref(&p), now)
             });
@@ -1294,6 +1329,9 @@ fn tick(zone: &mut Zone) -> bool {
     for arena in arenas {
         each(zone, arena, None, None, |e, now| e.advance_to(now));
     }
+    if zone.now().0.is_multiple_of(HUD_CHECK_TICKS) {
+        send_hud_states(zone);
+    }
     if zone.now().0.is_multiple_of(TICKS_PER_SECOND) {
         ZONES.with(|z| {
             if let Some(zl) = z.borrow().get(&k) {
@@ -1305,6 +1343,54 @@ fn tick(zone: &mut Zone) -> bool {
         });
     }
     true
+}
+
+/// How often HUD states are checked: every 100 ms, the least gap between two.
+const HUD_CHECK_TICKS: u64 = TICKS_PER_SECOND / 10;
+
+/// The pack an arena's game HUD messages go to: `[Lua] HudPack`.
+fn hud_pack(zone: &Zone, arena: ArenaId) -> String {
+    zone.arenas
+        .get(arena)
+        .and_then(|a| a.cfg.get("Lua", "HudPack"))
+        .map(str::trim)
+        .filter(|p| extension::valid_pack_id(p))
+        .unwrap_or(DEFAULT_HUD_PACK)
+        .to_owned()
+}
+
+/// The players in `arena` who hold `pack`.
+fn hud_holders(zone: &Zone, arena: ArenaId, pack: &str) -> std::collections::HashSet<PlayerId> {
+    zone.players
+        .in_arena(arena)
+        .filter(|p| p.status == PlayerStatus::Playing)
+        .map(|p| p.id)
+        .filter(|&p| extension::has_pack(zone, p, pack))
+        .collect()
+}
+
+/// Sends each arena's HUD state to those who are due it.
+fn send_hud_states(zone: &mut Zone) {
+    let Some(arenas) = with_zone(zone, |zl| {
+        zl.hud.retain(|_, f| !f.is_empty());
+        zl.hud.keys().copied().collect::<Vec<_>>()
+    }) else {
+        return;
+    };
+    let now = now_ms(zone);
+    for arena in arenas {
+        let pack = hud_pack(zone, arena);
+        let holders = hud_holders(zone, arena, &pack);
+        let due = with_zone(zone, |zl| {
+            zl.hud.get_mut(&arena).and_then(|f| f.due(now, &holders))
+        })
+        .flatten();
+        if let Some((payload, to)) = due {
+            for p in to {
+                extension::send_data(zone, p, &pack, &payload);
+            }
+        }
+    }
 }
 
 struct Advisor;

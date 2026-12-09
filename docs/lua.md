@@ -39,6 +39,14 @@ Directory = lua            ; where module folders live
 StoreDirectory = data/lua  ; saved data, <StoreDirectory>/<arena>/<name>.json
 ```
 
+and for an arena:
+
+```ini
+; arena.conf
+[Lua]
+HudPack = foundation.round-hud  ; the pack hud.* messages go to
+```
+
 Paths are relative to the zone directory. Saved data is kept only for
 arena and module names made of letters, digits, `_` and `-` (up to 64
 bytes); any other name runs without saved data.
@@ -90,11 +98,21 @@ read its own settings.
   clients expect: the module hears `flag.drop` with reason `death` and then
   `flag.pickup` for the killer. For every other reason, the flag lands where
   the carrier was, as the spec says.
-- `hud.*` calls are checked and counted, but this version only logs the
-  messages; sending them to players arrives with the game HUD host.
+- `hud.*` sends the [game HUD](https://github.com/subspace-foundation/subspace-extensions/blob/main/spec/game-hud.md)
+  messages to the arena's players who hold the HUD pack, named by
+  `[Lua] HudPack` (default `foundation.round-hud`). Banners and points go
+  at once. The state goes when it changes (at most 10 times a second), every
+  5 seconds, and to a player who enters the arena or loads the pack, each
+  time with a running clock as it stands then. It ends when its module stops
+  or reloads, and the new version sets its own; a `hud.state` call in a
+  `module.unload` handler is ignored. Banner and objective text must be
+  UTF-8.
+  Players without the pack see none of it, so a mode should also say what
+  happens in arena messages.
 
 ## Tests
 
 `crates/oss-server/tests/lua_vectors.rs` runs the spec's conformance vectors
-for the server API. `crates/oss-server/tests/lua_zone.rs` runs modules in a
+for the server API, and `crates/oss-server/tests/gamehud_vectors.rs` those of
+the game HUD messages. `crates/oss-server/tests/lua_zone.rs` runs modules in a
 test zone.

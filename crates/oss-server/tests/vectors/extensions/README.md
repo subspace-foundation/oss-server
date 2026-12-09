@@ -34,3 +34,7 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `d257c9ef748ff1692e3a26f898f134b2a1af270c`, lua-sandbox 0.2.0): the `run` operation with
   the `common` profile, which every profile must pass; `tests/lua_vectors.rs`
   runs them under the server profile and checks the case counts.
+- `game-hud/messages.json` (copied at commit
+  `d257c9ef748ff1692e3a26f898f134b2a1af270c`, game-hud 0.1.0): `decode` and
+  `encode`, which `oss_server::lua::hud` implements;
+  `tests/gamehud_vectors.rs` runs them and checks the case count.

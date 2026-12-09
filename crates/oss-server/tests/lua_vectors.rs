@@ -125,6 +125,7 @@ fn out_json(o: &Out) -> Json {
         Out::BallPlace { id, x, y } => json!({ "ball_place": { "id": id, "x": x, "y": y } }),
         Out::CommandAdd(name) => json!({ "command_add": name }),
         Out::Hud(payload) => json!({ "hud": hex(payload) }),
+        Out::HudState(state) => json!({ "hud": hex(&state.encode()) }),
     }
 }
 
