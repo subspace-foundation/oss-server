@@ -395,6 +395,30 @@ fn load_pack(zone: &mut Zone, r: &PackRef, required: bool) -> Option<Arc<ZonePac
     Some(pack)
 }
 
+/// Adds packs that global `[Packs]` lists now but the catalog lacks (a
+/// feature installed since the zone started, say), so an arena whose
+/// config changed with them finds them. Packs are only ever added: a
+/// session may still fetch one that is no longer listed. Arena config
+/// changes are seen before the global one, so this runs for each arena.
+fn refresh_catalog(zone: &mut Zone) {
+    if zone.res.get::<Catalog>().is_none() {
+        return;
+    }
+    let Ok(setting) = read_setting(&zone.cfg.global().clone()) else {
+        return;
+    };
+    let listed = setting
+        .required
+        .iter()
+        .map(|r| (r, true))
+        .chain(setting.optional.iter().map(|r| (r, false)));
+    for (r, required) in listed {
+        if catalog_pack(zone, r).is_none() && failed_pack(zone, r).is_none() {
+            load_pack(zone, r, required);
+        }
+    }
+}
+
 /// Why a listed pack isn't in the catalog: it failed its checks (the
 /// message), or `None` when the zone's `[Packs]` doesn't list it.
 fn failed_pack(zone: &Zone, r: &PackRef) -> Option<String> {
@@ -689,6 +713,7 @@ fn on_pre_enter(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
 fn on_arena(zone: &mut Zone, arena: ArenaId, kind: ArenaActionKind) {
     match kind {
         ArenaActionKind::Create | ArenaActionKind::ConfChanged => {
+            refresh_catalog(zone);
             let Some(cfg) = zone.arenas.get(arena).map(|a| a.cfg.clone()) else {
                 return;
             };

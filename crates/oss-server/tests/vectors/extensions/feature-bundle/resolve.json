@@ -1,0 +1,720 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "feature-bundle",
+  "spec_version": "0.1.0",
+  "description": "Resolving a bundle's requirements against a zone (resolve).",
+  "cases": [
+    {
+      "id": "runnable",
+      "description": "Everything is there.",
+      "section": "resolving-against-a-zone",
+      "op": "resolve",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nserver_api = \">=0.4, <1\"\nserver = [\"ledger>=1\", \"voice\"]\nfeatures = [\"example.shop>=1.0, <2\", \"example.teams\"]\n\n[uses]\nledger = { earn_per_player_hour = 500 }\nscope = [\"arena\"]\n",
+        "module_id": "beacon_run",
+        "module_api": "0.4.0",
+        "zone": {
+          "server_api": "0.5.0",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 2
+          },
+          "features": {
+            "example.shop": "1.2.0",
+            "example.teams": "0.1.0"
+          },
+          "modules": {
+            "shop": "example.shop",
+            "teams": "example.teams",
+            "chat_filter": null
+          }
+        },
+        "scope": "arena"
+      },
+      "expect": {
+        "ok": {
+          "runnable": true,
+          "unmet": []
+        }
+      }
+    },
+    {
+      "id": "no-ledger",
+      "description": "The zone has no ledger.",
+      "section": "resolving-against-a-zone",
+      "op": "resolve",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nserver_api = \">=0.4, <1\"\nserver = [\"ledger>=1\", \"voice\"]\nfeatures = [\"example.shop>=1.0, <2\", \"example.teams\"]\n\n[uses]\nledger = { earn_per_player_hour = 500 }\nscope = [\"arena\"]\n",
+        "module_id": "beacon_run",
+        "module_api": "0.4.0",
+        "zone": {
+          "server_api": "0.5.0",
+          "capabilities": {
+            "voice": 2
+          },
+          "features": {
+            "example.shop": "1.2.0",
+            "example.teams": "0.1.0"
+          },
+          "modules": {
+            "shop": "example.shop",
+            "teams": "example.teams",
+            "chat_filter": null
+          }
+        },
+        "scope": "arena"
+      },
+      "expect": {
+        "ok": {
+          "runnable": false,
+          "unmet": [
+            {
+              "kind": "capability",
+              "name": "ledger",
+              "need": "ledger>=1",
+              "have": null
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "ledger-too-old",
+      "description": "The bundle needs ledger version 2; the zone has version 1.",
+      "section": "resolving-against-a-zone",
+      "op": "resolve",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nserver_api = \">=0.4, <1\"\nserver = [\"ledger>=2\", \"voice\"]\nfeatures = [\"example.shop>=1.0, <2\", \"example.teams\"]\n\n[uses]\nledger = { earn_per_player_hour = 500 }\nscope = [\"arena\"]\n",
+        "module_id": "beacon_run",
+        "module_api": "0.4.0",
+        "zone": {
+          "server_api": "0.5.0",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 2
+          },
+          "features": {
+            "example.shop": "1.2.0",
+            "example.teams": "0.1.0"
+          },
+          "modules": {
+            "shop": "example.shop",
+            "teams": "example.teams",
+            "chat_filter": null
+          }
+        },
+        "scope": "arena"
+      },
+      "expect": {
+        "ok": {
+          "runnable": false,
+          "unmet": [
+            {
+              "kind": "capability",
+              "name": "ledger",
+              "need": "ledger>=2",
+              "have": "1"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "server-api-too-old",
+      "description": "The zone implements server API 0.3.",
+      "section": "resolving-against-a-zone",
+      "op": "resolve",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nserver_api = \">=0.4, <1\"\nserver = [\"ledger>=1\", \"voice\"]\nfeatures = [\"example.shop>=1.0, <2\", \"example.teams\"]\n\n[uses]\nledger = { earn_per_player_hour = 500 }\nscope = [\"arena\"]\n",
+        "module_id": "beacon_run",
+        "module_api": "0.4.0",
+        "zone": {
+          "server_api": "0.3.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 2
+          },
+          "features": {
+            "example.shop": "1.2.0",
+            "example.teams": "0.1.0"
+          },
+          "modules": {
+            "shop": "example.shop",
+            "teams": "example.teams",
+            "chat_filter": null
+          }
+        },
+        "scope": "arena"
+      },
+      "expect": {
+        "ok": {
+          "runnable": false,
+          "unmet": [
+            {
+              "kind": "server_api",
+              "name": null,
+              "need": ">=0.4, <1",
+              "have": "0.3.2"
+            },
+            {
+              "kind": "module_api",
+              "name": null,
+              "need": "0.4.0",
+              "have": "0.3.2"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "server-api-too-new",
+      "description": "A server API 1.0 zone is outside \">=0.4, <1\".",
+      "section": "resolving-against-a-zone",
+      "op": "resolve",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nserver_api = \">=0.4, <1\"\nserver = [\"ledger>=1\", \"voice\"]\nfeatures = [\"example.shop>=1.0, <2\", \"example.teams\"]\n\n[uses]\nledger = { earn_per_player_hour = 500 }\nscope = [\"arena\"]\n",
+        "module_id": "beacon_run",
+        "module_api": "0.4.0",
+        "zone": {
+          "server_api": "1.0.0",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 2
+          },
+          "features": {
+            "example.shop": "1.2.0",
+            "example.teams": "0.1.0"
+          },
+          "modules": {
+            "shop": "example.shop",
+            "teams": "example.teams",
+            "chat_filter": null
+          }
+        },
+        "scope": "arena"
+      },
+      "expect": {
+        "ok": {
+          "runnable": false,
+          "unmet": [
+            {
+              "kind": "server_api",
+              "name": null,
+              "need": ">=0.4, <1",
+              "have": "1.0.0"
+            },
+            {
+              "kind": "module_api",
+              "name": null,
+              "need": "0.4.0",
+              "have": "1.0.0"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "module-api-too-new",
+      "description": "The range admits the zone, but the module is written for a newer minor version.",
+      "section": "resolving-against-a-zone",
+      "op": "resolve",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nserver_api = \">=0.4, <1\"\nserver = [\"ledger>=1\", \"voice\"]\nfeatures = [\"example.shop>=1.0, <2\", \"example.teams\"]\n\n[uses]\nledger = { earn_per_player_hour = 500 }\nscope = [\"arena\"]\n",
+        "module_id": "beacon_run",
+        "module_api": "0.6.0",
+        "zone": {
+          "server_api": "0.5.0",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 2
+          },
+          "features": {
+            "example.shop": "1.2.0",
+            "example.teams": "0.1.0"
+          },
+          "modules": {
+            "shop": "example.shop",
+            "teams": "example.teams",
+            "chat_filter": null
+          }
+        },
+        "scope": "arena"
+      },
+      "expect": {
+        "ok": {
+          "runnable": false,
+          "unmet": [
+            {
+              "kind": "module_api",
+              "name": null,
+              "need": "0.6.0",
+              "have": "0.5.0"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "feature-missing",
+      "description": "A required feature is not installed.",
+      "section": "resolving-against-a-zone",
+      "op": "resolve",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nserver_api = \">=0.4, <1\"\nserver = [\"ledger>=1\", \"voice\"]\nfeatures = [\"example.shop>=1.0, <2\", \"example.teams\"]\n\n[uses]\nledger = { earn_per_player_hour = 500 }\nscope = [\"arena\"]\n",
+        "module_id": "beacon_run",
+        "module_api": "0.4.0",
+        "zone": {
+          "server_api": "0.5.0",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 2
+          },
+          "features": {
+            "example.shop": "1.2.0"
+          },
+          "modules": {
+            "shop": "example.shop",
+            "teams": "example.teams",
+            "chat_filter": null
+          }
+        },
+        "scope": "arena"
+      },
+      "expect": {
+        "ok": {
+          "runnable": false,
+          "unmet": [
+            {
+              "kind": "feature",
+              "name": "example.teams",
+              "need": "example.teams",
+              "have": null
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "feature-wrong-version",
+      "description": "A required feature is installed at a version outside the range.",
+      "section": "resolving-against-a-zone",
+      "op": "resolve",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nserver_api = \">=0.4, <1\"\nserver = [\"ledger>=1\", \"voice\"]\nfeatures = [\"example.shop>=1.0, <2\", \"example.teams\"]\n\n[uses]\nledger = { earn_per_player_hour = 500 }\nscope = [\"arena\"]\n",
+        "module_id": "beacon_run",
+        "module_api": "0.4.0",
+        "zone": {
+          "server_api": "0.5.0",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 2
+          },
+          "features": {
+            "example.shop": "2.0.0",
+            "example.teams": "0.1.0"
+          },
+          "modules": {
+            "shop": "example.shop",
+            "teams": "example.teams",
+            "chat_filter": null
+          }
+        },
+        "scope": "arena"
+      },
+      "expect": {
+        "ok": {
+          "runnable": false,
+          "unmet": [
+            {
+              "kind": "feature",
+              "name": "example.shop",
+              "need": "example.shop>=1.0, <2",
+              "have": "2.0.0"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "scope-not-allowed",
+      "description": "Asked for zone-wide, but the bundle allows arenas only.",
+      "section": "resolving-against-a-zone",
+      "op": "resolve",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nserver_api = \">=0.4, <1\"\nserver = [\"ledger>=1\", \"voice\"]\nfeatures = [\"example.shop>=1.0, <2\", \"example.teams\"]\n\n[uses]\nledger = { earn_per_player_hour = 500 }\nscope = [\"arena\"]\n",
+        "module_id": "beacon_run",
+        "module_api": "0.4.0",
+        "zone": {
+          "server_api": "0.5.0",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 2
+          },
+          "features": {
+            "example.shop": "1.2.0",
+            "example.teams": "0.1.0"
+          },
+          "modules": {
+            "shop": "example.shop",
+            "teams": "example.teams",
+            "chat_filter": null
+          }
+        },
+        "scope": "zone"
+      },
+      "expect": {
+        "ok": {
+          "runnable": false,
+          "unmet": [
+            {
+              "kind": "scope",
+              "name": null,
+              "need": "zone",
+              "have": "arena"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "module-id-taken-by-feature",
+      "description": "The module id belongs to another feature's module.",
+      "section": "module-identity",
+      "op": "resolve",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nserver_api = \">=0.4, <1\"\nserver = [\"ledger>=1\", \"voice\"]\nfeatures = [\"example.shop>=1.0, <2\", \"example.teams\"]\n\n[uses]\nledger = { earn_per_player_hour = 500 }\nscope = [\"arena\"]\n",
+        "module_id": "shop",
+        "module_api": "0.4.0",
+        "zone": {
+          "server_api": "0.5.0",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 2
+          },
+          "features": {
+            "example.shop": "1.2.0",
+            "example.teams": "0.1.0"
+          },
+          "modules": {
+            "shop": "example.shop",
+            "teams": "example.teams",
+            "chat_filter": null
+          }
+        },
+        "scope": "arena"
+      },
+      "expect": {
+        "ok": {
+          "runnable": false,
+          "unmet": [
+            {
+              "kind": "module_taken",
+              "name": "shop",
+              "need": "example.beacon-run",
+              "have": "example.shop"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "module-id-taken-by-zone",
+      "description": "The module id belongs to a module the zone runs without a feature.",
+      "section": "module-identity",
+      "op": "resolve",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nserver_api = \">=0.4, <1\"\nserver = [\"ledger>=1\", \"voice\"]\nfeatures = [\"example.shop>=1.0, <2\", \"example.teams\"]\n\n[uses]\nledger = { earn_per_player_hour = 500 }\nscope = [\"arena\"]\n",
+        "module_id": "chat_filter",
+        "module_api": "0.4.0",
+        "zone": {
+          "server_api": "0.5.0",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 2
+          },
+          "features": {
+            "example.shop": "1.2.0",
+            "example.teams": "0.1.0"
+          },
+          "modules": {
+            "shop": "example.shop",
+            "teams": "example.teams",
+            "chat_filter": null
+          }
+        },
+        "scope": "arena"
+      },
+      "expect": {
+        "ok": {
+          "runnable": false,
+          "unmet": [
+            {
+              "kind": "module_taken",
+              "name": "chat_filter",
+              "need": "example.beacon-run",
+              "have": null
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "update-same-module-id",
+      "description": "An update that keeps its module id.",
+      "section": "module-identity",
+      "op": "resolve",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nserver_api = \">=0.4, <1\"\nserver = [\"ledger>=1\", \"voice\"]\nfeatures = [\"example.shop>=1.0, <2\", \"example.teams\"]\n\n[uses]\nledger = { earn_per_player_hour = 500 }\nscope = [\"arena\"]\n",
+        "module_id": "beacon_run",
+        "module_api": "0.4.0",
+        "zone": {
+          "server_api": "0.5.0",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 2
+          },
+          "features": {
+            "example.shop": "1.2.0",
+            "example.teams": "0.1.0",
+            "example.beacon-run": "0.1.0"
+          },
+          "modules": {
+            "shop": "example.shop",
+            "beacon_run": "example.beacon-run"
+          }
+        },
+        "scope": "arena"
+      },
+      "expect": {
+        "ok": {
+          "runnable": true,
+          "unmet": []
+        }
+      }
+    },
+    {
+      "id": "update-changes-module-id",
+      "description": "An update whose module id is not the installed one.",
+      "section": "module-identity",
+      "op": "resolve",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nserver_api = \">=0.4, <1\"\nserver = [\"ledger>=1\", \"voice\"]\nfeatures = [\"example.shop>=1.0, <2\", \"example.teams\"]\n\n[uses]\nledger = { earn_per_player_hour = 500 }\nscope = [\"arena\"]\n",
+        "module_id": "beacon_run",
+        "module_api": "0.4.0",
+        "zone": {
+          "server_api": "0.5.0",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 2
+          },
+          "features": {
+            "example.shop": "1.2.0",
+            "example.teams": "0.1.0",
+            "example.beacon-run": "0.1.0"
+          },
+          "modules": {
+            "shop": "example.shop",
+            "beacon_old": "example.beacon-run"
+          }
+        },
+        "scope": "arena"
+      },
+      "expect": {
+        "ok": {
+          "runnable": false,
+          "unmet": [
+            {
+              "kind": "module_changed",
+              "name": null,
+              "need": "beacon_old",
+              "have": "beacon_run"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "everything-missing",
+      "description": "Every unmet condition is listed, in order.",
+      "section": "resolving-against-a-zone",
+      "op": "resolve",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nserver_api = \">=0.4, <1\"\nserver = [\"ledger>=1\", \"voice\"]\nfeatures = [\"example.shop>=1.0, <2\", \"example.teams\"]\n\n[uses]\nledger = { earn_per_player_hour = 500 }\nscope = [\"arena\"]\n",
+        "module_id": "beacon_run",
+        "module_api": "0.4.0",
+        "zone": {
+          "server_api": "0.3.0",
+          "capabilities": {},
+          "features": {
+            "example.beacon-run": "0.1.0"
+          },
+          "modules": {
+            "beacon_run": "example.other",
+            "beacon_old": "example.beacon-run"
+          }
+        },
+        "scope": "zone"
+      },
+      "expect": {
+        "ok": {
+          "runnable": false,
+          "unmet": [
+            {
+              "kind": "server_api",
+              "name": null,
+              "need": ">=0.4, <1",
+              "have": "0.3.0"
+            },
+            {
+              "kind": "module_api",
+              "name": null,
+              "need": "0.4.0",
+              "have": "0.3.0"
+            },
+            {
+              "kind": "module_taken",
+              "name": "beacon_run",
+              "need": "example.beacon-run",
+              "have": "example.other"
+            },
+            {
+              "kind": "module_changed",
+              "name": null,
+              "need": "beacon_old",
+              "have": "beacon_run"
+            },
+            {
+              "kind": "capability",
+              "name": "ledger",
+              "need": "ledger>=1",
+              "have": null
+            },
+            {
+              "kind": "capability",
+              "name": "voice",
+              "need": "voice",
+              "have": null
+            },
+            {
+              "kind": "feature",
+              "name": "example.shop",
+              "need": "example.shop>=1.0, <2",
+              "have": null
+            },
+            {
+              "kind": "feature",
+              "name": "example.teams",
+              "need": "example.teams",
+              "have": null
+            },
+            {
+              "kind": "scope",
+              "name": null,
+              "need": "zone",
+              "have": "arena"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "pack-only-runnable",
+      "description": "A pack-only bundle checks no server API.",
+      "section": "resolving-against-a-zone",
+      "op": "resolve",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nserver = [\"voice>=1\"]\n",
+        "module_id": null,
+        "module_api": null,
+        "zone": {
+          "server_api": "0.1.0",
+          "capabilities": {
+            "voice": 1
+          },
+          "features": {},
+          "modules": {}
+        },
+        "scope": "zone"
+      },
+      "expect": {
+        "ok": {
+          "runnable": true,
+          "unmet": []
+        }
+      }
+    },
+    {
+      "id": "pack-only-no-voice",
+      "description": "A pack-only bundle without its native server half.",
+      "section": "resolving-against-a-zone",
+      "op": "resolve",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nserver = [\"voice>=1\"]\n",
+        "module_id": null,
+        "module_api": null,
+        "zone": {
+          "server_api": "0.4.0",
+          "capabilities": {},
+          "features": {},
+          "modules": {}
+        },
+        "scope": "zone"
+      },
+      "expect": {
+        "ok": {
+          "runnable": false,
+          "unmet": [
+            {
+              "kind": "capability",
+              "name": "voice",
+              "need": "voice>=1",
+              "have": null
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}

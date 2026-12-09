@@ -25,6 +25,7 @@ pub mod cmdman;
 pub mod core;
 pub mod directory;
 pub mod extension;
+pub mod features;
 pub mod fg_turf;
 pub mod fg_wz;
 pub mod filetrans;
@@ -187,6 +188,7 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("sendfile", &[], || filetrans::SendFileModule);
     c.register("arenaperm", &[], || arenaperm::ArenaPermModule);
     c.register("extension", &[], || extension::ExtensionModule);
+    c.register("features", &[], || features::FeaturesModule);
     c.register("cmdlist", &[], || cmdlist::CmdListModule);
     c.register("shipvisual", &[], || shipvisual::ShipVisualModule);
     c.register("grants", &[], || grants::GrantsModule);

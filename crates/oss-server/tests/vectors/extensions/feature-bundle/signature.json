@@ -1,0 +1,333 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "feature-bundle",
+  "spec_version": "0.2.0",
+  "description": "Verifying a bundle's detached signature (verify_signature).",
+  "cases": [
+    {
+      "id": "valid",
+      "description": "Signed by a trusted key.",
+      "section": "verifying",
+      "op": "verify_signature",
+      "input": {
+        "archive_file": "feature-bundle/full.feature.zip",
+        "signature": "feature-bundle-signature 1\nkey 5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601\nsig afa77f78788e92024b88b975149901522e23eec4e962e19e997c7edc0789b403ca062a189ca3c0ba6b21df72f7a70be89b486b9bac29e1bf8165527bbe473705\n",
+        "keys": [
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "key": "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601"
+        }
+      }
+    },
+    {
+      "id": "valid-second-key",
+      "description": "The signing key is one of several trusted.",
+      "section": "verifying",
+      "op": "verify_signature",
+      "input": {
+        "archive_file": "feature-bundle/full.feature.zip",
+        "signature": "feature-bundle-signature 1\nkey 5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601\nsig afa77f78788e92024b88b975149901522e23eec4e962e19e997c7edc0789b403ca062a189ca3c0ba6b21df72f7a70be89b486b9bac29e1bf8165527bbe473705\n",
+        "keys": [
+          "953e0c19f9287588d0a3c4ecf83828f261fe6e60b61f3688f12c8e9563bb61c6",
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "key": "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601"
+        }
+      }
+    },
+    {
+      "id": "untrusted",
+      "description": "Signed by a key that is not trusted.",
+      "section": "verifying",
+      "op": "verify_signature",
+      "input": {
+        "archive_file": "feature-bundle/full.feature.zip",
+        "signature": "feature-bundle-signature 1\nkey 953e0c19f9287588d0a3c4ecf83828f261fe6e60b61f3688f12c8e9563bb61c6\nsig ccf5525b8777e251d94e8e724df428f89a6efa1f2480d000b8ec0715e7dd8fda3b273e06ccf22bc09023e6490d16c351050db4197d4435c34b6de390aca65907\n",
+        "keys": [
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "untrusted_key",
+          "where": null,
+          "message": "The bundle is signed with a key that is not trusted here."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "no-keys",
+      "description": "A checker that trusts no key trusts no bundle.",
+      "section": "verifying",
+      "op": "verify_signature",
+      "input": {
+        "archive_file": "feature-bundle/full.feature.zip",
+        "signature": "feature-bundle-signature 1\nkey 5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601\nsig afa77f78788e92024b88b975149901522e23eec4e962e19e997c7edc0789b403ca062a189ca3c0ba6b21df72f7a70be89b486b9bac29e1bf8165527bbe473705\n",
+        "keys": []
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "untrusted_key",
+          "where": null,
+          "message": "The bundle is signed with a key that is not trusted here."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "other-archive",
+      "description": "A valid signature, for another archive.",
+      "section": "what-is-signed",
+      "op": "verify_signature",
+      "input": {
+        "archive_file": "feature-bundle/module-only.feature.zip",
+        "signature": "feature-bundle-signature 1\nkey 5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601\nsig afa77f78788e92024b88b975149901522e23eec4e962e19e997c7edc0789b403ca062a189ca3c0ba6b21df72f7a70be89b486b9bac29e1bf8165527bbe473705\n",
+        "keys": [
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_signature",
+          "where": null,
+          "message": "The signature does not match the bundle."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "tampered",
+      "description": "One hex digit of the signature changed.",
+      "section": "verifying",
+      "op": "verify_signature",
+      "input": {
+        "archive_file": "feature-bundle/full.feature.zip",
+        "signature": "feature-bundle-signature 1\nkey 5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601\nsig afa77f78788e92024b88b975149901522e23eec4e962e19e997c7edc0789b403ca062a189ca3c0ba6b21df72f7a70be89b486b9bac29e1bf8165527bbe473715\n",
+        "keys": [
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_signature",
+          "where": null,
+          "message": "The signature does not match the bundle."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "s-plus-order",
+      "description": "S + L: the equation still holds, but S must be less than the group order.",
+      "section": "verifying",
+      "op": "verify_signature",
+      "input": {
+        "archive_file": "feature-bundle/full.feature.zip",
+        "signature": "feature-bundle-signature 1\nkey 5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601\nsig afa77f78788e92024b88b975149901522e23eec4e962e19e997c7edc0789b403b7da1f75b606d31242bed615d6a1eafc9b486b9bac29e1bf8165527bbe473715\n",
+        "keys": [
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_signature",
+          "where": null,
+          "message": "The signature does not match the bundle."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "upper-case-trusted-key",
+      "description": "A trusted key written in upper case is the same key.",
+      "section": "verifying",
+      "op": "verify_signature",
+      "input": {
+        "archive_file": "feature-bundle/full.feature.zip",
+        "signature": "feature-bundle-signature 1\nkey 5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601\nsig afa77f78788e92024b88b975149901522e23eec4e962e19e997c7edc0789b403ca062a189ca3c0ba6b21df72f7a70be89b486b9bac29e1bf8165527bbe473705\n",
+        "keys": [
+          "5E2E0AA6F5FA6CF91192BF0A45635BFBDC18AB607F28456C63E79CA7AA084601"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "key": "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601"
+        }
+      }
+    },
+    {
+      "id": "upper-hex",
+      "description": "Hex in capitals.",
+      "section": "signature-file",
+      "op": "verify_signature",
+      "input": {
+        "archive_file": "feature-bundle/full.feature.zip",
+        "signature": "feature-bundle-signature 1\nkey 5E2E0AA6F5FA6CF91192BF0A45635BFBDC18AB607F28456C63E79CA7AA084601\nsig AFA77F78788E92024B88B975149901522E23EEC4E962E19E997C7EDC0789B403CA062A189CA3C0BA6B21DF72F7A70BE89B486B9BAC29E1BF8165527BBE473705\n",
+        "keys": [
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_signature_file",
+          "where": null,
+          "message": "The signature file is not a feature bundle signature."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "no-final-newline",
+      "description": "The last line has no line feed.",
+      "section": "signature-file",
+      "op": "verify_signature",
+      "input": {
+        "archive_file": "feature-bundle/full.feature.zip",
+        "signature": "feature-bundle-signature 1\nkey 5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601\nsig afa77f78788e92024b88b975149901522e23eec4e962e19e997c7edc0789b403ca062a189ca3c0ba6b21df72f7a70be89b486b9bac29e1bf8165527bbe473705",
+        "keys": [
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_signature_file",
+          "where": null,
+          "message": "The signature file is not a feature bundle signature."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "crlf",
+      "description": "Lines ending in CR LF.",
+      "section": "signature-file",
+      "op": "verify_signature",
+      "input": {
+        "archive_file": "feature-bundle/full.feature.zip",
+        "signature": "feature-bundle-signature 1\r\nkey 5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601\r\nsig afa77f78788e92024b88b975149901522e23eec4e962e19e997c7edc0789b403ca062a189ca3c0ba6b21df72f7a70be89b486b9bac29e1bf8165527bbe473705\r\n",
+        "keys": [
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_signature_file",
+          "where": null,
+          "message": "The signature file is not a feature bundle signature."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "extra-line",
+      "description": "A comment after the signature.",
+      "section": "signature-file",
+      "op": "verify_signature",
+      "input": {
+        "archive_file": "feature-bundle/full.feature.zip",
+        "signature": "feature-bundle-signature 1\nkey 5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601\nsig afa77f78788e92024b88b975149901522e23eec4e962e19e997c7edc0789b403ca062a189ca3c0ba6b21df72f7a70be89b486b9bac29e1bf8165527bbe473705\n# signed by the release key\n",
+        "keys": [
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_signature_file",
+          "where": null,
+          "message": "The signature file is not a feature bundle signature."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "other-format-version",
+      "description": "A format version this page does not define.",
+      "section": "signature-file",
+      "op": "verify_signature",
+      "input": {
+        "archive_file": "feature-bundle/full.feature.zip",
+        "signature": "feature-bundle-signature 2\nkey 5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601\nsig afa77f78788e92024b88b975149901522e23eec4e962e19e997c7edc0789b403ca062a189ca3c0ba6b21df72f7a70be89b486b9bac29e1bf8165527bbe473705\n",
+        "keys": [
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_signature_file",
+          "where": null,
+          "message": "The signature file is not a feature bundle signature."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "empty",
+      "description": "An empty file.",
+      "section": "signature-file",
+      "op": "verify_signature",
+      "input": {
+        "archive_file": "feature-bundle/full.feature.zip",
+        "signature": "",
+        "keys": [
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_signature_file",
+          "where": null,
+          "message": "The signature file is not a feature bundle signature."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}

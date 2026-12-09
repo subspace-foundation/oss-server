@@ -1,0 +1,1087 @@
+//! The features store in a zone: installing, updating, configuring and
+//! removing bundles; refusing bad ones before anything changes; rolling
+//! back a failed start byte-for-byte; the journal at start; `blocked`; the
+//! audit log; and `?features`.
+//!
+//! Whether a module started comes from a fake [`ModuleStatus`]: the Lua
+//! host offers none yet (oss-server#148). `?luastatus`, from the real host,
+//! shows what actually runs.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use oss_proto::Packet;
+use oss_proto::c2s::{self, GoArena, Login};
+use oss_proto::common::chat_type;
+use oss_proto::ext::{self, Capabilities, Caps, Frame, Message, Via};
+use oss_proto::s2c::{self, ChatBody, S2CChat};
+use oss_proto::wire::FixedStr;
+use oss_server::arena::ArenaId;
+use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::core as core_mod;
+use oss_server::modules::features::ops::{
+    self, Bundle, Configure, Install, OpError, Remove, Scope, Update, Who,
+};
+use oss_server::modules::features::{
+    ModuleState, ModuleStatus, NativeCapabilities, StatusSource, store,
+};
+use oss_server::modules::pack_archive;
+use oss_server::net::Loopback;
+use oss_server::player::{ClientKind, PlayerId};
+use oss_server::runtime::ServerBuilder;
+use oss_server::time::Ticks;
+use oss_server::zone::Zone;
+use ring::signature::{Ed25519KeyPair, KeyPair};
+
+const SEED: [u8; 32] = [7; 32];
+const ID: &str = "example.beacon-run";
+const MODULE: &str = "beacon_run";
+const PACK: &str = "example.beacon-hud";
+
+fn key() -> Ed25519KeyPair {
+    Ed25519KeyPair::from_seed_unchecked(&SEED).expect("seed")
+}
+
+/// Signs `zip` as the feature bundle signature file does.
+fn sign(zip: &[u8]) -> String {
+    let h = pack_archive::hex(&pack_archive::sha256(zip));
+    let sig = key().sign(format!("feature-bundle/1 sign\n{h}\n").as_bytes());
+    format!(
+        "feature-bundle-signature 1\nkey {}\nsig {}\n",
+        pack_archive::hex(key().public_key().as_ref()),
+        sig.as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    )
+}
+
+/// What a test bundle has.
+struct Spec<'a> {
+    version: &'a str,
+    main: &'a str,
+    settings: &'a str,
+    migrate: &'a str,
+    requires_server: &'a str,
+    pack: bool,
+}
+
+impl Default for Spec<'_> {
+    fn default() -> Self {
+        Self {
+            version: "0.1.0",
+            main: "on('player.enter', function(p) server.message(p.pid, 'beacon ' .. tostring(settings.RoundSecs)) end)",
+            settings: "[[setting]]\nkey = \"RoundSecs\"\ntype = \"int\"\nlabel = \"Round\"\ndefault = 300\nmin = 10\nmax = 3600\n",
+            migrate: "",
+            requires_server: "",
+            pack: false,
+        }
+    }
+}
+
+fn pack_zip(version: &str) -> Vec<u8> {
+    pack_archive::build_archive(PACK, version, "", &[])
+}
+
+/// A signed bundle.
+fn bundle(s: &Spec<'_>) -> Bundle {
+    let pack = s.pack.then(|| pack_zip(s.version));
+    let pack_line = pack.as_ref().map_or(String::new(), |z| {
+        format!(
+            "pack = {{ id = \"{PACK}\", version = \"{}\", sha256 = \"{}\" }}\n",
+            s.version,
+            pack_archive::hex(&pack_archive::sha256(z))
+        )
+    });
+    let feature = format!(
+        "id = \"{ID}\"\nversion = \"{v}\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n{pack_line}\n[requires]\nserver_api = \">=0.4\"\n{rs}\n[uses]\nstore = \"module\"\n{mig}",
+        v = s.version,
+        rs = s.requires_server,
+        mig = s.migrate,
+    );
+    let module = format!(
+        "id = \"{MODULE}\"\nname = \"Beacon run\"\nversion = \"{}\"\napi = \"0.4.0\"\nsummary = \"Carry the beacon.\"\n\n{}",
+        s.version, s.settings
+    );
+    let pack_path = format!("pack/{PACK}-{}.zip", s.version);
+    let mut files: Vec<(&str, &[u8])> = vec![
+        ("feature.toml", feature.as_bytes()),
+        ("server/module.toml", module.as_bytes()),
+        ("server/main.lua", s.main.as_bytes()),
+        ("server/scripts/util.lua", b"return {}"),
+    ];
+    if let Some(z) = &pack {
+        files.push((&pack_path, z));
+    }
+    let zip = pack_archive::stored_zip(&files);
+    Bundle {
+        sha256: pack_archive::hex(&pack_archive::sha256(&zip)),
+        signature: sign(&zip),
+        bytes: zip,
+    }
+}
+
+fn install_req(b: Bundle, version: &str) -> Install {
+    Install {
+        id: ID.into(),
+        version: version.into(),
+        bundle: b,
+        scope: Scope::Arenas(vec!["turf".into()]),
+        settings: BTreeMap::from([("RoundSecs".into(), "240".into())]),
+        pack_required: false,
+    }
+}
+
+// ---- the zone ----------------------------------------------------------------
+
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+const ARENA_CONF: &str = "[General]\nMap = turf.lvl\n[Lua]\nModules = greet\n";
+
+fn temp_zone() -> TempDir {
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("oss-features-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let public = pack_archive::hex(key().public_key().as_ref());
+    let files: Vec<(String, Vec<u8>)> = vec![
+        (
+            "conf/global.conf".into(),
+            format!("[Chat]\nMessageReliable = 1\n[Features]\nKeys = {}\n", public.to_uppercase()).into_bytes(),
+        ),
+        (
+            "conf/passwd.conf".into(),
+            b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n".to_vec(),
+        ),
+        (
+            "conf/groupdef.conf".into(),
+            b"[default]\ncmd_go = 1\ncmd_luastatus = 1\ncmd_features = 1\n[sysop]\nzonelink_features\ncmd_go = 1\ncmd_luastatus = 1\ncmd_features = 1\n".to_vec(),
+        ),
+        ("conf/staff.conf".into(), b"[(global)]\nzone-op = sysop\n".to_vec()),
+        ("arenas/(default)/arena.conf".into(), b"[Lua]\nModules =\n".to_vec()),
+        ("arenas/turf/arena.conf".into(), ARENA_CONF.as_bytes().to_vec()),
+        ("lua/greet/main.lua".into(), b"on('player.enter', function(p) server.message(p.pid, 'greet') end)".to_vec()),
+    ];
+    for (path, data) in files {
+        let p = dir.join(path);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, data).expect("write");
+    }
+    TempDir(dir)
+}
+
+/// Every file under `dir` but the audit log, by path.
+fn tree(dir: &Path) -> BTreeMap<String, String> {
+    let mut t = store::read_tree(dir).expect("tree");
+    t.remove("data/features.log");
+    // other modules' databases
+    t.retain(|k, _| !k.contains(".db"));
+    t.into_iter()
+        .map(|(k, v)| (k, String::from_utf8_lossy(&v).into_owned()))
+        .collect()
+}
+
+/// What the fake says about every module.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Says {
+    Running,
+    Failed,
+    Nothing,
+}
+
+struct Fake(Arc<Mutex<Says>>);
+
+impl ModuleStatus for Fake {
+    fn state(&self, _zone: &Zone, _arena: ArenaId, _module: &str) -> Option<ModuleState> {
+        match *self.0.lock().expect("lock") {
+            Says::Running => Some(ModuleState {
+                running: true,
+                last_error: None,
+            }),
+            Says::Failed => Some(ModuleState {
+                running: false,
+                last_error: Some("main.lua:1: boom".into()),
+            }),
+            Says::Nothing => None,
+        }
+    }
+}
+
+struct H {
+    zone: Zone,
+    lo: Loopback,
+    t: u64,
+    says: Arc<Mutex<Says>>,
+}
+
+type Slot<T> = Arc<Mutex<Option<Result<T, OpError>>>>;
+
+fn slot<T: Send + 'static>() -> (Slot<T>, ops::Done<T>) {
+    let s: Slot<T> = Arc::new(Mutex::new(None));
+    let s2 = s.clone();
+    (
+        s,
+        Box::new(move |_z, r| *s2.lock().expect("lock") = Some(r)),
+    )
+}
+
+fn take<T>(s: &Slot<T>) -> Option<Result<T, OpError>> {
+    s.lock().expect("lock").take()
+}
+
+impl H {
+    fn new(dir: &TempDir) -> Self {
+        Self::with_status(dir, true)
+    }
+
+    fn with_status(dir: &TempDir, status: bool) -> Self {
+        let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
+        modules.extend(["extension", "features", "lua"]);
+        let mut zone = ServerBuilder::new(&dir.0)
+            .modules(modules)
+            .build_zone()
+            .expect("zone");
+        let says = Arc::new(Mutex::new(Says::Running));
+        if status {
+            zone.res.insert(StatusSource(Arc::new(Fake(says.clone()))));
+        }
+        Self {
+            zone,
+            lo: Loopback::default(),
+            t: 0,
+            says,
+        }
+    }
+
+    fn says(&self, s: Says) {
+        *self.says.lock().expect("lock") = s;
+    }
+
+    fn tick(&mut self, n: u64) {
+        for _ in 0..n {
+            self.t += 1;
+            self.zone.set_now(Ticks(self.t));
+            oss_server::timers::run_due(&mut self.zone);
+            self.lo.collect(&mut self.zone);
+        }
+    }
+
+    fn join(&mut self, name: &str, arena: &str) -> PlayerId {
+        self.join_as(name, arena, false)
+    }
+
+    /// Joins `arena`; with `ext`, after the extension handshake.
+    fn join_as(&mut self, name: &str, arena: &str, ext: bool) -> PlayerId {
+        let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
+        let mut buf = Vec::new();
+        Login {
+            kind: c2s::kind::LOGIN,
+            flags: 0,
+            name: FixedStr::new(name.as_bytes()),
+            password: FixedStr::new(b"x"),
+            machine_id: 1,
+            connect_type: 4,
+            timezone_bias: 0,
+            unknown1: 0,
+            client_version: 134,
+            field444: 444,
+            bound_ip: 0,
+            permission_id: 1,
+            server_ip: 0,
+            bound_port: 0,
+            redirect_id: 0,
+            using_proxy: 0,
+            unused: 0,
+            cont_id: None,
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(10);
+        if ext {
+            let caps = Frame::control(Message::Caps(Caps {
+                ext_protocol: 1,
+                api_version: 1,
+                caps: Capabilities::default(),
+                packs: Vec::new(),
+            }));
+            self.zone
+                .handle_packet(p, &caps.encode(Via::DATAGRAM).expect("encode"));
+            self.tick(2);
+        }
+        let mut buf = Vec::new();
+        GoArena {
+            ship: 8,
+            x_res: 1024,
+            y_res: 768,
+            arena_type: c2s::arena_type::NAMED,
+            arena: FixedStr::new(arena.as_bytes()),
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(20);
+        p
+    }
+
+    fn chat(&mut self, p: PlayerId, text: &str) -> Vec<String> {
+        self.texts(p);
+        let mut buf = Vec::new();
+        c2s::C2SChat(ChatBody {
+            kind: chat_type::PUBLIC,
+            sound: 0,
+            pid: 0,
+            text: text.as_bytes().to_vec(),
+        })
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(2);
+        self.texts(p)
+    }
+
+    fn texts(&mut self, p: PlayerId) -> Vec<String> {
+        self.lo
+            .take(p)
+            .into_iter()
+            .filter(|(d, _)| d.first() == Some(&s2c::kind::CHAT))
+            .map(|(d, _)| {
+                String::from_utf8_lossy(&S2CChat::decode(&d).expect("chat").0.text).into_owned()
+            })
+            .collect()
+    }
+
+    /// Whether the zone serves `zip` to `p` when asked for it.
+    fn serves(&mut self, p: PlayerId, zip: &[u8]) -> bool {
+        self.lo.take(p);
+        let f = Frame::control(Message::PackWant {
+            sha256: pack_archive::sha256(zip),
+        });
+        self.zone
+            .handle_packet(p, &f.encode(Via::DATAGRAM).expect("encode"));
+        self.tick(2);
+        let got = self.lo.take(p);
+        let refused = got.iter().any(|(d, _)| {
+            d.first() == Some(&ext::TYPE)
+                && Frame::decode(d, Via::DATAGRAM)
+                    .is_ok_and(|f| matches!(f.message, Message::PackUnavailable { .. }))
+        });
+        !got.is_empty() && !refused
+    }
+
+    fn install(&mut self, req: Install) -> Result<store::Record, OpError> {
+        let (s, done) = slot();
+        ops::install(&mut self.zone, Who::default(), req, done);
+        self.wait(&s)
+    }
+
+    fn update(&mut self, req: Update) -> Result<store::Record, OpError> {
+        let (s, done) = slot();
+        ops::update(&mut self.zone, Who::default(), req, done);
+        self.wait(&s).map(|(r, _)| r)
+    }
+
+    fn remove(&mut self, req: Remove) -> Result<bool, OpError> {
+        let (s, done) = slot();
+        ops::remove(&mut self.zone, Who::default(), req, done);
+        self.wait(&s)
+    }
+
+    /// Ticks until the op answers (at most 15 seconds).
+    fn wait<T>(&mut self, s: &Slot<T>) -> Result<T, OpError> {
+        for _ in 0..1500 {
+            if let Some(r) = take(s) {
+                return r;
+            }
+            self.tick(1);
+        }
+        panic!("the op never answered");
+    }
+}
+
+fn audit(dir: &TempDir) -> Vec<store::AuditLine> {
+    store::read_audit(&store::Paths {
+        root: dir.0.clone(),
+        lua_dir: dir.0.join("lua"),
+        pack_dir: dir.0.join("packs"),
+    })
+}
+
+fn read(dir: &TempDir, path: &str) -> String {
+    std::fs::read_to_string(dir.0.join(path)).unwrap_or_default()
+}
+
+// ---- tests -------------------------------------------------------------------
+
+#[test]
+fn a_good_bundle_installs_into_one_arena_and_runs_without_a_restart() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("zone-op", "turf");
+    let before = h.chat(p, "?luastatus");
+    assert!(!before.iter().any(|t| t.starts_with(MODULE)), "{before:?}");
+    let r = h
+        .install(install_req(
+            bundle(&Spec {
+                pack: true,
+                ..Spec::default()
+            }),
+            "0.1.0",
+        ))
+        .expect("installed");
+    assert_eq!(r.module.as_deref(), Some(MODULE));
+    let status = h.chat(p, "?luastatus");
+    assert!(
+        status
+            .iter()
+            .any(|t| t == &format!("{MODULE} [no pack]: running")),
+        "{status:?}"
+    );
+    assert!(
+        status.iter().any(|t| t.starts_with("greet")),
+        "the arena's own module still runs: {status:?}"
+    );
+    // the source of truth, the live copy derived from it, and the config
+    assert!(
+        dir.0
+            .join(format!("features/{ID}/0.1.0/feature.toml"))
+            .is_file()
+    );
+    assert_eq!(
+        read(&dir, &format!("lua/{MODULE}/main.lua")),
+        read(&dir, &format!("features/{ID}/0.1.0/server/main.lua"))
+    );
+    let arena = read(&dir, "arenas/turf/arena.conf");
+    assert!(arena.starts_with(ARENA_CONF), "{arena}");
+    assert!(
+        arena.contains("Lua:Modules = greet beacon_run\n"),
+        "{arena}"
+    );
+    assert!(arena.contains("beacon_run:RoundSecs = 240\n"), "{arena}");
+    assert!(
+        arena.contains(&format!("Packs:Optional = {PACK} 0.1.0\n")),
+        "{arena}"
+    );
+    assert!(read(&dir, "conf/global.conf").contains(&format!("Packs:Optional = {PACK} 0.1.0\n")));
+    assert!(dir.0.join(format!("packs/{PACK}-0.1.0.zip")).is_file());
+    assert!(!dir.0.join("data/features/journal.json").exists());
+    // the default arena is untouched
+    assert_eq!(
+        read(&dir, "arenas/(default)/arena.conf"),
+        "[Lua]\nModules =\n"
+    );
+    // a new player hears the module, with its setting
+    let q = h.join("player-two", "turf");
+    let heard = h.texts(q);
+    assert!(heard.iter().any(|t| t == "beacon 240"), "{heard:?}");
+    let lines = audit(&dir);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(
+        (lines[0].op.as_str(), lines[0].result.as_str()),
+        ("install_feature", "done")
+    );
+    assert_eq!(lines[0].to.as_deref(), Some("0.1.0"));
+}
+
+#[test]
+fn a_syntax_error_is_refused_before_anything_changes_naming_file_and_line() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let before = tree(&dir.0);
+    let b = bundle(&Spec {
+        main: "local x = 1\non('player.enter', function(p)\n  server.message(p.pid, 'x'\nend)\n",
+        ..Spec::default()
+    });
+    let e = h.install(install_req(b, "0.1.0")).expect_err("refused");
+    assert_eq!(
+        (e.code, e.stage, e.rolled_back),
+        ("load_failed", Some("checking"), false),
+        "{e:?}"
+    );
+    assert_eq!(e.detail.arena.as_deref(), Some("turf"));
+    assert!(e.message.contains("server/main.lua:4:"), "{}", e.message);
+    assert_eq!(tree(&dir.0), before, "nothing changed but the audit log");
+    let lines = audit(&dir);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].result, "load_failed");
+}
+
+#[test]
+fn a_failed_start_is_rolled_back_byte_for_byte() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("zone-op", "turf");
+    let before = tree(&dir.0);
+    h.says(Says::Failed);
+    let e = h
+        .install(install_req(
+            bundle(&Spec {
+                pack: true,
+                ..Spec::default()
+            }),
+            "0.1.0",
+        ))
+        .expect_err("rolled back");
+    assert_eq!(
+        (e.code, e.stage, e.rolled_back),
+        ("start_failed", Some("starting"), true),
+        "{e:?}"
+    );
+    assert_eq!(e.detail.arena.as_deref(), Some("turf"));
+    assert!(e.message.contains("boom"), "{}", e.message);
+    assert_eq!(
+        tree(&dir.0),
+        before,
+        "config, folders and pack folder as before"
+    );
+    let status = h.chat(p, "?luastatus");
+    assert!(status.iter().any(|t| t.starts_with("greet")), "{status:?}");
+    assert!(!status.iter().any(|t| t.starts_with(MODULE)), "{status:?}");
+    assert_eq!(
+        audit(&dir).last().map(|l| l.result.clone()).as_deref(),
+        Some("start_failed")
+    );
+}
+
+#[test]
+fn no_answer_in_ten_seconds_is_a_failed_start() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    h.join("zone-op", "turf");
+    let before = tree(&dir.0);
+    h.says(Says::Nothing);
+    let t0 = h.t;
+    let e = h
+        .install(install_req(bundle(&Spec::default()), "0.1.0"))
+        .expect_err("rolled back");
+    assert_eq!((e.code, e.rolled_back), ("start_failed", true), "{e:?}");
+    assert!(e.message.contains("10 seconds"), "{}", e.message);
+    assert!(
+        h.t - t0 >= ops::START_WAIT_TICKS,
+        "waited {} ticks",
+        h.t - t0
+    );
+    assert_eq!(tree(&dir.0), before);
+}
+
+#[test]
+fn without_a_module_status_a_running_arena_install_is_refused_and_rolled_back() {
+    let dir = temp_zone();
+    let mut h = H::with_status(&dir, false);
+    h.join("zone-op", "turf");
+    let before = tree(&dir.0);
+    let e = h
+        .install(install_req(bundle(&Spec::default()), "0.1.0"))
+        .expect_err("refused");
+    assert_eq!((e.code, e.rolled_back), ("start_failed", true), "{e:?}");
+    assert!(e.message.contains("oss-server#148"), "{}", e.message);
+    assert_eq!(tree(&dir.0), before);
+}
+
+#[test]
+fn a_missing_capability_is_unmet_with_the_spec_code() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let before = tree(&dir.0);
+    let b = bundle(&Spec {
+        requires_server: "server = [\"ledger>=1\"]",
+        ..Spec::default()
+    });
+    let e = h
+        .install(install_req(b.clone(), "0.1.0"))
+        .expect_err("unmet");
+    assert_eq!((e.code, e.stage), ("unmet", Some("checking")));
+    assert_eq!(e.detail.unmet.len(), 1);
+    assert_eq!(
+        (
+            e.detail.unmet[0].kind,
+            e.detail.unmet[0].need.as_str(),
+            e.detail.unmet[0].have.as_deref()
+        ),
+        ("capability", "ledger>=1", None)
+    );
+    assert_eq!(tree(&dir.0), before);
+    // a zone with the capability takes it
+    h.zone
+        .res
+        .insert(NativeCapabilities(BTreeMap::from([("ledger".into(), 1)])));
+    h.install(install_req(b, "0.1.0")).expect("installed");
+}
+
+#[test]
+fn refusals_before_the_stages() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let b = bundle(&Spec::default());
+    let mut wrong = b.clone();
+    wrong.sha256 = "ab".repeat(32);
+    assert_eq!(
+        h.install(install_req(wrong, "0.1.0"))
+            .expect_err("hash")
+            .code,
+        "hash_mismatch"
+    );
+    let mut unsigned = b.clone();
+    unsigned.signature = sign(b"something else");
+    let e = h
+        .install(install_req(unsigned, "0.1.0"))
+        .expect_err("signature");
+    assert_eq!(
+        (e.code, e.detail.check.as_ref().map(|c| c.code)),
+        ("signature_rejected", Some("bad_signature"))
+    );
+    assert_eq!(
+        h.install(install_req(b.clone(), "0.2.0"))
+            .expect_err("mismatch")
+            .code,
+        "bundle_mismatch"
+    );
+    let mut nowhere = install_req(b.clone(), "0.1.0");
+    nowhere.scope = Scope::Arenas(vec!["nowhere".into()]);
+    assert_eq!(h.install(nowhere).expect_err("arena").code, "not_found");
+    let mut required = install_req(b.clone(), "0.1.0");
+    required.scope = Scope::Zone;
+    required.pack_required = true;
+    assert_eq!(
+        h.install(required).expect_err("required").code,
+        "bad_request"
+    );
+    let mut bad = install_req(b.clone(), "0.1.0");
+    bad.settings.insert("Speed".into(), "1".into());
+    let e = h.install(bad).expect_err("settings");
+    assert_eq!(e.code, "bad_settings");
+    assert_eq!(
+        (
+            e.detail.settings[0].key.as_str(),
+            e.detail.settings[0].problem
+        ),
+        ("Speed", "unknown")
+    );
+    let mut invalid = install_req(b.clone(), "0.1.0");
+    invalid.settings.insert("RoundSecs".into(), "5".into());
+    let e = h.install(invalid).expect_err("settings");
+    assert_eq!(
+        (
+            e.detail.settings[0].arena.as_deref(),
+            e.detail.settings[0].problem
+        ),
+        (Some("turf"), "invalid")
+    );
+    h.install(install_req(b.clone(), "0.1.0"))
+        .expect("installed");
+    assert_eq!(
+        h.install(install_req(b, "0.1.0")).expect_err("again").code,
+        "already_installed"
+    );
+    // every one wrote a line
+    assert_eq!(audit(&dir).len(), 9);
+}
+
+#[test]
+fn an_update_migrates_settings_and_a_failed_update_keeps_the_old_version() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("zone-op", "turf");
+    h.install(install_req(
+        bundle(&Spec {
+            pack: true,
+            ..Spec::default()
+        }),
+        "0.1.0",
+    ))
+    .expect("0.1");
+    let v2 = Spec {
+        version: "0.2.0",
+        main: "on('player.enter', function(p) server.message(p.pid, 'beacon2 ' .. tostring(settings.RoundTime)) end)",
+        settings: "[[setting]]\nkey = \"RoundTime\"\ntype = \"int\"\nlabel = \"Round\"\ndefault = 300\nmin = 10\nmax = 3600\n",
+        migrate: "\n[migrate]\n\"0.2.0\" = { rename = { RoundSecs = \"RoundTime\" } }\n",
+        pack: true,
+        ..Spec::default()
+    };
+    // a failed start: 0.1 keeps running, its files and config as they were
+    let before = tree(&dir.0);
+    h.says(Says::Failed);
+    let e = h
+        .update(Update {
+            id: ID.into(),
+            version: "0.2.0".into(),
+            bundle: bundle(&v2),
+            settings: BTreeMap::new(),
+        })
+        .expect_err("rolled back");
+    assert_eq!((e.code, e.rolled_back), ("start_failed", true));
+    assert_eq!(tree(&dir.0), before);
+    let status = h.chat(p, "?luastatus");
+    assert!(
+        status
+            .iter()
+            .any(|t| t == &format!("{MODULE} [no pack]: running")),
+        "{status:?}"
+    );
+    let q = h.join("player-two", "turf");
+    assert!(
+        h.texts(q).iter().any(|t| t == "beacon 240"),
+        "0.1 still answers"
+    );
+    // and now it starts
+    h.says(Says::Running);
+    let (s, done) = slot();
+    ops::update(
+        &mut h.zone,
+        Who::default(),
+        Update {
+            id: ID.into(),
+            version: "0.2.0".into(),
+            bundle: bundle(&v2),
+            settings: BTreeMap::new(),
+        },
+        done,
+    );
+    let (r, migrated) = h.wait(&s).expect("0.2");
+    assert_eq!(r.version, "0.2.0");
+    assert_eq!(
+        migrated["turf"].renamed,
+        [("RoundSecs".to_string(), "RoundTime".to_string())]
+    );
+    let arena = read(&dir, "arenas/turf/arena.conf");
+    assert!(
+        arena.contains("beacon_run:RoundTime = 240\n") && !arena.contains("RoundSecs"),
+        "{arena}"
+    );
+    assert!(
+        arena.contains(&format!("Packs:Optional = {PACK} 0.2.0\n")),
+        "{arena}"
+    );
+    assert!(
+        !dir.0.join(format!("features/{ID}/0.1.0")).exists(),
+        "the old folder goes once 0.2 runs"
+    );
+    assert!(
+        dir.0.join(format!("packs/{PACK}-0.1.0.zip")).is_file(),
+        "archives stay until restart"
+    );
+    let q = h.join("player-three", "turf");
+    assert!(h.texts(q).iter().any(|t| t == "beacon2 240"));
+    let e = h
+        .update(Update {
+            id: ID.into(),
+            version: "0.2.0".into(),
+            bundle: bundle(&v2),
+            settings: BTreeMap::new(),
+        })
+        .expect_err("same version");
+    assert_eq!(e.code, "not_newer");
+    let ops: Vec<(String, String)> = audit(&dir).into_iter().map(|l| (l.op, l.result)).collect();
+    assert_eq!(
+        ops,
+        [
+            ("install_feature".to_string(), "done".to_string()),
+            ("update_feature".into(), "start_failed".into()),
+            ("update_feature".into(), "done".into()),
+            ("update_feature".into(), "not_newer".into()),
+        ]
+    );
+}
+
+#[test]
+fn remove_stops_the_module_unlists_the_pack_and_keeps_saved_data() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("zone-op", "turf");
+    let before = tree(&dir.0);
+    h.install(install_req(
+        bundle(&Spec {
+            pack: true,
+            ..Spec::default()
+        }),
+        "0.1.0",
+    ))
+    .expect("installed");
+    let saved = dir.0.join(format!("data/lua/turf/{MODULE}.json"));
+    std::fs::create_dir_all(saved.parent().expect("dir")).expect("mkdir");
+    std::fs::write(&saved, "{\"best\":\"7\"}").expect("saved data");
+    let e = h
+        .remove(Remove {
+            id: ID.into(),
+            delete_data: true,
+            confirm: Some("example.other".into()),
+        })
+        .expect_err("confirm");
+    assert_eq!(e.code, "bad_request");
+    let deleted = h
+        .remove(Remove {
+            id: ID.into(),
+            delete_data: false,
+            confirm: None,
+        })
+        .expect("removed");
+    assert!(!deleted);
+    let status = h.chat(p, "?luastatus");
+    assert!(!status.iter().any(|t| t.starts_with(MODULE)), "{status:?}");
+    assert!(saved.is_file(), "saved data stays");
+    let mut after = tree(&dir.0);
+    after.remove(&format!("data/lua/turf/{MODULE}.json"));
+    after.remove(&format!("packs/{PACK}-0.1.0.zip"));
+    assert_eq!(
+        after, before,
+        "config and folders as before the install; the archive stays until restart"
+    );
+    assert!(dir.0.join(format!("packs/{PACK}-0.1.0.zip")).is_file());
+    assert_eq!(
+        h.remove(Remove {
+            id: ID.into(),
+            delete_data: false,
+            confirm: None,
+        })
+        .expect_err("gone")
+        .code,
+        "not_installed"
+    );
+    // installed again, it finds its data; removed with delete_data, it goes
+    h.install(install_req(bundle(&Spec::default()), "0.1.0"))
+        .expect("again");
+    assert!(saved.is_file());
+    assert!(
+        h.remove(Remove {
+            id: ID.into(),
+            delete_data: true,
+            confirm: Some(ID.into()),
+        })
+        .expect("removed")
+    );
+    assert!(!saved.exists());
+    assert_eq!(audit(&dir).len(), 6, "one line per action");
+}
+
+#[test]
+fn configure_previews_and_applies() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    h.install(install_req(bundle(&Spec::default()), "0.1.0"))
+        .expect("installed");
+    let before = tree(&dir.0);
+    let req = |preview: bool, v: &str| Configure {
+        id: ID.into(),
+        target: "turf".into(),
+        settings: BTreeMap::from([("RoundSecs".into(), Some(v.to_string()))]),
+        preview,
+    };
+    let (s, done) = slot();
+    ops::configure(&mut h.zone, Who::default(), req(true, "600"), done);
+    let (changes, _) = h.wait(&s).expect("preview");
+    assert_eq!(changes.len(), 1);
+    assert_eq!(
+        (changes[0].old.as_deref(), changes[0].new.as_deref()),
+        (Some("240"), Some("600"))
+    );
+    assert_eq!(tree(&dir.0), before, "a preview changes nothing");
+    let (s, done) = slot();
+    ops::configure(&mut h.zone, Who::default(), req(false, "5"), done);
+    assert_eq!(h.wait(&s).expect_err("invalid").code, "bad_settings");
+    let (s, done) = slot();
+    ops::configure(&mut h.zone, Who::default(), req(false, "600"), done);
+    h.wait(&s).expect("applied");
+    assert!(read(&dir, "arenas/turf/arena.conf").contains("beacon_run:RoundSecs = 600\n"));
+    let (s, done) = slot();
+    ops::configure(
+        &mut h.zone,
+        Who::default(),
+        Configure {
+            target: "zone".into(),
+            ..req(false, "600")
+        },
+        done,
+    );
+    assert_eq!(h.wait(&s).expect_err("not placed").code, "not_placed");
+    let results: Vec<String> = audit(&dir).into_iter().map(|l| l.result).collect();
+    assert_eq!(
+        results,
+        ["done", "bad_settings", "done", "not_placed"],
+        "a preview is not logged"
+    );
+}
+
+#[test]
+fn an_interrupted_op_is_rolled_back_at_start() {
+    let dir = temp_zone();
+    let before = tree(&dir.0);
+    {
+        let mut h = H::new(&dir);
+        h.join("zone-op", "turf");
+        h.says(Says::Nothing);
+        let (_s, done) = slot::<store::Record>();
+        ops::install(
+            &mut h.zone,
+            Who::default(),
+            install_req(
+                bundle(&Spec {
+                    pack: true,
+                    ..Spec::default()
+                }),
+                "0.1.0",
+            ),
+            done,
+        );
+        h.tick(5);
+        assert!(
+            dir.0.join("data/features/journal.json").is_file(),
+            "starting, with its journal"
+        );
+        assert!(read(&dir, "arenas/turf/arena.conf").contains(MODULE));
+        // the zone stops here, mid-op
+    }
+    let _h = H::new(&dir);
+    assert_eq!(tree(&dir.0), before, "everything as before the op");
+    let last = audit(&dir).pop().expect("line");
+    assert_eq!(
+        (last.op.as_str(), last.result.as_str()),
+        ("install_feature", "rolled_back_at_start")
+    );
+}
+
+#[test]
+fn a_partial_journal_means_nothing_changed() {
+    let dir = temp_zone();
+    std::fs::create_dir_all(dir.0.join("data/features")).expect("mkdir");
+    std::fs::write(
+        dir.0.join("data/features/journal.json.tmp"),
+        "{\"op\":\"insta",
+    )
+    .expect("tmp");
+    let before = {
+        let mut t = tree(&dir.0);
+        t.remove("data/features/journal.json.tmp");
+        t
+    };
+    let _h = H::new(&dir);
+    assert_eq!(tree(&dir.0), before);
+    assert!(audit(&dir).is_empty());
+}
+
+#[test]
+fn blocked_refuses_changes_until_the_operator_clears_it() {
+    let dir = temp_zone();
+    let p = store::Paths {
+        root: dir.0.clone(),
+        lua_dir: dir.0.join("lua"),
+        pack_dir: dir.0.join("packs"),
+    };
+    store::set_blocked(&p, "a test").expect("blocked");
+    let mut h = H::new(&dir);
+    let op = h.join("zone-op", "turf");
+    let e = h
+        .install(install_req(bundle(&Spec::default()), "0.1.0"))
+        .expect_err("blocked");
+    assert_eq!((e.code, e.stage), ("blocked", None));
+    let listed = h.chat(op, "?features");
+    assert!(
+        listed.iter().any(|t| t.starts_with("BLOCKED")),
+        "{listed:?}"
+    );
+    // a restart does not clear it
+    drop(h);
+    let mut h = H::new(&dir);
+    let op = h.join("zone-op", "turf");
+    assert_eq!(
+        h.install(install_req(bundle(&Spec::default()), "0.1.0"))
+            .expect_err("blocked")
+            .code,
+        "blocked"
+    );
+    let other = h.join("player-two", "turf");
+    let refused = h.chat(other, "?features unblock");
+    assert!(
+        refused.iter().any(|t| t.contains("zonelink_features")),
+        "{refused:?}"
+    );
+    assert!(store::is_blocked(&p));
+    let cleared = h.chat(op, "?features unblock");
+    assert!(
+        cleared.iter().any(|t| t.contains("no longer blocked")),
+        "{cleared:?}"
+    );
+    h.install(install_req(bundle(&Spec::default()), "0.1.0"))
+        .expect("installed");
+}
+
+#[test]
+fn features_lists_what_runs_where_for_sysops_only() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let op = h.join("zone-op", "turf");
+    let player = h.join("player-two", "turf");
+    assert!(
+        h.chat(op, "?features")
+            .iter()
+            .any(|t| t == "No features installed.")
+    );
+    h.install(install_req(bundle(&Spec::default()), "0.1.0"))
+        .expect("installed");
+    let listed = h.chat(op, "?features");
+    assert!(
+        listed
+            .iter()
+            .any(|t| t == &format!("{ID} 0.1.0 (Beacon run): turf")),
+        "{listed:?}"
+    );
+    assert!(listed.iter().any(|t| t == "  turf: running"), "{listed:?}");
+    let refused = h.chat(player, "?features");
+    assert!(
+        refused.iter().any(|t| t.contains("zonelink_features")),
+        "{refused:?}"
+    );
+    assert!(!refused.iter().any(|t| t.contains(ID)), "{refused:?}");
+}
+
+#[test]
+fn a_zone_wide_install_goes_in_the_default_arena_config() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let before = tree(&dir.0);
+    let mut req = install_req(bundle(&Spec::default()), "0.1.0");
+    req.scope = Scope::Zone;
+    h.install(req).expect("installed");
+    let default = read(&dir, "arenas/(default)/arena.conf");
+    assert!(default.contains("Lua:Modules = beacon_run\n"), "{default}");
+    assert!(
+        default.contains("beacon_run:RoundSecs = 240\n"),
+        "{default}"
+    );
+    // turf sets its own list, so it gets the module too
+    assert!(read(&dir, "arenas/turf/arena.conf").contains("Lua:Modules = greet beacon_run\n"));
+    h.remove(Remove {
+        id: ID.into(),
+        delete_data: false,
+        confirm: None,
+    })
+    .expect("removed");
+    assert_eq!(tree(&dir.0), before);
+}
+
+#[test]
+fn an_installed_pack_is_served_without_a_restart() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let early = h.join_as("player-one", "turf", true);
+    assert!(
+        !h.serves(early, &pack_zip("0.1.0")),
+        "not in the catalogue yet"
+    );
+    h.install(install_req(
+        bundle(&Spec {
+            pack: true,
+            ..Spec::default()
+        }),
+        "0.1.0",
+    ))
+    .expect("installed");
+    let late = h.join_as("player-two", "turf", true);
+    assert!(h.serves(late, &pack_zip("0.1.0")), "the catalogue has it");
+}

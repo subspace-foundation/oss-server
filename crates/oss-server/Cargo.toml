@@ -20,6 +20,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "signal
 clap = { version = "4", features = ["derive"] }
 md-5 = "0.10"
 sha2 = "0.10"
+# Ed25519 for feature bundle signatures; already in the tree through rustls.
+ring = "0.17"
 flate2 = "1"
 # pack archives: each entry's CRC-32 (modules::pack_archive)
 crc32fast = "1"
