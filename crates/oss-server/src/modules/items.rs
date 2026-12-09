@@ -20,7 +20,8 @@
 //! and the messages it refuses with, are in [`super::abilities`]. A use is
 //! checked by the ability, then stored, then applied: a refused one costs
 //! nothing. Cooldowns are the server's, kept per player and item for the
-//! session: a ship change or a death doesn't reset them, and an item's
+//! session and, in memory, across a reconnect (not a restart): a ship
+//! change, a death or logging in again doesn't reset them, and an item's
 //! cooldown follows it to whichever hull uses it next. The pack is sent
 //! `COOLDOWN` for every item of the hull still cooling down on entering an
 //! arena and on each ship change.
@@ -1046,7 +1047,7 @@ fn run_request(
                     section: &section,
                 },
             ),
-            None => Err("That item does nothing here."),
+            None => Err(abilities::NO_ABILITY),
         };
         if let Err(msg) = checked {
             refusal = Some(msg);
@@ -1078,7 +1079,14 @@ fn run_request(
             reason,
             item: (item_id, count),
         };
-        match persist::with_db(zone, |db| write(db, &change)) {
+        // A use that consumes nothing changes no stored row: only the
+        // cooldown, which lives in memory.
+        let stored = if change.delta == 0 && out.player.items == before.items {
+            Some(Ok(()))
+        } else {
+            persist::with_db(zone, |db| write(db, &change))
+        };
+        match stored {
             Some(Ok(())) => {
                 let w = wallet_mut(zone, player)?;
                 w.money = out.player.money;
@@ -1237,14 +1245,68 @@ fn on_connect(zone: &mut Zone, player: PlayerId) {
             return;
         }
     };
+    let now = zone.now().0;
+    let cooldowns = zone
+        .res
+        .get_mut::<SavedCooldowns>()
+        .and_then(|s| s.0.remove(&key))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| r.ready_at > now)
+        .collect();
     if let Some(p) = zone.players.get_mut(player) {
         p.ext.insert(Wallet {
             key,
             money,
             exp,
             hulls,
+            cooldowns,
             ..Default::default()
         });
+    }
+}
+
+/// Cooldowns still running when their player left, by stored name, so a
+/// reconnect doesn't reset them. Kept in memory only (a restart clears
+/// them), pruned of expired ones whenever a player leaves, and at most
+/// [`SAVED_COOLDOWNS_MAX`] names (those whose cooldowns end soonest go
+/// first).
+#[derive(Default)]
+struct SavedCooldowns(std::collections::HashMap<String, Vec<Ready>>);
+
+/// Most player names whose running cooldowns are kept after they log out.
+pub const SAVED_COOLDOWNS_MAX: usize = 4096;
+
+fn save_cooldowns(zone: &mut Zone, player: PlayerId) {
+    let now = zone.now().0;
+    let Some(w) = zone.players.get(player).and_then(|p| p.ext.get::<Wallet>()) else {
+        return;
+    };
+    let key = w.key.clone();
+    let running: Vec<Ready> = w
+        .cooldowns
+        .iter()
+        .filter(|r| r.ready_at > now)
+        .cloned()
+        .collect();
+    let saved = &mut zone.res.get_or_default::<SavedCooldowns>().0;
+    saved.retain(|_, c| c.iter().any(|r| r.ready_at > now));
+    if running.is_empty() {
+        saved.remove(&key);
+        return;
+    }
+    saved.insert(key, running);
+    while saved.len() > SAVED_COOLDOWNS_MAX {
+        let soonest = saved
+            .iter()
+            .min_by_key(|(_, c)| c.iter().map(|r| r.ready_at).max().unwrap_or(0))
+            .map(|(k, _)| k.clone());
+        match soonest {
+            Some(k) => {
+                saved.remove(&k);
+            }
+            None => break,
+        }
     }
 }
 
@@ -1252,6 +1314,7 @@ fn on_player_action(zone: &mut Zone, ev: &PlayerAction) {
     match ev.action {
         Action::Connect => on_connect(zone, ev.player),
         Action::Disconnect => {
+            save_cooldowns(zone, ev.player);
             if let Some(p) = zone.players.get_mut(ev.player) {
                 p.ext.remove::<Wallet>();
             }

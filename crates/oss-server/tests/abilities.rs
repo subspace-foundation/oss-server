@@ -89,6 +89,16 @@ EnterDelay = 200
 A = 1
 ";
 
+/// Abilities on, but no map loaded.
+const NO_MAP: &str = "\
+[Modules]
+AttachModules = items
+[Items]
+Abilities = 1
+[Misc]
+A = 1
+";
+
 /// Items attached, abilities left off.
 const OFF: &str = "\
 [General]
@@ -100,11 +110,11 @@ A = 1
 ";
 
 /// Open space at (500, 500) facing up to a wall at (500, 490); a wall
-/// right above (300, 300).
+/// right above (300, 300); a safe-zone tile at (700, 700).
 fn map() -> Vec<u8> {
     let mut out = Vec::new();
-    for (x, y) in [(500u32, 490u32), (300, 299)] {
-        out.extend_from_slice(&(x | (y << 12) | (1u32 << 24)).to_le_bytes());
+    for (x, y, t) in [(500u32, 490u32, 1u32), (300, 299, 1), (700, 700, 171)] {
+        out.extend_from_slice(&(x | (y << 12) | (t << 24)).to_le_bytes());
     }
     out
 }
@@ -160,7 +170,7 @@ fn temp_zone() -> TempDir {
     let owned = TempDir(dir);
     let zip = pack_zip();
     let map = map();
-    let files: [(&str, &[u8]); 8] = [
+    let files: [(&str, &[u8]); 9] = [
         ("conf/global.conf", GLOBAL.as_bytes()),
         (
             "conf/passwd.conf",
@@ -173,6 +183,7 @@ fn temp_zone() -> TempDir {
         ("conf/staff.conf", b""),
         ("arenas/(default)/arena.conf", ARENA.as_bytes()),
         ("arenas/off/arena.conf", OFF.as_bytes()),
+        ("arenas/nomap/arena.conf", NO_MAP.as_bytes()),
         ("maps/test.lvl", &map),
         ("packs/example.shop-1.0.0.zip", &zip),
     ];
@@ -496,6 +507,13 @@ fn checks_run_in_the_specs_order() {
     h.take(p);
     h.use_item(p, 99);
     assert_eq!(result(&h.take(p).shop[0]).status, status::UNKNOWN_ITEM);
+    // A spectator who holds none: wrong_ship comes before not_owned.
+    h.ship(p, 8);
+    h.take(p);
+    h.use_item(p, 1);
+    assert_eq!(result(&h.take(p).shop[0]).status, status::WRONG_SHIP);
+    h.ship(p, 0);
+    h.take(p);
     h.use_item(p, 3);
     assert_eq!(result(&h.take(p).shop[0]).status, status::NOT_USABLE);
     h.use_item(p, 1);
@@ -505,6 +523,30 @@ fn checks_run_in_the_specs_order() {
     h.take(p);
     h.use_item(p, 1);
     assert_eq!(result(&h.take(p).shop[0]).status, status::WRONG_SHIP);
+    // A blink while spectating: wrong_ship too, no warp.
+    h.ship(p, 0);
+    h.buy(p, 2, 1);
+    h.ship(p, 8);
+    h.take(p);
+    h.use_item(p, 2);
+    let got = h.take(p);
+    assert_eq!(result(&got.shop[0]).status, status::WRONG_SHIP);
+    assert!(got.warps.is_empty());
+}
+
+#[test]
+fn a_running_cooldown_answers_before_the_abilitys_own_refusal() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, None);
+    let k = h.join("beta-pilot", false, None);
+    h.buy(p, 1, 2);
+    h.use_item(p, 1);
+    h.kill(k, p);
+    h.take(p);
+    h.use_item(p, 1);
+    let r = result(&h.take(p).shop[0]).clone();
+    assert_eq!(r.status, status::COOLDOWN, "not {:?}", r.message);
 }
 
 #[test]
@@ -568,15 +610,18 @@ fn blink_warps_ahead_short_of_walls_and_refuses_where_it_cant() {
     assert_eq!(h.count(p, 0, 2), 1, "not consumed");
     h.tick(300);
 
-    // Closer: stops on the tile before the wall.
+    // Closer: stops where the ship's radius (14 px) keeps clear of the
+    // wall, two tiles short of it.
     h.place(p, 500, 493, 0, false);
     h.use_item(p, 2);
-    assert_eq!(h.take(p).warps, vec![(500, 491)]);
+    assert_eq!(h.take(p).warps, vec![(500, 492)]);
     h.tick(300);
 
     let refusals = [
         ((300, 300, 0, false), abilities::BLINK_NO_ROOM),
         ((500, 500, 0, true), abilities::BLINK_SAFE),
+        // The client says it isn't safe, the server's map says it is.
+        ((700, 700, 0, false), abilities::BLINK_SAFE),
     ];
     for ((x, y, rot, safe), msg) in refusals {
         h.place(p, x, y, rot, safe);
@@ -622,10 +667,12 @@ fn a_cooldown_follows_the_item_across_ship_changes_and_re_entering() {
     );
     h.use_item(p, 1);
     assert_eq!(result(&h.take(p).shop[0]).status, status::COOLDOWN);
-    // Re-entering the arena sends it again.
+    // Re-entering the arena sends it again, with no ship change after.
+    h.ship(p, 0);
     h.enter(p, Some("off"));
+    h.take(p);
     h.enter(p, None);
-    h.ship(p, 1);
+    assert_eq!(h.zone.players.get(p).map(|x| x.ship.0), Some(0));
     let got = h.take(p);
     assert!(
         got.shop.iter().any(
@@ -659,4 +706,77 @@ fn a_classic_player_uses_abilities_with_the_chat_command() {
         h.take(p).chat,
         vec!["Usage: ?use <item name or id>.".to_string()]
     );
+}
+
+#[test]
+fn without_a_map_file_blink_sees_the_empty_map_clients_get_and_with_no_map_it_refuses() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, Some("nomap"));
+    h.buy(p, 2, 1);
+    h.place(p, 500, 500, 0, false);
+    h.take(p);
+    // No map file: clients are sent the empty fallback map, and the server
+    // loads the same, so the jump is clear.
+    h.use_item(p, 2);
+    assert_eq!(h.take(p).warps, vec![(500, 495)]);
+    h.tick(300);
+    // No map loaded at all: refused.
+    let arena = h.zone.players.get(p).and_then(|x| x.arena).expect("arena");
+    h.zone
+        .arenas
+        .get_mut(arena)
+        .expect("arena")
+        .ext
+        .remove::<oss_server::modules::mapdata::ArenaMap>();
+    h.use_item(p, 2);
+    let got = h.take(p);
+    let r = result(&got.shop[0]);
+    assert_eq!(
+        (r.status, r.message.as_str()),
+        (status::REFUSED, abilities::BLINK_NO_MAP)
+    );
+    assert!(got.warps.is_empty());
+}
+
+#[test]
+fn a_cooldown_survives_logging_out_and_back_in() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, None);
+    h.buy(p, 2, 1);
+    h.place(p, 500, 500, 10, false);
+    h.take(p);
+    h.use_item(p, 2);
+    assert_eq!(result(&h.take(p).shop[0]).status, status::OK);
+    core_mod::kick(&mut h.zone, p);
+    h.tick(20);
+    let p = h.join("Alpha-Pilot", true, None);
+    let got = h.take(p);
+    assert!(
+        got.shop.iter().any(
+            |m| matches!(m, ShopMessage::Cooldown { item_id: 2, remaining } if *remaining > 0)
+        ),
+        "COOLDOWN on entering again: {got:?}"
+    );
+    h.place(p, 500, 500, 10, false);
+    h.use_item(p, 2);
+    assert_eq!(result(&h.take(p).shop[0]).status, status::COOLDOWN);
+    h.tick(300);
+    h.use_item(p, 2);
+    assert_eq!(result(&h.take(p).shop[0]).status, status::OK);
+}
+
+#[test]
+fn a_use_that_consumes_nothing_writes_no_row() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, None);
+    h.buy(p, 2, 1);
+    let rows = items::ledger(&h.zone, "alpha-pilot", 100).len();
+    h.place(p, 500, 500, 10, false);
+    h.take(p);
+    h.use_item(p, 2);
+    assert_eq!(result(&h.take(p).shop[0]).status, status::OK);
+    assert_eq!(items::ledger(&h.zone, "alpha-pilot", 100).len(), rows);
 }
