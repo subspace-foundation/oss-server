@@ -8,6 +8,11 @@ a billing client) and run, without patching this repository.
 The design follows ASSS (whose behaviour we reproduce) but is expressed in Rust
 terms: no global mutable state, no locks in game logic, typed interfaces.
 
+Decisions about how the server is built are recorded in [adr/](adr/README.md).
+[ADR 0001](adr/0001-native-ledger.md) sets the line between native modules
+and server pack scripts: money and items stay in a native ledger, and game
+features that pay or charge become Lua modules that call it.
+
 ## Threads and data flow
 
 ```
