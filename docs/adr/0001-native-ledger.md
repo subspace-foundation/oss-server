@@ -42,8 +42,8 @@ a restart. What they lack is a safe way to touch money and items.
    checks below.
 4. **Every call is checked and recorded:**
    - **A per-call cap**, set by the zone: the most one call may move.
-   - **A rate limit per arena and per module**, set by the zone: how much
-     a module may move in a window.
+   - **Rate limits per module and per player**, set by the zone: how much
+     a module may move for one player in any hour.
    - **One ledger row per change**, holding the module's id and the reason
      the script gave, beside the amounts as applied (after saturating at 0
      and the type's maximum).

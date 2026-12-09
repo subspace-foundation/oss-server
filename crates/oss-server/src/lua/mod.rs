@@ -3,6 +3,8 @@
 //! sandbox client packs run in) with the `server` profile.
 //!
 //! * [`api`]: the globals a module gets (`on`, `server`, `store`).
+//! * [`ledger`]: `wallet`, `items` and `pstore` (0.5.0), through the zone's
+//!   native ledger.
 //! * [`engine`]: one module running: events, requests, timers, reloads.
 //! * [`host`]: the `lua` zone module that runs each arena's modules.
 //! * [`settings`]: a module's manifest and typed settings; [`map`]: the
@@ -13,5 +15,6 @@ pub mod engine;
 pub mod game;
 pub mod host;
 pub mod hud;
+pub mod ledger;
 pub mod map;
 pub mod settings;

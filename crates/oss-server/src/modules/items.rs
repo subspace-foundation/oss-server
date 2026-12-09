@@ -30,10 +30,18 @@
 //! experience change live in the `persist` module's SQLite database, in
 //! their own tables; columns added since the first version are added in
 //! place to an existing database. Experience is earned (see the `rewards`
-//! module) and never spent. Each change is
+//! module); only a Lua module's debit takes it away. Each change is
 //! written there before it is applied, in one transaction, so a restart or a
 //! crash loses nothing and never applies half a purchase. `persist` must be
 //! loaded first.
+//!
+//! **Accounts.** Every logged-in player's money, experience and hulls are
+//! kept in one [`Accounts`] object on the game thread, which holds the
+//! database handle too. Lua modules (`lua-server-api` 0.5.0) change them
+//! through it while their call runs ([`Store`]): items by their `Key` in the
+//! catalogue, each change stored first, as a ledger row with the module's
+//! name (`module`), the time in unix milliseconds (`at_ms`) and the items
+//! moved (`item_delta`), from which the module's hourly limits are counted.
 //!
 //! **Abuse.** Requests from one player are limited to `Items:Burst` within
 //! `Items:Window` ticks; a request over the limit is answered `busy`, and one
@@ -89,7 +97,9 @@
 //! Written from the `shop` spec page; no other shop implementation's code or
 //! data was used.
 
-use std::collections::{HashMap, VecDeque};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use oss_proto::ext::shop::{
@@ -114,6 +124,7 @@ use super::core::{Action, PlayerAction};
 use super::extension::{self, ExtensionData};
 use super::game::{Kill, ShipFreqChange};
 use super::persist;
+use crate::lua::ledger::{Change as LuaChange, Commit, Move, Purse, Store};
 
 /// The pack served when `Items:Pack` is not set: the spec's reference pack.
 pub const DEFAULT_PACK: &str = "example.shop";
@@ -168,16 +179,12 @@ struct Shop {
     window: u64,
 }
 
-/// One player's money, hulls and request history.
+/// One player's shop state: cooldowns, overrides and request history. Their
+/// money, experience and hulls are in the [`Accounts`].
 #[derive(Default)]
 struct Wallet {
     /// The name the rows are stored under (lower case).
     key: String,
-    money: u32,
-    /// Experience: earned, never spent.
-    exp: u32,
-    /// Items per ship, ascending `item_id`.
-    hulls: [Vec<Stack>; 8],
     cooldowns: Vec<Ready>,
     /// Override keys this module set, and their values.
     applied: Vec<(OverrideKey, i32)>,
@@ -210,6 +217,13 @@ pub struct LedgerEntry {
     pub count: u16,
 }
 
+/// Unix milliseconds: the clock the Lua ledger's hourly windows run on.
+pub fn unix_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
 fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -235,6 +249,9 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("items_wallet", "exp", "INTEGER NOT NULL DEFAULT 0"),
     ("items_ledger", "exp_delta", "INTEGER NOT NULL DEFAULT 0"),
     ("items_ledger", "exp", "INTEGER NOT NULL DEFAULT 0"),
+    ("items_ledger", "module", "TEXT NOT NULL DEFAULT ''"),
+    ("items_ledger", "at_ms", "INTEGER NOT NULL DEFAULT 0"),
+    ("items_ledger", "item_delta", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 /// Creates the tables, or brings tables from an older version up to date.
@@ -251,11 +268,15 @@ fn migrate(db: &Connection) -> rusqlite::Result<()> {
             db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {def}"))?;
         }
     }
+    db.execute_batch(
+        "CREATE INDEX IF NOT EXISTS items_ledger_module ON items_ledger (module, name, at_ms)",
+    )?;
     Ok(())
 }
 
 /// What one change writes: money afterwards, the hull rows that change, and
-/// the ledger row if money moved.
+/// the ledger row if money moved (or, for a Lua module, items did).
+#[derive(Default)]
 struct Change<'a> {
     key: &'a str,
     money: u32,
@@ -266,6 +287,12 @@ struct Change<'a> {
     hull: Option<(u16, u16)>,
     reason: &'a str,
     item: (u16, u16),
+    /// The Lua module that asked, empty for the zone's own changes.
+    module: &'a str,
+    /// Items given (positive) or taken by a Lua module.
+    item_delta: i64,
+    /// When, unix ms (0: now).
+    at_ms: i64,
 }
 
 fn write(db: &Connection, c: &Change<'_>) -> rusqlite::Result<()> {
@@ -295,11 +322,12 @@ fn write_in(tx: &Connection, c: &Change<'_>) -> rusqlite::Result<()> {
             )?;
         }
     }
-    if c.delta != 0 || c.exp_delta != 0 || c.reason == "start" {
+    if c.delta != 0 || c.exp_delta != 0 || c.item_delta != 0 || c.reason == "start" {
         tx.execute(
             "INSERT INTO items_ledger
-             (at, name, delta, balance, reason, item_id, count, exp_delta, exp)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             (at, name, delta, balance, reason, item_id, count, exp_delta, exp,
+              module, at_ms, item_delta)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 unix_now(),
                 c.key,
@@ -309,7 +337,10 @@ fn write_in(tx: &Connection, c: &Change<'_>) -> rusqlite::Result<()> {
                 c.item.0,
                 c.item.1,
                 c.exp_delta,
-                i64::from(c.exp)
+                i64::from(c.exp),
+                c.module,
+                if c.at_ms == 0 { unix_now_ms() } else { c.at_ms },
+                c.item_delta
             ],
         )?;
     }
@@ -539,6 +570,42 @@ pub fn catalog_from_config(cfg: &crate::config::ConfigFile) -> (Catalog, Vec<Str
     (cat, warnings)
 }
 
+/// The item text keys of `[ItemN] Key` for the items in `catalog`: 1-32 of
+/// `a`-`z`, `0`-`9`, `_` and `-`, each once. An item without one can't be
+/// reached from a Lua module. Bad or repeated keys are left out and
+/// reported in the returned warnings.
+pub fn item_keys_from_config(
+    cfg: &crate::config::ConfigFile,
+    catalog: &Catalog,
+) -> (BTreeMap<String, u16>, Vec<String>) {
+    let mut keys = BTreeMap::new();
+    let mut taken = std::collections::BTreeSet::new();
+    let mut warnings = Vec::new();
+    for item in &catalog.items {
+        let sec = format!("Item{}", item.item_id);
+        let Some(key) = cfg
+            .get(&sec, "Key")
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+        else {
+            continue;
+        };
+        let ok = key.len() <= 32
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+        if !ok {
+            warnings.push(format!("[{sec}] Key = {key}: 1-32 of a-z, 0-9, _ and -"));
+        } else if !taken.insert(key.to_owned()) {
+            warnings.push(format!("[{sec}] Key = {key}: used by another item"));
+            keys.remove(key);
+        } else {
+            keys.insert(key.to_owned(), item.item_id);
+        }
+    }
+    (keys, warnings)
+}
+
 /// Items players hold that are not in `catalog`, as `(item_id, stacks)`:
 /// left behind when an item is taken out of the catalogue.
 pub fn withdrawn_items(zone: &Zone, catalog: &Catalog) -> Vec<(u16, u64)> {
@@ -578,14 +645,28 @@ fn wallet_mut(zone: &mut Zone, player: PlayerId) -> Option<&mut Wallet> {
     zone.players.get_mut(player)?.ext.get_mut::<Wallet>()
 }
 
+/// A player's money, experience and hulls (a copy).
+fn account(zone: &Zone, player: PlayerId) -> Option<Account> {
+    accounts(zone)?.borrow().accounts.get(&player).cloned()
+}
+
+/// Changes a player's account in memory (after it was stored).
+fn with_account(zone: &Zone, player: PlayerId, f: impl FnOnce(&mut Account)) {
+    if let Some(a) = accounts(zone)
+        && let Some(acc) = a.borrow_mut().accounts.get_mut(&player)
+    {
+        f(acc);
+    }
+}
+
 /// A player's money, if they are logged in.
 pub fn money(zone: &Zone, player: PlayerId) -> Option<u32> {
-    wallet(zone, player).map(|w| w.money)
+    account(zone, player).map(|w| w.money)
 }
 
 /// What hull `ship` (0-7) of `player` holds, ascending `item_id`.
 pub fn hull(zone: &Zone, player: PlayerId, ship: u8) -> Vec<Stack> {
-    wallet(zone, player)
+    account(zone, player)
         .and_then(|w| w.hulls.get(usize::from(ship)).cloned())
         .unwrap_or_default()
 }
@@ -593,12 +674,13 @@ pub fn hull(zone: &Zone, player: PlayerId, ship: u8) -> Vec<Stack> {
 fn shop_player(zone: &Zone, player: PlayerId) -> Option<ShopPlayer> {
     let p = zone.players.get(player)?;
     let w = p.ext.get::<Wallet>()?;
+    let a = account(zone, player)?;
     let ship = p.ship.0.min(shop::SPECTATOR);
     Some(ShopPlayer {
-        money: w.money,
-        exp: Some(w.exp),
+        money: a.money,
+        exp: Some(a.exp),
         ship,
-        items: w.hulls.get(usize::from(ship)).cloned().unwrap_or_default(),
+        items: a.hulls.get(usize::from(ship)).cloned().unwrap_or_default(),
         cooldowns: w.cooldowns.clone(),
     })
 }
@@ -647,6 +729,259 @@ pub fn send_inventory(zone: &mut Zone, player: PlayerId) {
     }
 }
 
+// ---- the ledger: accounts ---------------------------------------------------
+
+/// One player's money, experience and hulls, as stored.
+#[derive(Clone, Debug, Default)]
+struct Account {
+    /// The name the rows are stored under (lower case).
+    key: String,
+    money: u32,
+    /// Experience: earned, and taken only by a Lua module's debit.
+    exp: u32,
+    /// Items per ship, ascending `item_id`.
+    hulls: [Vec<Stack>; 8],
+}
+
+/// The ledger's accounts: every logged-in player's money, experience and
+/// hulls, with the database they are stored in. The shop, `rewards` and the
+/// Lua modules' calls (lua-server-api 0.5.0, through [`Store`]) all change
+/// them here, each change stored before it is applied. Kept on the game
+/// thread ([`accounts`]), so a Lua call reaches it while it runs.
+pub struct Accounts {
+    db: persist::DbHandle,
+    accounts: HashMap<PlayerId, Account>,
+    /// Item text keys (`[ItemN] Key`): key → id.
+    keys: BTreeMap<String, u16>,
+    /// Item id → the most one hull holds.
+    most: HashMap<u16, u16>,
+    /// Lua modules' changes in the last hour, by module and stored name,
+    /// read from the ledger rows the first time they are needed.
+    windows: HashMap<(String, String), Vec<Move>>,
+    /// The latest clock reading, so the clock never goes back.
+    clock: i64,
+}
+
+impl std::fmt::Debug for Accounts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Accounts")
+            .field("players", &self.accounts.len())
+            .finish_non_exhaustive()
+    }
+}
+
+thread_local! {
+    static ACCOUNTS: RefCell<HashMap<u64, Rc<RefCell<Accounts>>>> = RefCell::new(HashMap::new());
+}
+
+static NEXT_ACCOUNTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// This zone's key into the game thread's [`Accounts`], with what they are
+/// made from on the thread that first uses them (the zone may be loaded on
+/// another).
+struct AccountsKey {
+    k: u64,
+    db: persist::DbHandle,
+    keys: BTreeMap<String, u16>,
+    most: HashMap<u16, u16>,
+}
+
+/// The zone's ledger accounts, if `items` is loaded.
+pub fn accounts(zone: &Zone) -> Option<Rc<RefCell<Accounts>>> {
+    let key = zone.res.get::<AccountsKey>()?;
+    let a = ACCOUNTS.with(|a| {
+        a.borrow_mut()
+            .entry(key.k)
+            .or_insert_with(|| {
+                Rc::new(RefCell::new(Accounts {
+                    db: key.db.clone(),
+                    accounts: HashMap::new(),
+                    keys: key.keys.clone(),
+                    most: key.most.clone(),
+                    windows: HashMap::new(),
+                    clock: 0,
+                }))
+            })
+            .clone()
+    });
+    Some(a)
+}
+
+impl Store for Accounts {
+    fn purse(&self, pid: u16) -> Option<Purse> {
+        let a = self.accounts.get(&PlayerId(pid))?;
+        let names: HashMap<u16, &String> = self.keys.iter().map(|(k, id)| (*id, k)).collect();
+        let mut purse = Purse {
+            name: a.key.clone(),
+            money: a.money,
+            exp: a.exp,
+            ..Purse::default()
+        };
+        for (hull, stacks) in purse.hulls.iter_mut().zip(&a.hulls) {
+            for st in stacks {
+                if let Some(k) = names.get(&st.item_id) {
+                    hull.insert((*k).clone(), st.count);
+                }
+            }
+        }
+        Some(purse)
+    }
+
+    fn most(&self, key: &str) -> Option<u16> {
+        self.most.get(self.keys.get(key)?).copied()
+    }
+
+    fn now(&mut self, _host: u64) -> i64 {
+        self.clock = unix_now_ms().max(self.clock);
+        self.clock
+    }
+
+    fn window(&mut self, module: &str, name: &str, t: i64) -> Move {
+        let k = (module.to_owned(), name.to_owned());
+        if !self.windows.contains_key(&k) {
+            let rows = read_moves(&self.db, module, name, t - crate::lua::ledger::HOUR_MS);
+            self.windows.insert(k.clone(), rows);
+        }
+        let moves = self.windows.entry(k).or_default();
+        moves.retain(|m| m.at > t - crate::lua::ledger::HOUR_MS);
+        crate::lua::ledger::window(moves, t)
+    }
+
+    fn commit(&mut self, c: &Commit) -> Result<(), String> {
+        let player = PlayerId(c.pid);
+        let acc = self.accounts.get(&player).ok_or("no wallet")?;
+        let key = acc.key.clone();
+        let mut row = Change {
+            key: &key,
+            money: acc.money,
+            exp: acc.exp,
+            reason: &c.reason,
+            module: &c.module,
+            at_ms: c.at,
+            ..Change::default()
+        };
+        let mut hull_after = None;
+        let mut given = 0;
+        match &c.change {
+            LuaChange::Wallet { money, exp } => {
+                row.money = u32::try_from(i64::from(acc.money) + money)
+                    .map_err(|_| "money out of range")?;
+                row.exp =
+                    u32::try_from(i64::from(acc.exp) + exp).map_err(|_| "exp out of range")?;
+                (row.delta, row.exp_delta) = (*money, *exp);
+            }
+            LuaChange::Item {
+                key: k,
+                ship,
+                delta,
+                count,
+            } => {
+                let id = *self.keys.get(k).ok_or("unknown item")?;
+                let most = *self.most.get(&id).ok_or("unknown item")?;
+                let hull = acc.hulls.get(usize::from(*ship)).ok_or("no such hull")?;
+                let held = hull
+                    .iter()
+                    .find(|st| st.item_id == id)
+                    .map_or(0, |st| st.count);
+                if i32::from(held) + delta != i32::from(*count) || *count > most {
+                    return Err("count out of range".into());
+                }
+                let mut stacks: Vec<Stack> =
+                    hull.iter().filter(|st| st.item_id != id).copied().collect();
+                if *count > 0 {
+                    stacks.push(Stack {
+                        item_id: id,
+                        count: *count,
+                    });
+                    stacks.sort_by_key(|st| st.item_id);
+                }
+                row.ship = *ship;
+                row.hull = Some((id, *count));
+                row.item = (id, delta.unsigned_abs().try_into().unwrap_or(u16::MAX));
+                row.item_delta = i64::from(*delta);
+                given = u64::from(delta.max(&0).unsigned_abs());
+                hull_after = Some((*ship, stacks));
+            }
+        }
+        {
+            let db = self
+                .db
+                .lock()
+                .map_err(|_| "the database lock is poisoned")?;
+            write(&db, &row).map_err(|e| e.to_string())?;
+        }
+        let (m1, e1) = (row.money, row.exp);
+        let mv = Move {
+            at: c.at,
+            earned_money: row.delta.max(0).unsigned_abs(),
+            spent_money: row.delta.min(0).unsigned_abs(),
+            earned_exp: row.exp_delta.max(0).unsigned_abs(),
+            spent_exp: row.exp_delta.min(0).unsigned_abs(),
+            given,
+        };
+        if let Some(acc) = self.accounts.get_mut(&player) {
+            acc.money = m1;
+            acc.exp = e1;
+            if let Some((ship, stacks)) = hull_after {
+                acc.hulls[usize::from(ship)] = stacks;
+            }
+        }
+        // counted only once its rows were read, so none is counted twice
+        if let Some(w) = self.windows.get_mut(&(c.module.clone(), key)) {
+            w.push(mv);
+        }
+        Ok(())
+    }
+}
+
+/// What `module` moved for the player stored under `name` after `since_ms`
+/// (unix ms), oldest first: the rows the hourly limits count.
+fn read_moves(db: &persist::DbHandle, module: &str, name: &str, since_ms: i64) -> Vec<Move> {
+    let Ok(db) = db.lock() else {
+        return Vec::new();
+    };
+    let read = || -> rusqlite::Result<Vec<Move>> {
+        let mut q = db.prepare(
+            "SELECT at_ms, delta, exp_delta, item_delta FROM items_ledger
+             WHERE module = ?1 AND name = ?2 AND at_ms > ?3 ORDER BY id",
+        )?;
+        let rows = q.query_map(params![module, name, since_ms], |r| {
+            let (dm, de, di): (i64, i64, i64) = (r.get(1)?, r.get(2)?, r.get(3)?);
+            Ok(Move {
+                at: r.get(0)?,
+                earned_money: dm.max(0).unsigned_abs(),
+                spent_money: dm.min(0).unsigned_abs(),
+                earned_exp: de.max(0).unsigned_abs(),
+                spent_exp: de.min(0).unsigned_abs(),
+                given: di.max(0).unsigned_abs(),
+            })
+        })?;
+        rows.collect()
+    };
+    read().unwrap_or_else(|e| {
+        tracing::warn!(target: "items", module, "ledger rows not read: {e}");
+        Vec::new()
+    })
+}
+
+/// Tells a player about a change a Lua module stored: `REWARD` first for a
+/// wallet change with a notice, then `INVENTORY`, and the settings packet
+/// if an item change changed their ship's settings.
+pub fn ledger_notify(
+    zone: &mut Zone,
+    player: PlayerId,
+    change: &LuaChange,
+    notice: Option<&Notice>,
+) {
+    if let (LuaChange::Wallet { money, exp }, Some(n)) = (change, notice) {
+        send_reward(zone, player, *money, *exp, n);
+    }
+    send_inventory(zone, player);
+    if matches!(change, LuaChange::Item { .. }) && apply_effects(zone, player) {
+        send_settings(zone, player);
+    }
+}
+
 fn send_cooldowns(zone: &mut Zone, player: PlayerId, pack: &str) {
     let now = zone.now().0;
     let Some(w) = wallet(zone, player) else {
@@ -691,7 +1026,7 @@ pub fn add_money(zone: &mut Zone, player: PlayerId, delta: i64, reason: &str) ->
 
 /// A player's experience, if they are logged in.
 pub fn exp(zone: &Zone, player: PlayerId) -> Option<u32> {
-    wallet(zone, player).map(|w| w.exp)
+    account(zone, player).map(|w| w.exp)
 }
 
 /// Adds `money` to a player's money and `exp` to their experience (negative
@@ -789,9 +1124,8 @@ fn apply_wallets(
             .rev()
             .find(|r| r.0 == player)
             .map(|r| (r.4, r.5))
-            .or_else(|| wallet(zone, player).map(|w| (w.money, w.exp)));
-        let (Some((m0, e0)), Some(key)) = (current, wallet(zone, player).map(|w| w.key.clone()))
-        else {
+            .or_else(|| account(zone, player).map(|w| (w.money, w.exp)));
+        let (Some((m0, e0)), Some(key)) = (current, account(zone, player).map(|w| w.key)) else {
             out.push(None);
             continue;
         };
@@ -825,6 +1159,7 @@ fn apply_wallets(
                     hull: None,
                     reason,
                     item: (0, 0),
+                    ..Change::default()
                 },
             )?;
         }
@@ -840,10 +1175,10 @@ fn apply_wallets(
     // (player, money moved, exp moved), in the order first listed.
     let mut moved: Vec<(PlayerId, i64, i64)> = Vec::new();
     for (player, _, m0, e0, m1, e1) in rows {
-        if let Some(w) = wallet_mut(zone, player) {
+        with_account(zone, player, |w| {
             w.money = m1;
             w.exp = e1;
-        }
+        });
         let (dm, de) = (i64::from(m1) - i64::from(m0), i64::from(e1) - i64::from(e0));
         match moved.iter_mut().find(|m| m.0 == player) {
             Some(m) => {
@@ -963,9 +1298,7 @@ fn apply_effects(zone: &mut Zone, player: PlayerId) -> bool {
     }
     let new = match (in_shop, cs.effective(zone, player), shop(zone)) {
         (true, Some(block), Some(s)) => {
-            let hulls = wallet(zone, player)
-                .map(|w| w.hulls.clone())
-                .unwrap_or_default();
+            let hulls = account(zone, player).map(|w| w.hulls).unwrap_or_default();
             wanted_overrides(&s.catalog, &hulls, &|k| block.get(k))
         }
         _ => Vec::new(),
@@ -1196,7 +1529,7 @@ fn run_request(
             Request::Buy { count, .. } | Request::Sell { count, .. } => count,
             Request::Use { .. } => 1,
         };
-        let exp = wallet(zone, player)?.exp;
+        let exp = account(zone, player)?.exp;
         let change = Change {
             key: &key,
             money: out.player.money,
@@ -1207,6 +1540,7 @@ fn run_request(
             hull: Some((item_id, out.player.count(item_id))),
             reason,
             item: (item_id, count),
+            ..Change::default()
         };
         // A use that consumes nothing changes no stored row: only the
         // cooldown, which lives in memory.
@@ -1217,11 +1551,13 @@ fn run_request(
         };
         match stored {
             Some(Ok(())) => {
+                with_account(zone, player, |a| {
+                    a.money = out.player.money;
+                    if let Some(h) = a.hulls.get_mut(usize::from(before.ship)) {
+                        *h = out.player.items.clone();
+                    }
+                });
                 let w = wallet_mut(zone, player)?;
-                w.money = out.player.money;
-                if let Some(h) = w.hulls.get_mut(usize::from(before.ship)) {
-                    *h = out.player.items.clone();
-                }
                 w.cooldowns = out.player.cooldowns.clone();
                 if let Some((a, item_id)) = ability {
                     a.apply(
@@ -1356,6 +1692,7 @@ fn on_connect(zone: &mut Zone, player: PlayerId) {
                 hull: None,
                 reason: "start",
                 item: (0, 0),
+                ..Change::default()
             };
             // Money only exists with its ledger row: if the new wallet can't
             // be stored, the player gets no wallet this session (the shop
@@ -1383,12 +1720,20 @@ fn on_connect(zone: &mut Zone, player: PlayerId) {
         .into_iter()
         .filter(|r| r.ready_at > now)
         .collect();
+    if let Some(a) = accounts(zone) {
+        a.borrow_mut().accounts.insert(
+            player,
+            Account {
+                key: key.clone(),
+                money,
+                exp,
+                hulls,
+            },
+        );
+    }
     if let Some(p) = zone.players.get_mut(player) {
         p.ext.insert(Wallet {
             key,
-            money,
-            exp,
-            hulls,
             cooldowns,
             ..Default::default()
         });
@@ -1444,6 +1789,9 @@ fn on_player_action(zone: &mut Zone, ev: &PlayerAction) {
         Action::Connect => on_connect(zone, ev.player),
         Action::Disconnect => {
             save_cooldowns(zone, ev.player);
+            if let Some(a) = accounts(zone) {
+                a.borrow_mut().accounts.remove(&ev.player);
+            }
             if let Some(p) = zone.players.get_mut(ev.player) {
                 p.ext.remove::<Wallet>();
             }
@@ -1785,6 +2133,20 @@ impl Module for ItemsModule {
             .encode()
             .map_err(|e| failed(format!("the catalogue can't be encoded: {e}")))?
             .into();
+        let (keys, key_warnings) = item_keys_from_config(cfg, &catalog);
+        for w in &key_warnings {
+            tracing::warn!(target: "items", "catalogue: {w}");
+        }
+        let Some(db) = persist::db_handle(zone) else {
+            return Err(failed("load persist first".into()));
+        };
+        let most = catalog
+            .items
+            .iter()
+            .map(|i| (i.item_id, i.max_count))
+            .collect();
+        let k = NEXT_ACCOUNTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        zone.res.insert(AccountsKey { k, db, keys, most });
         let shop = Shop {
             me,
             pack: cfg.get("Items", "Pack").unwrap_or(DEFAULT_PACK).to_owned(),
@@ -1827,6 +2189,9 @@ impl Module for ItemsModule {
             }
         }
         zone.res.remove::<Shop>();
+        if let Some(key) = zone.res.remove::<AccountsKey>() {
+            ACCOUNTS.with(|a| a.borrow_mut().remove(&key.k));
+        }
     }
 
     fn attach(&self, zone: &mut Zone, me: Owner, arena: ArenaId) -> Result<(), ModuleError> {
@@ -1892,6 +2257,65 @@ impl Module for ItemsModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tables as they were before lua-server-api 0.5 (shop 0.2.0):
+    /// experience, but no `module`, `at_ms` or `item_delta`.
+    const BEFORE_0_5: &str = "
+        CREATE TABLE items_wallet (name TEXT PRIMARY KEY NOT NULL, money INTEGER NOT NULL,
+            exp INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE items_hull (name TEXT NOT NULL, ship INTEGER NOT NULL,
+            item_id INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (name, ship, item_id));
+        CREATE TABLE items_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL,
+            name TEXT NOT NULL, delta INTEGER NOT NULL, balance INTEGER NOT NULL,
+            reason TEXT NOT NULL, item_id INTEGER NOT NULL, count INTEGER NOT NULL,
+            exp_delta INTEGER NOT NULL DEFAULT 0, exp INTEGER NOT NULL DEFAULT 0);
+        INSERT INTO items_wallet VALUES ('alpha', 700, 12);
+        INSERT INTO items_hull VALUES ('alpha', 0, 1, 2);
+        INSERT INTO items_ledger (at, name, delta, balance, reason, item_id, count, exp_delta, exp)
+            VALUES (1, 'alpha', 1000, 1000, 'start', 0, 0, 0, 0),
+                   (2, 'alpha', -300, 700, 'buy', 1, 1, 0, 0);
+    ";
+
+    #[test]
+    fn a_database_from_before_0_5_migrates_in_place_twice() {
+        let db = Connection::open_in_memory().expect("db");
+        db.execute_batch(BEFORE_0_5).expect("old tables");
+        migrate(&db).expect("first migration");
+        migrate(&db).expect("second migration changes nothing");
+        let (money, exp, hulls) = read(&db, "alpha").expect("read").expect("row");
+        assert_eq!((money, exp), (700, 12));
+        assert_eq!(
+            hulls[0],
+            vec![Stack {
+                item_id: 1,
+                count: 2
+            }]
+        );
+        let rows: Vec<(String, String, i64, i64)> = db
+            .prepare("SELECT reason, module, at_ms, item_delta FROM items_ledger ORDER BY id")
+            .expect("query")
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .expect("rows")
+            .collect::<rusqlite::Result<_>>()
+            .expect("rows");
+        assert_eq!(
+            rows,
+            [
+                ("start".into(), String::new(), 0, 0),
+                ("buy".into(), String::new(), 0, 0)
+            ]
+        );
+        // old rows belong to no module, so no module's hourly limit counts them
+        assert!(
+            read_moves(
+                &std::sync::Arc::new(std::sync::Mutex::new(db)),
+                "bank",
+                "alpha",
+                -1
+            )
+            .is_empty()
+        );
+    }
 
     #[test]
     fn every_effect_names_real_settings_for_every_ship() {
