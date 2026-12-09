@@ -65,7 +65,7 @@ fn temp_zone_with(setting: &str, arena_conf: &str, modules: &[(&str, &str)]) -> 
         ),
         (
             "conf/groupdef.conf".into(),
-            b"[default]\ncmd_luareload = 1\ncmd_luastatus = 1\ncmd_jointeam = 1\ncmd_ping = 1\ncmd_grab = 1\ncmd_lose = 1\ncmd_setup = 1\ncmd_hud = 1\n"
+            b"[default]\ncmd_luareload = 1\ncmd_luastatus = 1\ncmd_jointeam = 1\ncmd_ping = 1\ncmd_grab = 1\ncmd_lose = 1\ncmd_setup = 1\ncmd_hud = 1\ncmd_spin = 1\n"
                 .to_vec(),
         ),
         ("conf/staff.conf".into(), Vec::new()),
@@ -1183,4 +1183,29 @@ fn the_hud_goes_to_the_default_pack_when_none_is_set() {
     h.tick(10);
     assert_eq!(rounds(&hud_msgs(&mut h, a)), vec![6]);
     assert!(h.take(echo_only).1.is_empty());
+}
+
+#[test]
+fn a_module_stopped_for_overruns_keeps_no_hud_state() {
+    let src = "\
+command.add('hud', '', function() hud.state({ phase = 'playing', timer = 60 }) end)
+command.add('spin', '', function() while true do end end)";
+    let dir = temp_zone_with("game", &format!("HudPack = {PACK}\n"), &[("game", src)]);
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", true);
+    h.chat(a, "?hud");
+    h.tick(10);
+    assert_eq!(clock_ms(&hud_msgs(&mut h, a)).len(), 1);
+    for _ in 0..3 {
+        h.chat(a, "?spin");
+    }
+    h.chat(a, "?luastatus");
+    let status = h.texts(a);
+    assert!(
+        status.iter().any(|t| t.contains("stopped (budget)")),
+        "{status:?}"
+    );
+    h.take(a);
+    h.tick(600);
+    assert!(hud_msgs(&mut h, a).is_empty());
 }
