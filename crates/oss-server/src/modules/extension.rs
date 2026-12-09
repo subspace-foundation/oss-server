@@ -34,16 +34,23 @@
 //!
 //! Entering an arena whose `Required` list is not empty waits until the
 //! client holds each required pack: listed in its `CAPS`, or sent to it. A
-//! client that never sent `CAPS` (Continuum, or any classic client), or that
-//! can't get a required pack, is refused the way `arenaperm` refuses: it is
-//! told why and sent to the first running arena that requires no packs. If
+//! client that never sent `CAPS` (Continuum, or any classic client), that
+//! can't get a required pack, or that hasn't asked for one within
+//! `Extensions:PackWaitSeconds` (default [`DEFAULT_PACK_WAIT_SECONDS`]) of its
+//! `CAPS` or its last `PACK_WANT`, is refused the way `arenaperm` refuses: it
+//! is told why and sent to the first running arena that requires no packs. If
 //! there is none, the refusal is logged and the player stays where they were
 //! sent. Arenas with an empty `Required` list admit everyone, and a client
 //! that never sent `CAPS` is never sent an extension frame.
 //!
+//! A pack whose manifest says `cosmetic = true` is always optional
+//! (pack-format, "Cosmetic packs"): listed under `Required`, in `global.conf`
+//! or an arena's `arena.conf`, it is offered as optional and holds no one out
+//! of an arena, and the zone's log says so once.
+//!
 //! The full archive checks of the pack format (zip safety, manifest id and
-//! version) are not done here yet: the module checks that the file exists
-//! and hashes it.
+//! version) are not done here yet: the module checks that the file exists,
+//! hashes it, and reads `cosmetic` from its `manifest.toml`.
 //!
 //! # Capabilities
 //!
@@ -106,7 +113,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use oss_proto::ext::{
     self, AckPack, Capabilities, Caps, CapsAck, ExtError, Frame, Message, PackEntry, Via,
@@ -119,6 +126,7 @@ use crate::module::{Module, ModuleError};
 use crate::net::SendFlags;
 use crate::player::PlayerId;
 use crate::registry::{Event, Owner, Scope};
+use crate::time::Ticks;
 use crate::zone::Zone;
 
 use super::arenaman::{ArenaAction, ArenaActionKind};
@@ -260,6 +268,8 @@ pub struct ZonePack {
     pub version: [u16; 3],
     /// SHA-256 of the archive.
     pub sha256: [u8; 32],
+    /// The manifest says `cosmetic = true`: never required.
+    pub cosmetic: bool,
     /// The complete `PACK_BLOB` frame, sent as a sized transfer.
     blob: Arc<[u8]>,
 }
@@ -287,6 +297,9 @@ struct Catalog {
     max_datagram: u16,
     /// `Extensions:Compress`: grant `compress` (zstd) when offered.
     compress: bool,
+    /// `Extensions:PackWaitSeconds`, in ticks: how long arena entry waits
+    /// for a client that hasn't asked for a required pack; 0 waits forever.
+    pack_wait: u64,
     /// Packs in the order they joined, with whether any list requires them.
     packs: Vec<(Arc<ZonePack>, bool)>,
 }
@@ -313,6 +326,16 @@ fn load_pack(zone: &mut Zone, r: &PackRef, required: bool) -> Option<Arc<ZonePac
         return None;
     };
     let sha256: [u8; 32] = Sha256::digest(&zip).into();
+    let cosmetic = manifest_cosmetic(&zip).unwrap_or_else(|| {
+        tracing::warn!(target: "extension", file = %path.display(), "no readable manifest.toml in the pack; taken as not cosmetic");
+        false
+    });
+    let required = if required && cosmetic {
+        tracing::warn!(target: "extension", pack = %r.pack_id, version = %r.version, "required pack is cosmetic; offered as optional");
+        false
+    } else {
+        required
+    };
     // the long flag: the payload runs to the end of the sized transfer
     let frame = Frame {
         pack_idx: ext::CONTROL,
@@ -330,6 +353,7 @@ fn load_pack(zone: &mut Zone, r: &PackRef, required: bool) -> Option<Arc<ZonePac
         pack_id: r.pack_id.clone(),
         version,
         sha256,
+        cosmetic,
         blob,
     });
     tracing::info!(target: "extension", pack = %r.pack_id, version = %r.version, "pack loaded");
@@ -338,6 +362,77 @@ fn load_pack(zone: &mut Zone, r: &PackRef, required: bool) -> Option<Arc<ZonePac
         .packs
         .push((pack.clone(), required));
     Some(pack)
+}
+
+/// The largest `manifest.toml` read for its `cosmetic` flag, inflated.
+const MAX_MANIFEST: u64 = 64 * 1024;
+
+/// `cosmetic` from the `manifest.toml` at the top of the zip `b`: `Some`
+/// with the flag (`false` when absent), or `None` when there is no readable
+/// manifest. A minimal reader: the end record, the central directory, one
+/// stored or deflated entry, bounded in size; nothing here trusts the
+/// archive further, and the client runs the format's full checks.
+pub fn manifest_cosmetic(b: &[u8]) -> Option<bool> {
+    let u16_at = |at: usize| -> Option<usize> {
+        Some(usize::from(u16::from_le_bytes(
+            b.get(at..at.checked_add(2)?)?.try_into().ok()?,
+        )))
+    };
+    let u32_at = |at: usize| -> Option<usize> {
+        usize::try_from(u32::from_le_bytes(
+            b.get(at..at.checked_add(4)?)?.try_into().ok()?,
+        ))
+        .ok()
+    };
+    const EOCD: usize = 0x0605_4b50;
+    const CENTRAL: usize = 0x0201_4b50;
+    const LOCAL: usize = 0x0403_4b50;
+    let lowest = b.len().saturating_sub(22 + 0xFFFF);
+    let eocd = (lowest..=b.len().checked_sub(22)?)
+        .rev()
+        .find(|&i| u32_at(i) == Some(EOCD))?;
+    let count = u16_at(eocd + 10)?;
+    let mut at = u32_at(eocd + 16)?;
+    for _ in 0..count {
+        if u32_at(at)? != CENTRAL {
+            return None;
+        }
+        let name_len = u16_at(at + 28)?;
+        let next = at + 46 + name_len + u16_at(at + 30)? + u16_at(at + 32)?;
+        if b.get(at + 46..at + 46 + name_len)? != b"manifest.toml" {
+            at = next;
+            continue;
+        }
+        let method = u16_at(at + 10)?;
+        let compressed = u32_at(at + 20)?;
+        let size = u32_at(at + 24)? as u64;
+        let local = u32_at(at + 42)?;
+        if u32_at(local)? != LOCAL || size > MAX_MANIFEST {
+            return None;
+        }
+        let start = local + 30 + u16_at(local + 26)? + u16_at(local + 28)?;
+        let data = b.get(start..start.checked_add(compressed)?)?;
+        let text = match method {
+            0 => data.to_vec(),
+            8 => {
+                use std::io::Read;
+                let mut out = Vec::new();
+                flate2::read::DeflateDecoder::new(data)
+                    .take(MAX_MANIFEST)
+                    .read_to_end(&mut out)
+                    .ok()?;
+                out
+            }
+            _ => return None,
+        };
+        let doc: toml::Table = std::str::from_utf8(&text).ok()?.parse().ok()?;
+        return match doc.get("cosmetic") {
+            None => Some(false),
+            Some(toml::Value::Boolean(c)) => Some(*c),
+            Some(_) => None,
+        };
+    }
+    None
 }
 
 fn read_setting(cfg: &crate::config::ConfigFile) -> Result<PacksSetting, PacksError> {
@@ -367,6 +462,10 @@ pub struct PositionsExt {
     /// The session's datagram frame limit, for packing `POS_EXT` frames.
     pub max_frame: usize,
 }
+
+/// `Extensions:PackWaitSeconds` when it is not set: how long arena entry
+/// waits for a client to ask for a required pack.
+pub const DEFAULT_PACK_WAIT_SECONDS: i32 = 30;
 
 /// `Extensions:PositionDelay` when it is not set: 20 positions a second.
 pub const DEFAULT_POSITION_DELAY: u8 = 5;
@@ -460,6 +559,11 @@ struct Session {
     held: HashSet<[u8; 32]>,
     /// Hashes sent to it with `PACK_BLOB`.
     sent: HashSet<[u8; 32]>,
+    /// When it last asked for a pack with `PACK_WANT`.
+    asked: Option<Ticks>,
+    /// The arena whose entry is held for its required packs, and since when.
+    /// Set by the entry gate, which only sees the zone shared.
+    waiting: Mutex<Option<(ArenaId, Ticks)>>,
     /// The extension frame limit for datagrams, from the granted
     /// `max_datagram` ([`ext::Grant::max_frame`]).
     max_frame: usize,
@@ -532,8 +636,39 @@ fn standing(zone: &Zone, player: PlayerId, arena: ArenaId) -> Standing {
 struct Gate;
 
 impl ArenaEntryGate for Gate {
+    /// Not ready while required packs are downloading. A player held for
+    /// `pack_wait` since entry was first held or its last `PACK_WANT`,
+    /// whichever is later, is let through to [`on_pre_enter`], which refuses
+    /// it: a client that hasn't asked for a pack in all that time won't.
     fn ready(&self, zone: &Zone, player: PlayerId, arena: ArenaId) -> bool {
-        standing(zone, player, arena) != Standing::Waiting
+        if standing(zone, player, arena) != Standing::Waiting {
+            return true;
+        }
+        let Some(s) = zone
+            .players
+            .get(player)
+            .and_then(|p| p.ext.get::<Session>())
+        else {
+            return true;
+        };
+        let now = zone.now();
+        let since = {
+            let mut w = s.waiting.lock().unwrap_or_else(|e| e.into_inner());
+            match *w {
+                Some((a, t)) if a == arena => t,
+                _ => {
+                    *w = Some((arena, now));
+                    now
+                }
+            }
+        };
+        let since = s.asked.map_or(since, |a| a.max(since));
+        let wait = zone.res.get::<Catalog>().map_or(0, |c| c.pack_wait);
+        if wait > 0 && now.since(since) >= wait {
+            tracing::info!(target: "extension", pid = player.0, "gave up waiting for required packs");
+            return true;
+        }
+        false
     }
 }
 
@@ -582,6 +717,9 @@ fn on_arena(zone: &mut Zone, arena: ArenaId, kind: ArenaActionKind) {
                 Ok(setting) => {
                     for r in &setting.required {
                         match catalog_pack(zone, r) {
+                            Some(p) if p.cosmetic => {
+                                tracing::warn!(target: "extension", arena = arena.0, pack = %r.pack_id, version = %r.version, "required pack is cosmetic; it holds no one out of the arena");
+                            }
                             Some(p) => needs.required.push(p.sha256),
                             None => {
                                 tracing::error!(target: "extension", arena = arena.0, pack = %r.pack_id, version = %r.version, "required pack is not in the zone's [Packs] in global.conf");
@@ -726,6 +864,8 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         offered: packs.into_iter().take(offered).map(|(p, _)| p).collect(),
         held: caps.packs.iter().map(|p| p.sha256).collect(),
         sent: HashSet::new(),
+        asked: None,
+        waiting: Mutex::new(None),
         max_frame: grant.max_frame,
     };
     if let Some(p) = zone.players.get_mut(player) {
@@ -794,6 +934,7 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
 }
 
 fn on_pack_want(zone: &mut Zone, player: PlayerId, sha256: [u8; 32]) {
+    let now = zone.now();
     let Some(s) = zone
         .players
         .get_mut(player)
@@ -811,6 +952,7 @@ fn on_pack_want(zone: &mut Zone, player: PlayerId, sha256: [u8; 32]) {
         return;
     };
     s.sent.insert(sha256);
+    s.asked = Some(now);
     zone.send_sized(player, pack.blob.clone());
     tracing::debug!(target: "extension", pid = player.0, pack = %pack.pack_id, bytes = pack.blob.len(), "pack sent");
 }
@@ -1205,6 +1347,12 @@ impl Module for ExtensionModule {
                 .clamp(0, i32::from(*ext::MAX_DATAGRAM_RANGE.end()))
                 as u16,
             compress: global.get_int("Extensions", "Compress", 1) != 0,
+            pack_wait: Ticks::from_duration(std::time::Duration::from_secs(
+                global
+                    .get_int("Extensions", "PackWaitSeconds", DEFAULT_PACK_WAIT_SECONDS)
+                    .max(0) as u64,
+            ))
+            .0,
             packs: Vec::new(),
         });
         match read_setting(&global) {

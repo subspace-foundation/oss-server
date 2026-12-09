@@ -999,3 +999,236 @@ fn a_pack_list_client_of_a_zone_without_packs_gets_an_empty_list() {
     assert_eq!(l.total, 0);
     assert!(l.packs.is_empty());
 }
+
+// ---- cosmetic packs and the entry wait (oss-server#128) ----------------------
+
+/// A zip of `files`, each stored (`deflate` false) or deflated.
+fn zip(files: &[(&str, &[u8])], deflate: bool) -> Vec<u8> {
+    use std::io::Write;
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in files {
+        let mut crc = flate2::Crc::new();
+        crc.update(data);
+        let body = if deflate {
+            let mut e =
+                flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+            e.write_all(data).expect("deflate");
+            e.finish().expect("deflate")
+        } else {
+            data.to_vec()
+        };
+        let method: u16 = if deflate { 8 } else { 0 };
+        let offset = out.len() as u32;
+        let head = |sig: u32, central: bool| {
+            let mut h = Vec::new();
+            h.extend(sig.to_le_bytes());
+            if central {
+                h.extend(20u16.to_le_bytes());
+            }
+            h.extend(20u16.to_le_bytes());
+            h.extend(0u16.to_le_bytes());
+            h.extend(method.to_le_bytes());
+            h.extend(0u32.to_le_bytes());
+            h.extend(crc.sum().to_le_bytes());
+            h.extend((body.len() as u32).to_le_bytes());
+            h.extend((data.len() as u32).to_le_bytes());
+            h.extend((name.len() as u16).to_le_bytes());
+            h.extend(0u16.to_le_bytes());
+            if central {
+                h.extend([0u8; 6]); // comment length, disk, internal attributes
+                h.extend(0u32.to_le_bytes());
+                h.extend(offset.to_le_bytes());
+            }
+            h.extend(name.as_bytes());
+            h
+        };
+        out.extend(head(0x0403_4b50, false));
+        out.extend(&body);
+        central.extend(head(0x0201_4b50, true));
+    }
+    let cd_offset = out.len() as u32;
+    out.extend(&central);
+    out.extend(0x0605_4b50u32.to_le_bytes());
+    out.extend([0u8; 4]);
+    out.extend((files.len() as u16).to_le_bytes());
+    out.extend((files.len() as u16).to_le_bytes());
+    out.extend((central.len() as u32).to_le_bytes());
+    out.extend(cd_offset.to_le_bytes());
+    out.extend(0u16.to_le_bytes());
+    out
+}
+
+const MANIFEST: &[u8] = b"id = \"example.trails\"\nversion = \"1.0.0\"\napi_version = 2\n";
+const COSMETIC_MANIFEST: &[u8] =
+    b"id = \"example.trails\"\nversion = \"1.0.0\"\napi_version = 2\ncosmetic = true\n";
+
+#[test]
+fn the_cosmetic_flag_is_read_from_the_manifest() {
+    use extension::manifest_cosmetic;
+    for deflate in [false, true] {
+        let files = |m: &'static [u8]| -> Vec<(&'static str, &'static [u8])> {
+            vec![("scripts/main.lua", b"-- nothing"), ("manifest.toml", m)]
+        };
+        assert_eq!(
+            manifest_cosmetic(&zip(&files(COSMETIC_MANIFEST), deflate)),
+            Some(true)
+        );
+        assert_eq!(
+            manifest_cosmetic(&zip(&files(MANIFEST), deflate)),
+            Some(false)
+        );
+        assert_eq!(
+            manifest_cosmetic(&zip(&files(b"cosmetic = false\n"), deflate)),
+            Some(false)
+        );
+        // not a boolean, not TOML, or no manifest at the top: unreadable
+        assert_eq!(
+            manifest_cosmetic(&zip(&files(b"cosmetic = \"yes\"\n"), deflate)),
+            None
+        );
+        assert_eq!(
+            manifest_cosmetic(&zip(&files(b"cosmetic = = \n"), deflate)),
+            None
+        );
+        assert_eq!(
+            manifest_cosmetic(&zip(&[("pack/manifest.toml", COSMETIC_MANIFEST)], deflate)),
+            None
+        );
+    }
+    assert_eq!(manifest_cosmetic(ARCHIVE), None);
+    assert_eq!(manifest_cosmetic(b""), None);
+    assert_eq!(manifest_cosmetic(b"PK\x05\x06 not much of a zip"), None);
+    // a cut-off archive never panics
+    let whole = zip(&[("manifest.toml", COSMETIC_MANIFEST)], true);
+    for n in 0..whole.len() {
+        let _ = manifest_cosmetic(&whole[..n]);
+    }
+}
+
+/// A zone whose `needpack` arena requires `example.trails`, cosmetic or not,
+/// plus `also` (more `, id version` entries), with the `[Extensions]`
+/// line `wait`.
+fn trails_zone(cosmetic: bool, wait: &str, also: &str) -> (TempDir, [u8; 32]) {
+    let archive = zip(
+        &[
+            (
+                "manifest.toml",
+                if cosmetic {
+                    COSMETIC_MANIFEST
+                } else {
+                    MANIFEST
+                },
+            ),
+            ("scripts/main.lua", b"-- nothing"),
+        ],
+        true,
+    );
+    let global = format!(
+        "[Chat]\nMessageReliable = 1\n[Extensions]\n{wait}\n[Packs]\nRequired = example.trails 1.0.0\nOptional = example.voice-menu 1.0.0\n"
+    );
+    let mut files = base_files();
+    files.retain(|(p, _)| !p.starts_with("conf/global") && !p.starts_with("arenas/needpack"));
+    let arena = format!("[Packs]\nRequired = example.trails 1.0.0{also}\n");
+    let files: Vec<(&str, &[u8])> = files
+        .into_iter()
+        .chain([
+            ("conf/global.conf", global.as_bytes()),
+            ("arenas/needpack/arena.conf", arena.as_bytes()),
+            ("packs/example.trails-1.0.0.zip", &archive[..]),
+        ])
+        .collect();
+    (temp_zone(&files), sha256(&archive))
+}
+
+fn ack_packs(h: &mut H, p: PlayerId) -> Vec<ext::AckPack> {
+    let got = ext_frames(&h.packets(p));
+    match got.first() {
+        Some(Frame {
+            message: Message::CapsAck(ack),
+            ..
+        }) => ack.packs.clone(),
+        _ => panic!("no CAPS_ACK: {got:?}"),
+    }
+}
+
+#[test]
+fn a_required_cosmetic_pack_is_offered_as_optional_and_holds_no_one_out() {
+    let (dir, sha) = trails_zone(true, "PackWaitSeconds = 0", "");
+    let mut h = H::new(&dir);
+    let anchor = h.login("anchor-pilot");
+    h.go(anchor, None);
+
+    let p = h.login("plain-pilot");
+    h.frame(p, caps(vec![]));
+    let packs = ack_packs(&mut h, p);
+    let trails = packs
+        .iter()
+        .find(|a| a.pack.sha256 == sha)
+        .expect("the cosmetic pack is offered");
+    assert!(
+        !trails.required,
+        "a cosmetic pack is never offered as required"
+    );
+
+    // it never asks for the pack, and the wait never gives up (0), yet it
+    // walks straight in
+    h.go(p, Some("needpack"));
+    h.tick(20);
+    assert_eq!(h.arena_name(p).as_deref(), Some("needpack"));
+}
+
+#[test]
+fn a_client_that_never_asks_for_a_required_pack_is_refused_at_the_wait() {
+    let (dir, sha) = trails_zone(false, "PackWaitSeconds = 3", "");
+    let mut h = H::new(&dir);
+    let anchor = h.login("anchor-pilot");
+    h.go(anchor, None);
+
+    let p = h.login("quiet-pilot");
+    h.frame(p, caps(vec![]));
+    let packs = ack_packs(&mut h, p);
+    assert!(packs.iter().any(|a| a.pack.sha256 == sha && a.required));
+    // time spent before asking for the arena doesn't count against the wait
+    h.tick(500);
+
+    h.go(p, Some("needpack"));
+    h.tick(250);
+    assert_eq!(h.arena_name(p), None, "still waiting inside the 3 s");
+    h.packets(p);
+    h.tick(60);
+    assert_eq!(h.arena_name(p).as_deref(), Some("0"), "refused after 3 s");
+    assert!(
+        h.packets(p)
+            .iter()
+            .any(|d| d.windows(14).any(|w| w == b"add-on packs t")),
+        "the player is told why"
+    );
+}
+
+/// A client fetching two required packs one after the other: each
+/// `PACK_WANT` restarts the wait, so it gets in though the whole fetch takes
+/// longer than the wait.
+#[test]
+fn asking_for_a_pack_restarts_the_wait() {
+    let (dir, sha) = trails_zone(false, "PackWaitSeconds = 3", ", example.voice-menu 1.0.0");
+    let mut h = H::new(&dir);
+    let anchor = h.login("anchor-pilot");
+    h.go(anchor, None);
+    let p = h.login("slow-pilot");
+    h.frame(p, caps(vec![]));
+    h.packets(p);
+    h.go(p, Some("needpack"));
+    h.tick(250);
+    h.frame(p, Frame::control(Message::PackWant { sha256: sha }));
+    h.tick(250);
+    assert_eq!(h.arena_name(p), None, "one of two packs is not enough");
+    h.frame(
+        p,
+        Frame::control(Message::PackWant {
+            sha256: sha256(ARCHIVE),
+        }),
+    );
+    h.tick(20);
+    assert_eq!(h.arena_name(p).as_deref(), Some("needpack"));
+}
