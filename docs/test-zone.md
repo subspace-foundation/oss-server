@@ -128,7 +128,9 @@ The zone has these settings:
   nothing until an arena attaches it: add `items` to `[Modules] AttachModules` in that
   arena's `arena.conf`. Players there use `?shop`, `?buy`, `?sell`, `?money`, `?iteminfo`
   and `?shipitems`, or a shop pack (`[Items] Pack`, default `example.shop`). Money and
-  hulls are kept in the persist database.
+  hulls are kept in the persist database. Two sample items are abilities (a repair and a
+  blink); players use them with `?use` or the pack, only in arenas that set
+  `[Items] Abilities = 1`.
 - **Rewards:** `rewards` (also loaded) pays money and experience into that wallet for kills,
   flag pickups and wins, goals and time online, with amounts set per arena in `[Rewards]`
   (all 0 by default; see `global.conf`). Attach it next to `items`. Staff use `?give`,
