@@ -35,10 +35,11 @@
 //! Entering an arena whose `Required` list is not empty waits until the
 //! client holds each required pack: listed in its `CAPS`, or sent to it. A
 //! client that never sent `CAPS` (Continuum, or any classic client), that
-//! can't get a required pack, or that hasn't asked for one within
-//! `Extensions:PackWaitSeconds` (default [`DEFAULT_PACK_WAIT_SECONDS`]) of its
-//! `CAPS` or its last `PACK_WANT`, is refused the way `arenaperm` refuses: it
-//! is told why and sent to the first running arena that requires no packs. If
+//! can't get a required pack, or that has been held for
+//! `Extensions:PackWaitSeconds` (default [`DEFAULT_PACK_WAIT_SECONDS`]) since
+//! entry was held or since it last asked for a pack it hadn't been sent,
+//! whichever is later, is refused the way `arenaperm` refuses: it is told why
+//! and sent to the first running arena that requires no packs. If
 //! there is none, the refusal is logged and the player stays where they were
 //! sent. Arenas with an empty `Required` list admit everyone, and a client
 //! that never sent `CAPS` is never sent an extension frame.
@@ -407,7 +408,7 @@ pub fn manifest_cosmetic(b: &[u8]) -> Option<bool> {
         let compressed = u32_at(at + 20)?;
         let size = u32_at(at + 24)? as u64;
         let local = u32_at(at + 42)?;
-        if u32_at(local)? != LOCAL || size > MAX_MANIFEST {
+        if u32_at(local)? != LOCAL || size > MAX_MANIFEST || compressed as u64 > MAX_MANIFEST {
             return None;
         }
         let start = local + 30 + u16_at(local + 26)? + u16_at(local + 28)?;
@@ -559,7 +560,7 @@ struct Session {
     held: HashSet<[u8; 32]>,
     /// Hashes sent to it with `PACK_BLOB`.
     sent: HashSet<[u8; 32]>,
-    /// When it last asked for a pack with `PACK_WANT`.
+    /// When it last asked with `PACK_WANT` for a pack it hadn't been sent.
     asked: Option<Ticks>,
     /// The arena whose entry is held for its required packs, and since when.
     /// Set by the entry gate, which only sees the zone shared.
@@ -637,8 +638,8 @@ struct Gate;
 
 impl ArenaEntryGate for Gate {
     /// Not ready while required packs are downloading. A player held for
-    /// `pack_wait` since entry was first held or its last `PACK_WANT`,
-    /// whichever is later, is let through to [`on_pre_enter`], which refuses
+    /// `pack_wait` since entry was first held or its last `PACK_WANT` for a
+    /// pack not sent before, whichever is later, is let through to [`on_pre_enter`], which refuses
     /// it: a client that hasn't asked for a pack in all that time won't.
     fn ready(&self, zone: &Zone, player: PlayerId, arena: ArenaId) -> bool {
         if standing(zone, player, arena) != Standing::Waiting {
@@ -675,6 +676,15 @@ impl ArenaEntryGate for Gate {
 /// `arenaperm`'s refusal: tell the player and send them to the first running
 /// arena they can enter.
 fn on_pre_enter(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
+    // the hold is over, whether it ends in entry or refusal: a later request
+    // for this arena starts a fresh wait
+    if let Some(s) = zone
+        .players
+        .get(player)
+        .and_then(|p| p.ext.get::<Session>())
+    {
+        *s.waiting.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
     if standing(zone, player, arena) == Standing::Ok {
         return;
     }
@@ -951,8 +961,11 @@ fn on_pack_want(zone: &mut Zone, player: PlayerId, sha256: [u8; 32]) {
         );
         return;
     };
-    s.sent.insert(sha256);
-    s.asked = Some(now);
+    // only a pack not sent before restarts the entry wait, so a client
+    // repeating PACK_WANT can't hold its place forever
+    if s.sent.insert(sha256) {
+        s.asked = Some(now);
+    }
     zone.send_sized(player, pack.blob.clone());
     tracing::debug!(target: "extension", pid = player.0, pack = %pack.pack_id, bytes = pack.blob.len(), "pack sent");
 }

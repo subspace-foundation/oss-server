@@ -1232,3 +1232,82 @@ fn asking_for_a_pack_restarts_the_wait() {
     h.tick(20);
     assert_eq!(h.arena_name(p).as_deref(), Some("needpack"));
 }
+
+/// Asking again for a pack already sent re-sends it but doesn't restart the
+/// wait, so a client can't hold its place at the door forever.
+#[test]
+fn repeating_a_pack_want_does_not_extend_the_wait() {
+    let (dir, sha) = trails_zone(false, "PackWaitSeconds = 3", ", example.voice-menu 1.0.0");
+    let mut h = H::new(&dir);
+    let anchor = h.login("anchor-pilot");
+    h.go(anchor, None);
+    let p = h.login("eager-pilot");
+    h.frame(p, caps(vec![]));
+    h.packets(p);
+    h.go(p, Some("needpack"));
+    // the first request restarts the wait; the rest, every half second, don't
+    h.frame(p, Frame::control(Message::PackWant { sha256: sha }));
+    for _ in 0..5 {
+        h.tick(48);
+        h.frame(p, Frame::control(Message::PackWant { sha256: sha }));
+    }
+    assert_eq!(h.arena_name(p), None);
+    h.tick(70);
+    assert_eq!(
+        h.arena_name(p).as_deref(),
+        Some("0"),
+        "refused 3 s after the first request"
+    );
+}
+
+/// A player refused at the wait who asks for the arena again later gets a
+/// fresh wait, not an instant refusal.
+#[test]
+fn a_later_request_for_the_arena_gets_a_fresh_wait() {
+    let (dir, sha) = trails_zone(false, "PackWaitSeconds = 3", "");
+    let mut h = H::new(&dir);
+    let anchor = h.login("anchor-pilot");
+    h.go(anchor, None);
+    // someone with the pack stays in the arena, so it lives on between the
+    // two requests (an empty arena is closed, and a new one is a new id)
+    let resident = h.login("resident-pilot");
+    h.frame(resident, caps(vec![]));
+    h.packets(resident);
+    h.go(resident, Some("needpack"));
+    h.frame(resident, Frame::control(Message::PackWant { sha256: sha }));
+    h.tick(20);
+    assert_eq!(h.arena_name(resident).as_deref(), Some("needpack"));
+
+    let p = h.login("returning-pilot");
+    h.frame(p, caps(vec![]));
+    h.packets(p);
+    h.go(p, Some("needpack"));
+    h.tick(320);
+    assert_eq!(
+        h.arena_name(p).as_deref(),
+        Some("0"),
+        "refused the first time"
+    );
+
+    h.tick(1000);
+    h.go(p, Some("needpack"));
+    h.tick(100);
+    assert_eq!(h.arena_name(p), None, "held again, not refused at once");
+    h.frame(p, Frame::control(Message::PackWant { sha256: sha }));
+    h.tick(20);
+    assert_eq!(h.arena_name(p).as_deref(), Some("needpack"));
+}
+
+#[test]
+fn an_oversized_stored_manifest_is_not_read() {
+    let mut big = COSMETIC_MANIFEST.to_vec();
+    big.extend(std::iter::repeat_n(b'#', 70 * 1024));
+    let mut z = zip(&[("manifest.toml", &big)], false);
+    assert_eq!(extension::manifest_cosmetic(&z), None);
+    // the directory understates the inflated size; the entry's own length
+    // is still too much to read
+    let eocd = z.len() - 22;
+    let cd = u32::from_le_bytes(z[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
+    z[cd + 24..cd + 28].copy_from_slice(&100u32.to_le_bytes());
+    assert_eq!(extension::manifest_cosmetic(&z), None);
+}
