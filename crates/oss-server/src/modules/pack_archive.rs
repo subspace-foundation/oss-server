@@ -602,19 +602,25 @@ fn read_entry(b: &[u8], e: &ZipEntry) -> Result<Vec<u8>, PackError> {
         .ok_or_else(bad)?;
     let out = match e.method {
         0 => data.to_vec(),
-        _ => {
-            let mut out = Vec::new();
-            flate2::read::DeflateDecoder::new(data)
-                .take(e.size + 1)
-                .read_to_end(&mut out)
-                .map_err(|_| bad())?;
-            out
-        }
+        _ => inflate_bounded(data, e.size).ok_or_else(bad)?,
     };
     if out.len() as u64 != e.size || crc32fast::hash(&out) != e.crc32 {
         return Err(bad());
     }
     Ok(out)
+}
+
+/// Inflates the deflate stream `data` of an entry that declares `size`
+/// bytes, stopping one byte past it: a stream that inflates to more (a zip
+/// bomb) costs at most `size + 1` bytes to find out, and the caller sees a
+/// wrong length. `None` when the stream is not valid deflate.
+fn inflate_bounded(data: &[u8], size: u64) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    flate2::read::DeflateDecoder::new(data)
+        .take(size.saturating_add(1))
+        .read_to_end(&mut out)
+        .ok()?;
+    Some(out)
 }
 
 /// Runs the spec's archive checks on `bytes`, in order, stopping at the
@@ -819,6 +825,13 @@ impl ListedError {
 /// archive checks ([`ANY`] API and protocol), then the manifest's `pack_id`
 /// and `version` must be `pack_id` and `version`, the ones its `[Packs]`
 /// entry and file name (`<pack_id>-<version>.zip`) give.
+///
+/// It checks what the archive is, not who made it: a caller that installs
+/// from a signed bundle or a published hash must compare
+/// [`CheckedPack::archive_sha256`] with the hash it trusts itself.
+///
+/// [`ListedError::Mismatch`] (`pack_mismatch`) is the zone's own code; the
+/// spec names this rule without a code.
 pub fn check_listed(
     bytes: &[u8],
     pack_id: &str,
@@ -1006,6 +1019,30 @@ mod tests {
         zip[at + 7] = b'b';
         let e = check_archive(&zip, ANY, ANY).unwrap_err();
         assert_eq!((e.code, e.at.as_deref()), ("corrupt", Some("assets/a.txt")));
+    }
+
+    #[test]
+    fn inflating_stops_one_byte_past_the_declared_size() {
+        use std::io::Write;
+        // 64 MiB of zeros deflates to about 64 KiB
+        let mut e = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+        let chunk = vec![0u8; 1 << 20];
+        for _ in 0..64 {
+            e.write_all(&chunk).expect("deflate");
+        }
+        let bomb = e.finish().expect("deflate");
+        assert!(bomb.len() < 1 << 20);
+        let out = inflate_bounded(&bomb, 10).expect("valid deflate");
+        assert_eq!(out.len(), 11, "at most the declared size plus one");
+        // a stream that matches its size comes back whole
+        let mut e = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        e.write_all(b"ten bytes!").expect("deflate");
+        let ten = e.finish().expect("deflate");
+        assert_eq!(
+            inflate_bounded(&ten, 10).as_deref(),
+            Some(&b"ten bytes!"[..])
+        );
+        assert_eq!(inflate_bounded(b"\xff\xff not deflate", 10), None);
     }
 
     #[test]
