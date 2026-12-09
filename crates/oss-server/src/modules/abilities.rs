@@ -22,6 +22,12 @@
 //! - [`BLINK_NO_MAP`]
 //! - [`NO_ABILITY`]
 //!
+//! **Repeated refusals.** A refused use starts no cooldown, and an ability's
+//! check can cost real time (blink at radius 255). So a player may be
+//! refused [`REFUSAL_BURST`] times within [`REFUSAL_WINDOW`] ticks; after
+//! that, a `USE` is answered `busy` without the ability being asked, until
+//! the oldest refusal leaves the window ([`check_use`]).
+//!
 //! A spectator's `USE` is answered `wrong_ship` by the page's own rules,
 //! before any ability is asked.
 //!
@@ -73,8 +79,15 @@ pub const DEFAULT_RADIUS: i32 = 14;
 /// The largest radius blink honours: the client keeps `Radius` in 8 bits.
 pub const MAX_RADIUS: i32 = 255;
 /// How far a ship warped to a tile's centre may sit from where its path
-/// actually ends: the warp packet names tiles, so up to half a tile.
+/// actually ends: the warp packet names tiles, so up to half a tile. A
+/// landing that falls back on this slack may overlap a wall by up to this
+/// much, though the path to it never crosses one.
 const SNAP_SLACK: f64 = 8.0;
+/// Refused uses a player may have within [`REFUSAL_WINDOW`] before further
+/// uses are answered `busy` without being checked.
+pub const REFUSAL_BURST: usize = 4;
+/// The window, in ticks, [`REFUSAL_BURST`] counts refusals in.
+pub const REFUSAL_WINDOW: u64 = 100;
 
 /// One use of an ability: who, where, and the item's catalogue section (for
 /// settings of the ability's own, such as `BlinkTiles`).
@@ -133,9 +146,10 @@ impl Ability for Repair {
 
 /// Moves the ship up to `BlinkTiles` tiles (default [`DEFAULT_BLINK_TILES`])
 /// along its heading. The ship's disc (its `Radius` setting) is swept along
-/// the path in pixels ([`blink_path`]), so it never passes through a wall,
+/// the path in pixels ([`blink_path`]), so the path never crosses a wall,
 /// however thin or diagonal, and a ship already touching a wall can still
-/// blink along it or away from it. Refused while dead, in
+/// blink along it or away from it. The landing is a tile's centre, which may
+/// overlap a wall by up to half a tile where no centre fits cleanly. Refused while dead, in
 /// a safe zone (the client's safe-zone bit, or the server's map tile under
 /// the ship), with no room to move, or with no map loaded.
 pub struct Blink;
@@ -221,23 +235,36 @@ fn blink_target(zone: &Zone, u: &Use<'_>) -> Option<(i32, i32)> {
     )
 }
 
+/// A wall face a ship can press against: the line along a tile edge
+/// (vertical?, coordinate in pixels, the side the ship is on), or a wall
+/// tile the ship's centre is inside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Face {
+    Line(bool, i32, i8),
+    Inside(i32, i32),
+}
+
 /// The tile a blink lands on, or `None` if the ship can't move off its
 /// tile. The ship is a disc of `radius` pixels (clamped to 1-255) at the
 /// pixel position `from`, moving up to `tiles` tiles along `rotation`
-/// (0-39, 0 = up, clockwise); a tile is a wall unless `free`.
+/// (0-39, 0 = up, clockwise; `tiles` is capped at [`MAX_BLINK_TILES`]); a
+/// tile is a wall unless `free`.
 ///
 /// - **The path:** the disc is swept along the line in steps of at most a
-///   quarter of its radius, and stops before it overlaps a wall more than it
-///   did at the start. Overlap at the start is allowed (a ship touching a
-///   wall), so the ship can slide along a wall or move away from it, never
-///   further into it. A wall the line crosses, even at a single corner,
+///   quarter of its radius, and stops before it overlaps any wall more than
+///   it overlapped that same wall face at the start. Overlap at the start is
+///   allowed (a ship touching a wall), so the ship can slide along a wall or
+///   move away from it, never further into it; a face it did not touch at
+///   the start may not be entered at all, even where it joins the one it
+///   did (a corner). A wall the line crosses, even at a single corner,
 ///   overlaps the disc for at least its diameter, so no step skips one.
 /// - **The landing:** the warp packet names a tile and the ship appears at
 ///   its centre, up to half a tile from where the path ends. Of the tiles
 ///   the path passes, the ship lands on the furthest whose centre it fits
 ///   at as cleanly as the path did; where none fits (a corridor barely
 ///   wider than the ship, which a tile centre can't sit in the middle of),
-///   on the furthest within the half tile a centre can be off.
+///   on the furthest within the half tile a centre can be off. So the
+///   landing, unlike the path, may overlap a wall by up to half a tile.
 pub fn blink_path(
     from: (i32, i32),
     rotation: u8,
@@ -250,32 +277,85 @@ pub fn blink_path(
     let (dx, dy) = (angle.sin(), -angle.cos());
     let start = (f64::from(from.0), f64::from(from.1));
     let tile_of = |x: f64, y: f64| ((x / 16.0).floor() as i32, (y / 16.0).floor() as i32);
-    // How far the disc at (x, y) reaches into the wall it overlaps most.
-    let depth = |x: f64, y: f64| {
+    let full = f64::from(tiles.clamp(0, MAX_BLINK_TILES)) * 16.0;
+    // Every tile the sweep can touch, looked up once: whether it is a wall.
+    let end = (start.0 + dx * full, start.1 + dy * full);
+    let (bx0, by0) = tile_of(start.0.min(end.0) - r - 1.0, start.1.min(end.1) - r - 1.0);
+    let (bx1, by1) = tile_of(start.0.max(end.0) + r + 1.0, start.1.max(end.1) + r + 1.0);
+    let bw = (bx1 - bx0 + 1) as usize;
+    let mut wall: Vec<bool> = Vec::with_capacity(bw * (by1 - by0 + 1) as usize);
+    for ty in by0..=by1 {
+        for tx in bx0..=bx1 {
+            wall.push(!free(tx, ty));
+        }
+    }
+    let is_wall = |tx: i32, ty: i32| wall[((ty - by0) as usize) * bw + (tx - bx0) as usize];
+    // Calls `f` with each wall tile the disc at (x, y) overlaps: how far into
+    // it the disc reaches, and the faces of the tile its nearest point lies
+    // on (two at a corner; the tile itself if the centre is inside it).
+    let overlaps = |x: f64, y: f64, f: &mut dyn FnMut(f64, &[Face])| {
         let (x0, y0) = tile_of(x - r, y - r);
         let (x1, y1) = tile_of(x + r, y + r);
-        let mut most: f64 = 0.0;
-        for ty in y0..=y1 {
-            for tx in x0..=x1 {
-                if free(tx, ty) {
+        for ty in y0.max(by0)..=y1.min(by1) {
+            for tx in x0.max(bx0)..=x1.min(bx1) {
+                if !is_wall(tx, ty) {
                     continue;
                 }
-                let (left, top) = (f64::from(tx) * 16.0, f64::from(ty) * 16.0);
-                let nx = x.clamp(left, left + 16.0);
-                let ny = y.clamp(top, top + 16.0);
-                most = most.max(r - (x - nx).hypot(y - ny));
+                let (left, top) = (tx * 16, ty * 16);
+                let (lf, tf) = (f64::from(left), f64::from(top));
+                let d = r - (x - x.clamp(lf, lf + 16.0)).hypot(y - y.clamp(tf, tf + 16.0));
+                if d <= 0.0 {
+                    continue;
+                }
+                let mut faces = [Face::Inside(tx, ty); 2];
+                let mut n = 0;
+                if x < lf {
+                    faces[n] = Face::Line(true, left, -1);
+                    n += 1;
+                } else if x > lf + 16.0 {
+                    faces[n] = Face::Line(true, left + 16, 1);
+                    n += 1;
+                }
+                if y < tf {
+                    faces[n] = Face::Line(false, top, -1);
+                    n += 1;
+                } else if y > tf + 16.0 {
+                    faces[n] = Face::Line(false, top + 16, 1);
+                    n += 1;
+                }
+                f(d, &faces[..n.max(1)]);
             }
         }
+    };
+    // Each face the disc touches at the start, and how deep it is there: the
+    // ship may stay that deep against that face (sliding along a wall), and
+    // no deeper; a face it did not touch may not be entered at all.
+    let mut at_start: Vec<(Face, f64)> = Vec::new();
+    overlaps(start.0, start.1, &mut |d, faces| {
+        for &face in faces {
+            match at_start.iter_mut().find(|(g, _)| *g == face) {
+                Some(e) => e.1 = e.1.max(d),
+                None => at_start.push((face, d)),
+            }
+        }
+    });
+    let allowed = |faces: &[Face]| {
+        faces
+            .iter()
+            .filter_map(|f| at_start.iter().find(|(g, _)| g == f).map(|(_, d)| *d))
+            .fold(0.0, f64::max)
+    };
+    // How much deeper the disc at (x, y) reaches into a wall than its faces
+    // allow (0: nowhere deeper).
+    let deeper = |x: f64, y: f64| {
+        let mut most: f64 = 0.0;
+        overlaps(x, y, &mut |d, faces| most = most.max(d - allowed(faces)));
         most
     };
-    let at_start = depth(start.0, start.1);
-    // How much deeper than at the start the disc at (x, y) is in a wall.
-    let deeper = |x: f64, y: f64| depth(x, y) - at_start;
     const EPS: f64 = 1e-6;
     // The centre line itself never enters a wall tile, nor passes a corner
     // between two (a supercover walk): a ship that starts deep in a wall
     // still can't cross it.
-    let full = f64::from(tiles.max(0)) * 16.0;
     let reach = centre_reach(start, (dx, dy), &free);
     // Short of the wall's edge, not on it.
     let len = if reach < full { reach - 0.01 } else { full };
@@ -391,6 +471,54 @@ pub fn enabled_in(zone: &Zone, arena: ArenaId) -> bool {
     zone.arenas
         .get(arena)
         .is_some_and(|a| a.cfg.get_int("Items", "Abilities", 0) != 0)
+}
+
+/// A player's recent refused uses, oldest first.
+#[derive(Default)]
+struct Refusals(std::collections::VecDeque<Ticks>);
+
+/// What [`check_use`] decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Checked {
+    /// The use can happen.
+    Ok,
+    /// The ability refused it, with this message.
+    Refused(&'static str),
+    /// Too many refusals lately: answer `busy`; the ability was not asked.
+    Busy,
+}
+
+/// Asks `ability` whether the use can happen, unless the player has been
+/// refused [`REFUSAL_BURST`] times in the last [`REFUSAL_WINDOW`] ticks.
+/// A refusal is recorded; a use that passes is not.
+pub fn check_use(zone: &mut Zone, ability: &dyn Ability, u: &Use<'_>) -> Checked {
+    let now = zone.now();
+    if let Some(p) = zone.players.get_mut(u.player) {
+        if p.ext.get::<Refusals>().is_none() {
+            p.ext.insert(Refusals::default());
+        }
+        if let Some(r) = p.ext.get_mut::<Refusals>() {
+            while r.0.front().is_some_and(|t| now.since(*t) >= REFUSAL_WINDOW) {
+                r.0.pop_front();
+            }
+            if r.0.len() >= REFUSAL_BURST {
+                return Checked::Busy;
+            }
+        }
+    }
+    match ability.check(zone, u) {
+        Ok(()) => Checked::Ok,
+        Err(msg) => {
+            if let Some(r) = zone
+                .players
+                .get_mut(u.player)
+                .and_then(|p| p.ext.get_mut::<Refusals>())
+            {
+                r.0.push_back(now);
+            }
+            Checked::Refused(msg)
+        }
+    }
 }
 
 /// Out of play until this tick.
@@ -564,14 +692,35 @@ mod tests {
     #[test]
     fn a_huge_radius_is_clamped_and_cheap() {
         let open = |_: i32, _: i32| true;
-        let started = std::time::Instant::now();
         for radius in [5000, i32::MAX, i32::MIN] {
             assert_eq!(
                 blink_path(centre(500, 500), 7, 100, radius, open),
                 blink_path(centre(500, 500), 7, 100, radius.clamp(1, MAX_RADIUS), open),
             );
         }
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        // A huge distance is capped, not sized into the lookup box.
+        assert_eq!(
+            blink_path(centre(500, 500), 7, i32::MAX, 14, open),
+            blink_path(centre(500, 500), 7, MAX_BLINK_TILES, 14, open),
+        );
+        // The cost is tile lookups: count them for the worst case, the
+        // largest radius over the longest blink, on a diagonal (the biggest
+        // box). Each tile of the box the sweep can touch is looked up once,
+        // at most (1600 + 2 * 255 + 32) / 16 + 1 = 135 tiles a side, plus
+        // the centre line's walk of at most 2 * 101 tiles.
+        for rotation in [5, 7, 10] {
+            let looked = std::cell::Cell::new(0u64);
+            let counting = |_: i32, _: i32| {
+                looked.set(looked.get() + 1);
+                true
+            };
+            blink_path(centre(500, 500), rotation, MAX_BLINK_TILES, 5000, counting);
+            assert!(
+                looked.get() <= 135 * 135 + 202,
+                "{} lookups at rotation {rotation}",
+                looked.get()
+            );
+        }
     }
 
     #[test]
@@ -585,5 +734,29 @@ mod tests {
         // From its left edge, the path ends on an edge too: the tile short
         // of it, 152 px on rather than 168.
         assert_eq!(blink_path((1600, 1608), 10, 10, 14, open), Some((109, 100)));
+    }
+
+    #[test]
+    fn a_wall_touched_at_the_start_does_not_let_the_ship_into_another() {
+        // Wall A: the column x = 99 from y = 95 down, which the ship starts
+        // 10 px into. Wall B: a row at y = 90 straight ahead (up), not
+        // touching A, so a separate wall.
+        let walls = |x: i32, y: i32| !(x == 99 && y >= 95) && !(y == 90 && (95..=110).contains(&x));
+        let from = (1604, 1608);
+        // B may not be entered at all: the ship lands on the tile whose
+        // centre keeps it clear of B (one short of the 10 px a single
+        // allowance for every wall would give).
+        assert_eq!(blink_path(from, 0, 20, 14, walls), Some((100, 92)));
+        // The same, with B joined to A (as walls on a real map are): B's
+        // face is still one the ship did not touch.
+        let joined =
+            |x: i32, y: i32| !(x == 99 && y >= 90) && !(y == 90 && (95..=110).contains(&x));
+        assert_eq!(blink_path(from, 0, 20, 14, joined), Some((100, 92)));
+        // An L: A and B meet at a corner the ship slides into.
+        let l = |x: i32, y: i32| !(x == 99 && y >= 90) && !(y == 90 && (99..=110).contains(&x));
+        assert_eq!(blink_path(from, 0, 20, 14, l), Some((100, 92)));
+        // Without wall B in the way it goes the whole way.
+        let only_a = |x: i32, _: i32| x != 99;
+        assert_eq!(blink_path(from, 0, 5, 14, only_a), Some((100, 95)));
     }
 }

@@ -780,3 +780,37 @@ fn a_use_that_consumes_nothing_writes_no_row() {
     assert_eq!(result(&h.take(p).shop[0]).status, status::OK);
     assert_eq!(items::ledger(&h.zone, "alpha-pilot", 100).len(), rows);
 }
+
+#[test]
+fn repeated_refusals_are_answered_busy_without_asking_the_ability() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, None);
+    h.buy(p, 2, 1);
+    h.take(p);
+    // A wall right ahead: every blink is refused.
+    h.place(p, 300, 300, 0, false);
+    for _ in 0..abilities::REFUSAL_BURST {
+        h.use_item(p, 2);
+        let got = h.take(p);
+        let r = result(&got.shop[0]);
+        assert_eq!(
+            (r.status, r.message.as_str()),
+            (status::REFUSED, abilities::BLINK_NO_ROOM)
+        );
+    }
+    // Over the limit: busy, without the ability's check, so even a use that
+    // would now pass is not tried.
+    h.place(p, 500, 500, 10, false);
+    h.use_item(p, 2);
+    let got = h.take(p);
+    assert_eq!(result(&got.shop[0]).status, status::BUSY);
+    assert!(got.warps.is_empty());
+    assert_eq!(h.count(p, 0, 2), 1, "nothing consumed");
+    // Once the refusals have left the window, uses are checked again.
+    h.tick(abilities::REFUSAL_WINDOW);
+    h.use_item(p, 2);
+    let got = h.take(p);
+    assert_eq!(result(&got.shop[0]).status, status::OK);
+    assert_eq!(got.warps, vec![(505, 500)]);
+}
