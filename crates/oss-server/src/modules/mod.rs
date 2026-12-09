@@ -3,6 +3,7 @@
 //! Each module is registered under its own name and its ASSS name(s), so an
 //! ASSS `conf/modules.conf` loads the equivalent modules unchanged.
 
+pub mod abilities;
 pub mod anticheat;
 pub mod ap_multipub;
 pub mod arenaman;

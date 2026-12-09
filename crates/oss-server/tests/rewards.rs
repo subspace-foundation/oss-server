@@ -498,9 +498,18 @@ fn time_online_pays_every_interval_in_a_ship_and_pauses_while_spectating() {
     // of the count: spectate after second 2 for 10 seconds, come back, and
     // the next payment comes one counted second later.
     let paid = online_rows(&h, "alpha-pilot");
-    while online_rows(&h, "alpha-pilot") == paid {
+    // The next payment is at most OnlineInterval (3) seconds away.
+    for _ in 0..4 {
+        if online_rows(&h, "alpha-pilot") != paid {
+            break;
+        }
         h.tick(100);
     }
+    assert_eq!(
+        online_rows(&h, "alpha-pilot"),
+        paid + 1,
+        "a payment within 4 s"
+    );
     h.tick(200);
     h.ship(a, 8);
     h.set_freq(a, 0);

@@ -10,9 +10,20 @@
 //!
 //! Players with the shop pack (`Items:Pack`, default [`DEFAULT_PACK`]) talk
 //! to the module with the page's `DATA` messages; everyone else, Continuum
-//! included, uses the chat commands `?buy`, `?sell`, `?money`, `?shop`,
-//! `?iteminfo` and `?shipitems`. Both go through the page's request rules
-//! ([`shop::handle`]), so both are refused for the same reasons.
+//! included, uses the chat commands `?buy`, `?sell`, `?use`, `?money`,
+//! `?shop`, `?iteminfo` and `?shipitems`. Both go through the page's request
+//! rules ([`shop::handle`]), so both are refused for the same reasons.
+//!
+//! **Abilities.** An item with `Ability = <name>` is usable (`USE`, `?use`);
+//! `Consumed = 1` uses one up per use and `Cooldown` sets the ticks between
+//! uses. They work only in arenas with `Items:Abilities = 1`. What each does,
+//! and the messages it refuses with, are in [`super::abilities`]. A use is
+//! checked by the ability, then stored, then applied: a refused one costs
+//! nothing. Cooldowns are the server's, kept per player and item for the
+//! session: a ship change or a death doesn't reset them, and an item's
+//! cooldown follows it to whichever hull uses it next. The pack is sent
+//! `COOLDOWN` for every item of the hull still cooling down on entering an
+//! arena and on each ship change.
 //!
 //! **Storage.** Money, experience, hulls and a ledger of every money or
 //! experience change live in the `persist` module's SQLite database, in
@@ -87,12 +98,13 @@ use crate::registry::{Owner, Scope};
 use crate::time::Ticks;
 use crate::zone::Zone;
 
+use super::abilities;
 use super::arenaman::SendSettings;
 use super::chat::message;
 use super::clientset::ClientSettings;
 use super::core::{Action, PlayerAction};
 use super::extension::{self, ExtensionData};
-use super::game::ShipFreqChange;
+use super::game::{Kill, ShipFreqChange};
 use super::persist;
 
 /// The pack served when `Items:Pack` is not set: the spec's reference pack.
@@ -461,6 +473,17 @@ pub fn catalog_from_config(cfg: &crate::config::ConfigFile) -> (Catalog, Vec<Str
             {
                 return None;
             }
+            let ability = get("Ability").filter(|a| !a.is_empty());
+            let usable = match ability {
+                Some(a) if abilities::find(a).is_some() => true,
+                Some(a) => {
+                    warnings.push(format!(
+                        "[{sec}] Ability = {a}: no such ability; the item can't be used"
+                    ));
+                    false
+                }
+                None => false,
+            };
             Some(Item {
                 item_id: id,
                 category_id,
@@ -472,9 +495,13 @@ pub fn catalog_from_config(cfg: &crate::config::ConfigFile) -> (Catalog, Vec<Str
                 max_count: u16::try_from(cfg.get_int(&sec, "Max", 1))
                     .ok()
                     .filter(|m| *m != 0)?,
-                usable: false,
-                consumed: false,
-                cooldown: 0,
+                usable,
+                consumed: usable && cfg.get_int(&sec, "Consumed", 0) != 0,
+                cooldown: if usable {
+                    u32::try_from(cfg.get_int(&sec, "Cooldown", 0)).ok()?
+                } else {
+                    0
+                },
                 props,
             })
         })();
@@ -924,6 +951,16 @@ fn explain(
             format!("Your hull holds {} x {name}.", before.count(item_id))
         }
         (status::NOT_OWNED, _) => format!("Your hull holds no {name}."),
+        (status::NOT_USABLE, _)
+            if item.as_ref().is_some_and(|i| i.usable)
+                && zone
+                    .players
+                    .get(player)
+                    .and_then(|p| p.arena)
+                    .is_some_and(|a| !abilities::enabled_in(zone, a)) =>
+        {
+            abilities::ABILITIES_OFF.into()
+        }
         (status::NOT_USABLE, _) => format!("{name} cannot be used."),
         (status::COOLDOWN, _) => format!("{name} is not ready yet."),
         (status::BUSY, _) => "Too many requests; try again in a moment.".into(),
@@ -969,10 +1006,54 @@ fn run_request(
         }
     }
     let before = shop_player(zone, player)?;
-    let catalog = shop(zone)?.catalog.clone();
+    let mut catalog = shop(zone)?.catalog.clone();
+    if let Request::Use { item_id, .. } = request
+        && !abilities::enabled_in(zone, arena)
+        && catalog.item(item_id).is_some_and(|i| i.usable)
+    {
+        // Abilities off here: the item answers as one that can't be used.
+        let mut c = (*catalog).clone();
+        if let Some(i) = c.items.iter_mut().find(|i| i.item_id == item_id) {
+            i.usable = false;
+        }
+        catalog = Arc::new(c);
+    }
     let here = allowed_here(zone, player, arena);
     let mut out = shop::handle(&catalog, &before, here, now.0, &request);
     let mut st = out.status;
+    // The ability's own check, before anything is stored.
+    let section = format!("Item{}", request.parts().2);
+    let ability = match request {
+        Request::Use { item_id, .. } if st == status::OK => zone
+            .cfg
+            .global()
+            .get(&section, "Ability")
+            .and_then(abilities::find)
+            .map(|a| (a, item_id)),
+        _ => None,
+    };
+    let mut refusal: Option<&'static str> = None;
+    if let Request::Use { .. } = request
+        && st == status::OK
+    {
+        let checked = match ability {
+            Some((a, item_id)) => a.check(
+                zone,
+                &abilities::Use {
+                    player,
+                    arena,
+                    item_id,
+                    section: &section,
+                },
+            ),
+            None => Err("That item does nothing here."),
+        };
+        if let Err(msg) = checked {
+            refusal = Some(msg);
+            st = status::REFUSED;
+            out.send = vec![request.result(st)];
+        }
+    }
     if st == status::OK {
         let (_, _, item_id) = request.parts();
         let key = wallet(zone, player)?.key.clone();
@@ -1005,6 +1086,17 @@ fn run_request(
                     *h = out.player.items.clone();
                 }
                 w.cooldowns = out.player.cooldowns.clone();
+                if let Some((a, item_id)) = ability {
+                    a.apply(
+                        zone,
+                        &abilities::Use {
+                            player,
+                            arena,
+                            item_id,
+                            section: &section,
+                        },
+                    );
+                }
             }
             other => {
                 tracing::warn!(target: "items", pid = player.0, "request not stored: {other:?}");
@@ -1013,7 +1105,9 @@ fn run_request(
             }
         }
     }
-    let text = if st == status::REFUSED {
+    let text = if let Some(msg) = refusal {
+        msg.to_owned()
+    } else if st == status::REFUSED {
         "The shop could not save that; nothing changed.".to_owned()
     } else {
         explain(zone, player, &request, st, &before)
@@ -1295,6 +1389,44 @@ fn c_trade(zone: &mut Zone, inv: &Invocation<'_>, buy: bool) {
     }
 }
 
+fn c_use(zone: &mut Zone, inv: &Invocation<'_>) {
+    let me = inv.sender;
+    let Some(arena) = inv.arena else { return };
+    let Some(catalog) = shop(zone).map(|s| s.catalog.clone()) else {
+        return;
+    };
+    if wallet(zone, me).is_none() {
+        message(zone, me, "The shop is not available to you right now.");
+        return;
+    }
+    if inv.params.trim().is_empty() {
+        message(zone, me, "Usage: ?use <item name or id>.");
+        return;
+    }
+    let Some(item_id) = find_item(&catalog, inv.params.trim()) else {
+        message(
+            zone,
+            me,
+            "There is no such item (or more than one matches).",
+        );
+        return;
+    };
+    let Some(send) = run_request(zone, me, arena, Request::Use { req: 0, item_id }, false) else {
+        return;
+    };
+    if let Some(ShopMessage::Result(r)) = send.first() {
+        message(zone, me, &r.message);
+    }
+    if let Some(pack) = holds_pack(zone, me) {
+        for m in send.iter().skip(1) {
+            send_msg(zone, me, &pack, m);
+        }
+    }
+    if send.len() > 1 && apply_effects(zone, me) {
+        send_settings(zone, me);
+    }
+}
+
 fn ships_text(mask: u8) -> String {
     if mask == 0xFF {
         return "all ships".into();
@@ -1484,6 +1616,8 @@ impl Module for ItemsModule {
         zone.res.insert(shop);
         zone.on::<PlayerAction>(me, Scope::Global, on_player_action);
         zone.on::<ShipFreqChange>(me, Scope::Global, on_ship_change);
+        zone.on::<Kill>(me, Scope::Global, abilities::on_kill);
+        zone.on::<ShipFreqChange>(me, Scope::Global, abilities::on_ship_change);
         zone.on::<ExtensionData>(me, Scope::Global, on_data);
         // Players already logged in (the module loaded late) get wallets now.
         for id in zone.players.ids() {
@@ -1521,6 +1655,15 @@ impl Module for ItemsModule {
                 "Module: items\nTargets: none\nArgs: <item name or id> [count]\nSells items from your current ship's hull.\n",
             ),
             |z, inv| c_trade(z, inv, false),
+        );
+        zone.add_command(
+            me,
+            "use",
+            Some(arena),
+            Some(
+                "Module: items\nTargets: none\nArgs: <item name or id>\nUses an ability your current ship's hull holds, where the arena allows abilities.\n",
+            ),
+            c_use,
         );
         zone.add_command(
             me,
