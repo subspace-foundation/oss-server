@@ -914,8 +914,15 @@ fn the_default_zone_sample_catalogue_loads_whole() {
     assert!(zone.modules.is_loaded("items"));
     let (cat, warnings) = items::catalog_from_config(zone.cfg.global());
     assert!(warnings.is_empty(), "{warnings:?}");
-    assert_eq!(cat.items.len(), 12);
-    assert_eq!(cat.categories.len(), 4);
+    assert_eq!(cat.items.len(), 14);
+    assert_eq!(cat.categories.len(), 5);
+    let usable: Vec<u16> = cat
+        .items
+        .iter()
+        .filter(|i| i.usable)
+        .map(|i| i.item_id)
+        .collect();
+    assert_eq!(usable, vec![13, 14], "the sample repair and blink items");
     assert!(cat.check().is_ok());
     assert!(
         ShopMessage::Catalog(cat).encode().expect("encodes").len() > 480,

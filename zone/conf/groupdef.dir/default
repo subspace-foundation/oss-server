@@ -17,6 +17,7 @@ cmd_buy
 cmd_sell
 cmd_shop
 cmd_money
+cmd_use
 cmd_iteminfo
 cmd_shipitems
 ; the skins module: list, wear and take off ship skins

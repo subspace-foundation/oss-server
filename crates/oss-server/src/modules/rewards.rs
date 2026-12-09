@@ -62,10 +62,19 @@
 //! `cmdman` checks the sender's current group as for any command
 //! (`cmd_<name>`, `privcmd_<name>` or `rprivcmd_<name>`), and the module
 //! checks that their **global** group (the `[(global)]` section of the staff
-//! list) has `cmd_<name>` or, sent privately, `privcmd_<name>`. Staff named
-//! only for one arena can't change or read wallets, not even their own.
-//! `?showmoney` with no target, for one's own wallet, needs only the first
-//! check. The bundled groupdefs give `showmoney` to mod and everything to
+//! list) has `cmd_<name>` or, sent privately, `privcmd_<name>`. So staff
+//! named only for one arena can change no wallet, their own included, and
+//! can read no other player's; `?showmoney` with no target shows the
+//! sender's own wallet and needs only `cmdman`'s check.
+//!
+//! The global check reads the staff list's `[(global)]` section and nothing
+//! else. Staff whose group comes from anywhere else are refused these
+//! commands even if that group has the capability: a group logged in to with
+//! `?grplogin`, a temporary `?setgroup -t`, or a `?setgroup` without `-a`
+//! (which sets the group for one arena). A `?setgroup -a`, or an entry in
+//! `[(global)]`, lets them change wallets.
+//!
+//! The bundled groupdefs give `showmoney` to mod and everything to
 //! smod; sysop and god include smod's lines. The ledger reason records which
 //! staff member made each change.
 
