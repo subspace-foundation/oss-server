@@ -76,6 +76,9 @@ const MAX_NAME: usize = 32;
 struct Running {
     engine: Engine,
     pack: Option<String>,
+    /// The HUD pack its manifest names (`hud`), for when the arena's
+    /// `[Lua] HudPack` names none.
+    hud: Option<String>,
     store_path: Option<PathBuf>,
     lines: VecDeque<String>,
     last_error: Option<String>,
@@ -92,61 +95,47 @@ struct ZoneLua {
     flag_owner: HashMap<ArenaId, (String, Arc<dyn FlagGame>)>,
     /// The module commands registered for each arena: module → name → help.
     commands: HashMap<ArenaId, BTreeMap<String, BTreeMap<String, String>>>,
-    /// Each arena's game HUD state.
-    hud: HashMap<ArenaId, hud::Feed<PlayerId>>,
+    /// The game HUD state for each arena and HUD pack.
+    hud: HashMap<(ArenaId, String), hud::Feed<PlayerId>>,
     /// Each arena map's regions, with the map's region list they came from
     /// (held, so it is compared by identity and never mistaken for another).
     regions: HashMap<ArenaId, (Arc<Vec<mapdata::MapRegion>>, Rc<Regions>)>,
-    /// Each arena's game HUD markers and track.
-    marks: HashMap<ArenaId, hud::Marks<PlayerId>>,
+    /// The game HUD markers and track for each arena and HUD pack.
+    marks: HashMap<(ArenaId, String), hud::Marks<PlayerId>>,
 }
 
 impl ZoneLua {
     /// `owner`'s HUD state, markers and track go: it stopped or reloaded.
     fn drop_hud(&mut self, arena: ArenaId, owner: &str) {
-        if let Some(f) = self.hud.get_mut(&arena) {
-            f.drop_owner(owner);
+        for ((a, _), f) in &mut self.hud {
+            if *a == arena {
+                f.drop_owner(owner);
+            }
         }
-        if let Some(m) = self.marks.get_mut(&arena) {
-            m.drop_owner(owner);
+        for ((a, _), m) in &mut self.marks {
+            if *a == arena {
+                m.drop_owner(owner);
+            }
         }
     }
 
     /// `p` left the arena: it gets the HUD again when it is back.
     fn forget_hud(&mut self, arena: ArenaId, p: PlayerId) {
-        if let Some(f) = self.hud.get_mut(&arena) {
-            f.forget(p);
+        for ((a, _), f) in &mut self.hud {
+            if *a == arena {
+                f.forget(p);
+            }
         }
-        if let Some(m) = self.marks.get_mut(&arena) {
-            m.forget(p);
+        for ((a, _), m) in &mut self.marks {
+            if *a == arena {
+                m.forget(p);
+            }
         }
     }
 }
 
 thread_local! {
     static ZONES: RefCell<HashMap<u64, ZoneLua>> = RefCell::new(HashMap::new());
-    static NO_CPU_CAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// For tests only: modules started on this thread from now on run without
-/// the per-second CPU cap, which is measured in wall-clock time and so
-/// depends on how busy the machine is (oss-server#127). The instruction,
-/// memory and per-call limits stay. Not for a zone.
-#[doc(hidden)]
-pub fn without_cpu_cap_for_tests() {
-    NO_CPU_CAP.with(|c| c.set(true));
-}
-
-/// The limits a module runs under.
-fn limits() -> Limits {
-    if NO_CPU_CAP.with(|c| c.get()) {
-        Limits {
-            cpu_per_second: None,
-            ..Limits::default()
-        }
-    } else {
-        Limits::default()
-    }
 }
 
 static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
@@ -859,8 +848,12 @@ fn game_action(zone: &mut Zone, arena: ArenaId, module: &str, out: Out) {
         }
         Out::HudState(state) => {
             let now = now_ms(zone);
+            let pack = hud_pack(zone, arena, module);
             with_zone(zone, |zl| {
-                zl.hud.entry(arena).or_default().set(module, state, now);
+                zl.hud
+                    .entry((arena, pack))
+                    .or_default()
+                    .set(module, state, now);
             });
         }
         Out::HudMark {
@@ -868,16 +861,17 @@ fn game_action(zone: &mut Zone, arena: ArenaId, module: &str, out: Out) {
             payload,
             live,
         } => {
+            let pack = hud_pack(zone, arena, module);
             with_zone(zone, |zl| {
                 zl.marks
-                    .entry(arena)
+                    .entry((arena, pack))
                     .or_default()
                     .set(module, mark, payload, live);
             });
         }
         Out::Hud(payload) => {
             // banners and points go at once
-            let pack = hud_pack(zone, arena);
+            let pack = hud_pack(zone, arena, module);
             for p in hud_holders(zone, arena, &pack) {
                 extension::send_data(zone, p, &pack, &payload);
             }
@@ -1059,6 +1053,10 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
         }
     };
     let manifest = read_manifest(&dir, name);
+    let hud = manifest
+        .as_ref()
+        .and_then(|m| m.as_ref().ok())
+        .and_then(|m| m.hud.clone());
     // the zone's pack for the module, else the manifest's
     let pack = pack.or_else(|| {
         manifest
@@ -1083,6 +1081,7 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
             // A failed reload keeps the running version, and its pack.
             if step.result.is_ok() {
                 r.pack = pack.clone();
+                r.hud = hud;
                 r.warnings.clear();
             }
             Some((step, r.pack.clone()))
@@ -1120,7 +1119,7 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
         &source,
         files,
         Rc::new(RefCell::new(sh)),
-        limits(),
+        Limits::default(),
         now,
         manifest,
     );
@@ -1137,6 +1136,7 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
                 Running {
                     engine,
                     pack: pack.clone(),
+                    hud,
                     store_path,
                     lines: VecDeque::new(),
                     last_error: None,
@@ -1226,9 +1226,9 @@ fn stop_all(zone: &mut Zone, arena: ArenaId) {
         ZONES.with(|z| {
             if let Some(zl) = z.borrow_mut().get_mut(&k) {
                 zl.arenas.remove(&arena);
-                zl.hud.remove(&arena);
+                zl.hud.retain(|(a, _), _| *a != arena);
                 zl.regions.remove(&arena);
-                zl.marks.remove(&arena);
+                zl.marks.retain(|(a, _), _| *a != arena);
             }
         });
     }
@@ -1527,15 +1527,31 @@ fn tick(zone: &mut Zone) -> bool {
 /// How often HUD states are checked: every 100 ms, the least gap between two.
 const HUD_CHECK_TICKS: u64 = TICKS_PER_SECOND / 10;
 
-/// The pack an arena's game HUD messages go to: `[Lua] HudPack`.
-fn hud_pack(zone: &Zone, arena: ArenaId) -> String {
-    zone.arenas
+/// The pack `module`'s game HUD messages go to in `arena`: the arena's
+/// `[Lua] HudPack`, else the `hud` of the module's manifest, else
+/// [`DEFAULT_HUD_PACK`]. Each module's go to its own pack, so two modules
+/// naming different packs each reach the holders of theirs.
+fn hud_pack(zone: &Zone, arena: ArenaId, module: &str) -> String {
+    let valid = |p: &str| extension::valid_pack_id(p);
+    if let Some(p) = zone
+        .arenas
         .get(arena)
         .and_then(|a| a.cfg.get("Lua", "HudPack"))
         .map(str::trim)
-        .filter(|p| extension::valid_pack_id(p))
-        .unwrap_or(DEFAULT_HUD_PACK)
-        .to_owned()
+        .filter(|p| valid(p))
+    {
+        return p.to_owned();
+    }
+    let manifest = with_zone(zone, |zl| {
+        zl.arenas
+            .get(&arena)
+            .and_then(|m| m.get(module))
+            .and_then(|r| r.hud.clone())
+    })
+    .flatten();
+    manifest
+        .filter(|p| valid(p))
+        .unwrap_or_else(|| DEFAULT_HUD_PACK.to_owned())
 }
 
 /// The players in `arena` who hold `pack`.
@@ -1548,21 +1564,21 @@ fn hud_holders(zone: &Zone, arena: ArenaId, pack: &str) -> std::collections::Has
         .collect()
 }
 
-/// Sends the arenas' markers and track that are due.
+/// Sends the arenas' markers and track that are due, each to the holders
+/// of its pack.
 fn send_marks(zone: &mut Zone) {
-    let Some(arenas) = with_zone(zone, |zl| {
+    let Some(feeds) = with_zone(zone, |zl| {
         zl.marks.retain(|_, m| !m.is_empty());
-        zl.marks.keys().copied().collect::<Vec<_>>()
+        zl.marks.keys().cloned().collect::<Vec<_>>()
     }) else {
         return;
     };
     let now = now_ms(zone);
-    for arena in arenas {
-        let pack = hud_pack(zone, arena);
+    for (arena, pack) in feeds {
         let holders = hud_holders(zone, arena, &pack);
         let due = with_zone(zone, |zl| {
             zl.marks
-                .get_mut(&arena)
+                .get_mut(&(arena, pack.clone()))
                 .map(|m| m.due(now, &holders))
                 .unwrap_or_default()
         })
@@ -1575,21 +1591,23 @@ fn send_marks(zone: &mut Zone) {
     }
 }
 
-/// Sends each arena's HUD state, markers and track to those who are due them.
+/// Sends each arena's HUD states, markers and track to those who are due
+/// them, each to the holders of its pack.
 fn send_hud_states(zone: &mut Zone) {
     send_marks(zone);
-    let Some(arenas) = with_zone(zone, |zl| {
+    let Some(feeds) = with_zone(zone, |zl| {
         zl.hud.retain(|_, f| !f.is_empty());
-        zl.hud.keys().copied().collect::<Vec<_>>()
+        zl.hud.keys().cloned().collect::<Vec<_>>()
     }) else {
         return;
     };
     let now = now_ms(zone);
-    for arena in arenas {
-        let pack = hud_pack(zone, arena);
+    for (arena, pack) in feeds {
         let holders = hud_holders(zone, arena, &pack);
         let due = with_zone(zone, |zl| {
-            zl.hud.get_mut(&arena).and_then(|f| f.due(now, &holders))
+            zl.hud
+                .get_mut(&(arena, pack.clone()))
+                .and_then(|f| f.due(now, &holders))
         })
         .flatten();
         if let Some((payload, to)) = due {

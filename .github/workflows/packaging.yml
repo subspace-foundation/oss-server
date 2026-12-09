@@ -131,7 +131,10 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/zone-ping.py 127.0.0.1 5001 --wait 60 --tcp-port 5000
-          docker logs zone 2>&1 | grep -q 'listening' \
+          # Not `docker logs | grep -q`: grep -q stops at the first match, and
+          # under pipefail docker logs, still writing, dies of SIGPIPE and fails
+          # the check although the line was there (oss-server#131).
+          grep -q 'listening' <(docker logs zone 2>&1) \
             || { echo "::error::the server never logged a listening socket"; exit 1; }
 
       # Since efe25b0 a zone nobody has configured no longer admits any name
