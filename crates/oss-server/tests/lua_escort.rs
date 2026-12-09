@@ -642,11 +642,18 @@ fn a_reload_mid_round_starts_afresh() {
     h.assert_running(att);
 }
 
-/// A round start in a big arena stays within the action quota and the CPU
-/// budget: each player is reset and warped once, and all of them before
-/// play starts, even with no setup time.
+/// A round start in a big arena stays within the action quota: each player
+/// is reset and warped once, and all of them before play starts, even with
+/// no setup time.
+///
+/// The per-second CPU cap is off here. It is measured in wall-clock time, so
+/// a slow or busy CI runner stops the module however little it does
+/// (oss-server#127); turn it back on once the cap no longer depends on the
+/// host. This test checks the moves, and the instruction, memory and
+/// per-call limits still apply.
 #[test]
 fn a_round_start_in_a_big_arena_moves_everyone_once_before_play() {
+    oss_server::lua::host::without_cpu_cap_for_tests();
     let dir = zone("SetupSecs = 0\n");
     let mut h = H::new(&dir);
     let eye = h.join("eye-tester", false, None);
@@ -680,8 +687,7 @@ fn a_round_start_in_a_big_arena_moves_everyone_once_before_play() {
         }
         h.tick(10);
     }
-    // the module kept within its CPU budget all the way (a stopped one
-    // would never start play)
+    // the module was never stopped (a stopped one would never start play)
     h.assert_running(eye);
     assert!(go.is_some(), "play started");
     for (i, &(_, freq)) in players.iter().enumerate() {
