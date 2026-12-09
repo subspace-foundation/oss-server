@@ -40,6 +40,14 @@ local STEP_MS = 100
 -- the HUD marker that is the beacon; the checkpoints follow it
 local BEACON = 0
 local SPECTATOR = 8
+-- the checkpoints are HUD markers 1 to 15 (16 markers in all), so at most 15
+-- of them, the end of the route included
+local MAX_MARKS = 15
+-- an alert (held, going back) is said at most once in this time
+local ALERT_MS = 5000
+-- the players a round start resets and warps each step: two actions each,
+-- well under the 100 a second a module may take
+local RESETS_PER_STEP = 4
 
 -- ---- the route ---------------------------------------------------------
 
@@ -59,10 +67,10 @@ for _, stop in ipairs(S.checkpoints) do
     marks[#marks + 1] = d
   end
 end
--- the end of the route is the last checkpoint; the HUD track shows at most
--- 16, so a 16th before it gives way to it
-if #marks == 16 then
-  marks[16] = nil
+-- the end of the route is the last checkpoint; checkpoints past the
+-- markers there are give way to it
+while #marks >= MAX_MARKS do
+  marks[#marks] = nil
 end
 marks[#marks + 1] = length
 
@@ -94,6 +102,10 @@ local G = {
   phase_ends = 0, -- server.now() when setup, the clock or the pause ends
   last_attacker = 0, -- server.now() an attacker was last at the beacon
   last_step = server.now(),
+  paused = false, -- a side has no one in a ship: everything waits
+  alerted = {}, -- state -> server.now() it was last announced
+  queue = {}, -- players still to reset and warp for the round's start
+  warped = {}, -- pid -> server.now() it was last warped
 }
 
 local function team(freq)
@@ -130,7 +142,7 @@ local function show(now)
     phase = phase,
     round = G.round,
     timer = G.phase ~= 'overtime' and left_ms(now) / 1000 or nil,
-    running = G.phase ~= 'over',
+    running = G.phase ~= 'over' and not G.paused,
     objective = OBJECTIVE[G.phase],
     scores = scores,
   })
@@ -180,9 +192,30 @@ local function spawn(pid, freq)
   if not stage then
     return
   end
+  -- one warp a moment: a ship change from spectator mode also spawns
+  local now = server.now()
+  if G.warped[pid] == now then
+    return
+  end
   local x, y = map.pick(stage[math.random(#stage)])
   if x then
+    G.warped[pid] = now
     player.warp(pid, x, y)
+  end
+end
+
+-- Resets and warps the next few players the round's start queued.
+local function drain()
+  for _ = 1, RESETS_PER_STEP do
+    local q = table.remove(G.queue, 1)
+    if not q then
+      return
+    end
+    local p = server.player(q.pid)
+    if p and p.ship ~= SPECTATOR and p.freq == q.freq then
+      player.reset(q.pid)
+      spawn(q.pid, q.freq)
+    end
   end
 end
 
@@ -242,12 +275,14 @@ local function new_round(now)
   G.phase_ends = now + S.setup_ms
   G.d, G.reached, G.state, G.pushers = 0, 0, 'idle', 0
   G.last_attacker = now
+  G.alerted = {}
+  G.queue = {}
   for _, freq in ipairs({ G.attack, G.defend }) do
     for _, pid in ipairs(in_ships(freq)) do
-      player.reset(pid)
-      spawn(pid, freq)
+      G.queue[#G.queue + 1] = { pid = pid, freq = freq }
     end
   end
+  drain()
   tell('Round ' .. G.round .. ': ' .. team(G.attack) .. ' escorts the beacon, ' .. team(G.defend) .. ' holds it off',
     S.sound_alert)
   show(now)
@@ -276,10 +311,36 @@ local function checkpoint(attackers, now)
   show(now)
 end
 
+-- Whether a side has no one in a ship. While one hasn't, the round waits:
+-- its clock stops, the beacon stays put, and no one wins.
+local function pause(now, dt)
+  local empty = #in_ships(G.attack) == 0 or #in_ships(G.defend) == 0
+  if empty ~= G.paused then
+    G.paused = empty
+    if empty then
+      G.state, G.pushers = 'idle', 0
+      server.arena_message('Escort waits for players on both teams')
+    else
+      server.arena_message('Both teams are here: play on')
+    end
+    show(now)
+    show_beacon()
+  end
+  if G.paused then
+    G.phase_ends = G.phase_ends + dt * 1000
+    G.last_attacker = G.last_attacker + dt * 1000
+  end
+  return G.paused
+end
+
 local function step()
   local now = server.now()
   local dt = (now - G.last_step) / 1000
   G.last_step = now
+  drain()
+  if pause(now, dt) then
+    return
+  end
   if G.phase == 'setup' then
     if now >= G.phase_ends then
       G.phase = 'playing'
@@ -317,12 +378,10 @@ local function step()
       G.state = 'idle'
     end
   end
-  if G.state ~= was then
-    if G.state == 'contested' then
-      tell('The beacon is held!', S.sound_alert, 'alert', G.defend)
-    elseif G.state == 'returning' then
-      tell('The beacon is going back', S.sound_alert, 'alert', G.defend)
-    end
+  local alert = ({ contested = 'The beacon is held!', returning = 'The beacon is going back' })[G.state]
+  if G.state ~= was and alert and now - (G.alerted[G.state] or -ALERT_MS) >= ALERT_MS then
+    G.alerted[G.state] = now
+    tell(alert, S.sound_alert, 'alert', G.defend)
   end
   while G.reached < #marks and G.d >= marks[G.reached + 1] do
     checkpoint(attackers, now)
@@ -353,6 +412,24 @@ on('player.spawn', function(p)
   end
 end)
 
+-- a ship or team change in play puts the player at their side's spawn
+-- (one from spectator mode comes as player.spawn)
+on('player.ship', function(p, old)
+  if G.phase ~= 'over' and p.ship ~= SPECTATOR and old ~= SPECTATOR then
+    spawn(p.pid, p.freq)
+  end
+end)
+
+on('player.freq', function(p)
+  if G.phase ~= 'over' and p.ship ~= SPECTATOR then
+    spawn(p.pid, p.freq)
+  end
+end)
+
+on('player.leave', function(p)
+  G.warped[p.pid] = nil
+end)
+
 on('player.enter', function(p)
   server.message(p.pid, 'Escort: ' .. team(G.attack) .. ' escorts the beacon along the route, '
     .. team(G.defend) .. ' holds it off. ?escort for the state of play.')
@@ -363,11 +440,16 @@ command.add('escort', 'The state of the Escort round', function(p)
   local pct = math.floor(G.d / length * 100)
   local clock = G.phase == 'overtime' and 'overtime' or (clock_text(left_ms(now)) .. ' left')
   server.message(p.pid, string.format('Round %d (%s): %s attacks, checkpoint %d of %d, %d%% along, %s',
-    G.round, G.phase, team(G.attack), G.reached, #marks, pct, clock))
+    G.round, G.paused and 'waiting for players' or G.phase, team(G.attack), G.reached, #marks, pct, clock))
 end)
 
 -- for staff: grant cmd_escortrestart in groupdef.conf
 command.add('escortrestart', 'Restarts the Escort round', function(p)
+  if G.phase == 'over' then
+    -- the round's win is counted: go on to the next one now
+    new_round(server.now())
+    return
+  end
   G.round = G.round - 1
   if S.swap and G.round >= 1 then
     -- restarting keeps the sides as they were

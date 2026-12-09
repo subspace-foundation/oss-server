@@ -33,17 +33,23 @@ running fight around a slow-moving point.
 - **Overtime.** If the clock runs out while an attacker is with the beacon
   and `Overtime` is on, the round goes on. Overtime ends, and the defenders
   win, once no attacker has been with the beacon for `OvertimeGraceSecs`. A
-  checkpoint reached in overtime puts time back on the clock.
+  checkpoint reached in overtime puts time back on the clock. Overtime has no
+  upper limit: it lasts as long as attackers keep coming back to the beacon.
+- **Waiting for players.** While either side has no one in a ship, the
+  round waits: the clock stops, the beacon stays where it is, and no one
+  wins. It goes on when both sides have a player again.
 - **Between rounds.** The winners get `WinPoints` each and a round win on the
   scoreboard. After `OverSecs` the next round starts.
 
 The round goes through four phases: setup, playing, overtime and over. The
-HUD shows setup as warm-up, and overtime as play with no clock.
+HUD shows setup as warm-up, and overtime as play with no clock. `?luareload`
+starts the game afresh at round 1.
 
 ## Spawns
 
-A player who comes into play (entering in a ship, leaving spectator mode, or
-after a death) is moved to a random tile of their side's active spawn region:
+A player who comes into play (entering in a ship, leaving spectator mode,
+after a death, or changing ship or team) is moved to a random tile of their
+side's active spawn region:
 
 - Attackers spawn in the first stage of `AttackerSpawns`, and move on to the
   next stage every `AttackerAdvance` checkpoints.
@@ -53,11 +59,17 @@ after a death) is moved to a random tile of their side's active spawn region:
 A stage may list several regions; one is picked at random each time.
 Neither side goes past its last stage.
 
+At the start of a round every player in a ship is reset and moved to their
+first spawn, four players every 100 ms. That keeps a full arena within the
+100 actions a second a module may take, so in a big arena the last players
+are moved up to a second or two into the setup.
+
 ## Commands
 
 - `?escort`: the round, who attacks, checkpoints reached, how far along the
   beacon is, and the time left.
-- `?escortrestart`: starts the round again, the sides as they were. It is
+- `?escortrestart`: starts the round again, the sides as they were. After a
+  round is won, it starts the next round at once instead. It is
   meant for staff: grant `cmd_escortrestart` only to staff groups in
   `groupdef.conf`, and `cmd_escort` to everyone.
 

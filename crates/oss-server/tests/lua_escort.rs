@@ -90,7 +90,7 @@ fn zone(extra: &str) -> TempDir {
         ),
         (
             "conf/groupdef.conf".into(),
-            b"[default]\ncmd_escort = 1\ncmd_escortrestart = 1\ncmd_luastatus = 1\n".to_vec(),
+            b"[default]\ncmd_escort = 1\ncmd_escortrestart = 1\ncmd_luastatus = 1\ncmd_luareload = 1\n".to_vec(),
         ),
         ("conf/staff.conf".into(), Vec::new()),
         ("arenas/(default)/arena.conf".into(), arena.into_bytes()),
@@ -235,6 +235,42 @@ impl H {
         SetShip { ship }.encode(&mut buf);
         self.zone.handle_packet(p, &buf);
         self.tick(2);
+    }
+
+    fn leave(&mut self, p: PlayerId) {
+        let mut buf = Vec::new();
+        c2s::LeaveArena {}.encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(2);
+    }
+
+    /// What `?escort` tells `p`.
+    fn status(&mut self, p: PlayerId) -> String {
+        self.take(p);
+        self.command(p, "?escort");
+        self.take(p)
+            .chat
+            .into_iter()
+            .map(|(t, _)| t)
+            .find(|t| t.starts_with("Round "))
+            .expect("?escort")
+    }
+
+    /// `?luastatus` for `p`: the module runs, with no warning or error.
+    fn assert_running(&mut self, p: PlayerId) {
+        self.take(p);
+        self.command(p, "?luastatus");
+        let st: Vec<String> = self.take(p).chat.into_iter().map(|(t, _)| t).collect();
+        assert!(
+            st.iter()
+                .any(|t| t.starts_with("escort") && t.contains("running")),
+            "{st:?}"
+        );
+        assert!(
+            !st.iter()
+                .any(|t| t.contains("warning") || t.contains("error")),
+            "{st:?}"
+        );
     }
 
     fn command(&mut self, p: PlayerId, text: &str) {
@@ -392,15 +428,26 @@ fn the_module_runs_with_no_warnings() {
     let dir = zone("");
     let mut h = H::new(&dir);
     let a = h.join("alpha-tester", false, None);
-    h.take(a);
-    h.command(a, "?luastatus");
-    let st: Vec<String> = h.take(a).chat.into_iter().map(|(t, _)| t).collect();
-    assert!(
-        st.iter()
-            .any(|t| t.starts_with("escort") && t.contains("running")),
-        "{st:?}"
-    );
-    assert!(!st.iter().any(|t| t.contains("warning")), "{st:?}");
+    h.assert_running(a);
+}
+
+/// Every checkpoint is a HUD marker after the beacon's, so a route with
+/// more checkpoints than markers keeps the first 14 and the end.
+#[test]
+fn a_route_with_fifteen_checkpoints_before_its_end_still_runs() {
+    let route: Vec<String> = (0..17).map(|i| format!("{},512", 400 + 12 * i)).collect();
+    let stops: Vec<String> = (1..16).map(|i| i.to_string()).collect();
+    let dir = zone(&format!(
+        "Route = {}\nCheckpoints = {}\n",
+        route.join("; "),
+        stops.join(", ")
+    ));
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false, Some(0));
+    let b = h.join("beta-tester", false, Some(1));
+    h.assert_running(a);
+    let st = h.status(b);
+    assert!(st.contains("checkpoint 0 of 15"), "{st}");
 }
 
 /// One attacker escorts the beacon to the end: each checkpoint adds time and
@@ -472,6 +519,15 @@ fn attackers_escort_the_beacon_to_the_end_and_win() {
     assert!(v.markers > 0 && v.tracks > 0);
     assert_eq!(v.reached(), 4);
     assert_eq!(v.progress(), 65535);
+    // a restart now goes on to the next round: the win stays counted
+    h.take(att);
+    h.command(att, "?escortrestart");
+    let chat = h.take(att).chat;
+    assert!(
+        chat.iter()
+            .any(|(t, _)| t.starts_with("Round 2: Team 1 escorts")),
+        "{chat:?}"
+    );
 }
 
 /// A defender at the beacon holds it; left alone it goes back, but not past
@@ -507,6 +563,103 @@ fn the_beacon_is_held_and_goes_back_to_the_last_checkpoint() {
     let stop = v.track.as_ref().expect("track").stops[0];
     assert_eq!(v.progress(), stop);
     assert_eq!(v.reached(), 1);
+
+    // a defender in and out at the edge doesn't say it over and over
+    let held = |v: &View| {
+        v.chat
+            .iter()
+            .filter(|(t, _)| t == "The beacon is held!")
+            .count()
+    };
+    play(&mut h, eye, &mut v, &[att], 6000);
+    let before = held(&v);
+    for _ in 0..10 {
+        play(&mut h, eye, &mut v, &[att, def], 200);
+        h.at(def, 100, 100);
+        play(&mut h, eye, &mut v, &[att], 200);
+    }
+    assert_eq!(held(&v), before + 1, "{:?}", v.chat);
+}
+
+/// A side with no one in a ship stops the round: the beacon stays and the
+/// clock stops, and no one wins, until the side has a player again.
+#[test]
+fn the_round_waits_while_a_side_has_no_one() {
+    let dir = zone("");
+    let mut h = H::new(&dir);
+    let eye = h.join("eye-tester", true, None);
+    let att = h.join("alpha-tester", false, Some(0));
+    let def = h.join("beta-tester", false, Some(1));
+    let mut v = View::default();
+    play(&mut h, eye, &mut v, &[att], 1500);
+    let moved = v.progress();
+    assert!(moved > 0);
+
+    // the only attacker leaves mid-round
+    h.leave(att);
+    play(&mut h, eye, &mut v, &[], 300);
+    assert!(
+        v.said("Escort waits for players on both teams"),
+        "{:?}",
+        v.chat
+    );
+    let st = h.status(def);
+    assert!(st.contains("(waiting for players)"), "{st}");
+    let progress = v.progress();
+    play(&mut h, eye, &mut v, &[], 30_000);
+    assert_eq!(v.progress(), progress, "the beacon stays");
+    assert!(!v.said("Team 1 wins"), "{:?}", v.chat);
+    assert_eq!(h.status(def), st, "the clock stops");
+
+    // a new attacker: play goes on from where it was
+    let att = h.join("gamma-tester", false, Some(0));
+    play(&mut h, eye, &mut v, &[], 300);
+    assert!(v.said("Both teams are here: play on"), "{:?}", v.chat);
+    play(&mut h, eye, &mut v, &[att], 1000);
+    assert!(v.progress() > progress);
+}
+
+/// `?luareload` mid-round starts the game afresh, with nothing left over.
+#[test]
+fn a_reload_mid_round_starts_afresh() {
+    let dir = zone("");
+    let mut h = H::new(&dir);
+    let eye = h.join("eye-tester", true, None);
+    let att = h.join("alpha-tester", false, Some(0));
+    let _def = h.join("beta-tester", false, Some(1));
+    let mut v = View::default();
+    play(&mut h, eye, &mut v, &[att], 1500);
+    assert!(v.progress() > 0);
+
+    h.command(att, "?luareload");
+    v.chat.clear();
+    play(&mut h, eye, &mut v, &[], 300);
+    assert!(v.said("Round 1: Team 0 escorts"), "{:?}", v.chat);
+    assert_eq!(v.progress(), 0);
+    h.assert_running(att);
+}
+
+/// A ship or team change in play puts the player at their side's spawn.
+#[test]
+fn a_ship_or_team_change_warps_to_the_sides_spawn() {
+    let dir = zone("");
+    let mut h = H::new(&dir);
+    let att = h.join("alpha-tester", false, Some(0));
+    let def = h.join("beta-tester", false, Some(1));
+    h.tick(150);
+
+    h.take(att);
+    h.ship(att, 1);
+    let warps = h.take(att).warps;
+    assert_eq!(warps.len(), 1, "{warps:?}");
+    assert!(in_region("AttackStart", warps[0]), "{warps:?}");
+
+    h.take(def);
+    oss_server::modules::game::set_freq(&mut h.zone, def, 0);
+    h.tick(2);
+    let warps = h.take(def).warps;
+    assert_eq!(warps.len(), 1, "{warps:?}");
+    assert!(in_region("AttackStart", warps[0]), "{warps:?}");
 }
 
 /// With no one escorting, the defenders win when time runs out; with an
@@ -544,6 +697,7 @@ fn escort_tells_the_state_of_play() {
     let dir = zone("");
     let mut h = H::new(&dir);
     let a = h.join("alpha-tester", false, Some(0));
+    let _b = h.join("beta-tester", false, Some(1));
     h.tick(200);
     h.take(a);
     h.command(a, "?escort");

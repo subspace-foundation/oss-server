@@ -21,10 +21,10 @@ key = "Checkpoints"
 type = "stops"
 path = "Route"
 label = "Checkpoints"
-help = "The route points that are checkpoints, counted from 0. The last route point is always one: it ends the round, listed or not."
+help = "The route points that are checkpoints, counted from 0. The last route point is always one: it ends the round, listed or not. At most 15 in all, the last included: the HUD has a marker for each."
 group = "Map"
 min = 1
-max = 16
+max = 15
 
 [[setting]]
 key = "AttackerSpawns"
