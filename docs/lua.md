@@ -110,6 +110,14 @@ read its own settings.
   Players without the pack see none of it, so a mode should also say what
   happens in arena messages.
 
+## Example
+
+[`examples/lua/flag-announcer`](../examples/lua/flag-announcer/README.md)
+announces an arena's classic flag game (pickups, drops, carrier kills and
+round wins) in arena messages and on the game HUD. The bundled zone's `ctf`
+arena is set up for it, with its `[Lua]` lines commented out: write the zone
+out with `--init-zone`, uncomment them, and run it with `--zone`.
+
 ## Tests
 
 `crates/oss-server/tests/lua_vectors.rs` runs the spec's conformance vectors

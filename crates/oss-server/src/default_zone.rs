@@ -23,6 +23,14 @@ pub const FILES: &[(&str, &[u8])] = &[
         "arenas/(public)/README.public",
         include_bytes!("../../../zone/arenas/(public)/README.public"),
     ),
+    (
+        "arenas/ctf/arena.conf",
+        include_bytes!("../../../zone/arenas/ctf/arena.conf"),
+    ),
+    (
+        "arenas/ctf/ctf.lvl",
+        include_bytes!("../../../zone/arenas/ctf/ctf.lvl"),
+    ),
     // the LVZ's source and licence travel with it, so a zone written out
     // with --init-zone carries the attribution too
     (
@@ -137,6 +145,16 @@ pub const FILES: &[(&str, &[u8])] = &[
         "conf/svs/svs.conf",
         include_bytes!("../../../zone/conf/svs/svs.conf"),
     ),
+    // an example Lua module for the ctf arena; it runs once the zone is
+    // written out with --init-zone (Lua modules are read from disk)
+    (
+        "lua/flag-announcer/README.md",
+        include_bytes!("../../../examples/lua/flag-announcer/README.md"),
+    ),
+    (
+        "lua/flag-announcer/main.lua",
+        include_bytes!("../../../examples/lua/flag-announcer/main.lua"),
+    ),
     (
         "maps/smallmap.lvl",
         include_bytes!("../../../zone/maps/smallmap.lvl"),
@@ -174,11 +192,10 @@ mod tests {
     use super::*;
 
     /// The embedded list is exactly the `zone/` directory (minus its README).
-    #[test]
-    fn embedded_files_match_the_zone_directory() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../zone");
-        let mut on_disk = Vec::new();
-        let mut stack = vec![root.clone()];
+    /// Every file under `dir`, relative to it, sorted.
+    fn files_under(dir: &Path, skip: &[&str]) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
         while let Some(d) = stack.pop() {
             for e in std::fs::read_dir(&d).expect("read_dir") {
                 let p = e.expect("entry").path();
@@ -186,18 +203,44 @@ mod tests {
                     stack.push(p);
                 } else {
                     let rel = p
-                        .strip_prefix(&root)
+                        .strip_prefix(dir)
                         .expect("prefix")
                         .to_string_lossy()
                         .replace('\\', "/");
-                    if rel != "README.md" {
-                        on_disk.push(rel);
+                    if !skip.contains(&rel.as_str()) {
+                        out.push(rel);
                     }
                 }
             }
         }
-        on_disk.sort();
-        let embedded: Vec<String> = FILES.iter().map(|(p, _)| (*p).to_owned()).collect();
+        out.sort();
+        out
+    }
+
+    /// The `lua/` files are the example modules in `examples/lua`.
+    #[test]
+    fn embedded_lua_modules_are_the_examples() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/lua");
+        let embedded: Vec<String> = FILES
+            .iter()
+            .filter_map(|(p, _)| p.strip_prefix("lua/").map(str::to_owned))
+            .collect();
+        assert_eq!(
+            embedded,
+            files_under(&root, &[]),
+            "regenerate src/default_zone.rs"
+        );
+    }
+
+    #[test]
+    fn embedded_files_match_the_zone_directory() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../zone");
+        let on_disk = files_under(&root, &["README.md"]);
+        let embedded: Vec<String> = FILES
+            .iter()
+            .filter(|(p, _)| !p.starts_with("lua/"))
+            .map(|(p, _)| (*p).to_owned())
+            .collect();
         assert_eq!(embedded, on_disk, "regenerate src/default_zone.rs");
     }
 }

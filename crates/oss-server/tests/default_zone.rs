@@ -97,7 +97,33 @@ fn init_zone_writes_a_runnable_copy() {
         .build_zone()
         .expect("zone from disk");
     assert!(zone.modules.loaded().count() >= 15);
+    // the ctf arena's Lua module is written out with it
+    assert!(dir.join("lua/flag-announcer/main.lua").is_file());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The ctf arena runs the warzone flag game on its own map, and its Lua
+/// setup is there to uncomment.
+#[test]
+fn the_ctf_arena_runs_the_warzone_game_on_its_own_map() {
+    let mut zone = ServerBuilder::default_zone().build_zone().expect("zone");
+    let ctf = zone.cfg.open_arena("ctf").expect("ctf");
+    assert!(ctf.warnings().is_empty(), "{:?}", ctf.warnings());
+    assert_eq!(ctf.get("General", "Map"), Some("ctf.lvl"));
+    assert!(
+        ctf.get("Modules", "AttachModules")
+            .is_some_and(|m| m.split_whitespace().any(|n| n == "fg_wz"))
+    );
+    assert_eq!(ctf.get_int("Flag", "FlagCount", 0), 2);
+    assert_eq!(ctf.get("Lua", "Modules"), None, "commented out");
+    let src = zone.cfg.source();
+    let m = src.find(
+        oss_server::config::search::LVL_SEARCH_PATH,
+        &[('b', "ctf"), ('m', "ctf.lvl")],
+    );
+    assert_eq!(m.as_deref(), Some(Path::new("arenas/ctf/ctf.lvl")));
+    let lvl = src.read(Path::new("arenas/ctf/ctf.lvl")).expect("map");
+    assert!(oss_formats::Level::parse(&lvl).is_ok_and(|l| !l.tiles.is_empty()));
 }
 
 /// The security map checksum and Continuum map CRC computed from the bundled

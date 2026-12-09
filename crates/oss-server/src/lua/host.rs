@@ -564,6 +564,17 @@ fn apply(zone: &mut Zone, d: Done) {
             r.last_error = Some(format!("disabled: {}: {}", f.class, f.message));
         }
     });
+    // a module stopped for overruns keeps no HUD state, as it keeps no flag
+    // game or commands
+    let disabled =
+        with_running(zone, d.arena, &d.module, |r| r.engine.disabled().is_some()).unwrap_or(false);
+    if disabled {
+        with_zone(zone, |zl| {
+            if let Some(f) = zl.hud.get_mut(&d.arena) {
+                f.drop_owner(&d.module);
+            }
+        });
+    }
     settle(zone, d.arena);
 }
 
