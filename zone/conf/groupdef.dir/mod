@@ -89,3 +89,7 @@ cmd_setcm
 privcmd_getcm
 privcmd_setcm
 
+
+; rewards: see a player's money, experience and ledger
+cmd_showmoney
+privcmd_showmoney

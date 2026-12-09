@@ -14,8 +14,11 @@
 //! `?iteminfo` and `?shipitems`. Both go through the page's request rules
 //! ([`shop::handle`]), so both are refused for the same reasons.
 //!
-//! **Storage.** Money, hulls and a ledger of every money change live in the
-//! `persist` module's SQLite database, in their own tables. Each change is
+//! **Storage.** Money, experience, hulls and a ledger of every money or
+//! experience change live in the `persist` module's SQLite database, in
+//! their own tables; columns added since the first version are added in
+//! place to an existing database. Experience is earned (see the `rewards`
+//! module) and never spent. Each change is
 //! written there before it is applied, in one transaction, so a restart or a
 //! crash loses nothing and never applies half a purchase. `persist` must be
 //! loaded first.
@@ -151,6 +154,8 @@ struct Wallet {
     /// The name the rows are stored under (lower case).
     key: String,
     money: u32,
+    /// Experience: earned, never spent.
+    exp: u32,
     /// Items per ship, ascending `item_id`.
     hulls: [Vec<Stack>; 8],
     cooldowns: Vec<Ready>,
@@ -173,7 +178,11 @@ pub struct LedgerEntry {
     pub delta: i64,
     /// Money afterwards.
     pub balance: u32,
-    /// `start`, `buy`, `sell`, or what [`add_money`] was given.
+    /// The change in experience.
+    pub exp_delta: i64,
+    /// Experience afterwards.
+    pub exp: u32,
+    /// `start`, `buy`, `sell`, or what [`change_wallet`] was given.
     pub reason: String,
     /// The item bought or sold, 0 for none.
     pub item_id: u16,
@@ -200,12 +209,39 @@ CREATE TABLE IF NOT EXISTS items_ledger (
 CREATE INDEX IF NOT EXISTS items_ledger_name ON items_ledger (name, id);
 ";
 
+/// Columns added after the first schema, as `(table, column, definition)`:
+/// added in place to an existing database, keeping its rows.
+const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
+    ("items_wallet", "exp", "INTEGER NOT NULL DEFAULT 0"),
+    ("items_ledger", "exp_delta", "INTEGER NOT NULL DEFAULT 0"),
+    ("items_ledger", "exp", "INTEGER NOT NULL DEFAULT 0"),
+];
+
+/// Creates the tables, or brings tables from an older version up to date.
+fn migrate(db: &Connection) -> rusqlite::Result<()> {
+    db.execute_batch(SCHEMA)?;
+    for (table, column, def) in ADDED_COLUMNS {
+        let mut q = db.prepare(&format!("PRAGMA table_info({table})"))?;
+        let has = q
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .iter()
+            .any(|c| c == column);
+        if !has {
+            db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {def}"))?;
+        }
+    }
+    Ok(())
+}
+
 /// What one change writes: money afterwards, the hull rows that change, and
 /// the ledger row if money moved.
 struct Change<'a> {
     key: &'a str,
     money: u32,
     delta: i64,
+    exp: u32,
+    exp_delta: i64,
     ship: u8,
     hull: Option<(u16, u16)>,
     reason: &'a str,
@@ -215,9 +251,9 @@ struct Change<'a> {
 fn write(db: &Connection, c: &Change<'_>) -> rusqlite::Result<()> {
     let tx = db.unchecked_transaction()?;
     tx.execute(
-        "INSERT INTO items_wallet (name, money) VALUES (?1, ?2)
-         ON CONFLICT (name) DO UPDATE SET money = excluded.money",
-        params![c.key, i64::from(c.money)],
+        "INSERT INTO items_wallet (name, money, exp) VALUES (?1, ?2, ?3)
+         ON CONFLICT (name) DO UPDATE SET money = excluded.money, exp = excluded.exp",
+        params![c.key, i64::from(c.money), i64::from(c.exp)],
     )?;
     if let Some((item_id, count)) = c.hull {
         if count == 0 {
@@ -233,10 +269,11 @@ fn write(db: &Connection, c: &Change<'_>) -> rusqlite::Result<()> {
             )?;
         }
     }
-    if c.delta != 0 || c.reason == "start" {
+    if c.delta != 0 || c.exp_delta != 0 || c.reason == "start" {
         tx.execute(
-            "INSERT INTO items_ledger (at, name, delta, balance, reason, item_id, count)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO items_ledger
+             (at, name, delta, balance, reason, item_id, count, exp_delta, exp)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 unix_now(),
                 c.key,
@@ -244,23 +281,35 @@ fn write(db: &Connection, c: &Change<'_>) -> rusqlite::Result<()> {
                 i64::from(c.money),
                 c.reason,
                 c.item.0,
-                c.item.1
+                c.item.1,
+                c.exp_delta,
+                i64::from(c.exp)
             ],
         )?;
     }
     tx.commit()
 }
 
-/// Reads a player's stored money and hulls; `None` if there is no row.
-fn read(db: &Connection, key: &str) -> rusqlite::Result<Option<(u32, [Vec<Stack>; 8])>> {
-    let money: Option<i64> = db
+/// What [`read`] finds: money, experience and hulls.
+type Stored = (u32, u32, [Vec<Stack>; 8]);
+
+/// Clamps a stored integer into `u32` (rows are written in range; anything
+/// else is not trusted past the bounds).
+fn clamp_u32(v: i64) -> u32 {
+    u32::try_from(v.clamp(0, i64::from(u32::MAX))).unwrap_or(u32::MAX)
+}
+
+/// Reads a player's stored money, experience and hulls; `None` if there is
+/// no row.
+fn read(db: &Connection, key: &str) -> rusqlite::Result<Option<Stored>> {
+    let row: Option<(i64, i64)> = db
         .query_row(
-            "SELECT money FROM items_wallet WHERE name = ?1",
+            "SELECT money, exp FROM items_wallet WHERE name = ?1",
             params![key],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let Some(money) = money else {
+    let Some((money, exp)) = row else {
         return Ok(None);
     };
     let mut hulls: [Vec<Stack>; 8] = Default::default();
@@ -288,10 +337,7 @@ fn read(db: &Connection, key: &str) -> rusqlite::Result<Option<(u32, [Vec<Stack>
             hulls[ship].push(Stack { item_id, count });
         }
     }
-    Ok(Some((
-        u32::try_from(money.max(0)).unwrap_or(u32::MAX),
-        hulls,
-    )))
+    Ok(Some((clamp_u32(money), clamp_u32(exp), hulls)))
 }
 
 /// The ledger of the player stored under `name`, newest first, at most
@@ -300,8 +346,8 @@ pub fn ledger(zone: &Zone, name: &str, limit: usize) -> Vec<LedgerEntry> {
     let key = name.to_ascii_lowercase();
     persist::with_db(zone, |db| {
         let mut q = db.prepare(
-            "SELECT at, delta, balance, reason, item_id, count FROM items_ledger
-             WHERE name = ?1 ORDER BY id DESC LIMIT ?2",
+            "SELECT at, delta, balance, reason, item_id, count, exp_delta, exp
+             FROM items_ledger WHERE name = ?1 ORDER BY id DESC LIMIT ?2",
         )?;
         let rows = q.query_map(
             params![key, i64::try_from(limit).unwrap_or(i64::MAX)],
@@ -313,6 +359,8 @@ pub fn ledger(zone: &Zone, name: &str, limit: usize) -> Vec<LedgerEntry> {
                     reason: r.get(3)?,
                     item_id: u16::try_from(r.get::<_, i64>(4)?).unwrap_or(0),
                     count: u16::try_from(r.get::<_, i64>(5)?).unwrap_or(0),
+                    exp_delta: r.get(6)?,
+                    exp: clamp_u32(r.get(7)?),
                 })
             },
         )?;
@@ -595,28 +643,59 @@ fn send_all(zone: &mut Zone, player: PlayerId) {
 /// pack holder `INVENTORY`. Returns the new money, or `None` if the player
 /// has no wallet or the change could not be stored (nothing changes then).
 pub fn add_money(zone: &mut Zone, player: PlayerId, delta: i64, reason: &str) -> Option<u32> {
+    change_wallet(zone, player, delta, 0, reason).map(|(money, _)| money)
+}
+
+/// A player's experience, if they are logged in.
+pub fn exp(zone: &Zone, player: PlayerId) -> Option<u32> {
+    wallet(zone, player).map(|w| w.exp)
+}
+
+/// Adds `money` to a player's money and `exp` to their experience (negative
+/// takes away), each saturating at 0 and `u32::MAX`, as one ledger row with
+/// `reason` holding the changes as they were made after saturating. Sends
+/// the pack holder `INVENTORY` when money changed. Returns the new money and
+/// experience, or `None` if the player has no wallet or the change could not
+/// be stored (nothing changes then). A change of nothing writes no row.
+pub fn change_wallet(
+    zone: &mut Zone,
+    player: PlayerId,
+    money: i64,
+    exp: i64,
+    reason: &str,
+) -> Option<(u32, u32)> {
     let w = wallet(zone, player)?;
-    let money = u32::try_from((i64::from(w.money) + delta).clamp(0, i64::from(u32::MAX)))
-        .unwrap_or(u32::MAX);
+    let new_money = clamp_u32(i64::from(w.money).saturating_add(money));
+    let new_exp = clamp_u32(i64::from(w.exp).saturating_add(exp));
     let change = Change {
         key: &w.key,
-        money,
-        delta: i64::from(money) - i64::from(w.money),
+        money: new_money,
+        delta: i64::from(new_money) - i64::from(w.money),
+        exp: new_exp,
+        exp_delta: i64::from(new_exp) - i64::from(w.exp),
         ship: 0,
         hull: None,
         reason,
         item: (0, 0),
     };
+    if change.delta == 0 && change.exp_delta == 0 {
+        return Some((new_money, new_exp));
+    }
+    let money_moved = change.delta != 0;
     match persist::with_db(zone, |db| write(db, &change)) {
         Some(Ok(())) => {}
         other => {
-            tracing::warn!(target: "items", pid = player.0, "money change not stored: {other:?}");
+            tracing::warn!(target: "items", pid = player.0, "wallet change not stored: {other:?}");
             return None;
         }
     }
-    wallet_mut(zone, player)?.money = money;
-    send_inventory(zone, player);
-    Some(money)
+    let w = wallet_mut(zone, player)?;
+    w.money = new_money;
+    w.exp = new_exp;
+    if money_moved {
+        send_inventory(zone, player);
+    }
+    Some((new_money, new_exp))
 }
 
 // ---- effects ----------------------------------------------------------------
@@ -850,10 +929,13 @@ fn run_request(
             Request::Buy { count, .. } | Request::Sell { count, .. } => count,
             Request::Use { .. } => 1,
         };
+        let exp = wallet(zone, player)?.exp;
         let change = Change {
             key: &key,
             money: out.player.money,
             delta: i64::from(out.player.money) - i64::from(before.money),
+            exp,
+            exp_delta: 0,
             ship: before.ship,
             hull: Some((item_id, out.player.count(item_id))),
             reason,
@@ -974,13 +1056,15 @@ fn on_connect(zone: &mut Zone, player: PlayerId) {
     };
     let start = shop(zone).map_or(DEFAULT_START_MONEY, |s| s.start_money);
     let stored = persist::with_db(zone, |db| read(db, &key));
-    let (money, hulls) = match stored {
+    let (money, exp, hulls) = match stored {
         Some(Ok(Some(found))) => found,
         Some(Ok(None)) => {
             let change = Change {
                 key: &key,
                 money: start,
                 delta: i64::from(start),
+                exp: 0,
+                exp_delta: 0,
                 ship: 0,
                 hull: None,
                 reason: "start",
@@ -990,7 +1074,7 @@ fn on_connect(zone: &mut Zone, player: PlayerId) {
             // be stored, the player gets no wallet this session (the shop
             // refuses them) and the next login tries again.
             match persist::with_db(zone, |db| write(db, &change)) {
-                Some(Ok(())) => (start, Default::default()),
+                Some(Ok(())) => (start, 0, Default::default()),
                 other => {
                     tracing::warn!(target: "items", pid = player.0, "new wallet not stored: {other:?}");
                     return;
@@ -1007,6 +1091,7 @@ fn on_connect(zone: &mut Zone, player: PlayerId) {
         p.ext.insert(Wallet {
             key,
             money,
+            exp,
             hulls,
             ..Default::default()
         });
@@ -1219,7 +1304,10 @@ fn c_shop(zone: &mut Zone, inv: &Invocation<'_>) {
 fn c_money(zone: &mut Zone, inv: &Invocation<'_>) {
     let me = inv.sender;
     match money(zone, me) {
-        Some(m) => message(zone, me, &format!("You have {m}.")),
+        Some(m) => match exp(zone, me).unwrap_or(0) {
+            0 => message(zone, me, &format!("You have {m}.")),
+            e => message(zone, me, &format!("You have {m}. Experience: {e}.")),
+        },
         None => message(zone, me, "The shop is not available to you right now."),
     }
 }
@@ -1303,7 +1391,7 @@ impl Module for ItemsModule {
             module: "items".into(),
             reason,
         };
-        match persist::with_db(zone, |db| db.execute_batch(SCHEMA)) {
+        match persist::with_db(zone, migrate) {
             Some(Ok(())) => {}
             Some(Err(e)) => return Err(failed(format!("creating the tables: {e}"))),
             None => return Err(failed("load persist first".into())),
