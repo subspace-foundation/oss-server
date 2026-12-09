@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use oss_formats::region::RegionBitmap;
 use oss_sandbox::mlua::{self, Lua, Table, Value as LuaValue};
@@ -14,28 +15,42 @@ use super::game::MAX_COORD;
 /// One named region of the arena's map.
 #[derive(Clone, Debug)]
 pub struct Region {
-    /// Its tiles.
-    pub tiles: RegionBitmap,
-    /// Tile bounding box: left, top, right, bottom, inclusive.
-    pub bounds: (u32, u32, u32, u32),
+    /// Its tiles, shared with the map.
+    pub tiles: Arc<RegionBitmap>,
+    /// Tile bounding box: left, top, right, bottom, inclusive; `None` for a
+    /// region with no tiles.
+    pub bounds: Option<(u32, u32, u32, u32)>,
     /// How many tiles.
     pub count: usize,
 }
 
 impl Region {
     /// A region of `tiles` (tile coordinates, 0–1023).
-    pub fn new(tiles: RegionBitmap) -> Self {
-        let mut b = (u32::MAX, u32::MAX, 0, 0);
+    pub fn new(tiles: impl Into<Arc<RegionBitmap>>) -> Self {
+        let tiles = tiles.into();
+        let mut bounds: Option<(u32, u32, u32, u32)> = None;
         let mut count = 0;
         for (x, y) in tiles.iter() {
-            b = (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y));
+            bounds = Some(match bounds {
+                None => (x, y, x, y),
+                Some(b) => (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y)),
+            });
             count += 1;
         }
         Self {
             tiles,
-            bounds: b,
+            bounds,
             count,
         }
+    }
+
+    /// `{ left, top, right, bottom }` in world pixels: the corner of the
+    /// top-left tile and one past the bottom-right pixel; all 0 for a region
+    /// with no tiles (the spec doesn't say).
+    pub fn pixel_box(&self) -> (u32, u32, u32, u32) {
+        self.bounds.map_or((0, 0, 0, 0), |(l, t, r, b)| {
+            (l * 16, t * 16, (r + 1) * 16, (b + 1) * 16)
+        })
     }
 
     /// The `n`th tile (from 0) in the bitmap's order.
@@ -84,12 +99,12 @@ pub(crate) fn install(sh: &Sh, lua: &Lua, env: &Table) -> mlua::Result<()> {
             let Some(r) = s.regions.get(&name) else {
                 return Ok(LuaValue::Nil);
             };
-            let (l, t, rt, b) = r.bounds;
+            let (l, t, rt, b) = r.pixel_box();
             let out = lua.create_table()?;
-            out.raw_set("left", l * 16)?;
-            out.raw_set("top", t * 16)?;
-            out.raw_set("right", (rt + 1) * 16)?;
-            out.raw_set("bottom", (b + 1) * 16)?;
+            out.raw_set("left", l)?;
+            out.raw_set("top", t)?;
+            out.raw_set("right", rt)?;
+            out.raw_set("bottom", b)?;
             out.raw_set("tiles", r.count)?;
             Ok(LuaValue::Table(out))
         })?,
@@ -148,5 +163,7 @@ pub(crate) fn install(sh: &Sh, lua: &Lua, env: &Table) -> mlua::Result<()> {
     )?;
     meta.raw_set("__metatable", false)?;
     settings.set_metatable(Some(meta))?;
+    // frozen too: table.insert and rawset write past __newindex
+    settings.set_readonly(true);
     env.raw_set("settings", settings)
 }

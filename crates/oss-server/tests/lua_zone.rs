@@ -1648,3 +1648,123 @@ fn the_flag_announcer_sees_no_win_without_one() {
     assert_eq!(wins(&mut h), 0);
     assert!(h.texts(b).iter().all(|t| !t.contains("wins")));
 }
+
+/// A region with no tiles has a zero box and no tile to pick; a region with
+/// no name isn't listed.
+#[test]
+fn an_empty_region_has_a_zero_box_and_an_unnamed_one_is_not_listed() {
+    let main = "\
+on('player.enter', function(p)
+  local ok, b = pcall(map.region, 'empty')
+  server.message(p.pid, table.concat(map.regions(), ',') .. ' ' .. tostring(ok) .. ' '
+    .. b.left .. ' ' .. b.top .. ' ' .. b.right .. ' ' .. b.bottom .. ' ' .. b.tiles .. ' '
+    .. tostring(map.pick('empty')) .. ' ' .. tostring(map.contains('empty', 0, 0)))
+end)";
+    let toml = "id = \"mode\"\nname = \"M\"\nversion = \"0.1.0\"\napi = \"0.4.0\"\n";
+    let dir = manifest_zone("mode", main, toml, "");
+    std::fs::write(
+        dir.0.join("maps/test.lvl"),
+        level_with(&[
+            ("empty", 0..0, 0..0),
+            ("", 5..6, 5..6),
+            ("base", 1..2, 1..2),
+        ]),
+    )
+    .expect("write");
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    let texts = h.texts(a);
+    assert!(
+        texts.contains(&"base,empty true 0 0 0 0 0 nil false".to_owned()),
+        "{texts:?}"
+    );
+}
+
+/// `settings` can't be written, not even by the table library (which
+/// writes past `__newindex`); the sandbox has no `rawset`.
+#[test]
+fn the_settings_table_cannot_be_written() {
+    let main = "\
+on('player.enter', function(p)
+  local a = pcall(function() settings.On = true end)
+  local b = pcall(table.insert, settings, 'x')
+  local c = pcall(table.insert, settings, 1, 'x')
+  server.message(p.pid, tostring(a) .. ' ' .. tostring(b) .. ' ' .. tostring(c) .. ' '
+    .. tostring(settings.On) .. ' ' .. tostring(settings[1]) .. ' ' .. tostring(rawset))
+end)";
+    let dir = manifest_zone("mode", main, MODE_TOML, "Hold = hill\n");
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    let texts = h.texts(a);
+    let st = status(&mut h, a);
+    assert!(
+        texts.contains(&"false false false false nil nil".to_owned()),
+        "{texts:?} {st:?}"
+    );
+}
+
+/// A reload whose manifest is refused keeps the running version and its
+/// settings.
+#[test]
+fn a_refused_reload_keeps_the_old_settings() {
+    let dir = manifest_zone(
+        "mode",
+        MODE_MAIN,
+        MODE_TOML,
+        "RoundSecs = 90\nHold = hill\n",
+    );
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    assert!(h.texts(a).contains(&"90 false hill 3 40".to_owned()));
+    manifest(&dir, "mode", &MODE_TOML.replace("\"0.4.0\"", "\"0.9.0\""));
+    h.chat(a, "?luareload");
+    let st = status(&mut h, a);
+    assert!(
+        st.iter()
+            .any(|t| t.starts_with("mode") && t.contains("running")),
+        "{st:?}"
+    );
+    assert!(
+        st.iter().any(|t| t.contains("newer than this server's")),
+        "{st:?}"
+    );
+    let b = h.join("beta-tester", false);
+    assert!(h.texts(b).contains(&"90 false hill 3 40".to_owned()));
+}
+
+/// A real `fg_wz` win runs `flag.win` once, for the winning team, after
+/// every other `FlagReset` handler (the rewards among them).
+#[test]
+fn a_flag_game_win_runs_flag_win_once_after_the_rewards() {
+    let main = "on('flag.win', function(freq, points) server.arena_message('win ' .. freq .. ' ' .. points) end)";
+    let conf = "[Modules]\nAttachModules = fg_wz\n\
+         [Flag]\nFlagCount = 2\nSpawnX = 512\nSpawnY = 512\nSpawnRadius = 5\nDropRadius = 1\nWinDelay = 50\n";
+    let dir = temp_zone_with("watch", conf, &[("watch", main)]);
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    let b = h.join("beta-tester", false);
+    h.set_ship(a, 1);
+    h.set_ship(b, 2);
+    oss_server::modules::game::set_freq(&mut h.zone, a, 3);
+    oss_server::modules::game::set_freq(&mut h.zone, b, 1);
+    // stands for the rewards: an arena handler registered after the host's
+    let arena = h.arena();
+    h.zone.on::<oss_server::modules::flagcore::FlagReset>(
+        oss_server::registry::Owner(9999),
+        oss_server::registry::Scope::Arena(arena),
+        move |z, _| oss_server::modules::chat::message(z, a, "rewarded"),
+    );
+    h.tick(500);
+    h.take(a);
+    h.at(a, 300, 300);
+    touch_flag(&mut h, a, 0);
+    touch_flag(&mut h, a, 1);
+    drop_flags(&mut h, a);
+    h.tick(300);
+    let texts: Vec<String> = h
+        .texts(a)
+        .into_iter()
+        .filter(|t| t == "rewarded" || t.starts_with("win "))
+        .collect();
+    assert_eq!(texts, ["rewarded", "win 3 1000"], "{texts:?}");
+}

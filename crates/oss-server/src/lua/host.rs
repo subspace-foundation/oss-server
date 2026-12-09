@@ -94,8 +94,9 @@ struct ZoneLua {
     commands: HashMap<ArenaId, BTreeMap<String, BTreeMap<String, String>>>,
     /// Each arena's game HUD state.
     hud: HashMap<ArenaId, hud::Feed<PlayerId>>,
-    /// Each arena map's regions, with the map's region list they came from.
-    regions: HashMap<ArenaId, (usize, Rc<Regions>)>,
+    /// Each arena map's regions, with the map's region list they came from
+    /// (held, so it is compared by identity and never mistaken for another).
+    regions: HashMap<ArenaId, (Arc<Vec<mapdata::MapRegion>>, Rc<Regions>)>,
 }
 
 thread_local! {
@@ -183,8 +184,24 @@ type Sources = (Vec<u8>, BTreeMap<String, Vec<u8>>);
 
 /// The module's manifest, if it has one, checked against its name.
 fn read_manifest(dir: &Path, name: &str) -> Option<Result<Manifest, SettingsError>> {
-    let bytes = std::fs::read(dir.join("module.toml")).ok()?;
     let bad = |why: &str| Some(Err(SettingsError::BadManifest(why.to_owned())));
+    let path = dir.join("module.toml");
+    use std::io::Read as _;
+    let bytes = match std::fs::File::open(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => return bad(&format!("module.toml can't be read: {e}")),
+        Ok(f) => {
+            let mut bytes = Vec::new();
+            // one byte past the cap tells a file that is too big
+            if let Err(e) = f.take(MAX_MANIFEST + 1).read_to_end(&mut bytes) {
+                return bad(&format!("module.toml can't be read: {e}"));
+            }
+            bytes
+        }
+    };
+    if bytes.len() as u64 > MAX_MANIFEST {
+        return bad("module.toml is over 64 KiB");
+    }
     let Ok(text) = String::from_utf8(bytes) else {
         return bad("module.toml is not UTF-8");
     };
@@ -199,6 +216,9 @@ fn read_manifest(dir: &Path, name: &str) -> Option<Result<Manifest, SettingsErro
         }
     }))
 }
+
+/// The largest `module.toml` read.
+const MAX_MANIFEST: u64 = 64 * 1024;
 
 /// The module's main chunk and its `scripts/` files.
 fn read_module(dir: &Path) -> std::io::Result<Sources> {
@@ -354,24 +374,27 @@ fn regions(zone: &Zone, arena: ArenaId) -> Rc<Regions> {
     let Some(m) = mapdata::arena_map(zone, arena) else {
         return Rc::default();
     };
-    let id = Arc::as_ptr(&m.regions) as usize;
-    if let Some(r) = with_zone(zone, |zl| {
+    let list = m.regions.clone();
+    // this arena's, or another arena's on the same map
+    let cached = with_zone(zone, |zl| {
         zl.regions
             .get(&arena)
-            .filter(|(i, _)| *i == id)
+            .into_iter()
+            .chain(zl.regions.values())
+            .find(|(l, _)| Arc::ptr_eq(l, &list))
             .map(|(_, r)| r.clone())
     })
-    .flatten()
-    {
-        return r;
-    }
-    let mut out = Regions::new();
-    for r in m.regions.iter() {
-        out.entry(r.name.clone())
-            .or_insert_with(|| Region::new(r.tiles.clone()));
-    }
-    let out = Rc::new(out);
-    with_zone(zone, |zl| zl.regions.insert(arena, (id, out.clone())));
+    .flatten();
+    let out = cached.unwrap_or_else(|| {
+        let mut out = Regions::new();
+        // a region needs a name to be found by
+        for r in list.iter().filter(|r| !r.name.is_empty()) {
+            out.entry(r.name.clone())
+                .or_insert_with(|| Region::new(r.tiles.clone()));
+        }
+        Rc::new(out)
+    });
+    with_zone(zone, |zl| zl.regions.insert(arena, (list, out.clone())));
     out
 }
 
@@ -1152,6 +1175,7 @@ fn stop_all(zone: &mut Zone, arena: ArenaId) {
             if let Some(zl) = z.borrow_mut().get_mut(&k) {
                 zl.arenas.remove(&arena);
                 zl.hud.remove(&arena);
+                zl.regions.remove(&arena);
             }
         });
     }
@@ -1320,8 +1344,15 @@ fn on_flag_reset(zone: &mut Zone, ev: &FlagReset) {
         return;
     }
     let points = i64::from(ev.points);
-    each(zone, ev.arena, None, None, |e, now| {
-        e.flag_win(freq, points, now)
+    let Some(me) = owner(zone) else { return };
+    // a tick later: every FlagReset handler, the rewards among them, has
+    // run by then, whatever order they were registered in
+    let arena = ev.arena;
+    zone.set_timer(me, 1, 0, move |z| {
+        if !with_zone(z, |zl| zl.flag_owner.contains_key(&arena)).unwrap_or(true) {
+            each(z, arena, None, None, |e, now| e.flag_win(freq, points, now));
+        }
+        false
     });
 }
 
