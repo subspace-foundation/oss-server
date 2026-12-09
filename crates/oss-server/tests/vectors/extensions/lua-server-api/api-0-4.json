@@ -2620,7 +2620,7 @@
     },
     {
       "id": "hud-marker-no-table",
-      "description": "A wrong value is a runtime error: hud.marker(0, 'cart').",
+      "description": "A wrong value is a runtime error: hud.marker(0, 'beacon').",
       "section": "hud",
       "op": "run",
       "input": {
@@ -2652,7 +2652,7 @@
           ],
           "store": {}
         },
-        "source": "hud.marker(0, 'cart')"
+        "source": "hud.marker(0, 'beacon')"
       },
       "expect": {
         "ok": {

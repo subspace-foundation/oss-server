@@ -1,0 +1,783 @@
+//! The Escort example module (`examples/lua/escort`) on the bundled
+//! `escort` arena's map, played by test players: the beacon is escorted,
+//! held and goes back; checkpoints add time and move the spawns; the
+//! attackers win at the end of the route and the defenders when time runs
+//! out; a HUD pack client gets the beacon and the track.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use oss_proto::Packet;
+use oss_proto::c2s::{self, GoArena, Login, SetShip};
+use oss_proto::ext::{self, Capabilities, Caps, Frame, Message, PackEntry, Via};
+use oss_proto::s2c::{self, S2CChat, WarpTo};
+use oss_proto::wire::FixedStr;
+use oss_server::lua::hud::{self, Message as Hud, Motion, Track};
+use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::core as core_mod;
+use oss_server::net::Loopback;
+use oss_server::player::{ClientKind, PlayerId};
+use oss_server::runtime::ServerBuilder;
+use oss_server::time::Ticks;
+use oss_server::zone::Zone;
+
+#[path = "../examples/make_escort_map.rs"]
+mod escort_map;
+
+const MAIN: &str = include_str!("../../../examples/lua/escort/main.lua");
+const MANIFEST: &str = include_str!("../../../examples/lua/escort/module.toml");
+const ARENA_CONF: &str = include_str!("../../../zone/arenas/escort/arena.conf");
+const MAP: &[u8] = include_bytes!("../../../zone/arenas/escort/escort.lvl");
+
+/// The HUD pack, with an invented archive (an empty zip's end record).
+const HUD_PACK: &str = "foundation.escort-hud";
+const HUD_ARCHIVE: &[u8] = b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+
+/// The arena's own `[escort]` lines (commented out there), uncommented, and
+/// quicker rounds.
+fn escort_section(extra: &str) -> String {
+    let mut s = String::from("[escort]\n");
+    let mut on = false;
+    for line in ARENA_CONF.lines() {
+        if line.starts_with("; [ escort ]") {
+            on = true;
+        } else if on
+            && let Some(kv) = line.strip_prefix("; ")
+            && kv.contains(" = ")
+        {
+            s.push_str(kv);
+            s.push('\n');
+        }
+    }
+    s.push_str(
+        "SetupSecs = 1\nRoundSecs = 20\nCheckpointSecs = 10\nOverSecs = 2\nSpeed = 400\n\
+         PusherBonus = 0\nRollbackDelaySecs = 1\nRollbackSpeed = 400\nOvertimeGraceSecs = 1\n",
+    );
+    s.push_str(extra);
+    s
+}
+
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+/// A zone whose default arena is the escort arena with the module running.
+fn zone(extra: &str) -> TempDir {
+    let n = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("oss-escort-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).expect("mkdir");
+    let owned = TempDir(dir);
+    let arena = format!(
+        "[General]\nMap = escort.lvl\n[Lua]\nModules = escort\nHudPack = {HUD_PACK}\n{}",
+        escort_section(extra)
+    );
+    let files: Vec<(String, Vec<u8>)> = vec![
+        (
+            "conf/global.conf".into(),
+            format!("[Chat]\nMessageReliable = 1\n[Packs]\nOptional = {HUD_PACK} 1.0.0\n")
+                .into_bytes(),
+        ),
+        (
+            "conf/passwd.conf".into(),
+            b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n".to_vec(),
+        ),
+        (
+            "conf/groupdef.conf".into(),
+            b"[default]\ncmd_escort = 1\ncmd_escortrestart = 1\ncmd_luastatus = 1\ncmd_luareload = 1\n".to_vec(),
+        ),
+        ("conf/staff.conf".into(), Vec::new()),
+        ("arenas/(default)/arena.conf".into(), arena.into_bytes()),
+        ("maps/escort.lvl".into(), MAP.to_vec()),
+        (format!("packs/{HUD_PACK}-1.0.0.zip"), HUD_ARCHIVE.to_vec()),
+        ("lua/escort/main.lua".into(), MAIN.as_bytes().to_vec()),
+        (
+            "lua/escort/module.toml".into(),
+            MANIFEST.as_bytes().to_vec(),
+        ),
+    ];
+    for (path, data) in files {
+        let p = owned.0.join(path);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, data).expect("write");
+    }
+    owned
+}
+
+fn sha256(data: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    sha2::Sha256::digest(data).into()
+}
+
+/// What a player was sent.
+#[derive(Default)]
+struct Seen {
+    /// Chat lines with their sounds.
+    chat: Vec<(String, u8)>,
+    /// Game HUD messages.
+    hud: Vec<Hud>,
+    /// Warps, in tiles.
+    warps: Vec<(i16, i16)>,
+    /// Ship resets.
+    resets: usize,
+}
+
+struct H {
+    zone: Zone,
+    lo: Loopback,
+    t: u64,
+}
+
+impl H {
+    fn new(dir: &TempDir) -> Self {
+        let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
+        modules.extend(["extension", "lua"]);
+        let zone = ServerBuilder::new(&dir.0)
+            .modules(modules)
+            .build_zone()
+            .expect("zone");
+        Self {
+            zone,
+            lo: Loopback::default(),
+            t: 0,
+        }
+    }
+
+    fn tick(&mut self, n: u64) {
+        for _ in 0..n {
+            self.t += 1;
+            self.zone.set_now(Ticks(self.t));
+            oss_server::timers::run_due(&mut self.zone);
+            self.lo.collect(&mut self.zone);
+        }
+    }
+
+    /// `p` reports its position at world pixel `x`, `y`.
+    fn at(&mut self, p: PlayerId, x: u16, y: u16) {
+        let pos = oss_proto::position::C2SPosition {
+            time: self.t as u32 + 1,
+            x: x as i16,
+            y: y as i16,
+            ..Default::default()
+        };
+        let mut buf = Vec::new();
+        pos.encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+    }
+
+    /// A player joins the arena, holding the HUD pack if `hud`, on `freq`
+    /// in a warbird (`None`: as a spectator).
+    fn join(&mut self, name: &str, hud: bool, freq: Option<u16>) -> PlayerId {
+        let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
+        let mut buf = Vec::new();
+        Login {
+            kind: c2s::kind::LOGIN,
+            flags: 0,
+            name: FixedStr::new(name.as_bytes()),
+            password: FixedStr::new(b"x"),
+            machine_id: 1,
+            connect_type: 4,
+            timezone_bias: 0,
+            unknown1: 0,
+            client_version: 134,
+            field444: 444,
+            bound_ip: 0,
+            permission_id: 1,
+            server_ip: 0,
+            bound_port: 0,
+            redirect_id: 0,
+            using_proxy: 0,
+            unused: 0,
+            cont_id: None,
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(10);
+        if hud {
+            let caps = Frame::control(Message::Caps(Caps {
+                ext_protocol: 1,
+                api_version: 1,
+                caps: Capabilities::default(),
+                packs: vec![PackEntry {
+                    id: HUD_PACK.into(),
+                    version: [1, 0, 0],
+                    sha256: sha256(HUD_ARCHIVE),
+                }],
+            }));
+            self.zone
+                .handle_packet(p, &caps.encode(Via::DATAGRAM).expect("encode"));
+            self.tick(2);
+        }
+        let mut buf = Vec::new();
+        GoArena {
+            ship: 8,
+            x_res: 1024,
+            y_res: 768,
+            arena_type: -1,
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(20);
+        if let Some(freq) = freq {
+            oss_server::modules::game::set_freq(&mut self.zone, p, freq);
+            self.ship(p, 0);
+        }
+        p
+    }
+
+    fn ship(&mut self, p: PlayerId, ship: u8) {
+        let mut buf = Vec::new();
+        SetShip { ship }.encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(2);
+    }
+
+    fn leave(&mut self, p: PlayerId) {
+        let mut buf = Vec::new();
+        c2s::LeaveArena {}.encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(2);
+    }
+
+    /// What `?escort` tells `p`.
+    fn status(&mut self, p: PlayerId) -> String {
+        self.take(p);
+        self.command(p, "?escort");
+        self.take(p)
+            .chat
+            .into_iter()
+            .map(|(t, _)| t)
+            .find(|t| t.starts_with("Round "))
+            .expect("?escort")
+    }
+
+    /// `?luastatus` for `p`: the module runs, with no warning or error.
+    fn assert_running(&mut self, p: PlayerId) {
+        self.take(p);
+        self.command(p, "?luastatus");
+        let st: Vec<String> = self.take(p).chat.into_iter().map(|(t, _)| t).collect();
+        assert!(
+            st.iter()
+                .any(|t| t.starts_with("escort") && t.contains("running")),
+            "{st:?}"
+        );
+        assert!(
+            !st.iter()
+                .any(|t| t.contains("warning") || t.contains("error")),
+            "{st:?}"
+        );
+    }
+
+    fn command(&mut self, p: PlayerId, text: &str) {
+        let mut buf = Vec::new();
+        c2s::C2SChat(oss_proto::s2c::ChatBody {
+            kind: oss_proto::common::chat_type::PUBLIC,
+            sound: 0,
+            pid: 0,
+            text: text.as_bytes().to_vec(),
+        })
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(2);
+    }
+
+    fn take(&mut self, p: PlayerId) -> Seen {
+        let mut seen = Seen::default();
+        for (d, _) in self.lo.take(p) {
+            match d.first() {
+                Some(&ext::TYPE) => {
+                    if let Ok(f) = Frame::decode(&d, Via::DATAGRAM)
+                        && let Message::Data(payload) = f.message
+                    {
+                        seen.hud
+                            .push(hud::decode(&payload).expect("a game HUD message"));
+                    }
+                }
+                Some(&s2c::kind::CHAT) => {
+                    let c = S2CChat::decode(&d).expect("chat").0;
+                    seen.chat
+                        .push((String::from_utf8_lossy(&c.text).into_owned(), c.sound));
+                }
+                Some(&s2c::kind::SHIP_RESET) => seen.resets += 1,
+                Some(&s2c::kind::WARP_TO) => {
+                    let w = WarpTo::decode(&d).expect("warp");
+                    seen.warps.push((w.x, w.y));
+                }
+                _ => {}
+            }
+        }
+        seen
+    }
+}
+
+/// The game as a HUD pack client sees it, kept up from its messages.
+#[derive(Default)]
+struct View {
+    beacon: Option<(u16, u16, Motion)>,
+    track: Option<Track>,
+    clock_ms: Option<u32>,
+    chat: Vec<(String, u8)>,
+    markers: usize,
+    tracks: usize,
+}
+
+impl View {
+    fn read(&mut self, h: &mut H, p: PlayerId) -> Seen {
+        let seen = h.take(p);
+        for m in &seen.hud {
+            match m {
+                Hud::Marker {
+                    id: 0,
+                    marker: Some(k),
+                } => {
+                    self.beacon = Some((k.x, k.y, k.state));
+                    self.markers += 1;
+                }
+                Hud::Track(t) => {
+                    self.track = t.clone();
+                    self.tracks += 1;
+                }
+                Hud::State(s) => self.clock_ms = s.clock.map(|c| c.ms),
+                _ => {}
+            }
+        }
+        self.chat.extend(seen.chat.iter().cloned());
+        seen
+    }
+
+    fn said(&self, text: &str) -> bool {
+        self.chat.iter().any(|(t, _)| t.starts_with(text))
+    }
+
+    fn progress(&self) -> u16 {
+        self.track.as_ref().map_or(0, |t| t.progress)
+    }
+
+    fn reached(&self) -> u8 {
+        self.track.as_ref().map_or(0, |t| t.reached)
+    }
+}
+
+/// Plays for `ms`: every 100 ms the observer `eye` reads the HUD and each
+/// of `with` reports its position at the beacon.
+fn play(h: &mut H, eye: PlayerId, v: &mut View, with: &[PlayerId], ms: u64) {
+    for _ in 0..ms / 100 {
+        v.read(h, eye);
+        if let Some((x, y, _)) = v.beacon {
+            for &p in with {
+                h.at(p, x, y);
+            }
+        }
+        h.tick(10);
+    }
+    v.read(h, eye);
+}
+
+/// Plays until `done` or `ms` have passed.
+fn play_until(
+    h: &mut H,
+    eye: PlayerId,
+    v: &mut View,
+    with: &[PlayerId],
+    ms: u64,
+    done: impl Fn(&View) -> bool,
+) {
+    for _ in 0..ms / 100 {
+        play(h, eye, v, with, 100);
+        if done(v) {
+            return;
+        }
+    }
+    panic!("not done in {ms} ms");
+}
+
+/// Whether tile `t` is in the map region `name`.
+fn in_region(name: &str, t: (i16, i16)) -> bool {
+    let level = oss_formats::Level::parse(MAP).expect("map");
+    level
+        .metadata
+        .expect("eLVL")
+        .regions()
+        .find(|r| r.name() == Some(name))
+        .expect("region")
+        .tiles()
+        .expect("tiles")
+        .contains(t.0 as u32, t.1 as u32)
+}
+
+#[test]
+fn the_committed_map_is_the_generators() {
+    assert!(
+        escort_map::level().to_bytes() == MAP,
+        "zone/arenas/escort/escort.lvl is stale: run `cargo run --example make_escort_map`"
+    );
+    // and the arena's route is the generator's
+    let route: Vec<String> = escort_map::ROUTE
+        .iter()
+        .map(|(x, y)| format!("{x},{y}"))
+        .collect();
+    assert!(ARENA_CONF.contains(&format!("; Route = {}", route.join("; "))));
+}
+
+#[test]
+fn the_module_runs_with_no_warnings() {
+    let dir = zone("");
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false, None);
+    h.assert_running(a);
+}
+
+/// Every checkpoint is a HUD marker after the beacon's, so a route with
+/// more checkpoints than markers keeps the first 14 and the end.
+#[test]
+fn a_route_with_fifteen_checkpoints_before_its_end_still_runs() {
+    let route: Vec<String> = (0..17).map(|i| format!("{},512", 400 + 12 * i)).collect();
+    let stops: Vec<String> = (1..16).map(|i| i.to_string()).collect();
+    let dir = zone(&format!(
+        "Route = {}\nCheckpoints = {}\n",
+        route.join("; "),
+        stops.join(", ")
+    ));
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false, Some(0));
+    let b = h.join("beta-tester", false, Some(1));
+    h.assert_running(a);
+    let st = h.status(b);
+    assert!(st.contains("checkpoint 0 of 15"), "{st}");
+}
+
+/// One attacker escorts the beacon to the end: each checkpoint adds time and
+/// moves the spawns, and the attackers win; the HUD client sees it all.
+#[test]
+fn attackers_escort_the_beacon_to_the_end_and_win() {
+    let dir = zone("");
+    let mut h = H::new(&dir);
+    let eye = h.join("eye-tester", true, None);
+    let att = h.join("alpha-tester", false, Some(0));
+    let def = h.join("beta-tester", false, Some(1));
+    let mut v = View::default();
+    // from the top, now that everyone is here: each side is put at its
+    // first spawn
+    h.take(att);
+    h.take(def);
+    h.command(att, "?escortrestart");
+    let warps = h.take(att).warps;
+    assert!(
+        warps.iter().any(|&w| in_region("AttackStart", w)),
+        "{warps:?}"
+    );
+    let warps = h.take(def).warps;
+    assert!(
+        warps.iter().any(|&w| in_region("DefendFirst", w)),
+        "{warps:?}"
+    );
+
+    // the beacon waits out the setup
+    play(&mut h, eye, &mut v, &[att], 800);
+    assert_eq!(v.progress(), 0);
+    play_until(&mut h, eye, &mut v, &[att], 20_000, |v| v.reached() == 1);
+    assert!(v.said("Checkpoint 1 of 4 reached: +10 s"), "{:?}", v.chat);
+    let clock = v.clock_ms.expect("a clock");
+    assert!(clock > 20_000, "{clock}");
+
+    // the defenders now spawn at their second stage, the attackers still at
+    // their first
+    h.ship(def, 8);
+    h.ship(def, 0);
+    assert!(
+        h.take(def)
+            .warps
+            .iter()
+            .any(|&w| in_region("DefendSecond", w))
+    );
+    play_until(&mut h, eye, &mut v, &[att], 20_000, |v| v.reached() == 2);
+    h.ship(att, 8);
+    h.ship(att, 0);
+    assert!(
+        h.take(att)
+            .warps
+            .iter()
+            .any(|&w| in_region("AttackForward", w))
+    );
+
+    play_until(&mut h, eye, &mut v, &[att], 30_000, |v| {
+        v.said("Team 0 wins")
+    });
+    assert!(v.said("Checkpoint 3 of 4"), "{:?}", v.chat);
+    let win = v
+        .chat
+        .iter()
+        .find(|(t, _)| t.starts_with("Team 0 wins round 1"))
+        .expect("win");
+    assert_eq!(win.1, 7, "the win sound");
+    // the track's last update follows within its 100 ms pacing
+    play(&mut h, eye, &mut v, &[], 300);
+    assert!(v.markers > 0 && v.tracks > 0);
+    assert_eq!(v.reached(), 4);
+    assert_eq!(v.progress(), 65535);
+    // a restart now goes on to the next round: the win stays counted
+    h.take(att);
+    h.command(att, "?escortrestart");
+    let chat = h.take(att).chat;
+    assert!(
+        chat.iter()
+            .any(|(t, _)| t.starts_with("Round 2: Team 1 escorts")),
+        "{chat:?}"
+    );
+}
+
+/// A defender at the beacon holds it; left alone it goes back, but not past
+/// the last checkpoint.
+#[test]
+fn the_beacon_is_held_and_goes_back_to_the_last_checkpoint() {
+    let dir = zone("");
+    let mut h = H::new(&dir);
+    let eye = h.join("eye-tester", true, None);
+    let att = h.join("alpha-tester", false, Some(0));
+    let def = h.join("beta-tester", false, Some(1));
+    let mut v = View::default();
+    play(&mut h, eye, &mut v, &[att], 1200);
+    play_until(&mut h, eye, &mut v, &[att], 20_000, |v| v.reached() == 1);
+    play(&mut h, eye, &mut v, &[att], 500);
+    let pushed = v.progress();
+
+    // held: it doesn't move with a defender there too
+    play(&mut h, eye, &mut v, &[att, def], 1000);
+    assert!(matches!(v.beacon, Some((_, _, Motion::Contested))));
+    assert!(v.said("The beacon is held!"));
+    let held = v.progress();
+    assert!(held.abs_diff(pushed) < 700, "{pushed} {held}");
+
+    // left alone: it goes back after the delay, to the checkpoint and no
+    // further
+    h.at(att, 100, 100);
+    h.at(def, 100, 100);
+    play(&mut h, eye, &mut v, &[], 600);
+    assert_eq!(v.progress(), held);
+    play(&mut h, eye, &mut v, &[], 3000);
+    assert!(v.said("The beacon is going back"));
+    let stop = v.track.as_ref().expect("track").stops[0];
+    assert_eq!(v.progress(), stop);
+    assert_eq!(v.reached(), 1);
+
+    // a defender in and out at the edge doesn't say it over and over
+    let held = |v: &View| {
+        v.chat
+            .iter()
+            .filter(|(t, _)| t == "The beacon is held!")
+            .count()
+    };
+    play(&mut h, eye, &mut v, &[att], 6000);
+    let before = held(&v);
+    for _ in 0..10 {
+        play(&mut h, eye, &mut v, &[att, def], 200);
+        h.at(def, 100, 100);
+        play(&mut h, eye, &mut v, &[att], 200);
+    }
+    assert_eq!(held(&v), before + 1, "{:?}", v.chat);
+}
+
+/// A side with no one in a ship stops the round: the beacon stays and the
+/// clock stops, and no one wins, until the side has a player again.
+#[test]
+fn the_round_waits_while_a_side_has_no_one() {
+    let dir = zone("");
+    let mut h = H::new(&dir);
+    let eye = h.join("eye-tester", true, None);
+    let att = h.join("alpha-tester", false, Some(0));
+    let def = h.join("beta-tester", false, Some(1));
+    let mut v = View::default();
+    play(&mut h, eye, &mut v, &[att], 1500);
+    let moved = v.progress();
+    assert!(moved > 0);
+
+    // the only attacker leaves mid-round
+    h.leave(att);
+    play(&mut h, eye, &mut v, &[], 300);
+    assert!(
+        v.said("Escort waits for players on both teams"),
+        "{:?}",
+        v.chat
+    );
+    let st = h.status(def);
+    assert!(st.contains("(waiting for players)"), "{st}");
+    let progress = v.progress();
+    play(&mut h, eye, &mut v, &[], 30_000);
+    assert_eq!(v.progress(), progress, "the beacon stays");
+    assert!(!v.said("Team 1 wins"), "{:?}", v.chat);
+    assert_eq!(h.status(def), st, "the clock stops");
+
+    // a new attacker: play goes on from where it was
+    let att = h.join("gamma-tester", false, Some(0));
+    play(&mut h, eye, &mut v, &[], 300);
+    assert!(v.said("Both teams are here: play on"), "{:?}", v.chat);
+    play(&mut h, eye, &mut v, &[att], 1000);
+    assert!(v.progress() > progress);
+}
+
+/// `?luareload` mid-round starts the game afresh, with nothing left over.
+#[test]
+fn a_reload_mid_round_starts_afresh() {
+    let dir = zone("");
+    let mut h = H::new(&dir);
+    let eye = h.join("eye-tester", true, None);
+    let att = h.join("alpha-tester", false, Some(0));
+    let _def = h.join("beta-tester", false, Some(1));
+    let mut v = View::default();
+    play(&mut h, eye, &mut v, &[att], 1500);
+    assert!(v.progress() > 0);
+
+    h.command(att, "?luareload");
+    v.chat.clear();
+    play(&mut h, eye, &mut v, &[], 300);
+    assert!(v.said("Round 1: Team 0 escorts"), "{:?}", v.chat);
+    assert_eq!(v.progress(), 0);
+    h.assert_running(att);
+}
+
+/// A round start in a big arena stays within the action quota: each player
+/// is reset and warped once, and all of them before play starts, even with
+/// no setup time.
+///
+/// The per-second CPU cap is off here. It is measured in wall-clock time, so
+/// a slow or busy CI runner stops the module however little it does
+/// (oss-server#127); turn it back on once the cap no longer depends on the
+/// host. This test checks the moves, and the instruction, memory and
+/// per-call limits still apply.
+#[test]
+fn a_round_start_in_a_big_arena_moves_everyone_once_before_play() {
+    oss_server::lua::host::without_cpu_cap_for_tests();
+    let dir = zone("SetupSecs = 0\n");
+    let mut h = H::new(&dir);
+    let eye = h.join("eye-tester", false, None);
+    let players: Vec<(PlayerId, u16)> = (0..40)
+        .map(|i| {
+            let freq = (i % 2) as u16;
+            (h.join(&format!("tester-{i}"), false, Some(freq)), freq)
+        })
+        .collect();
+    h.tick(300);
+    for &(p, _) in &players {
+        h.take(p);
+    }
+    h.take(eye);
+    h.command(eye, "?escortrestart");
+
+    let mut moved = vec![(0usize, 0usize, None::<(i16, i16)>); players.len()];
+    let mut go = None;
+    for step in 0..200 {
+        for (i, &(p, _)) in players.iter().enumerate() {
+            let seen = h.take(p);
+            moved[i].0 += seen.resets;
+            moved[i].1 += seen.warps.len();
+            if let Some(&w) = seen.warps.first() {
+                moved[i].2 = Some(w);
+                assert!(go.is_none(), "tester-{i} moved after play started");
+            }
+        }
+        if go.is_none() && h.take(eye).chat.iter().any(|(t, _)| t.starts_with("Go!")) {
+            go = Some(step);
+        }
+        h.tick(10);
+    }
+    // the module was never stopped (a stopped one would never start play)
+    h.assert_running(eye);
+    assert!(go.is_some(), "play started");
+    for (i, &(_, freq)) in players.iter().enumerate() {
+        let (resets, warps, at) = moved[i];
+        assert_eq!((resets, warps), (1, 1), "tester-{i}");
+        let first = if freq == 0 {
+            "AttackStart"
+        } else {
+            "DefendFirst"
+        };
+        assert!(
+            in_region(first, at.expect("a warp")),
+            "tester-{i} at {at:?}"
+        );
+    }
+}
+
+/// A ship or team change in play puts the player at their side's spawn.
+#[test]
+fn a_ship_or_team_change_warps_to_the_sides_spawn() {
+    let dir = zone("");
+    let mut h = H::new(&dir);
+    let att = h.join("alpha-tester", false, Some(0));
+    let def = h.join("beta-tester", false, Some(1));
+    h.tick(150);
+
+    h.take(att);
+    h.ship(att, 1);
+    let warps = h.take(att).warps;
+    assert_eq!(warps.len(), 1, "{warps:?}");
+    assert!(in_region("AttackStart", warps[0]), "{warps:?}");
+
+    h.take(def);
+    oss_server::modules::game::set_freq(&mut h.zone, def, 0);
+    h.tick(2);
+    let warps = h.take(def).warps;
+    assert_eq!(warps.len(), 1, "{warps:?}");
+    assert!(in_region("AttackStart", warps[0]), "{warps:?}");
+}
+
+/// With no one escorting, the defenders win when time runs out; with an
+/// attacker at the beacon then, overtime goes on until none is.
+#[test]
+fn defenders_win_on_time_after_overtime() {
+    let dir = zone("");
+    let mut h = H::new(&dir);
+    let eye = h.join("eye-tester", true, None);
+    let att = h.join("alpha-tester", false, Some(0));
+    let def = h.join("beta-tester", false, Some(1));
+    let mut v = View::default();
+    // the attacker sits at the beacon, held by the defender, as time runs out
+    play(&mut h, eye, &mut v, &[att, def], 22_000);
+    assert!(v.said("Overtime!"), "{:?}", v.chat);
+    assert!(!v.said("Team 1 wins"));
+    // the attacker leaves: the defenders win after the grace
+    h.at(att, 100, 100);
+    play_until(&mut h, eye, &mut v, &[def], 3000, |v| {
+        v.said("Team 1 wins round 1")
+    });
+
+    // the sides swap for round 2, and with nobody at the beacon the
+    // defenders (now team 0) win on time
+    play_until(&mut h, eye, &mut v, &[], 4000, |v| {
+        v.said("Round 2: Team 1 escorts")
+    });
+    play_until(&mut h, eye, &mut v, &[], 25_000, |v| {
+        v.said("Team 0 wins round 2: time is up")
+    });
+}
+
+#[test]
+fn escort_tells_the_state_of_play() {
+    let dir = zone("");
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false, Some(0));
+    let _b = h.join("beta-tester", false, Some(1));
+    h.tick(200);
+    h.take(a);
+    h.command(a, "?escort");
+    let chat = h.take(a).chat;
+    assert!(
+        chat.iter().any(|(t, _)| t
+            .starts_with("Round 1 (playing): Team 0 attacks, checkpoint 0 of 4, 0% along,")),
+        "{chat:?}"
+    );
+    h.command(a, "?escortrestart");
+    let chat = h.take(a).chat;
+    assert!(
+        chat.iter()
+            .any(|(t, _)| t.starts_with("Round 1: Team 0 escorts")),
+        "{chat:?}"
+    );
+}
