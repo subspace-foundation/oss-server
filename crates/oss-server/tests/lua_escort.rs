@@ -642,9 +642,9 @@ fn a_reload_mid_round_starts_afresh() {
     h.assert_running(att);
 }
 
-/// A round start in a big arena stays within the action quota: each player
-/// is reset and warped once, and all of them before play starts, even with
-/// no setup time.
+/// A round start in a big arena stays within the action quota and the CPU
+/// budget: each player is reset and warped once, and all of them before
+/// play starts, even with no setup time.
 #[test]
 fn a_round_start_in_a_big_arena_moves_everyone_once_before_play() {
     let dir = zone("SetupSecs = 0\n");
@@ -680,6 +680,9 @@ fn a_round_start_in_a_big_arena_moves_everyone_once_before_play() {
         }
         h.tick(10);
     }
+    // the module kept within its CPU budget all the way (a stopped one
+    // would never start play)
+    h.assert_running(eye);
     assert!(go.is_some(), "play started");
     for (i, &(_, freq)) in players.iter().enumerate() {
         let (resets, warps, at) = moved[i];

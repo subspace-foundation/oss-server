@@ -149,16 +149,27 @@ local function show(now)
   })
 end
 
+-- the checkpoints as the HUD track's stops
+local STOPS = {}
+for i, d in ipairs(marks) do
+  STOPS[i] = d / length
+end
+
+-- what the beacon's marker and track last showed
+local shown = {}
+
+-- Shows the beacon and the track, if anything on them changed.
 local function show_beacon()
   local x, y = point_at(G.d)
-  hud.marker(BEACON, { kind = 'object', x = x, y = y, freq = G.attack, state = G.state, radius = S.radius })
-  local stops = {}
-  for i, d in ipairs(marks) do
-    stops[i] = d / length
+  if x == shown.x and y == shown.y and G.state == shown.state and G.pushers == shown.pushers
+      and G.reached == shown.reached and G.attack == shown.attack then
+    return
   end
+  shown = { x = x, y = y, state = G.state, pushers = G.pushers, reached = G.reached, attack = G.attack }
+  hud.marker(BEACON, { kind = 'object', x = x, y = y, freq = G.attack, state = G.state, radius = S.radius })
   hud.track({
     progress = G.d / length,
-    stops = stops,
+    stops = STOPS,
     reached = G.reached,
     pushers = G.pushers,
     freq = G.attack,
@@ -235,14 +246,15 @@ local function drain()
   end
 end
 
--- Players in ships on the two teams, and how many of each side are at the
--- beacon.
-local function at_beacon()
+-- The attackers at the beacon, and how many defenders are, from the
+-- arena's player list `list`. Only the two sides' players in ships are
+-- looked up for their positions.
+local function at_beacon(list)
   local bx, by = point_at(G.d)
   local r2 = S.radius * S.radius
   local attackers, defenders = {}, 0
-  for _, p in ipairs(server.players()) do
-    if p.ship ~= SPECTATOR then
+  for _, p in ipairs(list) do
+    if p.ship ~= SPECTATOR and (p.freq == G.attack or p.freq == G.defend) then
       local q = server.player(p.pid)
       if q and q.alive and (q.x - bx) ^ 2 + (q.y - by) ^ 2 <= r2 then
         if q.freq == G.attack then
@@ -329,8 +341,15 @@ end
 
 -- Whether a side has no one in a ship. While one hasn't, the round waits:
 -- its clock stops, the beacon stays put, and no one wins.
-local function pause(now, dt)
-  local empty = #in_ships(G.attack) == 0 or #in_ships(G.defend) == 0
+local function pause(now, dt, list)
+  local attack, defend = false, false
+  for _, p in ipairs(list) do
+    if p.ship ~= SPECTATOR then
+      attack = attack or p.freq == G.attack
+      defend = defend or p.freq == G.defend
+    end
+  end
+  local empty = not (attack and defend)
   if empty ~= G.paused then
     G.paused = empty
     if empty then
@@ -354,7 +373,9 @@ local function step()
   local dt = (now - G.last_step) / 1000
   G.last_step = now
   drain()
-  if pause(now, dt) then
+  -- one player list a step, for everything below
+  local list = server.players()
+  if pause(now, dt, list) then
     return
   end
   if G.phase == 'setup' then
@@ -377,7 +398,7 @@ local function step()
     return
   end
 
-  local attackers, defenders = at_beacon()
+  local attackers, defenders = at_beacon(list)
   local was = G.state
   G.pushers = math.min(#attackers, 255)
   if #attackers > 0 then
