@@ -1,0 +1,751 @@
+//! A module's manifest, `module.toml`, and its typed settings
+//! (`lua-server-api` 0.4.0, "Module manifest"): parsing the manifest,
+//! checking its settings schema, and reading each setting from the arena's
+//! `[<module>]` section ([`read`], the `parse_settings` operation).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use oss_sandbox::Value;
+
+/// The `lua-server-api` version this host implements.
+pub const API: (u64, u64, u64) = (0, 4, 0);
+/// The most settings a manifest declares.
+pub const MAX_SETTINGS: usize = 64;
+
+/// Why a manifest or its settings refuse to load.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettingsError {
+    /// The manifest is not valid TOML or breaks a rule.
+    BadManifest(String),
+    /// A map-bound setting has no valid value and no valid default.
+    Unbound(String),
+}
+
+impl SettingsError {
+    /// The spec's error code.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::BadManifest(_) => "bad_manifest",
+            Self::Unbound(_) => "unbound",
+        }
+    }
+}
+
+impl std::fmt::Display for SettingsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BadManifest(why) => write!(f, "bad module.toml: {why}"),
+            Self::Unbound(key) => write!(f, "setting {key} has no valid value for this map"),
+        }
+    }
+}
+
+fn bad<T>(why: impl Into<String>) -> Result<T, SettingsError> {
+    Err(SettingsError::BadManifest(why.into()))
+}
+
+/// A setting's type, with its resolved range keys.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    /// `int`.
+    Int { min: i64, max: i64 },
+    /// `number`.
+    Number { min: f64, max: f64 },
+    /// `bool`.
+    Bool,
+    /// `choice`.
+    Choice(Vec<String>),
+    /// `text`, at most `max` bytes.
+    Text { max: usize },
+    /// `freq`.
+    Freq,
+    /// `region`.
+    Region,
+    /// `regions`.
+    Regions { min: usize, max: usize },
+    /// `staged_regions`.
+    Staged { min: usize, max: usize },
+    /// `point`.
+    Point,
+    /// `path`.
+    Path { min: usize, max: usize },
+    /// `stops` of the path setting `path`.
+    Stops {
+        path: String,
+        min: usize,
+        max: usize,
+    },
+}
+
+impl Kind {
+    /// Whether the type is map-bound.
+    pub fn map_bound(&self) -> bool {
+        matches!(
+            self,
+            Self::Region
+                | Self::Regions { .. }
+                | Self::Staged { .. }
+                | Self::Point
+                | Self::Path { .. }
+                | Self::Stops { .. }
+        )
+    }
+}
+
+/// One declared setting.
+#[derive(Clone, Debug)]
+pub struct Setting {
+    /// Its key, as the manifest spells it.
+    pub key: String,
+    /// Its type.
+    pub kind: Kind,
+    /// What a wizard shows.
+    pub label: String,
+    /// Its help line.
+    pub help: String,
+    /// Its group.
+    pub group: String,
+    /// The default, in TOML form.
+    pub default: Option<toml::Value>,
+    /// Hidden until asked.
+    pub advanced: bool,
+}
+
+/// A parsed `module.toml`.
+#[derive(Clone, Debug)]
+pub struct Manifest {
+    /// The module's name.
+    pub id: String,
+    /// What a wizard shows.
+    pub name: String,
+    /// The module's version.
+    pub version: String,
+    /// The API version it is written for.
+    pub api: String,
+    /// One line on what it does.
+    pub summary: String,
+    /// Its default pack.
+    pub pack: Option<String>,
+    /// Its default HUD pack.
+    pub hud: Option<String>,
+    /// Its settings, in manifest order.
+    pub settings: Vec<Setting>,
+}
+
+/// The settings of a loaded module.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Read {
+    /// Key (the manifest's spelling) → value.
+    pub values: BTreeMap<String, Value>,
+    /// `(key, problem)`: `invalid` in manifest order, then `unknown` sorted.
+    pub warnings: Vec<(String, &'static str)>,
+}
+
+fn semver(s: &str) -> Option<(u64, u64, u64)> {
+    let mut it = s.split('.');
+    let mut part = || {
+        let p = it.next()?;
+        if p.is_empty()
+            || !p.bytes().all(|b| b.is_ascii_digit())
+            || (p.len() > 1 && p.starts_with('0'))
+        {
+            return None;
+        }
+        p.parse().ok()
+    };
+    let v = (part()?, part()?, part()?);
+    it.next().is_none().then_some(v)
+}
+
+fn get_str(
+    t: &toml::Table,
+    k: &str,
+    lo: usize,
+    hi: usize,
+    required: bool,
+) -> Result<String, SettingsError> {
+    match t.get(k) {
+        None if !required => Ok(String::new()),
+        Some(toml::Value::String(s)) if (lo..=hi).contains(&s.len()) => Ok(s.clone()),
+        _ => bad(format!("{k} must be text of {lo} to {hi} bytes")),
+    }
+}
+
+fn get_int(t: &toml::Table, k: &str, lo: i64, hi: i64, default: i64) -> Result<i64, SettingsError> {
+    match t.get(k) {
+        None => Ok(default),
+        Some(toml::Value::Integer(i)) if (lo..=hi).contains(i) => Ok(*i),
+        _ => bad(format!("{k} must be a whole number {lo} to {hi}")),
+    }
+}
+
+fn count_range(
+    t: &toml::Table,
+    lo: i64,
+    hi: i64,
+    dmin: i64,
+    dmax: i64,
+) -> Result<(usize, usize), SettingsError> {
+    let (min, max) = (
+        get_int(t, "min", lo, hi, dmin)?,
+        get_int(t, "max", lo, hi, dmax)?,
+    );
+    if min > max {
+        return bad("min is above max");
+    }
+    Ok((min as usize, max as usize))
+}
+
+fn kind(t: &toml::Table, ty: &str) -> Result<Kind, SettingsError> {
+    let k = match ty {
+        "int" => {
+            let (lo, hi) = (i64::from(i32::MIN), i64::from(i32::MAX));
+            let (min, max) = (
+                get_int(t, "min", lo, hi, lo)?,
+                get_int(t, "max", lo, hi, hi)?,
+            );
+            if min > max {
+                return bad("min is above max");
+            }
+            Kind::Int { min, max }
+        }
+        "number" => {
+            let num = |k: &str, d: f64| match t.get(k) {
+                None => Ok(d),
+                Some(v) => match toml_num(v) {
+                    Some(n) if (-1e9..=1e9).contains(&n) => Ok(n),
+                    _ => bad(format!("{k} must be a number within ±1000000000")),
+                },
+            };
+            let (min, max) = (num("min", -1e9)?, num("max", 1e9)?);
+            if min > max {
+                return bad("min is above max");
+            }
+            Kind::Number { min, max }
+        }
+        "bool" => Kind::Bool,
+        "choice" => {
+            let Some(toml::Value::Array(a)) = t.get("choices") else {
+                return bad("a choice needs choices");
+            };
+            if a.is_empty() || a.len() > 32 {
+                return bad("a choice has 1 to 32 choices");
+            }
+            let mut out = Vec::new();
+            let mut seen = BTreeSet::new();
+            for c in a {
+                match c {
+                    toml::Value::String(s) if (1..=32).contains(&s.len()) => {
+                        if !seen.insert(s.to_lowercase()) {
+                            return bad("two choices differ only in case");
+                        }
+                        out.push(s.clone());
+                    }
+                    _ => return bad("a choice is text of 1 to 32 bytes"),
+                }
+            }
+            Kind::Choice(out)
+        }
+        "text" => Kind::Text {
+            max: get_int(t, "max", 1, 200, 64)? as usize,
+        },
+        "freq" => Kind::Freq,
+        "region" => Kind::Region,
+        "regions" => {
+            let (min, max) = count_range(t, 1, 16, 1, 16)?;
+            Kind::Regions { min, max }
+        }
+        "staged_regions" => {
+            let (min, max) = count_range(t, 1, 16, 1, 16)?;
+            Kind::Staged { min, max }
+        }
+        "point" => Kind::Point,
+        "path" => {
+            let (min, max) = count_range(t, 2, 64, 2, 64)?;
+            Kind::Path { min, max }
+        }
+        "stops" => {
+            let Some(toml::Value::String(path)) = t.get("path") else {
+                return bad("stops need the key of a path setting");
+            };
+            let (min, max) = count_range(t, 0, 16, 0, 16)?;
+            Kind::Stops {
+                path: path.clone(),
+                min,
+                max,
+            }
+        }
+        other => return bad(format!("unknown setting type {other:?}")),
+    };
+    if matches!(k, Kind::Int { .. } | Kind::Number { .. }) && t.contains_key("unit") {
+        get_str(t, "unit", 0, 16, true)?;
+    }
+    Ok(k)
+}
+
+fn toml_num(v: &toml::Value) -> Option<f64> {
+    match v {
+        toml::Value::Integer(i) => Some(*i as f64),
+        toml::Value::Float(f) if f.is_finite() => Some(*f),
+        _ => None,
+    }
+}
+
+fn valid_key(k: &str) -> bool {
+    (1..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Parses `module.toml` and checks its schema.
+pub fn parse_manifest(text: &str) -> Result<Manifest, SettingsError> {
+    let m: toml::Table = match text.parse() {
+        Ok(m) => m,
+        Err(e) => return bad(format!("not valid TOML: {}", e.message())),
+    };
+    let id = get_str(&m, "id", 1, 32, true)?;
+    if !id
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    {
+        return bad("id is lower-case letters, digits, - and _");
+    }
+    let name = get_str(&m, "name", 1, 64, true)?;
+    let version = get_str(&m, "version", 1, 64, true)?;
+    let api = get_str(&m, "api", 1, 64, true)?;
+    if semver(&version).is_none() {
+        return bad("version must be MAJOR.MINOR.PATCH");
+    }
+    let Some(a) = semver(&api) else {
+        return bad("api must be MAJOR.MINOR.PATCH");
+    };
+    if a.0 != API.0 || (a.0, a.1) > (API.0, API.1) {
+        return bad(format!(
+            "api {api} is newer than this server's {}.{}.{}",
+            API.0, API.1, API.2
+        ));
+    }
+    let summary = get_str(&m, "summary", 0, 200, false)?;
+    let opt = |k: &str| -> Result<Option<String>, SettingsError> {
+        match m.get(k) {
+            None => Ok(None),
+            Some(_) => get_str(&m, k, 1, 64, true).map(Some),
+        }
+    };
+    let (pack, hud) = (opt("pack")?, opt("hud")?);
+    let list = match m.get("setting") {
+        None => Vec::new(),
+        Some(toml::Value::Array(a)) => a.clone(),
+        Some(_) => return bad("setting must be an array of tables"),
+    };
+    if list.len() > MAX_SETTINGS {
+        return bad(format!("more than {MAX_SETTINGS} settings"));
+    }
+    let mut settings = Vec::new();
+    let mut seen = BTreeSet::new();
+    for s in &list {
+        let toml::Value::Table(t) = s else {
+            return bad("each setting is a table");
+        };
+        let key = match t.get("key") {
+            Some(toml::Value::String(k)) if valid_key(k) => k.clone(),
+            _ => return bad("a setting key is 1 to 64 letters, digits or _"),
+        };
+        if !seen.insert(key.to_ascii_lowercase()) {
+            return bad(format!("two settings are called {key}"));
+        }
+        let ty = match t.get("type") {
+            Some(toml::Value::String(ty)) => ty.clone(),
+            _ => return bad(format!("{key} has no type")),
+        };
+        let kind = kind(t, &ty).map_err(|e| match e {
+            SettingsError::BadManifest(w) => SettingsError::BadManifest(format!("{key}: {w}")),
+            e => e,
+        })?;
+        let advanced = match t.get("advanced") {
+            None => false,
+            Some(toml::Value::Boolean(b)) => *b,
+            _ => return bad(format!("{key}: advanced must be true or false")),
+        };
+        settings.push(Setting {
+            label: get_str(t, "label", 1, 64, true)?,
+            help: get_str(t, "help", 0, 200, false)?,
+            group: get_str(t, "group", 0, 32, false)?,
+            default: t.get("default").cloned(),
+            advanced,
+            key,
+            kind,
+        });
+    }
+    // cross-checks: show_if, stops' paths, defaults
+    for (s, raw) in settings.iter().zip(&list) {
+        let t = raw.as_table().expect("checked above");
+        if let Some(si) = t.get("show_if") {
+            let ok = si.as_table().is_some_and(|si| {
+                si.contains_key("equals")
+                    && si
+                        .get("key")
+                        .and_then(toml::Value::as_str)
+                        .is_some_and(|k| k != s.key && settings.iter().any(|o| o.key == k))
+            });
+            if !ok {
+                return bad(format!(
+                    "{}: show_if must name another setting and a value",
+                    s.key
+                ));
+            }
+        }
+        if let Kind::Stops { path, .. } = &s.kind
+            && !settings
+                .iter()
+                .any(|o| &o.key == path && matches!(o.kind, Kind::Path { .. }))
+        {
+            return bad(format!("{}: {path} is not a path setting", s.key));
+        }
+        match &s.default {
+            None if !s.kind.map_bound() => return bad(format!("{} needs a default", s.key)),
+            None => {}
+            Some(d) => {
+                if !default_ok(&s.kind, d) {
+                    return bad(format!("{}: the default is not a valid value", s.key));
+                }
+            }
+        }
+    }
+    Ok(Manifest {
+        id,
+        name,
+        version,
+        api,
+        summary,
+        pack,
+        hud,
+        settings,
+    })
+}
+
+/// Whether a default has its type's TOML form and is within the range keys.
+/// Map-bound defaults are checked against the map when the module loads.
+fn default_ok(kind: &Kind, d: &toml::Value) -> bool {
+    if !kind.map_bound() {
+        return from_toml(kind, d, &BTreeSet::new(), &BTreeMap::new()).is_some();
+    }
+    let Some(shape) = toml_shape(kind, d) else {
+        return false;
+    };
+    let tile_ok = |p: &[i64; 2]| p.iter().all(|c| (0..=1023).contains(c));
+    match (kind, &shape) {
+        (Kind::Regions { min, max }, Shape::Names(n)) => (*min..=*max).contains(&n.len()),
+        (Kind::Staged { min, max }, Shape::Stages(s)) => {
+            (*min..=*max).contains(&s.len()) && s.iter().all(|x| (1..=8).contains(&x.len()))
+        }
+        (Kind::Point, Shape::Points(p)) => p.iter().all(tile_ok),
+        (Kind::Path { min, max }, Shape::Points(p)) => {
+            (*min..=*max).contains(&p.len()) && p.iter().all(tile_ok)
+        }
+        (Kind::Stops { min, max, .. }, Shape::Ints(v)) => {
+            (*min..=*max).contains(&v.len())
+                && v.iter().all(|e| *e >= 0)
+                && v.windows(2).all(|w| w[0] < w[1])
+        }
+        (Kind::Region, Shape::Name(_)) => true,
+        _ => false,
+    }
+}
+
+/// A map-bound value before it is checked against the map.
+#[derive(Debug)]
+enum Shape {
+    Name(String),
+    Names(Vec<String>),
+    Stages(Vec<Vec<String>>),
+    Points(Vec<[i64; 2]>),
+    Ints(Vec<i64>),
+}
+
+fn toml_shape(kind: &Kind, v: &toml::Value) -> Option<Shape> {
+    let strs = |v: &toml::Value| -> Option<Vec<String>> {
+        v.as_array()?
+            .iter()
+            .map(|e| e.as_str().map(str::to_owned))
+            .collect()
+    };
+    let pt = |v: &toml::Value| -> Option<[i64; 2]> {
+        match v.as_array()?.as_slice() {
+            [toml::Value::Integer(x), toml::Value::Integer(y)] => Some([*x, *y]),
+            _ => None,
+        }
+    };
+    Some(match kind {
+        Kind::Region => Shape::Name(v.as_str()?.to_owned()),
+        Kind::Regions { .. } => Shape::Names(strs(v)?),
+        Kind::Staged { .. } => {
+            Shape::Stages(v.as_array()?.iter().map(strs).collect::<Option<_>>()?)
+        }
+        Kind::Point => Shape::Points(vec![pt(v)?]),
+        Kind::Path { .. } => Shape::Points(v.as_array()?.iter().map(pt).collect::<Option<_>>()?),
+        Kind::Stops { .. } => Shape::Ints(
+            v.as_array()?
+                .iter()
+                .map(toml::Value::as_integer)
+                .collect::<Option<_>>()?,
+        ),
+        _ => return None,
+    })
+}
+
+fn num(n: impl Into<f64>) -> Value {
+    Value::Number(n.into())
+}
+
+fn tile(p: [i64; 2]) -> Value {
+    Value::Object(BTreeMap::from([
+        ("x".to_owned(), num((16 * p[0] + 8) as f64)),
+        ("y".to_owned(), num((16 * p[1] + 8) as f64)),
+    ]))
+}
+
+fn names_value(n: &[String]) -> Value {
+    Value::Array(n.iter().map(|x| Value::str(x)).collect())
+}
+
+/// Checks a map-bound shape against its range keys and the map.
+fn bound(
+    kind: &Kind,
+    shape: Shape,
+    regions: &BTreeSet<String>,
+    paths: &BTreeMap<String, usize>,
+) -> Option<Value> {
+    let names_ok = |n: &[String], lo: usize, hi: usize| {
+        (lo..=hi).contains(&n.len())
+            && n.iter().collect::<BTreeSet<_>>().len() == n.len()
+            && n.iter().all(|x| regions.contains(x))
+    };
+    let tile_ok = |p: &[i64; 2]| p.iter().all(|c| (0..=1023).contains(c));
+    match (kind, shape) {
+        (Kind::Region, Shape::Name(n)) => regions.contains(&n).then(|| Value::str(&n)),
+        (Kind::Regions { min, max }, Shape::Names(n)) => {
+            names_ok(&n, *min, *max).then(|| names_value(&n))
+        }
+        (Kind::Staged { min, max }, Shape::Stages(s)) => ((*min..=*max).contains(&s.len())
+            && s.iter().all(|x| names_ok(x, 1, 8)))
+        .then(|| Value::Array(s.iter().map(|x| names_value(x)).collect())),
+        (Kind::Point, Shape::Points(p)) if p.len() == 1 => tile_ok(&p[0]).then(|| tile(p[0])),
+        (Kind::Path { min, max }, Shape::Points(p)) => ((*min..=*max).contains(&p.len())
+            && p.iter().all(tile_ok))
+        .then(|| Value::Array(p.into_iter().map(tile).collect())),
+        (Kind::Stops { path, min, max }, Shape::Ints(v)) => {
+            let n = *paths.get(path)? as i64;
+            ((*min..=*max).contains(&v.len())
+                && v.iter().all(|e| (0..n).contains(e))
+                && v.windows(2).all(|w| w[0] < w[1]))
+            .then(|| Value::Array(v.into_iter().map(|e| num(e as f64)).collect()))
+        }
+        _ => None,
+    }
+}
+
+fn from_toml(
+    kind: &Kind,
+    v: &toml::Value,
+    regions: &BTreeSet<String>,
+    paths: &BTreeMap<String, usize>,
+) -> Option<Value> {
+    match kind {
+        Kind::Int { min, max } => {
+            let i = v.as_integer()?;
+            (*min..=*max).contains(&i).then(|| num(i as f64))
+        }
+        Kind::Number { min, max } => {
+            let n = toml_num(v)?;
+            (*min..=*max).contains(&n).then(|| num(n))
+        }
+        Kind::Bool => v.as_bool().map(Value::Bool),
+        Kind::Choice(c) => {
+            let s = v.as_str()?;
+            c.iter().any(|x| x == s).then(|| Value::str(s))
+        }
+        Kind::Text { max } => {
+            let s = v.as_str()?;
+            (s.len() <= *max).then(|| Value::str(s))
+        }
+        Kind::Freq => {
+            let i = v.as_integer()?;
+            (0..=9999).contains(&i).then(|| num(i as f64))
+        }
+        k => bound(k, toml_shape(k, v)?, regions, paths),
+    }
+}
+
+fn digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn split(s: &str, sep: char) -> Vec<&str> {
+    s.split(sep).map(|p| p.trim_matches(' ')).collect()
+}
+
+fn from_text(
+    kind: &Kind,
+    text: &str,
+    regions: &BTreeSet<String>,
+    paths: &BTreeMap<String, usize>,
+) -> Option<Value> {
+    let s = text.trim_matches(' ');
+    let names = |x: &str| -> Option<Vec<String>> {
+        let n = split(x, ',');
+        n.iter()
+            .all(|e| !e.is_empty())
+            .then(|| n.iter().map(|e| (*e).to_owned()).collect())
+    };
+    let pt = |x: &str| -> Option<[i64; 2]> {
+        match split(x, ',').as_slice() {
+            [a, b] if digits(a) && digits(b) => Some([a.parse().ok()?, b.parse().ok()?]),
+            _ => None,
+        }
+    };
+    let shape = match kind {
+        Kind::Int { min, max } => {
+            let d = s.strip_prefix('-').unwrap_or(s);
+            if !digits(d) {
+                return None;
+            }
+            let i: i64 = s.parse().ok()?;
+            return (*min..=*max).contains(&i).then(|| num(i as f64));
+        }
+        Kind::Number { min, max } => {
+            let d = s.strip_prefix('-').unwrap_or(s);
+            let ok = match d.split_once('.') {
+                Some((a, b)) => digits(a) && digits(b),
+                None => digits(d),
+            };
+            if !ok {
+                return None;
+            }
+            let n: f64 = s.parse().ok()?;
+            return (*min..=*max).contains(&n).then(|| num(n));
+        }
+        Kind::Bool => {
+            return match s.to_ascii_lowercase().as_str() {
+                "1" | "yes" | "true" | "on" => Some(Value::Bool(true)),
+                "0" | "no" | "false" | "off" => Some(Value::Bool(false)),
+                _ => None,
+            };
+        }
+        Kind::Choice(c) => {
+            return c
+                .iter()
+                .find(|x| x.to_lowercase() == s.to_lowercase())
+                .map(|x| Value::str(x));
+        }
+        Kind::Text { max } => return (s.len() <= *max).then(|| Value::str(s)),
+        Kind::Freq => {
+            if !digits(s) {
+                return None;
+            }
+            let i: i64 = s.parse().ok()?;
+            return (i <= 9999).then(|| num(i as f64));
+        }
+        Kind::Region => (!s.is_empty()).then(|| Shape::Name(s.to_owned()))?,
+        Kind::Regions { .. } => Shape::Names(names(s)?),
+        Kind::Staged { .. } => Shape::Stages(
+            split(s, ';')
+                .into_iter()
+                .map(names)
+                .collect::<Option<_>>()?,
+        ),
+        Kind::Point => Shape::Points(vec![pt(s)?]),
+        Kind::Path { .. } => {
+            Shape::Points(split(s, ';').into_iter().map(pt).collect::<Option<_>>()?)
+        }
+        Kind::Stops { .. } => {
+            if s.is_empty() {
+                Shape::Ints(Vec::new())
+            } else {
+                let e = split(s, ',');
+                if !e.iter().all(|x| digits(x)) {
+                    return None;
+                }
+                Shape::Ints(e.iter().map(|x| x.parse().ok()).collect::<Option<_>>()?)
+            }
+        }
+    };
+    bound(kind, shape, regions, paths)
+}
+
+/// Reads the manifest's settings from `config` (the arena's section, keys
+/// in any case) against the map's `regions`.
+pub fn read(
+    m: &Manifest,
+    config: &BTreeMap<String, String>,
+    regions: &BTreeSet<String>,
+) -> Result<Read, SettingsError> {
+    let by_lower: BTreeMap<String, &str> = m
+        .settings
+        .iter()
+        .map(|s| (s.key.to_ascii_lowercase(), s.key.as_str()))
+        .collect();
+    let mut conf: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut unknown = Vec::new();
+    for (k, v) in config {
+        match by_lower.get(&k.to_ascii_lowercase()) {
+            Some(key) => {
+                conf.insert(key, v);
+            }
+            None => unknown.push(k.clone()),
+        }
+    }
+    let mut out = Read::default();
+    let mut paths = BTreeMap::new();
+    let mut invalid = BTreeSet::new();
+    // stops after the paths they name
+    let order = m
+        .settings
+        .iter()
+        .filter(|s| !matches!(s.kind, Kind::Stops { .. }))
+        .chain(
+            m.settings
+                .iter()
+                .filter(|s| matches!(s.kind, Kind::Stops { .. })),
+        );
+    for s in order {
+        let mut v = None;
+        if let Some(text) = conf.get(s.key.as_str()) {
+            v = from_text(&s.kind, text, regions, &paths);
+            if v.is_none() {
+                invalid.insert(s.key.clone());
+            }
+        }
+        if v.is_none() {
+            v = s
+                .default
+                .as_ref()
+                .and_then(|d| from_toml(&s.kind, d, regions, &paths));
+        }
+        let Some(v) = v else {
+            return Err(SettingsError::Unbound(s.key.clone()));
+        };
+        if let (Kind::Path { .. }, Value::Array(a)) = (&s.kind, &v) {
+            paths.insert(s.key.clone(), a.len());
+        }
+        out.values.insert(s.key.clone(), v);
+    }
+    out.warnings = m
+        .settings
+        .iter()
+        .filter(|s| invalid.contains(&s.key))
+        .map(|s| (s.key.clone(), "invalid"))
+        .collect();
+    unknown.sort();
+    out.warnings
+        .extend(unknown.into_iter().map(|k| (k, "unknown")));
+    Ok(out)
+}
+
+/// The `parse_settings` operation: a manifest, the arena's section and the
+/// map's region names in; values and warnings out.
+pub fn parse_settings(
+    manifest: &str,
+    config: &BTreeMap<String, String>,
+    regions: &BTreeSet<String>,
+) -> Result<Read, SettingsError> {
+    read(&parse_manifest(manifest)?, config, regions)
+}

@@ -39,6 +39,7 @@ pub const EVENTS: &[(&str, bool)] = &[
     ("ball.fire", false),
     ("ball.goal", false),
     ("arena.empty", false),
+    ("flag.win", false),
 ];
 
 /// Whether `event` is a request (`None` for an unknown event).
@@ -195,8 +196,20 @@ pub enum Out {
         /// Text.
         text: String,
     },
-    /// `server.arena_message`.
-    ArenaMessage(String),
+    /// `server.arena_message`, with its sound byte (0 for none).
+    ArenaMessage {
+        /// Text.
+        text: String,
+        /// Sound, 0–255.
+        sound: u8,
+    },
+    /// A setting's warning when the module loaded: `invalid` or `unknown`.
+    SettingWarning {
+        /// The key.
+        key: String,
+        /// `invalid` or `unknown`.
+        problem: &'static str,
+    },
     /// A handler failed; the next one runs.
     HandlerError(ErrorClass),
     /// `player.set_freq`.
@@ -305,6 +318,12 @@ pub struct Shared {
     pub taken_commands: std::collections::BTreeSet<String>,
     /// Another module runs the arena's flags.
     pub flags_taken: bool,
+    /// The module's typed settings, from its manifest (0.4.0).
+    pub settings: BTreeMap<String, oss_sandbox::Value>,
+    /// The map's named regions.
+    pub regions: Rc<super::map::Regions>,
+    /// `map.pick`'s draws.
+    pub prng: crate::prng::Prng,
     /// Host second and sends in it.
     sends: (u64, u32),
     /// Host second and actions in it.
@@ -511,9 +530,16 @@ impl Api for ServerApi {
         let (v, h) = (self.version.clone(), host.clone());
         server.raw_set(
             "arena_message",
-            lua.create_function(move |_, msg: mlua::Value| {
+            lua.create_function(move |_, (msg, sound): (mlua::Value, mlua::Value)| {
                 let text = text(&msg, "the message", MAX_MESSAGE)?;
-                record(&v, &h, Out::ArenaMessage(text));
+                let sound = match sound {
+                    mlua::Value::Nil => 0,
+                    s => {
+                        let n = integer(&s, "the sound")?;
+                        u8::try_from(n).map_err(|_| runtime("the sound must be 0 to 255"))?
+                    }
+                };
+                record(&v, &h, Out::ArenaMessage { text, sound });
                 Ok(())
             })?,
         )?;

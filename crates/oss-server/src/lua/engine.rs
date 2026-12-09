@@ -10,6 +10,7 @@ use oss_sandbox::mlua::MultiValue;
 use oss_sandbox::{ErrorClass, Failure, Limits, Outcome, Script, Value};
 
 use super::api::{self, Out, ServerApi, Shared};
+use super::settings::{self, Manifest, SettingsError};
 
 /// What one step did: the values or failure, and the effects in order.
 #[derive(Clone, Debug, PartialEq)]
@@ -61,6 +62,88 @@ impl Engine {
                 limits,
             },
             step,
+        )
+    }
+
+    /// Loads a module with its manifest, if it has one (`lua-server-api`
+    /// 0.4.0): its settings are read from `shared`'s `config` against its
+    /// `regions` before the main chunk runs, and their warnings start the
+    /// load step. A manifest that is refused, or a map-bound setting with
+    /// no valid value, leaves the module not running: the step is
+    /// `disabled`, with the reason as its message.
+    pub fn load_with(
+        source: &[u8],
+        files: BTreeMap<String, Vec<u8>>,
+        shared: Rc<RefCell<Shared>>,
+        limits: Limits,
+        now_ms: u64,
+        manifest: Option<Result<Manifest, SettingsError>>,
+    ) -> (Self, Step) {
+        let warnings = match read_settings(&shared, manifest) {
+            Ok(w) => w,
+            Err(e) => {
+                let (mut engine, _) = Self::load(b"", BTreeMap::new(), shared, limits, now_ms);
+                let _ = engine.script.unload(now_ms);
+                let step = Step {
+                    result: Err(Failure {
+                        class: ErrorClass::Disabled,
+                        message: e.to_string(),
+                    }),
+                    effects: Vec::new(),
+                };
+                return (engine, step);
+            }
+        };
+        let (engine, mut step) = Self::load(source, files, shared, limits, now_ms);
+        if step.result.is_ok() {
+            step.effects.splice(0..0, warnings);
+        }
+        (engine, step)
+    }
+
+    /// Reloads with a manifest, as [`load_with`](Self::load_with) reads
+    /// one. Settings that refuse keep the running version, as a failed main
+    /// chunk does.
+    pub fn reload_with(
+        &mut self,
+        source: &[u8],
+        files: BTreeMap<String, Vec<u8>>,
+        now_ms: u64,
+        manifest: Option<Result<Manifest, SettingsError>>,
+    ) -> Step {
+        let old = self.shared.borrow().settings.clone();
+        let warnings = match read_settings(&self.shared, manifest) {
+            Ok(w) => w,
+            Err(e) => {
+                self.shared.borrow_mut().settings = old;
+                return Step {
+                    result: Err(Failure {
+                        class: ErrorClass::Runtime,
+                        message: e.to_string(),
+                    }),
+                    effects: Vec::new(),
+                };
+            }
+        };
+        let mut step = self.reload(source, files, now_ms);
+        if step.result.is_ok() {
+            step.effects.splice(0..0, warnings);
+        } else {
+            self.shared.borrow_mut().settings = old;
+        }
+        step
+    }
+
+    /// The arena's own flag game was won by `freq`, `points` to each of its
+    /// players: `flag.win`, unless this module runs the arena's flags.
+    pub fn flag_win(&mut self, freq: u16, points: i64, now_ms: u64) -> Step {
+        if self.flag_game().is_some() {
+            return Step::values(Vec::new(), Vec::new());
+        }
+        self.fire(
+            "flag.win",
+            &[Value::Number(f64::from(freq)), Value::Number(points as f64)],
+            now_ms,
         )
     }
 
@@ -221,6 +304,30 @@ impl Engine {
         let _ = self.script.unload(now_ms);
         s
     }
+}
+
+/// Reads a module's settings into `shared`, returning the warnings as
+/// effects. Without a manifest there are none, and `settings` is empty.
+fn read_settings(
+    shared: &Rc<RefCell<Shared>>,
+    manifest: Option<Result<Manifest, SettingsError>>,
+) -> Result<Vec<Out>, SettingsError> {
+    let Some(m) = manifest else {
+        shared.borrow_mut().settings.clear();
+        return Ok(Vec::new());
+    };
+    let m = m?;
+    let read = {
+        let sh = shared.borrow();
+        let names = sh.regions.keys().cloned().collect();
+        settings::read(&m, &sh.config, &names)?
+    };
+    shared.borrow_mut().settings = read.values;
+    Ok(read
+        .warnings
+        .into_iter()
+        .map(|(key, problem)| Out::SettingWarning { key, problem })
+        .collect())
 }
 
 /// An unloading version's effects without `hud.state`: the version that

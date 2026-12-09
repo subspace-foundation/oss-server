@@ -49,7 +49,7 @@ use crate::modules::chat::{self, Chat, ChatMessage};
 use crate::modules::core::{Action, PlayerAction};
 use crate::modules::extension::{self, ExtensionData};
 use crate::modules::flagcore::{
-    self, CARRY_ALL, Cleanup, FlagGain, FlagGame, FlagInfo, FlagLost, FlagState,
+    self, CARRY_ALL, Cleanup, FlagGain, FlagGame, FlagInfo, FlagLost, FlagReset, FlagState,
 };
 use crate::modules::game::{ChangeAdvisor, Kill, RegionChange, ShipFreqChange};
 use crate::modules::stats::{Stats, stat};
@@ -62,6 +62,8 @@ use oss_proto::s2c::{PrizeReceive, ShipReset, WarpTo};
 use super::api::{BallView, FlagView, Out, PlayerInfo, Shared, Target};
 use super::engine::{Engine, Step};
 use super::hud;
+use super::map::{Region, Regions};
+use super::settings::{self, Manifest, SettingsError};
 
 /// The pack game HUD messages go to when `[Lua] HudPack` doesn't say.
 pub const DEFAULT_HUD_PACK: &str = "foundation.round-hud";
@@ -77,6 +79,8 @@ struct Running {
     store_path: Option<PathBuf>,
     lines: VecDeque<String>,
     last_error: Option<String>,
+    /// The settings' warnings when the version running now loaded.
+    warnings: Vec<String>,
 }
 
 #[derive(Default)]
@@ -90,6 +94,8 @@ struct ZoneLua {
     commands: HashMap<ArenaId, BTreeMap<String, BTreeMap<String, String>>>,
     /// Each arena's game HUD state.
     hud: HashMap<ArenaId, hud::Feed<PlayerId>>,
+    /// Each arena map's regions, with the map's region list they came from.
+    regions: HashMap<ArenaId, (usize, Rc<Regions>)>,
 }
 
 thread_local! {
@@ -174,6 +180,25 @@ fn global_dir(zone: &Zone, key: &str, default: &str) -> PathBuf {
 
 /// A module's main chunk and its other files, path → bytes.
 type Sources = (Vec<u8>, BTreeMap<String, Vec<u8>>);
+
+/// The module's manifest, if it has one, checked against its name.
+fn read_manifest(dir: &Path, name: &str) -> Option<Result<Manifest, SettingsError>> {
+    let bytes = std::fs::read(dir.join("module.toml")).ok()?;
+    let bad = |why: &str| Some(Err(SettingsError::BadManifest(why.to_owned())));
+    let Ok(text) = String::from_utf8(bytes) else {
+        return bad("module.toml is not UTF-8");
+    };
+    Some(settings::parse_manifest(&text).and_then(|m| {
+        if m.id == name {
+            Ok(m)
+        } else {
+            Err(SettingsError::BadManifest(format!(
+                "its id is {:?}, not the module's name",
+                m.id
+            )))
+        }
+    }))
+}
 
 /// The module's main chunk and its `scripts/` files.
 fn read_module(dir: &Path) -> std::io::Result<Sources> {
@@ -320,6 +345,34 @@ struct ArenaView {
     /// Command names a player in the arena can use.
     commands: std::collections::BTreeSet<String>,
     flag_owner: Option<String>,
+    regions: Rc<Regions>,
+}
+
+/// The arena map's named regions, built once per map and kept in the
+/// zone's table.
+fn regions(zone: &Zone, arena: ArenaId) -> Rc<Regions> {
+    let Some(m) = mapdata::arena_map(zone, arena) else {
+        return Rc::default();
+    };
+    let id = Arc::as_ptr(&m.regions) as usize;
+    if let Some(r) = with_zone(zone, |zl| {
+        zl.regions
+            .get(&arena)
+            .filter(|(i, _)| *i == id)
+            .map(|(_, r)| r.clone())
+    })
+    .flatten()
+    {
+        return r;
+    }
+    let mut out = Regions::new();
+    for r in m.regions.iter() {
+        out.entry(r.name.clone())
+            .or_insert_with(|| Region::new(r.tiles.clone()));
+    }
+    let out = Rc::new(out);
+    with_zone(zone, |zl| zl.regions.insert(arena, (id, out.clone())));
+    out
 }
 
 fn view(zone: &Zone, arena: ArenaId, except: Option<PlayerId>) -> ArenaView {
@@ -358,6 +411,7 @@ fn view(zone: &Zone, arena: ArenaId, except: Option<PlayerId>) -> ArenaView {
         cfg,
         commands,
         flag_owner: with_zone(zone, |zl| zl.flag_owner.get(&arena).map(|o| o.0.clone())).flatten(),
+        regions: regions(zone, arena),
     }
 }
 
@@ -386,6 +440,7 @@ fn fill(name: &str, own: &BTreeMap<String, String>, sh: &mut Shared, v: &ArenaVi
         .cloned()
         .collect();
     sh.flags_taken = v.flag_owner.as_deref().is_some_and(|o| o != name);
+    sh.regions = v.regions.clone();
 }
 
 fn player_value(zone: &Zone, pid: PlayerId) -> Option<Value> {
@@ -495,6 +550,7 @@ fn apply(zone: &mut Zone, d: Done) {
         .map(|a| a.name.clone())
         .unwrap_or_default();
     let mut lines = Vec::new();
+    let mut warnings = Vec::new();
     let mut error = None;
     if let Err(f) = &d.step.result {
         let text = format!("{}: {}", f.class, f.message);
@@ -540,10 +596,15 @@ fn apply(zone: &mut Zone, d: Done) {
                     chat::message(zone, to, &text);
                 }
             }
-            Out::ArenaMessage(text) => {
+            Out::ArenaMessage { text, sound } => {
                 if let Some(c) = zone.iface::<dyn Chat>() {
-                    c.send_arena_message(zone, d.arena, &text);
+                    let to: Vec<PlayerId> = zone.players.in_arena(d.arena).map(|p| p.id).collect();
+                    c.send_any_message(zone, &to, chat_type::ARENA, sound, -1, &text);
                 }
+            }
+            Out::SettingWarning { key, problem } => {
+                tracing::warn!(target: "lua", arena = %arena_name, module = %d.module, key = %key, "setting {problem}");
+                warnings.push(format!("setting {key}: {problem}"));
             }
             out => game_action(zone, d.arena, &d.module, out),
         }
@@ -557,6 +618,9 @@ fn apply(zone: &mut Zone, d: Done) {
         }
         if error.is_some() {
             r.last_error = error;
+        }
+        if !warnings.is_empty() {
+            r.warnings = warnings;
         }
         if let Some(f) = r.engine.disabled()
             && f.class.is_overrun()
@@ -745,7 +809,8 @@ fn game_action(zone: &mut Zone, arena: ArenaId, module: &str, out: Out) {
         | Out::HandlerError(_)
         | Out::Send { .. }
         | Out::Message { .. }
-        | Out::ArenaMessage(_) => {}
+        | Out::ArenaMessage { .. }
+        | Out::SettingWarning { .. } => {}
     }
 }
 
@@ -914,6 +979,14 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
             return;
         }
     };
+    let manifest = read_manifest(&dir, name);
+    // the zone's pack for the module, else the manifest's
+    let pack = pack.or_else(|| {
+        manifest
+            .as_ref()
+            .and_then(|m| m.as_ref().ok())
+            .and_then(|m| m.pack.clone())
+    });
     let now = now_ms(zone);
     let existing = ZONES.with(|z| {
         z.borrow()
@@ -927,10 +1000,11 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
             let mut z = z.borrow_mut();
             let r = z.get_mut(&k)?.arenas.get_mut(&arena)?.get_mut(name)?;
             refresh(name, r, &v);
-            let step = r.engine.reload(&source, files, now);
+            let step = r.engine.reload_with(&source, files, now, manifest);
             // A failed reload keeps the running version, and its pack.
             if step.result.is_ok() {
                 r.pack = pack.clone();
+                r.warnings.clear();
             }
             Some((step, r.pack.clone()))
         });
@@ -965,12 +1039,13 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
     let mut sh = Shared::default();
     sh.store = load_store(store_path.as_deref());
     fill(name, &BTreeMap::new(), &mut sh, &v);
-    let (engine, step) = Engine::load(
+    let (engine, step) = Engine::load_with(
         &source,
         files,
         Rc::new(RefCell::new(sh)),
         Limits::default(),
         now,
+        manifest,
     );
     tracing::info!(target: "lua", arena = %arena_name, module = name, ok = step.result.is_ok(), "started");
     ZONES.with(|z| {
@@ -988,6 +1063,7 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
                     store_path,
                     lines: VecDeque::new(),
                     last_error: None,
+                    warnings: Vec::new(),
                 },
             );
     });
@@ -1234,6 +1310,21 @@ fn on_ball_fire(zone: &mut Zone, ev: &BallFire) {
     }
 }
 
+/// The arena's own flag game was won: `flag.win`. A reset with no winner
+/// (`?flagreset`) is no win, and a module's flag game decides its own.
+fn on_flag_reset(zone: &mut Zone, ev: &FlagReset) {
+    let Ok(freq) = u16::try_from(ev.freq) else {
+        return;
+    };
+    if with_zone(zone, |zl| zl.flag_owner.contains_key(&ev.arena)).unwrap_or(false) {
+        return;
+    }
+    let points = i64::from(ev.points);
+    each(zone, ev.arena, None, None, |e, now| {
+        e.flag_win(freq, points, now)
+    });
+}
+
 fn on_goal(zone: &mut Zone, ev: &Goal) {
     let Some([p, b]) = ball_args(zone, ev.arena, ev.player, ev.ball) else {
         return;
@@ -1476,6 +1567,9 @@ fn cmd_status(zone: &mut Zone, inv: &Invocation<'_>) {
             if let Some(e) = &r.last_error {
                 out.push(format!("  last error: {e}"));
             }
+            for w in &r.warnings {
+                out.push(format!("  warning: {w}"));
+            }
             for l in &r.lines {
                 out.push(format!("  > {l}"));
             }
@@ -1504,6 +1598,7 @@ impl Module for LuaModule {
         zone.on::<ExtensionData>(me, Scope::Global, on_data);
         zone.on::<ShipFreqChange>(me, Scope::Global, on_ship_freq);
         zone.on::<RegionChange>(me, Scope::Global, on_region);
+        zone.on::<FlagReset>(me, Scope::Global, on_flag_reset);
         zone.on::<FlagGain>(me, Scope::Global, on_flag_gain);
         zone.on::<FlagLost>(me, Scope::Global, on_flag_lost);
         zone.on::<BallPickup>(me, Scope::Global, on_ball_pickup);

@@ -9,11 +9,15 @@ use std::rc::Rc;
 use oss_sandbox::{Limits, Value};
 use oss_server::lua::api::{BallView, FlagView, Out, PlayerInfo, Shared, Target};
 use oss_server::lua::engine::{Engine, Step, chat_kind};
+use oss_server::lua::map::Region;
+use oss_server::lua::settings::{self, SettingsError};
 use serde_json::{Value as Json, json};
 
 const API: &str = include_str!("vectors/extensions/lua-server-api/api.json");
 const GAME_EVENTS: &str = include_str!("vectors/extensions/lua-server-api/game-events.json");
 const GAME_MODES: &str = include_str!("vectors/extensions/lua-server-api/game-modes.json");
+const API_0_4: &str = include_str!("vectors/extensions/lua-server-api/api-0-4.json");
+const SETTINGS: &str = include_str!("vectors/extensions/lua-server-api/settings.json");
 const SANDBOX: [(&str, &str, usize); 5] = [
     (
         "globals",
@@ -100,7 +104,13 @@ fn out_json(o: &Out) -> Json {
             json!({ "send": { "to": to, "payload_hex": hex(payload) } })
         }
         Out::Message { to, text } => json!({ "message": { "to": to, "text": text } }),
-        Out::ArenaMessage(t) => json!({ "arena_message": t }),
+        Out::ArenaMessage { text, sound: 0 } => json!({ "arena_message": text }),
+        Out::ArenaMessage { text, sound } => {
+            json!({ "arena_message": { "text": text, "sound": sound } })
+        }
+        Out::SettingWarning { key, problem } => {
+            json!({ "setting_warning": { "key": key, "problem": problem } })
+        }
         Out::HandlerError(c) => json!({ "handler_error": c.as_str() }),
         Out::SetFreq { pid, freq } => json!({ "set_freq": { "pid": pid, "freq": freq } }),
         Out::SetShip { pid, ship } => json!({ "set_ship": { "pid": pid, "ship": ship } }),
@@ -215,6 +225,23 @@ fn shared(host: &Json) -> Rc<RefCell<Shared>> {
         .map(|a| a.iter().map(|c| c.as_str().unwrap().to_owned()).collect())
         .unwrap_or_default();
     s.flags_taken = host["flags_taken"].as_bool().unwrap_or(false);
+    if let Some(r) = host["regions"].as_object() {
+        s.regions = Rc::new(
+            r.iter()
+                .map(|(name, tiles)| {
+                    let mut b = oss_formats::RegionBitmap::new();
+                    for t in tiles.as_array().unwrap() {
+                        b.set(
+                            t[0].as_u64().unwrap() as u32,
+                            t[1].as_u64().unwrap() as u32,
+                            true,
+                        );
+                    }
+                    (name.clone(), Region::new(b))
+                })
+                .collect(),
+        );
+    }
     if let Some(store) = host["store"].as_object() {
         s.store = store
             .iter()
@@ -253,6 +280,11 @@ fn game(engine: &mut Engine, kind: &str, d: &Json, now: u64) -> Step {
             },
         },
         "flag_touch" => engine.flag_touch(to_value(&d["player"]), to_value(&d["flag"]), now),
+        "flag_win" => engine.flag_win(
+            d["freq"].as_u64().unwrap() as u16,
+            d["points"].as_i64().unwrap(),
+            now,
+        ),
         "command" => engine.command(
             d["name"].as_str().unwrap(),
             to_value(&d["from"]),
@@ -288,8 +320,17 @@ fn run(input: &Json) -> Json {
                 .collect()
         })
         .unwrap_or_default();
-    let (mut engine, load) =
-        Engine::load(source, files.clone(), shared(&input["host"]), limits(), 0);
+    let manifest = input["host"]["manifest"]
+        .as_str()
+        .map(settings::parse_manifest);
+    let (mut engine, load) = Engine::load_with(
+        source,
+        files.clone(),
+        shared(&input["host"]),
+        limits(),
+        0,
+        manifest,
+    );
     let mut now = 0;
     let mut steps = Vec::new();
     for step in input["steps"].as_array().cloned().unwrap_or_default() {
@@ -323,14 +364,42 @@ fn run(input: &Json) -> Json {
     json!({ "load": step_json(&load), "steps": steps })
 }
 
+fn parse_settings(input: &Json) -> Result<Json, SettingsError> {
+    let config = input["config"]
+        .as_object()
+        .map(|o| {
+            o.iter()
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let regions = input["regions"]
+        .as_array()
+        .map(|a| a.iter().map(|r| r.as_str().unwrap().to_owned()).collect())
+        .unwrap_or_default();
+    let read = settings::parse_settings(input["manifest"].as_str().unwrap(), &config, &regions)?;
+    Ok(json!({
+        "values": read.values.iter().map(|(k, v)| (k.clone(), to_json(v))).collect::<serde_json::Map<_, _>>(),
+        "warnings": read.warnings.iter().map(|(k, p)| json!({ "key": k, "problem": p })).collect::<Vec<_>>(),
+    }))
+}
+
 fn check(name: &str, text: &str, count: usize) {
     let file: Json = serde_json::from_str(text).unwrap();
     let cases = file["cases"].as_array().unwrap();
     assert_eq!(cases.len(), count, "{name}: case count");
     let mut failures = Vec::new();
     for case in cases {
-        let got = run(&case["input"]);
-        let want = &case["expect"]["ok"];
+        let (got, want) = if case["op"] == "parse_settings" {
+            let got = match parse_settings(&case["input"]) {
+                Ok(v) => json!({ "ok": v }),
+                Err(e) => json!({ "error": e.code() }),
+            };
+            (got, case["expect"].clone())
+        } else {
+            (run(&case["input"]), case["expect"]["ok"].clone())
+        };
+        let want = &want;
         if !same(&got, want) {
             failures.push(format!(
                 "{name}/{}\n  want {want}\n  got  {got}",
@@ -359,6 +428,16 @@ fn server_game_event_vectors() {
 #[test]
 fn server_game_mode_vectors() {
     check("game-modes", GAME_MODES, 95);
+}
+
+#[test]
+fn server_api_0_4_vectors() {
+    check("api-0-4", API_0_4, 55);
+}
+
+#[test]
+fn server_settings_vectors() {
+    check("settings", SETTINGS, 90);
 }
 
 /// A runaway handler's requests to the zone are dropped; its prints stay.

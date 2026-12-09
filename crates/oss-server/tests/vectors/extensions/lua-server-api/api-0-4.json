@@ -1,0 +1,3759 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-server-api",
+  "spec_version": "0.4.0",
+  "description": "0.4.0: map regions, flag.win and the flag_win game step, sounds on arena messages, hud.marker and hud.track.",
+  "cases": [
+    {
+      "id": "api-0-4-functions",
+      "description": "The 0.4.0 functions and tables are there.",
+      "section": "server-api",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return type(map.regions), type(map.region), type(map.pick), type(map.contains), type(hud.marker), type(hud.track), type(settings)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "function",
+              "function",
+              "function",
+              "function",
+              "function",
+              "function",
+              "table"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "api-0-4-flag-win-event",
+      "description": "flag.win can be registered.",
+      "section": "events",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "on('flag.win', function() end) return true"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "map-regions",
+      "description": "map.regions lists the region names, sorted bytewise.",
+      "section": "map-regions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "regions": {
+            "Base": [
+              [
+                10,
+                10
+              ],
+              [
+                11,
+                10
+              ],
+              [
+                10,
+                11
+              ],
+              [
+                11,
+                11
+              ]
+            ],
+            "Hill": [
+              [
+                300,
+                200
+              ],
+              [
+                302,
+                205
+              ],
+              [
+                301,
+                199
+              ]
+            ],
+            "Spot": [
+              [
+                64,
+                32
+              ]
+            ],
+            "spawn_a": [
+              [
+                5,
+                5
+              ]
+            ],
+            "spawn_b": [
+              [
+                6,
+                5
+              ]
+            ]
+          }
+        },
+        "source": "return map.regions()"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              [
+                "Base",
+                "Hill",
+                "Spot",
+                "spawn_a",
+                "spawn_b"
+              ]
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "map-regions-none",
+      "description": "A map without regions gives an empty list.",
+      "section": "map-regions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return map.regions()"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              []
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "map-region",
+      "description": "map.region gives the bounding box in world pixels and the tile count.",
+      "section": "map-regions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "regions": {
+            "Base": [
+              [
+                10,
+                10
+              ],
+              [
+                11,
+                10
+              ],
+              [
+                10,
+                11
+              ],
+              [
+                11,
+                11
+              ]
+            ],
+            "Hill": [
+              [
+                300,
+                200
+              ],
+              [
+                302,
+                205
+              ],
+              [
+                301,
+                199
+              ]
+            ],
+            "Spot": [
+              [
+                64,
+                32
+              ]
+            ],
+            "spawn_a": [
+              [
+                5,
+                5
+              ]
+            ],
+            "spawn_b": [
+              [
+                6,
+                5
+              ]
+            ]
+          }
+        },
+        "source": "local b, h = map.region('Base'), map.region('Hill')\nreturn b.left, b.top, b.right, b.bottom, b.tiles, h.left, h.top, h.right, h.bottom, h.tiles"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              160,
+              160,
+              192,
+              192,
+              4,
+              4800,
+              3184,
+              4848,
+              3296,
+              3
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "map-region-unknown",
+      "description": "An unknown name, or one in another case, gives nil.",
+      "section": "map-regions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "regions": {
+            "Base": [
+              [
+                10,
+                10
+              ],
+              [
+                11,
+                10
+              ],
+              [
+                10,
+                11
+              ],
+              [
+                11,
+                11
+              ]
+            ],
+            "Hill": [
+              [
+                300,
+                200
+              ],
+              [
+                302,
+                205
+              ],
+              [
+                301,
+                199
+              ]
+            ],
+            "Spot": [
+              [
+                64,
+                32
+              ]
+            ],
+            "spawn_a": [
+              [
+                5,
+                5
+              ]
+            ],
+            "spawn_b": [
+              [
+                6,
+                5
+              ]
+            ]
+          }
+        },
+        "source": "return map.region('Nowhere'), map.region('base')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              null,
+              null
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "map-pick-one-tile",
+      "description": "map.pick on a one-tile region gives that tile's centre.",
+      "section": "map-regions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "regions": {
+            "Base": [
+              [
+                10,
+                10
+              ],
+              [
+                11,
+                10
+              ],
+              [
+                10,
+                11
+              ],
+              [
+                11,
+                11
+              ]
+            ],
+            "Hill": [
+              [
+                300,
+                200
+              ],
+              [
+                302,
+                205
+              ],
+              [
+                301,
+                199
+              ]
+            ],
+            "Spot": [
+              [
+                64,
+                32
+              ]
+            ],
+            "spawn_a": [
+              [
+                5,
+                5
+              ]
+            ],
+            "spawn_b": [
+              [
+                6,
+                5
+              ]
+            ]
+          }
+        },
+        "source": "return map.pick('Spot')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              1032,
+              520
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "map-pick-in-region",
+      "description": "map.pick gives a tile centre inside the region.",
+      "section": "map-regions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "regions": {
+            "Base": [
+              [
+                10,
+                10
+              ],
+              [
+                11,
+                10
+              ],
+              [
+                10,
+                11
+              ],
+              [
+                11,
+                11
+              ]
+            ],
+            "Hill": [
+              [
+                300,
+                200
+              ],
+              [
+                302,
+                205
+              ],
+              [
+                301,
+                199
+              ]
+            ],
+            "Spot": [
+              [
+                64,
+                32
+              ]
+            ],
+            "spawn_a": [
+              [
+                5,
+                5
+              ]
+            ],
+            "spawn_b": [
+              [
+                6,
+                5
+              ]
+            ]
+          }
+        },
+        "source": "for i = 1, 50 do\n  local x, y = map.pick('Hill')\n  if not map.contains('Hill', x, y) or x % 16 ~= 8 or y % 16 ~= 8 then return false end\nend\nreturn true"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "map-pick-unknown",
+      "description": "map.pick on an unknown region gives nil.",
+      "section": "map-regions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "regions": {
+            "Base": [
+              [
+                10,
+                10
+              ],
+              [
+                11,
+                10
+              ],
+              [
+                10,
+                11
+              ],
+              [
+                11,
+                11
+              ]
+            ],
+            "Hill": [
+              [
+                300,
+                200
+              ],
+              [
+                302,
+                205
+              ],
+              [
+                301,
+                199
+              ]
+            ],
+            "Spot": [
+              [
+                64,
+                32
+              ]
+            ],
+            "spawn_a": [
+              [
+                5,
+                5
+              ]
+            ],
+            "spawn_b": [
+              [
+                6,
+                5
+              ]
+            ]
+          }
+        },
+        "source": "return map.pick('Nowhere')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              null
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "map-contains",
+      "description": "map.contains tests the tile holding the pixel.",
+      "section": "map-regions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "regions": {
+            "Base": [
+              [
+                10,
+                10
+              ],
+              [
+                11,
+                10
+              ],
+              [
+                10,
+                11
+              ],
+              [
+                11,
+                11
+              ]
+            ],
+            "Hill": [
+              [
+                300,
+                200
+              ],
+              [
+                302,
+                205
+              ],
+              [
+                301,
+                199
+              ]
+            ],
+            "Spot": [
+              [
+                64,
+                32
+              ]
+            ],
+            "spawn_a": [
+              [
+                5,
+                5
+              ]
+            ],
+            "spawn_b": [
+              [
+                6,
+                5
+              ]
+            ]
+          }
+        },
+        "source": "return map.contains('Base', 160, 160), map.contains('Base', 191, 191), map.contains('Base', 192, 170), map.contains('Base', 159, 170), map.contains('Hill', 4832, 3280), map.contains('Hill', 4816, 3280), map.contains('Nowhere', 0, 0)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              true,
+              false,
+              false,
+              true,
+              false,
+              false
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "map-contains-bad-x",
+      "description": "A wrong argument is a runtime error: map.contains('Base', 16384, 0).",
+      "section": "map-regions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "regions": {
+            "Base": [
+              [
+                10,
+                10
+              ],
+              [
+                11,
+                10
+              ],
+              [
+                10,
+                11
+              ],
+              [
+                11,
+                11
+              ]
+            ],
+            "Hill": [
+              [
+                300,
+                200
+              ],
+              [
+                302,
+                205
+              ],
+              [
+                301,
+                199
+              ]
+            ],
+            "Spot": [
+              [
+                64,
+                32
+              ]
+            ],
+            "spawn_a": [
+              [
+                5,
+                5
+              ]
+            ],
+            "spawn_b": [
+              [
+                6,
+                5
+              ]
+            ]
+          }
+        },
+        "source": "map.contains('Base', 16384, 0)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-contains-float",
+      "description": "A wrong argument is a runtime error: map.contains('Base', 1.5, 0).",
+      "section": "map-regions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "regions": {
+            "Base": [
+              [
+                10,
+                10
+              ],
+              [
+                11,
+                10
+              ],
+              [
+                10,
+                11
+              ],
+              [
+                11,
+                11
+              ]
+            ],
+            "Hill": [
+              [
+                300,
+                200
+              ],
+              [
+                302,
+                205
+              ],
+              [
+                301,
+                199
+              ]
+            ],
+            "Spot": [
+              [
+                64,
+                32
+              ]
+            ],
+            "spawn_a": [
+              [
+                5,
+                5
+              ]
+            ],
+            "spawn_b": [
+              [
+                6,
+                5
+              ]
+            ]
+          }
+        },
+        "source": "map.contains('Base', 1.5, 0)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-contains-negative",
+      "description": "A wrong argument is a runtime error: map.contains('Base', 0, -1).",
+      "section": "map-regions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "regions": {
+            "Base": [
+              [
+                10,
+                10
+              ],
+              [
+                11,
+                10
+              ],
+              [
+                10,
+                11
+              ],
+              [
+                11,
+                11
+              ]
+            ],
+            "Hill": [
+              [
+                300,
+                200
+              ],
+              [
+                302,
+                205
+              ],
+              [
+                301,
+                199
+              ]
+            ],
+            "Spot": [
+              [
+                64,
+                32
+              ]
+            ],
+            "spawn_a": [
+              [
+                5,
+                5
+              ]
+            ],
+            "spawn_b": [
+              [
+                6,
+                5
+              ]
+            ]
+          }
+        },
+        "source": "map.contains('Base', 0, -1)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-region-not-string",
+      "description": "A wrong argument is a runtime error: map.region(5).",
+      "section": "map-regions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "regions": {
+            "Base": [
+              [
+                10,
+                10
+              ],
+              [
+                11,
+                10
+              ],
+              [
+                10,
+                11
+              ],
+              [
+                11,
+                11
+              ]
+            ],
+            "Hill": [
+              [
+                300,
+                200
+              ],
+              [
+                302,
+                205
+              ],
+              [
+                301,
+                199
+              ]
+            ],
+            "Spot": [
+              [
+                64,
+                32
+              ]
+            ],
+            "spawn_a": [
+              [
+                5,
+                5
+              ]
+            ],
+            "spawn_b": [
+              [
+                6,
+                5
+              ]
+            ]
+          }
+        },
+        "source": "map.region(5)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-pick-no-name",
+      "description": "A wrong argument is a runtime error: map.pick().",
+      "section": "map-regions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "regions": {
+            "Base": [
+              [
+                10,
+                10
+              ],
+              [
+                11,
+                10
+              ],
+              [
+                10,
+                11
+              ],
+              [
+                11,
+                11
+              ]
+            ],
+            "Hill": [
+              [
+                300,
+                200
+              ],
+              [
+                302,
+                205
+              ],
+              [
+                301,
+                199
+              ]
+            ],
+            "Spot": [
+              [
+                64,
+                32
+              ]
+            ],
+            "spawn_a": [
+              [
+                5,
+                5
+              ]
+            ],
+            "spawn_b": [
+              [
+                6,
+                5
+              ]
+            ]
+          }
+        },
+        "source": "map.pick()"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-not-quota",
+      "description": "map reads do not count against the action quota.",
+      "section": "map-regions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {},
+          "regions": {
+            "Base": [
+              [
+                10,
+                10
+              ],
+              [
+                11,
+                10
+              ],
+              [
+                10,
+                11
+              ],
+              [
+                11,
+                11
+              ]
+            ],
+            "Hill": [
+              [
+                300,
+                200
+              ],
+              [
+                302,
+                205
+              ],
+              [
+                301,
+                199
+              ]
+            ],
+            "Spot": [
+              [
+                64,
+                32
+              ]
+            ],
+            "spawn_a": [
+              [
+                5,
+                5
+              ]
+            ],
+            "spawn_b": [
+              [
+                6,
+                5
+              ]
+            ]
+          }
+        },
+        "source": "for i = 1, 200 do map.region('Base') map.contains('Base', 0, 0) end\nreturn hud.point(1, 1)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "hud": "0301000100ffff"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "event-flag-win",
+      "description": "flag.win gets the winning freq and the reward.",
+      "section": "game-events",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "on('flag.win', function(freq, points) print(freq .. ' ' .. points) end)",
+        "steps": [
+          {
+            "event": "flag.win",
+            "args": [
+              1,
+              250
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "1 250"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "game-flag-win",
+      "description": "A flag_win game step fires flag.win when the arena runs its own flag game.",
+      "section": "operations-since-040",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "on('flag.win', function(freq, points) print(freq .. ' ' .. points) end)",
+        "steps": [
+          {
+            "game": "flag_win",
+            "data": {
+              "freq": 0,
+              "points": 0
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "0 0"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "game-flag-win-module-flags",
+      "description": "No flag.win while the module runs the arena's flag game.",
+      "section": "operations-since-040",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "flags.take(2)\non('flag.win', function(freq, points) print('won') end)",
+        "steps": [
+          {
+            "game": "flag_win",
+            "data": {
+              "freq": 0,
+              "points": 10
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "flags_take": 2
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "arena-message-sound",
+      "description": "An arena message with a sound.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "server.arena_message('Checkpoint reached', 2)\nserver.arena_message('No sound', 0)\nserver.arena_message('Plain')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "arena_message": {
+                  "text": "Checkpoint reached",
+                  "sound": 2
+                }
+              },
+              {
+                "arena_message": "No sound"
+              },
+              {
+                "arena_message": "Plain"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "arena-message-sound-255",
+      "description": "Sound 255 is allowed.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "server.arena_message('Go', 255)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "arena_message": {
+                  "text": "Go",
+                  "sound": 255
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "arena-message-sound-256",
+      "description": "Sound 256 is a runtime error.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "server.arena_message('Go', 256)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "arena-message-sound-negative",
+      "description": "Sound -1 is a runtime error.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "server.arena_message('Go', -1)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "arena-message-sound-float",
+      "description": "Sound 1.5 is a runtime error.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "server.arena_message('Go', 1.5)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "arena-message-sound-string",
+      "description": "Sound '2' is a runtime error.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "server.arena_message('Go', '2')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-marker",
+      "description": "hud.marker sends HUD_MARKER: the game HUD page's worked example.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return hud.marker(0, { x = 8200, y = 7944, freq = 0, state = 'moving', radius = 96 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "hud": "04000100000820081f016000"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "hud-marker-defaults",
+      "description": "Defaults: an idle object with no team and no radius.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return hud.marker(5, { x = 10, y = 20 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "hud": "040501ffff0a001400000000"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "hud-marker-kinds",
+      "description": "Zones and waypoints.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.marker(1, { kind = 'zone', x = 4800, y = 3200, radius = 160, state = 'contested', freq = 2 })\nhud.marker(15, { kind = 'waypoint', x = 16383, y = 0, state = 'returning' })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "hud": "0401020200c012800c02a000"
+              },
+              {
+                "hud": "040f03ffffff3f0000030000"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "hud-marker-remove",
+      "description": "hud.marker(id, nil) sends a remove.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return hud.marker(2, nil)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "hud": "040200ffff00000000000000"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "hud-marker-id-16",
+      "description": "A wrong value is a runtime error: hud.marker(16, { x = 0, y = 0 }).",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.marker(16, { x = 0, y = 0 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-marker-id-negative",
+      "description": "A wrong value is a runtime error: hud.marker(-1, { x = 0, y = 0 }).",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.marker(-1, { x = 0, y = 0 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-marker-no-x",
+      "description": "A wrong value is a runtime error: hud.marker(0, { y = 0 }).",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.marker(0, { y = 0 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-marker-x-16384",
+      "description": "A wrong value is a runtime error: hud.marker(0, { x = 16384, y = 0 }).",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.marker(0, { x = 16384, y = 0 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-marker-bad-kind",
+      "description": "A wrong value is a runtime error: hud.marker(0, { kind = 'remove', x = 0, y = 0 }).",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.marker(0, { kind = 'remove', x = 0, y = 0 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-marker-bad-state",
+      "description": "A wrong value is a runtime error: hud.marker(0, { x = 0, y = 0, state = 'stuck' }).",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.marker(0, { x = 0, y = 0, state = 'stuck' })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-marker-radius-16384",
+      "description": "A wrong value is a runtime error: hud.marker(0, { x = 0, y = 0, radius = 16384 }).",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.marker(0, { x = 0, y = 0, radius = 16384 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-marker-freq-10000",
+      "description": "A wrong value is a runtime error: hud.marker(0, { x = 0, y = 0, freq = 10000 }).",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.marker(0, { x = 0, y = 0, freq = 10000 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-marker-float-y",
+      "description": "A wrong value is a runtime error: hud.marker(0, { x = 0, y = 2.5 }).",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.marker(0, { x = 0, y = 2.5 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-marker-no-table",
+      "description": "A wrong value is a runtime error: hud.marker(0, 'cart').",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.marker(0, 'cart')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-track",
+      "description": "hud.track sends HUD_TRACK: the game HUD page's worked example.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return hud.track({ progress = 24576 / 65535, freq = 1, state = 'moving', pushers = 3, reached = 1, stops = { 16384 / 65535, 32768 / 65535, 49152 / 65535 } })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "hud": "0500600100010301030040008000c0"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "hud-track-rounding",
+      "description": "progress and stops are round(value x 65535), halves up.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return hud.track({ progress = 0.375, stops = { 0.25, 0.75, 1 } })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "hud": "050060ffff000000030040ffbfffff"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "hud-track-defaults",
+      "description": "Defaults: at the start, idle, no stops.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return hud.track({})"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "hud": "050000ffff00000000"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "hud-track-remove",
+      "description": "hud.track(nil) removes the track.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "return hud.track(nil)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "hud": "050000ffffff000000"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "hud-track-sixteen-stops",
+      "description": "Sixteen stops are allowed.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "local s = {}\nfor i = 1, 16 do s[i] = i / 16 end\nreturn hud.track({ stops = s, reached = 16 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "hud": "050000ffff0000101000100020003000400050006000700080ff8fff9fffafffbfffcfffdfffefffff"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "hud-track-seventeen-stops",
+      "description": "Seventeen stops is a limit error.",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "local s = {}\nfor i = 1, 17 do s[i] = i / 17 end\nhud.track({ stops = s })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "limit"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-track-progress-above-one",
+      "description": "A wrong value is a runtime error: hud.track({ progress = 1.01 }).",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.track({ progress = 1.01 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-track-progress-negative",
+      "description": "A wrong value is a runtime error: hud.track({ progress = -0.1 }).",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.track({ progress = -0.1 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-track-stops-out-of-order",
+      "description": "A wrong value is a runtime error: hud.track({ stops = { 0.5, 0.25 } }).",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.track({ stops = { 0.5, 0.25 } })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-track-stops-equal",
+      "description": "A wrong value is a runtime error: hud.track({ stops = { 0.5, 0.5 } }).",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.track({ stops = { 0.5, 0.5 } })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-track-reached-above-stops",
+      "description": "A wrong value is a runtime error: hud.track({ stops = { 0.5 }, reached = 2 }).",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.track({ stops = { 0.5 }, reached = 2 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-track-pushers-256",
+      "description": "A wrong value is a runtime error: hud.track({ pushers = 256 }).",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.track({ pushers = 256 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-track-bad-state",
+      "description": "A wrong value is a runtime error: hud.track({ state = 'none' }).",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.track({ state = 'none' })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-track-freq-10000",
+      "description": "A wrong value is a runtime error: hud.track({ freq = 10000 }).",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.track({ freq = 10000 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-track-no-table",
+      "description": "A wrong value is a runtime error: hud.track(3).",
+      "section": "hud",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "hud.track(3)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-marker-quota",
+      "description": "hud.marker and hud.track share the action quota.",
+      "section": "action-quota",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 4000,
+              "y": 5200,
+              "alive": true,
+              "flags": 0,
+              "points": 120
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8200,
+              "y": 8000,
+              "alive": false,
+              "flags": 2,
+              "points": -15
+            }
+          ],
+          "store": {}
+        },
+        "source": "local n = 0\nfor i = 1, 60 do if hud.marker(0, { x = i, y = 0 }) then n = n + 1 end end\nfor i = 1, 60 do if hud.track({ pushers = i }) then n = n + 1 end end\nreturn n"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              100
+            ],
+            "effects": [
+              {
+                "hud": "040001ffff01000000000000"
+              },
+              {
+                "hud": "040001ffff02000000000000"
+              },
+              {
+                "hud": "040001ffff03000000000000"
+              },
+              {
+                "hud": "040001ffff04000000000000"
+              },
+              {
+                "hud": "040001ffff05000000000000"
+              },
+              {
+                "hud": "040001ffff06000000000000"
+              },
+              {
+                "hud": "040001ffff07000000000000"
+              },
+              {
+                "hud": "040001ffff08000000000000"
+              },
+              {
+                "hud": "040001ffff09000000000000"
+              },
+              {
+                "hud": "040001ffff0a000000000000"
+              },
+              {
+                "hud": "040001ffff0b000000000000"
+              },
+              {
+                "hud": "040001ffff0c000000000000"
+              },
+              {
+                "hud": "040001ffff0d000000000000"
+              },
+              {
+                "hud": "040001ffff0e000000000000"
+              },
+              {
+                "hud": "040001ffff0f000000000000"
+              },
+              {
+                "hud": "040001ffff10000000000000"
+              },
+              {
+                "hud": "040001ffff11000000000000"
+              },
+              {
+                "hud": "040001ffff12000000000000"
+              },
+              {
+                "hud": "040001ffff13000000000000"
+              },
+              {
+                "hud": "040001ffff14000000000000"
+              },
+              {
+                "hud": "040001ffff15000000000000"
+              },
+              {
+                "hud": "040001ffff16000000000000"
+              },
+              {
+                "hud": "040001ffff17000000000000"
+              },
+              {
+                "hud": "040001ffff18000000000000"
+              },
+              {
+                "hud": "040001ffff19000000000000"
+              },
+              {
+                "hud": "040001ffff1a000000000000"
+              },
+              {
+                "hud": "040001ffff1b000000000000"
+              },
+              {
+                "hud": "040001ffff1c000000000000"
+              },
+              {
+                "hud": "040001ffff1d000000000000"
+              },
+              {
+                "hud": "040001ffff1e000000000000"
+              },
+              {
+                "hud": "040001ffff1f000000000000"
+              },
+              {
+                "hud": "040001ffff20000000000000"
+              },
+              {
+                "hud": "040001ffff21000000000000"
+              },
+              {
+                "hud": "040001ffff22000000000000"
+              },
+              {
+                "hud": "040001ffff23000000000000"
+              },
+              {
+                "hud": "040001ffff24000000000000"
+              },
+              {
+                "hud": "040001ffff25000000000000"
+              },
+              {
+                "hud": "040001ffff26000000000000"
+              },
+              {
+                "hud": "040001ffff27000000000000"
+              },
+              {
+                "hud": "040001ffff28000000000000"
+              },
+              {
+                "hud": "040001ffff29000000000000"
+              },
+              {
+                "hud": "040001ffff2a000000000000"
+              },
+              {
+                "hud": "040001ffff2b000000000000"
+              },
+              {
+                "hud": "040001ffff2c000000000000"
+              },
+              {
+                "hud": "040001ffff2d000000000000"
+              },
+              {
+                "hud": "040001ffff2e000000000000"
+              },
+              {
+                "hud": "040001ffff2f000000000000"
+              },
+              {
+                "hud": "040001ffff30000000000000"
+              },
+              {
+                "hud": "040001ffff31000000000000"
+              },
+              {
+                "hud": "040001ffff32000000000000"
+              },
+              {
+                "hud": "040001ffff33000000000000"
+              },
+              {
+                "hud": "040001ffff34000000000000"
+              },
+              {
+                "hud": "040001ffff35000000000000"
+              },
+              {
+                "hud": "040001ffff36000000000000"
+              },
+              {
+                "hud": "040001ffff37000000000000"
+              },
+              {
+                "hud": "040001ffff38000000000000"
+              },
+              {
+                "hud": "040001ffff39000000000000"
+              },
+              {
+                "hud": "040001ffff3a000000000000"
+              },
+              {
+                "hud": "040001ffff3b000000000000"
+              },
+              {
+                "hud": "040001ffff3c000000000000"
+              },
+              {
+                "hud": "050000ffff00010000"
+              },
+              {
+                "hud": "050000ffff00020000"
+              },
+              {
+                "hud": "050000ffff00030000"
+              },
+              {
+                "hud": "050000ffff00040000"
+              },
+              {
+                "hud": "050000ffff00050000"
+              },
+              {
+                "hud": "050000ffff00060000"
+              },
+              {
+                "hud": "050000ffff00070000"
+              },
+              {
+                "hud": "050000ffff00080000"
+              },
+              {
+                "hud": "050000ffff00090000"
+              },
+              {
+                "hud": "050000ffff000a0000"
+              },
+              {
+                "hud": "050000ffff000b0000"
+              },
+              {
+                "hud": "050000ffff000c0000"
+              },
+              {
+                "hud": "050000ffff000d0000"
+              },
+              {
+                "hud": "050000ffff000e0000"
+              },
+              {
+                "hud": "050000ffff000f0000"
+              },
+              {
+                "hud": "050000ffff00100000"
+              },
+              {
+                "hud": "050000ffff00110000"
+              },
+              {
+                "hud": "050000ffff00120000"
+              },
+              {
+                "hud": "050000ffff00130000"
+              },
+              {
+                "hud": "050000ffff00140000"
+              },
+              {
+                "hud": "050000ffff00150000"
+              },
+              {
+                "hud": "050000ffff00160000"
+              },
+              {
+                "hud": "050000ffff00170000"
+              },
+              {
+                "hud": "050000ffff00180000"
+              },
+              {
+                "hud": "050000ffff00190000"
+              },
+              {
+                "hud": "050000ffff001a0000"
+              },
+              {
+                "hud": "050000ffff001b0000"
+              },
+              {
+                "hud": "050000ffff001c0000"
+              },
+              {
+                "hud": "050000ffff001d0000"
+              },
+              {
+                "hud": "050000ffff001e0000"
+              },
+              {
+                "hud": "050000ffff001f0000"
+              },
+              {
+                "hud": "050000ffff00200000"
+              },
+              {
+                "hud": "050000ffff00210000"
+              },
+              {
+                "hud": "050000ffff00220000"
+              },
+              {
+                "hud": "050000ffff00230000"
+              },
+              {
+                "hud": "050000ffff00240000"
+              },
+              {
+                "hud": "050000ffff00250000"
+              },
+              {
+                "hud": "050000ffff00260000"
+              },
+              {
+                "hud": "050000ffff00270000"
+              },
+              {
+                "hud": "050000ffff00280000"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    }
+  ]
+}
