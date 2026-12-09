@@ -1159,8 +1159,9 @@ fn run_request(
         && st == status::OK
     {
         let checked = match ability {
-            Some((a, item_id)) => a.check(
+            Some((a, item_id)) => abilities::check_use(
                 zone,
+                a,
                 &abilities::Use {
                     player,
                     arena,
@@ -1168,12 +1169,19 @@ fn run_request(
                     section: &section,
                 },
             ),
-            None => Err(abilities::NO_ABILITY),
+            None => abilities::Checked::Refused(abilities::NO_ABILITY),
         };
-        if let Err(msg) = checked {
-            refusal = Some(msg);
-            st = status::REFUSED;
-            out.send = vec![request.result(st)];
+        match checked {
+            abilities::Checked::Ok => {}
+            abilities::Checked::Refused(msg) => {
+                refusal = Some(msg);
+                st = status::REFUSED;
+                out.send = vec![request.result(st)];
+            }
+            abilities::Checked::Busy => {
+                st = status::BUSY;
+                out.send = vec![request.result(st)];
+            }
         }
     }
     if st == status::OK {
