@@ -31,6 +31,14 @@ pub const FILES: &[(&str, &[u8])] = &[
         "arenas/ctf/ctf.lvl",
         include_bytes!("../../../zone/arenas/ctf/ctf.lvl"),
     ),
+    (
+        "arenas/escort/arena.conf",
+        include_bytes!("../../../zone/arenas/escort/arena.conf"),
+    ),
+    (
+        "arenas/escort/escort.lvl",
+        include_bytes!("../../../zone/arenas/escort/escort.lvl"),
+    ),
     // the LVZ's source and licence travel with it, so a zone written out
     // with --init-zone carries the attribution too
     (
@@ -144,6 +152,19 @@ pub const FILES: &[(&str, &[u8])] = &[
     (
         "conf/svs/svs.conf",
         include_bytes!("../../../zone/conf/svs/svs.conf"),
+    ),
+    // the Escort example module, for the escort arena
+    (
+        "lua/escort/README.md",
+        include_bytes!("../../../examples/lua/escort/README.md"),
+    ),
+    (
+        "lua/escort/main.lua",
+        include_bytes!("../../../examples/lua/escort/main.lua"),
+    ),
+    (
+        "lua/escort/module.toml",
+        include_bytes!("../../../examples/lua/escort/module.toml"),
     ),
     // an example Lua module for the ctf arena; it runs once the zone is
     // written out with --init-zone (Lua modules are read from disk)

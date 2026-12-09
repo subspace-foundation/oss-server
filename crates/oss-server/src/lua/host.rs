@@ -125,6 +125,28 @@ impl ZoneLua {
 
 thread_local! {
     static ZONES: RefCell<HashMap<u64, ZoneLua>> = RefCell::new(HashMap::new());
+    static NO_CPU_CAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// For tests only: modules started on this thread from now on run without
+/// the per-second CPU cap, which is measured in wall-clock time and so
+/// depends on how busy the machine is (oss-server#127). The instruction,
+/// memory and per-call limits stay. Not for a zone.
+#[doc(hidden)]
+pub fn without_cpu_cap_for_tests() {
+    NO_CPU_CAP.with(|c| c.set(true));
+}
+
+/// The limits a module runs under.
+fn limits() -> Limits {
+    if NO_CPU_CAP.with(|c| c.get()) {
+        Limits {
+            cpu_per_second: None,
+            ..Limits::default()
+        }
+    } else {
+        Limits::default()
+    }
 }
 
 static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
@@ -1098,7 +1120,7 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
         &source,
         files,
         Rc::new(RefCell::new(sh)),
-        Limits::default(),
+        limits(),
         now,
         manifest,
     );
@@ -1526,7 +1548,6 @@ fn hud_holders(zone: &Zone, arena: ArenaId, pack: &str) -> std::collections::Has
         .collect()
 }
 
-/// Sends each arena's HUD state to those who are due it.
 /// Sends the arenas' markers and track that are due.
 fn send_marks(zone: &mut Zone) {
     let Some(arenas) = with_zone(zone, |zl| {
@@ -1554,6 +1575,7 @@ fn send_marks(zone: &mut Zone) {
     }
 }
 
+/// Sends each arena's HUD state, markers and track to those who are due them.
 fn send_hud_states(zone: &mut Zone) {
     send_marks(zone);
     let Some(arenas) = with_zone(zone, |zl| {

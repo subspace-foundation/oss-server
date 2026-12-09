@@ -1770,8 +1770,9 @@ fn a_flag_game_win_runs_flag_win_once_after_the_rewards() {
 }
 
 /// After a `?luareload`, a win still runs `flag.win` once, after the
-/// rewards, while the flags are off the map: it runs inside the reset, so no
-/// timer (the game's next flag spawn among them) can come first.
+/// rewards, while the flags are off the map. This doesn't line the game's
+/// next flag spawn up with the win; what keeps that spawn from coming first
+/// is that `flag.win` runs inside the reset, before any timer can.
 #[test]
 fn a_flag_game_win_after_a_reload_runs_flag_win_once_with_the_flags_off_the_map() {
     let main = "on('flag.win', function(freq, points)
@@ -1833,8 +1834,6 @@ fn marks_zone(src: &str) -> TempDir {
     temp_zone_with("game", &format!("HudPack = {PACK}\n"), &[("game", src)])
 }
 
-/// The markers (`id`, `x`, or `None` for a removal) and the tracks'
-/// pushers (`None` for a removal) in `msgs`.
 /// Markers as `(id, x)` and tracks as their pushers, `None` for removals.
 type Marks = (Vec<(u8, Option<u16>)>, Vec<Option<u8>>);
 
