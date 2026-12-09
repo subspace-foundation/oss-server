@@ -254,6 +254,26 @@ impl Event for FlagReset {
     }
 }
 
+/// The flag game ended, and every [`FlagReset`] handler has run (the rewards
+/// among them, whatever their scope or order): the same fields, fired by
+/// [`flag_reset`] right after it. The flags are still off the map, as no
+/// game has placed them for the next one yet; this is no ASSS callback.
+#[derive(Debug, Clone, Copy)]
+pub struct FlagResetDone {
+    /// Arena.
+    pub arena: ArenaId,
+    /// Winning frequency, or -1.
+    pub freq: i16,
+    /// Points.
+    pub points: i32,
+}
+
+impl Event for FlagResetDone {
+    fn arena(&self) -> Option<ArenaId> {
+        Some(self.arena)
+    }
+}
+
 #[derive(Default)]
 struct ArenaFlags {
     game: Option<Arc<dyn FlagGame>>,
@@ -642,6 +662,11 @@ pub fn flag_reset(zone: &mut Zone, a: ArenaId, freq: i16, points: i32) {
     if mode != Some(CARRY_NONE) {
         super::persist::end_interval(zone, Some(a), super::persist::Interval::Game);
     }
+    zone.fire(&FlagResetDone {
+        arena: a,
+        freq,
+        points,
+    });
 }
 
 fn on_kill(zone: &mut Zone, k: &KillAnnounced) {

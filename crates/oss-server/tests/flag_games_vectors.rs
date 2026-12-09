@@ -244,7 +244,7 @@ impl H {
             let mut regions = (*m.regions).clone();
             regions.push(MapRegion {
                 name: "noflag".to_owned(),
-                tiles,
+                tiles: std::sync::Arc::new(tiles),
                 is_base: false,
                 no_antiwarp: false,
                 no_weapons: false,

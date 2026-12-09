@@ -49,7 +49,7 @@ use crate::modules::chat::{self, Chat, ChatMessage};
 use crate::modules::core::{Action, PlayerAction};
 use crate::modules::extension::{self, ExtensionData};
 use crate::modules::flagcore::{
-    self, CARRY_ALL, Cleanup, FlagGain, FlagGame, FlagInfo, FlagLost, FlagReset, FlagState,
+    self, CARRY_ALL, Cleanup, FlagGain, FlagGame, FlagInfo, FlagLost, FlagResetDone, FlagState,
 };
 use crate::modules::game::{ChangeAdvisor, Kill, RegionChange, ShipFreqChange};
 use crate::modules::stats::{Stats, stat};
@@ -1363,9 +1363,11 @@ fn on_ball_fire(zone: &mut Zone, ev: &BallFire) {
     }
 }
 
-/// The arena's own flag game was won: `flag.win`. A reset with no winner
-/// (`?flagreset`) is no win, and a module's flag game decides its own.
-fn on_flag_reset(zone: &mut Zone, ev: &FlagReset) {
+/// The arena's own flag game was won: `flag.win`, once every `FlagReset`
+/// handler (the rewards among them) has run and before any game can place
+/// the next flags. A reset with no winner (`?flagreset`) is no win, and a
+/// module's flag game decides its own.
+fn on_flag_reset(zone: &mut Zone, ev: &FlagResetDone) {
     let Ok(freq) = u16::try_from(ev.freq) else {
         return;
     };
@@ -1373,15 +1375,8 @@ fn on_flag_reset(zone: &mut Zone, ev: &FlagReset) {
         return;
     }
     let points = i64::from(ev.points);
-    let Some(me) = owner(zone) else { return };
-    // a tick later: every FlagReset handler, the rewards among them, has
-    // run by then, whatever order they were registered in
-    let arena = ev.arena;
-    zone.set_timer(me, 1, 0, move |z| {
-        if !with_zone(z, |zl| zl.flag_owner.contains_key(&arena)).unwrap_or(true) {
-            each(z, arena, None, None, |e, now| e.flag_win(freq, points, now));
-        }
-        false
+    each(zone, ev.arena, None, None, |e, now| {
+        e.flag_win(freq, points, now)
     });
 }
 
@@ -1686,7 +1681,7 @@ impl Module for LuaModule {
         zone.on::<ExtensionData>(me, Scope::Global, on_data);
         zone.on::<ShipFreqChange>(me, Scope::Global, on_ship_freq);
         zone.on::<RegionChange>(me, Scope::Global, on_region);
-        zone.on::<FlagReset>(me, Scope::Global, on_flag_reset);
+        zone.on::<FlagResetDone>(me, Scope::Global, on_flag_reset);
         zone.on::<FlagGain>(me, Scope::Global, on_flag_gain);
         zone.on::<FlagLost>(me, Scope::Global, on_flag_lost);
         zone.on::<BallPickup>(me, Scope::Global, on_ball_pickup);

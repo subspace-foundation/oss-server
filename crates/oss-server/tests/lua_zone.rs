@@ -1769,6 +1769,51 @@ fn a_flag_game_win_runs_flag_win_once_after_the_rewards() {
     assert_eq!(texts, ["rewarded", "win 3 1000"], "{texts:?}");
 }
 
+/// After a `?luareload`, a win still runs `flag.win` once, after the
+/// rewards, while the flags are off the map: it runs inside the reset, so no
+/// timer (the game's next flag spawn among them) can come first.
+#[test]
+fn a_flag_game_win_after_a_reload_runs_flag_win_once_with_the_flags_off_the_map() {
+    let main = "on('flag.win', function(freq, points)
+  local placed = 0
+  for _, f in ipairs(flags.list()) do if f.x then placed = placed + 1 end end
+  server.arena_message('win ' .. freq .. ' ' .. points .. ' placed ' .. placed)
+end)";
+    let conf = "[Modules]\nAttachModules = fg_wz\n\
+         [Flag]\nFlagCount = 2\nSpawnX = 512\nSpawnY = 512\nSpawnRadius = 5\nDropRadius = 1\nWinDelay = 50\n";
+    let dir = temp_zone_with("watch", conf, &[("watch", main)]);
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    let b = h.join("beta-tester", false);
+    h.set_ship(a, 1);
+    h.set_ship(b, 2);
+    oss_server::modules::game::set_freq(&mut h.zone, a, 3);
+    oss_server::modules::game::set_freq(&mut h.zone, b, 1);
+    // stands for the rewards: an arena handler registered after the host's
+    let arena = h.arena();
+    h.zone.on::<oss_server::modules::flagcore::FlagReset>(
+        oss_server::registry::Owner(9999),
+        oss_server::registry::Scope::Arena(arena),
+        move |z, _| oss_server::modules::chat::message(z, a, "rewarded"),
+    );
+    h.tick(500);
+    // a reload, then the win
+    h.chat(a, "?luareload");
+    h.tick(10);
+    h.take(a);
+    h.at(a, 300, 300);
+    touch_flag(&mut h, a, 0);
+    touch_flag(&mut h, a, 1);
+    drop_flags(&mut h, a);
+    h.tick(300);
+    let texts: Vec<String> = h
+        .texts(a)
+        .into_iter()
+        .filter(|t| t == "rewarded" || t.starts_with("win "))
+        .collect();
+    assert_eq!(texts, ["rewarded", "win 3 1000 placed 0"], "{texts:?}");
+}
+
 /// `?hud x` moves marker 0 to `x` (twice, the first soon replaced), `?hud`
 /// alone removes it; `?spin n` sets the track with `n` pushers.
 const MARKS_MODULE: &str = "\
