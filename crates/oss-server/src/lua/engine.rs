@@ -291,7 +291,7 @@ impl Engine {
             return first;
         }
         let unload = self.fire("module.unload", &[], now_ms);
-        first.effects.extend(without_hud_state(unload.effects));
+        first.effects.extend(without_hud(unload.effects));
         self.script = script;
         first
     }
@@ -300,7 +300,7 @@ impl Engine {
     /// more is called.
     pub fn unload(&mut self, now_ms: u64) -> Step {
         let mut s = self.fire("module.unload", &[], now_ms);
-        s.effects = without_hud_state(s.effects);
+        s.effects = without_hud(s.effects);
         let _ = self.script.unload(now_ms);
         s
     }
@@ -330,12 +330,13 @@ fn read_settings(
         .collect())
 }
 
-/// An unloading version's effects without `hud.state`: the version that
-/// would own that state is going, so it would outlive its module.
-fn without_hud_state(effects: Vec<Out>) -> Vec<Out> {
+/// An unloading version's effects without `hud.state`, `hud.marker` and
+/// `hud.track`: the version that would own them is going, so they would
+/// outlive their module.
+fn without_hud(effects: Vec<Out>) -> Vec<Out> {
     effects
         .into_iter()
-        .filter(|o| !matches!(o, Out::HudState(_)))
+        .filter(|o| !matches!(o, Out::HudState(_) | Out::HudMark { .. }))
         .collect()
 }
 

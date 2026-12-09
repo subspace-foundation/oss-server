@@ -683,7 +683,16 @@ fn install_hud(ver: &Ver, sh: &Sh, lua: &Lua, env: &Table, host: &Host) -> mlua:
                 LuaValue::Table(t) => Some(hud_marker(&t)?),
                 _ => return Err(runtime("hud.marker takes a table or nil")),
             };
-            Ok(act(&v, &s, &h, Out::Hud(hud::marker(id, m.as_ref()))))
+            Ok(act(
+                &v,
+                &s,
+                &h,
+                Out::HudMark {
+                    mark: hud::Mark::Marker(id),
+                    payload: hud::marker(id, m.as_ref()),
+                    live: m.is_some(),
+                },
+            ))
         })?,
     )?;
     let (v, s, h) = (ver.clone(), sh.clone(), host.clone());
@@ -695,7 +704,16 @@ fn install_hud(ver: &Ver, sh: &Sh, lua: &Lua, env: &Table, host: &Host) -> mlua:
                 LuaValue::Table(t) => Some(hud_track(&t)?),
                 _ => return Err(runtime("hud.track takes a table or nil")),
             };
-            Ok(act(&v, &s, &h, Out::Hud(hud::track(tr.as_ref()))))
+            Ok(act(
+                &v,
+                &s,
+                &h,
+                Out::HudMark {
+                    mark: hud::Mark::Track,
+                    payload: hud::track(tr.as_ref()),
+                    live: tr.is_some(),
+                },
+            ))
         })?,
     )?;
     env.raw_set("hud", t)

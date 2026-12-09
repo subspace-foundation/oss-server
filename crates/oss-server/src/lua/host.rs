@@ -97,6 +97,30 @@ struct ZoneLua {
     /// Each arena map's regions, with the map's region list they came from
     /// (held, so it is compared by identity and never mistaken for another).
     regions: HashMap<ArenaId, (Arc<Vec<mapdata::MapRegion>>, Rc<Regions>)>,
+    /// Each arena's game HUD markers and track.
+    marks: HashMap<ArenaId, hud::Marks<PlayerId>>,
+}
+
+impl ZoneLua {
+    /// `owner`'s HUD state, markers and track go: it stopped or reloaded.
+    fn drop_hud(&mut self, arena: ArenaId, owner: &str) {
+        if let Some(f) = self.hud.get_mut(&arena) {
+            f.drop_owner(owner);
+        }
+        if let Some(m) = self.marks.get_mut(&arena) {
+            m.drop_owner(owner);
+        }
+    }
+
+    /// `p` left the arena: it gets the HUD again when it is back.
+    fn forget_hud(&mut self, arena: ArenaId, p: PlayerId) {
+        if let Some(f) = self.hud.get_mut(&arena) {
+            f.forget(p);
+        }
+        if let Some(m) = self.marks.get_mut(&arena) {
+            m.forget(p);
+        }
+    }
 }
 
 thread_local! {
@@ -657,9 +681,7 @@ fn apply(zone: &mut Zone, d: Done) {
         with_running(zone, d.arena, &d.module, |r| r.engine.disabled().is_some()).unwrap_or(false);
     if disabled {
         with_zone(zone, |zl| {
-            if let Some(f) = zl.hud.get_mut(&d.arena) {
-                f.drop_owner(&d.module);
-            }
+            zl.drop_hud(d.arena, &d.module);
         });
     }
     settle(zone, d.arena);
@@ -817,6 +839,18 @@ fn game_action(zone: &mut Zone, arena: ArenaId, module: &str, out: Out) {
             let now = now_ms(zone);
             with_zone(zone, |zl| {
                 zl.hud.entry(arena).or_default().set(module, state, now);
+            });
+        }
+        Out::HudMark {
+            mark,
+            payload,
+            live,
+        } => {
+            with_zone(zone, |zl| {
+                zl.marks
+                    .entry(arena)
+                    .or_default()
+                    .set(module, mark, payload, live);
             });
         }
         Out::Hud(payload) => {
@@ -1037,9 +1071,7 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
             // the new one sets its own
             if step.result.is_ok() {
                 with_zone(zone, |zl| {
-                    if let Some(f) = zl.hud.get_mut(&arena) {
-                        f.drop_owner(name);
-                    }
+                    zl.drop_hud(arena, name);
                 });
             }
             apply(
@@ -1127,9 +1159,7 @@ fn stop(zone: &mut Zone, arena: ArenaId, name: &str) {
     }
     // after its last effects: nothing it did may bring its state back
     with_zone(zone, |zl| {
-        if let Some(f) = zl.hud.get_mut(&arena) {
-            f.drop_owner(name);
-        }
+        zl.drop_hud(arena, name);
     });
 }
 
@@ -1176,6 +1206,7 @@ fn stop_all(zone: &mut Zone, arena: ArenaId) {
                 zl.arenas.remove(&arena);
                 zl.hud.remove(&arena);
                 zl.regions.remove(&arena);
+                zl.marks.remove(&arena);
             }
         });
     }
@@ -1212,9 +1243,7 @@ fn on_player(zone: &mut Zone, ev: &PlayerAction) {
         Action::LeaveArena => {
             with_zone(zone, |zl| {
                 zl.dead.remove(&ev.player);
-                if let Some(f) = zl.hud.get_mut(&arena) {
-                    f.forget(ev.player);
-                }
+                zl.forget_hud(arena, ev.player);
             });
             each(zone, arena, None, Some(ev.player), |e, now| {
                 e.fire("player.leave", std::slice::from_ref(&p), now)
@@ -1503,7 +1532,35 @@ fn hud_holders(zone: &Zone, arena: ArenaId, pack: &str) -> std::collections::Has
 }
 
 /// Sends each arena's HUD state to those who are due it.
+/// Sends the arenas' markers and track that are due.
+fn send_marks(zone: &mut Zone) {
+    let Some(arenas) = with_zone(zone, |zl| {
+        zl.marks.retain(|_, m| !m.is_empty());
+        zl.marks.keys().copied().collect::<Vec<_>>()
+    }) else {
+        return;
+    };
+    let now = now_ms(zone);
+    for arena in arenas {
+        let pack = hud_pack(zone, arena);
+        let holders = hud_holders(zone, arena, &pack);
+        let due = with_zone(zone, |zl| {
+            zl.marks
+                .get_mut(&arena)
+                .map(|m| m.due(now, &holders))
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+        for (payload, to) in due {
+            for p in to {
+                extension::send_data(zone, p, &pack, &payload);
+            }
+        }
+    }
+}
+
 fn send_hud_states(zone: &mut Zone) {
+    send_marks(zone);
     let Some(arenas) = with_zone(zone, |zl| {
         zl.hud.retain(|_, f| !f.is_empty());
         zl.hud.keys().copied().collect::<Vec<_>>()

@@ -110,6 +110,12 @@ read its own settings.
   or reloads, and the new version sets its own; a `hud.state` call in a
   `module.unload` handler is ignored. Banner and objective text must be
   UTF-8.
+  Since API 0.4.0 `hud.marker` and `hud.track` set up to 16 markers (an
+  object, a zone or a waypoint on the map) and a progress track with stops.
+  Each marker and the track go when they change, at most 10 times a second
+  (the latest value replacing one not yet sent), and to a player who enters
+  the arena or loads the pack. They go when their module stops or reloads;
+  calls in a `module.unload` handler are ignored.
   Players without the pack see none of it, so a mode should also say what
   happens in arena messages.
 

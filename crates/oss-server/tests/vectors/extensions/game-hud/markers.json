@@ -1,0 +1,884 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "game-hud",
+  "spec_version": "0.2.0",
+  "description": "0.2.0: HUD_MARKER and HUD_TRACK, decoded and encoded, with their errors.",
+  "cases": [
+    {
+      "id": "decode-marker-worked-example",
+      "description": "HUD_MARKER: the page's example, a moving cart of freq 0 with a 96-pixel radius.",
+      "section": "hud_marker-s2c-0x04",
+      "op": "decode",
+      "input": {
+        "payload_hex": "04000100000820081f016000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "marker",
+          "id": 0,
+          "kind": "object",
+          "freq": 0,
+          "x": 8200,
+          "y": 7944,
+          "state": "moving",
+          "radius": 96
+        }
+      }
+    },
+    {
+      "id": "encode-marker-worked-example",
+      "description": "HUD_MARKER: the page's example encodes to its bytes.",
+      "section": "hud_marker-s2c-0x04",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "marker",
+          "id": 0,
+          "kind": "object",
+          "freq": 0,
+          "x": 8200,
+          "y": 7944,
+          "state": "moving",
+          "radius": 96
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "04000100000820081f016000"
+        }
+      }
+    },
+    {
+      "id": "decode-marker-zone-no-freq",
+      "description": "A zone marker with no team, at the edges of the ranges.",
+      "section": "hud_marker-s2c-0x04",
+      "op": "decode",
+      "input": {
+        "payload_hex": "040f02ffffff3f000002ff3f"
+      },
+      "expect": {
+        "ok": {
+          "msg": "marker",
+          "id": 15,
+          "kind": "zone",
+          "freq": null,
+          "x": 16383,
+          "y": 0,
+          "state": "contested",
+          "radius": 16383
+        }
+      }
+    },
+    {
+      "id": "encode-marker-zone-no-freq",
+      "description": "A null freq encodes as 0xFFFF.",
+      "section": "hud_marker-s2c-0x04",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "marker",
+          "id": 15,
+          "kind": "zone",
+          "freq": null,
+          "x": 16383,
+          "y": 0,
+          "state": "contested",
+          "radius": 16383
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "040f02ffffff3f000002ff3f"
+        }
+      }
+    },
+    {
+      "id": "decode-marker-waypoint",
+      "description": "A returning waypoint of freq 9999.",
+      "section": "hud_marker-s2c-0x04",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0403030f2700028002030000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "marker",
+          "id": 3,
+          "kind": "waypoint",
+          "freq": 9999,
+          "x": 512,
+          "y": 640,
+          "state": "returning",
+          "radius": 0
+        }
+      }
+    },
+    {
+      "id": "decode-marker-idle",
+      "description": "An idle object.",
+      "section": "hud_marker-s2c-0x04",
+      "op": "decode",
+      "input": {
+        "payload_hex": "04010101006400c800002000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "marker",
+          "id": 1,
+          "kind": "object",
+          "freq": 1,
+          "x": 100,
+          "y": 200,
+          "state": "idle",
+          "radius": 32
+        }
+      }
+    },
+    {
+      "id": "decode-marker-remove",
+      "description": "A remove gives only the id.",
+      "section": "hud_marker-s2c-0x04",
+      "op": "decode",
+      "input": {
+        "payload_hex": "040200ffff00000000000000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "marker",
+          "id": 2,
+          "kind": "remove"
+        }
+      }
+    },
+    {
+      "id": "encode-marker-remove",
+      "description": "A remove is sent with freq 0xFFFF and the rest 0.",
+      "section": "hud_marker-s2c-0x04",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "marker",
+          "id": 2,
+          "kind": "remove"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "040200ffff00000000000000"
+        }
+      }
+    },
+    {
+      "id": "decode-marker-remove-ignores-fields",
+      "description": "A remove's other fields are ignored, whatever they hold.",
+      "section": "hud_marker-s2c-0x04",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0402001100ffff99990977ff"
+      },
+      "expect": {
+        "ok": {
+          "msg": "marker",
+          "id": 2,
+          "kind": "remove"
+        }
+      }
+    },
+    {
+      "id": "decode-marker-trailing-bytes",
+      "description": "Bytes after the fields are ignored.",
+      "section": "hud_marker-s2c-0x04",
+      "op": "decode",
+      "input": {
+        "payload_hex": "04000100000820081f016000abcd"
+      },
+      "expect": {
+        "ok": {
+          "msg": "marker",
+          "id": 0,
+          "kind": "object",
+          "freq": 0,
+          "x": 8200,
+          "y": 7944,
+          "state": "moving",
+          "radius": 96
+        }
+      }
+    },
+    {
+      "id": "decode-marker-short",
+      "description": "A HUD_MARKER one byte short is truncated.",
+      "section": "hud_marker-s2c-0x04",
+      "op": "decode",
+      "input": {
+        "payload_hex": "04000100000820081f0160"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-marker-type-only",
+      "description": "A lone 0x04 is truncated.",
+      "section": "hud_marker-s2c-0x04",
+      "op": "decode",
+      "input": {
+        "payload_hex": "04"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-marker-id-16",
+      "description": "A marker with id 16 is malformed.",
+      "section": "hud_marker-s2c-0x04",
+      "op": "decode",
+      "input": {
+        "payload_hex": "04100100000820081f016000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-marker-kind-4",
+      "description": "A marker with kind 4 is malformed.",
+      "section": "hud_marker-s2c-0x04",
+      "op": "decode",
+      "input": {
+        "payload_hex": "04000400000820081f016000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-marker-state-4",
+      "description": "A marker with state 4 is malformed.",
+      "section": "hud_marker-s2c-0x04",
+      "op": "decode",
+      "input": {
+        "payload_hex": "04000100000820081f046000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-marker-x-16384",
+      "description": "A marker with x 16384 is malformed.",
+      "section": "hud_marker-s2c-0x04",
+      "op": "decode",
+      "input": {
+        "payload_hex": "04000100000040081f016000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-marker-y-16384",
+      "description": "A marker with y 16384 is malformed.",
+      "section": "hud_marker-s2c-0x04",
+      "op": "decode",
+      "input": {
+        "payload_hex": "040001000008200040016000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-marker-radius-16384",
+      "description": "A marker with radius 16384 is malformed.",
+      "section": "hud_marker-s2c-0x04",
+      "op": "decode",
+      "input": {
+        "payload_hex": "04000100000820081f010040"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-marker-freq-10000",
+      "description": "A marker freq of 10000 is malformed.",
+      "section": "hud_marker-s2c-0x04",
+      "op": "decode",
+      "input": {
+        "payload_hex": "04000110270820081f016000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-marker-id-16",
+      "description": "Encoding refuses id 16.",
+      "section": "hud_marker-s2c-0x04",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "marker",
+          "id": 16,
+          "kind": "object",
+          "freq": 0,
+          "x": 8200,
+          "y": 7944,
+          "state": "moving",
+          "radius": 96
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-marker-x-16384",
+      "description": "Encoding refuses x 16384.",
+      "section": "hud_marker-s2c-0x04",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "marker",
+          "id": 0,
+          "kind": "object",
+          "freq": 0,
+          "x": 16384,
+          "y": 7944,
+          "state": "moving",
+          "radius": 96
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-marker-bad-state",
+      "description": "Encoding refuses an unknown state.",
+      "section": "hud_marker-s2c-0x04",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "marker",
+          "id": 0,
+          "kind": "object",
+          "freq": 0,
+          "x": 8200,
+          "y": 7944,
+          "state": "stuck",
+          "radius": 96
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-track-worked-example",
+      "description": "HUD_TRACK: the page's example, 37.5% along with one of three stops reached.",
+      "section": "hud_track-s2c-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0500600100010301030040008000c0"
+      },
+      "expect": {
+        "ok": {
+          "msg": "track",
+          "progress": 24576,
+          "freq": 1,
+          "state": "moving",
+          "pushers": 3,
+          "reached": 1,
+          "stops": [
+            16384,
+            32768,
+            49152
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-track-worked-example",
+      "description": "HUD_TRACK: the page's example encodes to its bytes.",
+      "section": "hud_track-s2c-0x05",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "track",
+          "progress": 24576,
+          "freq": 1,
+          "state": "moving",
+          "pushers": 3,
+          "reached": 1,
+          "stops": [
+            16384,
+            32768,
+            49152
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0500600100010301030040008000c0"
+        }
+      }
+    },
+    {
+      "id": "decode-track-no-stops",
+      "description": "A track with no stops and no team.",
+      "section": "hud_track-s2c-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "050000ffff00000000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "track",
+          "progress": 0,
+          "freq": null,
+          "state": "idle",
+          "pushers": 0,
+          "reached": 0,
+          "stops": []
+        }
+      }
+    },
+    {
+      "id": "encode-track-no-stops",
+      "description": "A track with no stops encodes in 9 bytes.",
+      "section": "hud_track-s2c-0x05",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "track",
+          "progress": 0,
+          "freq": null,
+          "state": "idle",
+          "pushers": 0,
+          "reached": 0,
+          "stops": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "050000ffff00000000"
+        }
+      }
+    },
+    {
+      "id": "decode-track-sixteen-stops",
+      "description": "Sixteen stops, all reached, at the end of the track.",
+      "section": "hud_track-s2c-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "05ffff000002ff1010a00f401fe02e803e204ec05d606d007da08c409ce0ab80bb20cbc0da60ea00fa"
+      },
+      "expect": {
+        "ok": {
+          "msg": "track",
+          "progress": 65535,
+          "freq": 0,
+          "state": "contested",
+          "pushers": 255,
+          "reached": 16,
+          "stops": [
+            4000,
+            8000,
+            12000,
+            16000,
+            20000,
+            24000,
+            28000,
+            32000,
+            36000,
+            40000,
+            44000,
+            48000,
+            52000,
+            56000,
+            60000,
+            64000
+          ]
+        }
+      }
+    },
+    {
+      "id": "decode-track-returning",
+      "description": "A returning track with stops at both ends.",
+      "section": "hud_track-s2c-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0564000200030000020000ffff"
+      },
+      "expect": {
+        "ok": {
+          "msg": "track",
+          "progress": 100,
+          "freq": 2,
+          "state": "returning",
+          "pushers": 0,
+          "reached": 0,
+          "stops": [
+            0,
+            65535
+          ]
+        }
+      }
+    },
+    {
+      "id": "decode-track-none",
+      "description": "State 255 removes the track; only the state is given.",
+      "section": "hud_track-s2c-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "050000ffffff000000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "track",
+          "state": "none"
+        }
+      }
+    },
+    {
+      "id": "encode-track-none",
+      "description": "A removal is sent with freq 0xFFFF, the rest 0 and no stops.",
+      "section": "hud_track-s2c-0x05",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "track",
+          "state": "none"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "050000ffffff000000"
+        }
+      }
+    },
+    {
+      "id": "decode-track-none-ignores-fields",
+      "description": "A removal's other fields are ignored, even a count of stops that is not there.",
+      "section": "hud_track-s2c-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "051234ffffff0909ff"
+      },
+      "expect": {
+        "ok": {
+          "msg": "track",
+          "state": "none"
+        }
+      }
+    },
+    {
+      "id": "decode-track-trailing-bytes",
+      "description": "Bytes after the stops are ignored.",
+      "section": "hud_track-s2c-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0500600100010301030040008000c000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "track",
+          "progress": 24576,
+          "freq": 1,
+          "state": "moving",
+          "pushers": 3,
+          "reached": 1,
+          "stops": [
+            16384,
+            32768,
+            49152
+          ]
+        }
+      }
+    },
+    {
+      "id": "decode-track-short-header",
+      "description": "A HUD_TRACK without its stop count is truncated.",
+      "section": "hud_track-s2c-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0500600100010301"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-track-stops-short",
+      "description": "A HUD_TRACK whose stops end early is truncated.",
+      "section": "hud_track-s2c-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0500600100010301030040008000"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-track-seventeen-stops",
+      "description": "Seventeen stops is malformed.",
+      "section": "hud_track-s2c-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "05ffff000002ff1011a00f401fe02e803e204ec05d606d007da08c409ce0ab80bb20cbc0da60ea00fae8fd"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "decode-track-reached-above-stops",
+      "description": "More stops reached than there are is malformed.",
+      "section": "hud_track-s2c-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0500600100010304030040008000c0"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-track-equal-stops",
+      "description": "Two stops at the same position are malformed.",
+      "section": "hud_track-s2c-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0500600100010301030040004000c0"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-track-stops-out-of-order",
+      "description": "Stops out of order are malformed.",
+      "section": "hud_track-s2c-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0500600100010301030040640000c0"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-track-state-4",
+      "description": "Track state 4 is malformed.",
+      "section": "hud_track-s2c-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0500600100040301030040008000c0"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-track-state-254",
+      "description": "Track state 254 is malformed.",
+      "section": "hud_track-s2c-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0500600100fe0301030040008000c0"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-track-freq-10000",
+      "description": "A track freq of 10000 is malformed.",
+      "section": "hud_track-s2c-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0500601027010301030040008000c0"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-track-reached-above-stops",
+      "description": "Encoding refuses more stops reached than there are.",
+      "section": "hud_track-s2c-0x05",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "track",
+          "progress": 24576,
+          "freq": 1,
+          "state": "moving",
+          "pushers": 3,
+          "reached": 4,
+          "stops": [
+            16384,
+            32768,
+            49152
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-track-stops-out-of-order",
+      "description": "Encoding refuses stops out of order.",
+      "section": "hud_track-s2c-0x05",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "track",
+          "progress": 24576,
+          "freq": 1,
+          "state": "moving",
+          "pushers": 3,
+          "reached": 1,
+          "stops": [
+            2,
+            1
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-track-seventeen-stops",
+      "description": "Encoding refuses seventeen stops.",
+      "section": "hud_track-s2c-0x05",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "track",
+          "progress": 65535,
+          "freq": 0,
+          "state": "contested",
+          "pushers": 255,
+          "reached": 0,
+          "stops": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unknown-type-six",
+      "description": "Type 0x06 is not a message of this page.",
+      "section": "payload",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06"
+      },
+      "expect": {
+        "error": "unknown_msg"
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}
