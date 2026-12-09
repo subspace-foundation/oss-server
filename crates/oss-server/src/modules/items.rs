@@ -873,7 +873,9 @@ fn clip(s: &str, max: usize) -> &str {
 
 /// Sends `REWARD` to a pack holder in an arena where the shop runs. A delta
 /// beyond the field's `i32` range is sent as the nearest `i32`; a change of
-/// nothing is not sent.
+/// nothing is not sent. Control characters are taken out of the text (chat
+/// bytes 0x80-0x9F read as Latin-1 are C1 controls) before it is cut to
+/// [`shop::MAX_REWARD_TEXT`] bytes.
 fn send_reward(zone: &mut Zone, player: PlayerId, money: i64, exp: i64, notice: &Notice) {
     let sat = |v: i64| i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX });
     let (money_delta, exp_delta) = (sat(money), sat(exp));
@@ -893,7 +895,10 @@ fn send_reward(zone: &mut Zone, player: PlayerId, money: i64, exp: i64, notice: 
         money_delta,
         exp_delta,
         reason: notice.reason,
-        text: clip(&notice.text, shop::MAX_REWARD_TEXT).to_string(),
+        text: {
+            let clean: String = notice.text.chars().filter(|c| !c.is_control()).collect();
+            clip(&clean, shop::MAX_REWARD_TEXT).to_string()
+        },
     });
     send_msg(zone, player, &pack, &m);
 }

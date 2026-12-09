@@ -1068,6 +1068,21 @@ impl H {
     }
 }
 
+impl H {
+    /// A public command with raw (Latin-1) text bytes.
+    fn command_bytes(&mut self, p: PlayerId, text: &[u8]) {
+        let mut buf = Vec::new();
+        c2s::C2SChat(ChatBody {
+            kind: chat_type::PUBLIC,
+            sound: 0,
+            pid: 0,
+            text: text.to_vec(),
+        })
+        .encode(&mut buf);
+        self.send(p, &buf);
+    }
+}
+
 fn reward(money_delta: i32, exp_delta: i32, reason: u8, text: &str) -> ShopMessage {
     ShopMessage::Reward(Reward {
         money_delta,
@@ -1247,5 +1262,68 @@ fn staff_changes_send_clamped_staff_rewards_and_nothing_for_no_change() {
     assert!(
         matches!(&got[0], ShopMessage::Reward(r) if r.text.len() == 64),
         "{got:?}"
+    );
+}
+
+#[test]
+fn reward_text_drops_controls_and_is_cut_on_a_character() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let (a, b, _) = reward_arena(&mut h);
+    // "x" then 40 Latin-1 e-acutes (2 bytes each in UTF-8): 81 bytes, cut to
+    // 63 so no character is split.
+    let mut cmd = b"?give beta-pilot:1 x".to_vec();
+    cmd.extend([0xE9; 40]);
+    h.command_bytes(a, &cmd);
+    let text = match &h.take(b).shop[0] {
+        ShopMessage::Reward(r) => r.text.clone(),
+        m => panic!("{m:?}"),
+    };
+    assert_eq!(text.len(), 63);
+    assert_eq!(text, format!("x{}", "\u{e9}".repeat(31)));
+    // C1 controls (Latin-1 0x80-0x9F) are taken out; chat itself already
+    // turns C0 ones into '_'.
+    h.command_bytes(a, b"?give beta-pilot:1 a\x85b\x9bc\x07d");
+    assert_eq!(h.take(b).shop[0], reward(1, 0, reason::STAFF, "abc_d"));
+}
+
+#[test]
+fn a_player_listed_twice_gets_one_summed_reward() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let (a, _, _) = reward_arena(&mut h);
+    let n = items::Notice::new(reason::OTHER, "test");
+    let out = items::reward_wallets(&mut h.zone, &[(a, 10, 1), (a, 5, 2)], "test", &n);
+    assert_eq!(out[0].map(|x| (x.money, x.money_delta)), Some((1010, 10)));
+    assert_eq!(out[1].map(|x| (x.money, x.money_delta)), Some((1015, 5)));
+    h.tick(1);
+    assert_eq!(
+        h.take(a).shop,
+        vec![reward(15, 3, reason::OTHER, "test"), inv(1015, 3)]
+    );
+}
+
+#[test]
+fn reward_deltas_beyond_i32_saturate() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let (a, _, _) = reward_arena(&mut h);
+    let n = items::Notice::new(reason::OTHER, "");
+    let max = i64::from(u32::MAX);
+    items::reward_wallets(&mut h.zone, &[(a, max, max)], "test", &n);
+    h.tick(1);
+    assert_eq!(
+        h.take(a).shop,
+        vec![
+            reward(i32::MAX, i32::MAX, reason::OTHER, ""),
+            inv(u32::MAX, u32::MAX)
+        ]
+    );
+    let out = items::reward_wallets(&mut h.zone, &[(a, -max, 0)], "test", &n);
+    assert_eq!(out[0].map(|x| x.money_delta), Some(-max));
+    h.tick(1);
+    assert_eq!(
+        h.take(a).shop,
+        vec![reward(i32::MIN, 0, reason::OTHER, ""), inv(0, u32::MAX)]
     );
 }

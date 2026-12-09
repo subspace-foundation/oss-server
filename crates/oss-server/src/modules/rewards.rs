@@ -363,18 +363,18 @@ const NOT_GLOBAL: &str = "Wallets are zone-wide: this needs zone-wide staff righ
 /// `<amount> [reason]`.
 fn amount_and_reason(params: &str) -> Option<(&str, &str)> {
     let params = params.trim();
-    let (n, reason) = params
+    let (n, note) = params
         .split_once(char::is_whitespace)
         .unwrap_or((params, ""));
-    (!n.is_empty()).then(|| (n, reason.trim()))
+    (!n.is_empty()).then(|| (n, note.trim()))
 }
 
-fn staff_reason(zone: &Zone, inv: &Invocation<'_>, what: &str, reason: &str) -> String {
+fn staff_reason(zone: &Zone, inv: &Invocation<'_>, what: &str, note: &str) -> String {
     let by = name_of(zone, inv.sender);
-    if reason.is_empty() {
+    if note.is_empty() {
         format!("{what} by {by}")
     } else {
-        format!("{what} by {by}: {reason}")
+        format!("{what} by {by}: {note}")
     }
 }
 
@@ -399,7 +399,7 @@ fn c_adjust(zone: &mut Zone, inv: &Invocation<'_>, kind: Adjust) {
         Adjust::Exp => "Usage: ?giveexp <amount> [reason]",
         Adjust::SetMoney => "Usage: ?setmoney <amount> [reason]",
     };
-    let Some((n, reason)) = amount_and_reason(rest) else {
+    let Some((n, note)) = amount_and_reason(rest) else {
         return message(zone, me, usage);
     };
     let (Some(now_money), Some(now_exp)) = (items::money(zone, who), items::exp(zone, who)) else {
@@ -434,8 +434,8 @@ fn c_adjust(zone: &mut Zone, inv: &Invocation<'_>, kind: Adjust) {
             &format!("{name} already has {now_money}. Experience: {now_exp}."),
         );
     }
-    let why = staff_reason(zone, inv, what, reason);
-    let notice = Notice::new(reason::STAFF, reason);
+    let why = staff_reason(zone, inv, what, note);
+    let notice = Notice::new(reason::STAFF, note);
     match items::reward_wallets(zone, &[(who, money, exp)], &why, &notice)
         .into_iter()
         .next()
