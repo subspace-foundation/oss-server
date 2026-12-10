@@ -57,7 +57,14 @@ local function load_items(categories)
   for i, e in ipairs(catalog) do
     local info, code = items.info(e.key)
     if not info then
-      error('catalogue item ' .. i .. " ('" .. tostring(e.key) .. "'): " .. tostring(code), 0)
+      local why = tostring(code)
+      if code == 'not_allowed' then
+        why = 'the module has no access to it: list it in [Ledger.shop] Items'
+          .. " (or the feature bundle's [uses] ledger)"
+      elseif code == 'unknown_item' then
+        why = 'no item in the zone has this Key'
+      end
+      error('catalogue item ' .. i .. " ('" .. tostring(e.key) .. "'): " .. why, 0)
     end
     if not categories[e.category] then
       error('catalogue item ' .. i .. " ('" .. e.key .. "'): no category " .. tostring(e.category)

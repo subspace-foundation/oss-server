@@ -10,16 +10,17 @@
 --   props        what the window shows it changes, { setting, change } pairs;
 --                a description only: the item's effect is the zone's [ItemN]
 return {
+  -- the init zone's sample items (conf/items.conf), priced by the module
   {
-    key = 'cell', category = 1, name = 'Power Cell',
-    description = 'More energy for the hull it is fitted to.',
+    key = 'cell', category = 1, name = 'Capacitor Bank',
+    description = 'A spare bank of cells: more energy.',
     buy = 300, sell = 150, ships = 'all',
-    props = { { 'energy', 200 } },
+    props = { { 'energy', 150 } },
   },
   {
-    key = 'plating', category = 1, name = 'Hull Plating',
-    description = 'A heavier hull. Warbird and Javelin only.',
-    buy = 800, sell = 0, ships = { 1, 2 },
-    props = { { 'energy', 400 }, { 'speed', -200 } },
+    key = 'frame', category = 1, name = 'Stripped Frame',
+    description = 'Faster, but holds less energy. Bought only, never sold back.',
+    buy = 800, sell = 0, ships = { 1, 2, 3, 6 },
+    props = { { 'speed', 400 }, { 'energy', -120 } },
   },
 }

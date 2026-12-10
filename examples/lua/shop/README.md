@@ -10,8 +10,9 @@ money and the items (lua-server-api 0.7).
   zone's item catalogue, each with a category, a name, a description, buy and
   sell prices, the ships that may own it and the props the shop window shows.
   An item's number and the most a hull holds come from the zone
-  (`items.info`), so they match `INVENTORY`. A key the zone doesn't have stops
-  the module with an error naming it.
+  (`items.info`), so they match `INVENTORY`. A key the zone doesn't have, or
+  one the module has no ledger access to, stops the module with an error
+  naming it and saying which.
 - **The pack.** A pack holder is sent `CATALOG` (by `server.send_large`) on
   entering the arena, and again when the pack asks (`CATALOG_REQ`, at most
   once in 10 seconds). `INVENTORY` comes from the ledger.
@@ -38,8 +39,10 @@ money and the items (lua-server-api 0.7).
 ## Setting up
 
 Copy this folder into the zone's `lua/` folder (the init zone, `--init-zone`,
-has it there already, switched off). Give every item in the catalogue a `Key`
-in `global.conf`, then add to the arena:
+has it there already, switched off). Every item in the catalogue needs a
+`Key` in the zone's item catalogue; the init zone's sample items
+(`conf/items.conf`) have `cell` and `frame`, the two the example sells. Then
+add to the arena:
 
 ```ini
 ; arena.conf
@@ -50,7 +53,7 @@ Shop = 0                   ; the native shop off; wallets and INVENTORY stay
 [Lua]
 Modules = shop:example.shop
 [Ledger.shop]
-Items = cell plating       ; the catalogue's keys
+Items = cell frame         ; the catalogue's keys
 SpendPerPlayerHour = 5000  ; money a player may spend in an hour
 ItemsPerPlayerHour = 10    ; items a player may buy in an hour
 EarnPerPlayerHour = 2500   ; money a player may be paid for selling in an hour

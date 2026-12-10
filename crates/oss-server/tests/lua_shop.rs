@@ -39,7 +39,7 @@ const MAP: &[u8] = include_bytes!("../../../zone/arenas/escort/escort.lvl");
 const STORE: &str = "AttackStart";
 
 // The zone's catalogue numbers the items in another order than the module's
-// list: plating is 1, cell is 2.
+// list: frame is 1, cell is 2.
 const GLOBAL: &str = "\
 [Chat]
 MessageReliable = 1
@@ -49,8 +49,8 @@ Optional = example.shop 1.0.0
 StartMoney = 1000
 Category1 = Hull
 [Item1]
-Name = Plating
-Key = plating
+Name = Frame
+Key = frame
 Category = 1
 Buy = 1
 Ships = all
@@ -76,7 +76,7 @@ Shop = 0
 [Lua]
 Modules = shop:example.shop
 [Ledger.shop]
-Items = cell plating
+Items = cell frame
 SpendPerPlayerHour = 1000
 ItemsPerPlayerHour = 10
 EarnPerPlayerHour = 1000
@@ -392,7 +392,7 @@ impl H {
     }
 }
 
-const PLATING: u16 = 1;
+const FRAME: u16 = 1;
 const CELL: u16 = 2;
 
 /// The shop messages in what a player was sent.
@@ -452,13 +452,13 @@ fn a_pack_holder_is_sent_the_catalogue_its_ids_matching_inventory() {
     assert_eq!(
         items,
         [
-            (CELL, "Power Cell", 300, 150, 3, 0xff),
-            (PLATING, "Hull Plating", 800, 0, 1, 0b11),
+            (CELL, "Capacitor Bank", 300, 150, 3, 0xff),
+            (FRAME, "Stripped Frame", 800, 0, 1, 0b10_0111),
         ]
     );
     assert_eq!(c.items[0].props[0].key, "energy");
-    assert_eq!(c.items[0].props[0].delta, 200);
-    assert_eq!(c.items[1].props[1].delta, -200);
+    assert_eq!(c.items[0].props[0].delta, 150);
+    assert_eq!(c.items[1].props[1].delta, -120);
     assert!(!c.items[0].usable);
     // the ledger's INVENTORY uses the same numbers
     h.ship(p, 0);
@@ -507,7 +507,7 @@ fn a_buy_and_a_sell_are_each_one_transaction_answered_with_result_then_inventory
                     (r.action, r.status, r.item_id),
                     (Action::Buy, status::OK, CELL)
                 );
-                assert_eq!(r.message, "Bought 2 Power Cell for 600.");
+                assert_eq!(r.message, "Bought 2 Capacitor Bank for 600.");
                 "result"
             }
             ShopMessage::Inventory(i) => {
@@ -566,17 +566,17 @@ fn each_refusal_comes_in_the_pages_order() {
     };
     let got = h.buy(p, 99, 1);
     assert_eq!(st(&mut h, got), status::UNKNOWN_ITEM);
-    let got = h.sell(p, PLATING, 1);
+    let got = h.sell(p, FRAME, 1);
     assert_eq!(st(&mut h, got), status::NOT_FOR_SALE);
     let got = h.buy(p, CELL, 9);
     assert_eq!(st(&mut h, got), status::WRONG_SHIP, "spectating");
     let got = h.sell(p, CELL, 9);
     assert_eq!(st(&mut h, got), status::WRONG_SHIP, "spectating");
-    // a Spider can't own plating
-    h.ship(p, 2);
+    // a Leviathan can't own the frame
+    h.ship(p, 3);
     h.at(p, outside);
     h.take(p);
-    let got = h.buy(p, PLATING, 5);
+    let got = h.buy(p, FRAME, 5);
     assert_eq!(st(&mut h, got), status::WRONG_SHIP);
     // outside the store
     let got = h.buy(p, CELL, 9);
@@ -590,7 +590,7 @@ fn each_refusal_comes_in_the_pages_order() {
     assert_eq!(st(&mut h, got), status::MAX_COUNT);
     let got = h.sell(p, CELL, 1);
     assert_eq!(st(&mut h, got), status::NOT_OWNED);
-    assert_eq!((h.money(p), h.held(p, 2)), (1000, 0));
+    assert_eq!((h.money(p), h.held(p, 3)), (1000, 0));
 }
 
 #[test]
@@ -598,8 +598,8 @@ fn no_money_and_busy() {
     let dir = temp_zone(&arena("Burst = 3\nWindowSecs = 5\n"));
     let mut h = H::new(&dir);
     let p = h.join("alpha-pilot", true, 0);
-    // 1000 money, cells at 300: three would cost 900, the plating 800
-    assert_eq!(result_of(&h.buy(p, PLATING, 1)).1, status::OK);
+    // 1000 money, cells at 300: three would cost 900, the frame 800
+    assert_eq!(result_of(&h.buy(p, FRAME, 1)).1, status::OK);
     assert_eq!(result_of(&h.buy(p, CELL, 1)).1, status::NO_MONEY);
     assert_eq!(result_of(&h.buy(p, 99, 1)).1, status::UNKNOWN_ITEM);
     // the fourth request in 5 seconds is busy, before any other check
@@ -667,7 +667,7 @@ fn players_without_the_pack_trade_by_command() {
     let list = h.command(p, "?shop");
     assert_eq!(list.len(), 2, "{list:?}");
     assert!(
-        list[0].starts_with("Power Cell (cell): buy 300, sell 150."),
+        list[0].starts_with("Capacitor Bank (cell): buy 300, sell 150."),
         "{list:?}"
     );
     assert!(
@@ -675,10 +675,13 @@ fn players_without_the_pack_trade_by_command() {
         "{list:?}"
     );
     assert_eq!(
-        h.command(p, "?buy power 2"),
-        ["Bought 2 Power Cell for 600."]
+        h.command(p, "?buy capacitor 2"),
+        ["Bought 2 Capacitor Bank for 600."]
     );
-    assert_eq!(h.command(p, "?sell cell"), ["Sold 1 Power Cell for 150."]);
+    assert_eq!(
+        h.command(p, "?sell cell"),
+        ["Sold 1 Capacitor Bank for 150."]
+    );
     assert_eq!((h.money(p), h.held(p, 0)), (550, 1));
     let no = h.command(p, "?buy cell 3");
     assert_eq!(no.len(), 1);
@@ -714,6 +717,30 @@ fn the_init_zone_ships_the_shop_switched_off() {
     ] {
         assert!(names.contains(&f), "{f} is written");
     }
+    // the catalogue's keys are in the init zone's sample items, so the
+    // example runs once it is switched on
+    let file = |name: &str| {
+        let (_, d) = FILES.iter().find(|(p, _)| *p == name).expect(name);
+        String::from_utf8_lossy(d).into_owned()
+    };
+    let items = file("conf/items.conf");
+    let keys: Vec<String> = items
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("Key = ").map(str::to_owned))
+        .collect();
+    let catalog = file("lua/shop/scripts/catalog.lua");
+    let mut sold = 0;
+    for l in catalog.lines() {
+        if let Some(rest) = l.trim().strip_prefix("key = '") {
+            let key = rest.split('\'').next().expect("key");
+            assert!(
+                keys.iter().any(|k| k == key),
+                "conf/items.conf has no Key = {key}"
+            );
+            sold += 1;
+        }
+    }
+    assert_eq!(sold, 2);
     for (path, data) in FILES.iter().filter(|(p, _)| p.ends_with(".conf")) {
         let text = String::from_utf8_lossy(data);
         let mut section = String::new();
