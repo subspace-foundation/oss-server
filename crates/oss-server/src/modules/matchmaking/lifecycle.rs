@@ -8,7 +8,7 @@ use super::{
 };
 use crate::arena::ArenaId;
 use crate::modules::core::{Action, PlayerAction};
-use crate::modules::game::{ShipFreqChange, set_ship_and_freq};
+use crate::modules::game::{Kill, ShipFreqChange, set_ship_and_freq};
 use crate::player::{PlayerId, Ship};
 use crate::registry::{Owner, Scope};
 use crate::time::{TICKS_PER_SECOND, Ticks};
@@ -55,6 +55,9 @@ pub(crate) struct Slot {
     /// While it waits for a substitute: who left it, whose place the
     /// substitute takes (the mode's `subbed` is told).
     vacated: String,
+    /// The slot's player's kills and deaths in the match so far.
+    kills: u32,
+    deaths: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -233,6 +236,8 @@ pub(crate) fn create(zone: &mut Zone, qi: usize, teams: Vec<Vec<Waiting>>) -> bo
                 opened_at: None,
                 parked: false,
                 vacated: String::new(),
+                kills: 0,
+                deaths: 0,
             });
         }
         team_states.push(TeamState {
@@ -555,6 +560,7 @@ fn vacate(zone: &mut Zone, id: MatchId, t: usize, i: usize, hold: bool) -> Optio
         played += now.0.saturating_sub(since.0);
     }
     let name = s.name.clone();
+    let (kills, deaths) = (s.kills, s.deaths);
     let freq = m.teams[t].freq;
     if hold {
         let decided = match super::mode_of(zone, &q.mode) {
@@ -569,6 +575,8 @@ fn vacate(zone: &mut Zone, id: MatchId, t: usize, i: usize, hold: bool) -> Optio
         Played {
             name,
             ticks: played,
+            kills,
+            deaths,
         },
     ));
     let s = &mut mm.teams[t].slots[i];
@@ -581,6 +589,8 @@ fn vacate(zone: &mut Zone, id: MatchId, t: usize, i: usize, hold: bool) -> Optio
     s.played = 0;
     s.rating = None;
     s.lives = None;
+    s.kills = 0;
+    s.deaths = 0;
     pid
 }
 
@@ -958,6 +968,8 @@ fn close(
                 .map(|s| Played {
                     name: s.name.clone(),
                     ticks: s.played + s.since.map_or(0, |since| now.0.saturating_sub(since.0)),
+                    kills: s.kills,
+                    deaths: s.deaths,
                 })
                 .collect();
             v.extend(
@@ -979,11 +991,27 @@ fn close(
         reason,
         rated: rated && m.phase == Phase::Playing,
         ticks: m.started.map_or(0, |s| now.0.saturating_sub(s.0)),
+        mode: q.mode.clone(),
     };
-    let changes = super::ratings(zone).record(zone, &result);
+    let ratings = super::ratings(zone);
+    let changes = ratings.record(zone, &result);
     let players = m.players();
     for &p in &players {
         tell(zone, p, text);
+    }
+    // a rated duel: each player's new rating and record
+    if result.rated && q.mode == super::DUEL_MODE {
+        for &p in &players {
+            let name = name_of(zone, p);
+            let Some(d) = ratings.duel_stats(zone, &name) else {
+                continue;
+            };
+            let change = changes
+                .iter()
+                .find(|(n, _, _)| n.eq_ignore_ascii_case(&name))
+                .map_or(0, |(_, _, c)| *c);
+            tell(zone, p, &super::commands::duel_line(&d, change));
+        }
     }
     let end = MatchEnd {
         id,
@@ -1248,6 +1276,27 @@ fn guard_freq(zone: &mut Zone, ev: &ShipFreqChange) {
     }
 }
 
+/// A kill in a match being played: the killer's and the killed's slots
+/// count it, when they play in it in that arena.
+fn on_kill(zone: &mut Zone, ev: &Kill) {
+    let Some(arena) = zone.arenas.get(ev.arena).map(|a| a.name.clone()) else {
+        return;
+    };
+    for m in st(zone).matches.values_mut() {
+        if m.phase != Phase::Playing || !m.arena.eq_ignore_ascii_case(&arena) {
+            continue;
+        }
+        for s in m.teams.iter_mut().flat_map(|t| t.slots.iter_mut()) {
+            if s.pid == Some(ev.killer) && ev.killer != ev.killed {
+                s.kills = s.kills.saturating_add(1);
+            }
+            if s.pid == Some(ev.killed) {
+                s.deaths = s.deaths.saturating_add(1);
+            }
+        }
+    }
+}
+
 pub(crate) fn install(zone: &mut Zone, me: Owner) {
     zone.on::<PlayerAction>(me, Scope::Global, |z, ev| match ev.action {
         Action::EnterArena => {
@@ -1267,6 +1316,7 @@ pub(crate) fn install(zone: &mut Zone, me: Owner) {
         _ => {}
     });
     zone.on::<ShipFreqChange>(me, Scope::Global, on_ship);
+    zone.on::<Kill>(me, Scope::Global, on_kill);
     zone.set_timer(me, TICKS_PER_SECOND, TICKS_PER_SECOND, second);
 }
 

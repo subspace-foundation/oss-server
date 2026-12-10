@@ -174,6 +174,19 @@ pub const FILES: &[(&str, &[u8])] = &[
         "lua/ctf/module.toml",
         include_bytes!("../../../examples/lua/ctf/module.toml"),
     ),
+    // the Duel example module, a matchmaking mode; no arena runs it by default
+    (
+        "lua/duel/README.md",
+        include_bytes!("../../../examples/lua/duel/README.md"),
+    ),
+    (
+        "lua/duel/main.lua",
+        include_bytes!("../../../examples/lua/duel/main.lua"),
+    ),
+    (
+        "lua/duel/module.toml",
+        include_bytes!("../../../examples/lua/duel/module.toml"),
+    ),
     // the Escort example module, for the escort arena
     (
         "lua/escort/README.md",
@@ -213,19 +226,6 @@ pub const FILES: &[(&str, &[u8])] = &[
     (
         "lua/hold-base/module.toml",
         include_bytes!("../../../examples/lua/hold-base/module.toml"),
-    ),
-    // the lives duel example module, a matchmaking mode; no arena runs it by default
-    (
-        "lua/lives-duel/README.md",
-        include_bytes!("../../../examples/lua/lives-duel/README.md"),
-    ),
-    (
-        "lua/lives-duel/main.lua",
-        include_bytes!("../../../examples/lua/lives-duel/main.lua"),
-    ),
-    (
-        "lua/lives-duel/module.toml",
-        include_bytes!("../../../examples/lua/lives-duel/module.toml"),
     ),
     // the shop example module, switched off: see its README
     (

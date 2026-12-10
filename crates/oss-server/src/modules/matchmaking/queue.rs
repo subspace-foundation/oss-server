@@ -175,10 +175,7 @@ fn read_queue(zone: &Zone, name: &str) -> Result<QueueConf, &'static str> {
     Ok(QueueConf {
         name: name.to_owned(),
         description,
-        mode: g
-            .get(&sec, "Mode")
-            .unwrap_or(super::team_versus::NAME)
-            .to_ascii_lowercase(),
+        mode: mode_of_queue(name, g.get(&sec, "Mode")),
         teams: teams as usize,
         size: size as usize,
         arena: g.get(&sec, "Arena").unwrap_or(name).to_owned(),
@@ -209,6 +206,21 @@ fn names(zone: &mut Zone) -> String {
     } else {
         n.join(", ")
     }
+}
+
+/// A queue's `Mode`, lower case: `team-versus` when unset, and the Duel
+/// mode's old name, `lives-duel`, as `duel` (its queues keep their rating
+/// groups, so their ratings stay).
+fn mode_of_queue(queue: &str, mode: Option<&str>) -> String {
+    let mode = mode
+        .unwrap_or(super::team_versus::NAME)
+        .to_ascii_lowercase();
+    if mode == super::OLD_DUEL_MODE {
+        tracing::warn!(target: "matchmaking", queue,
+            "Mode = lives-duel is now called duel; reading it as duel");
+        return super::DUEL_MODE.to_owned();
+    }
+    mode
 }
 
 fn name_of(zone: &Zone, p: PlayerId) -> String {

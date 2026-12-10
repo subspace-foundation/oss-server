@@ -95,3 +95,4 @@ cmd_ready
 cmd_return
 cmd_sub
 cmd_requestsub
+cmd_duelstats

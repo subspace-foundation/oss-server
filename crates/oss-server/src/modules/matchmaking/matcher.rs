@@ -53,12 +53,12 @@ use std::sync::{Arc, Mutex};
 
 use oss_mm::rating::{self, Model, PLACEMENT_MATCHES, Rating, Seasons};
 use oss_mm::store::{
-    Failure, Hold, MatchPlayer, MatchRecord, MemoryStore, PlayerRating, Refused, Snapshot,
-    SqliteStore, Store, Write, Writer,
+    DuelStats as StoredDuel, Failure, Hold, MatchPlayer, MatchRecord, MemoryStore, PlayerRating,
+    Refused, Snapshot, SqliteStore, Store, Write, Writer,
 };
 
 use super::queue::{say, st};
-use super::{EndReason, MatchResult, Matcher, RatingChange, Ratings, Waiting};
+use super::{DuelStats, EndReason, MatchResult, Matcher, RatingChange, Ratings, Waiting};
 use crate::player::PlayerId;
 use crate::registry::Owner;
 use crate::time::{TICKS_PER_SECOND, Ticks};
@@ -440,6 +440,8 @@ pub(crate) struct Book {
     /// Holds by lower-case name, from the last [`HOLD_WINDOW`] seconds.
     pub(crate) holds: HashMap<String, Vec<Hold>>,
     manual: HashMap<String, u32>,
+    /// Duel records by lower-case name.
+    duels: HashMap<String, StoredDuel>,
     monthly: Vec<String>,
     next_match: u64,
     model: Model,
@@ -457,6 +459,7 @@ impl Default for Book {
             ratings: HashMap::new(),
             holds: HashMap::new(),
             manual: HashMap::new(),
+            duels: HashMap::new(),
             monthly: Vec::new(),
             next_match: 1,
             model: Model::default(),
@@ -785,9 +788,102 @@ impl Ratings for StoredRatings {
             reason: reason_name(result.reason, result.rated).to_owned(),
             players,
         };
+        // a rated duel: each player's record, with the match
+        if result.mode == super::DUEL_MODE && result.rated && after.is_some() {
+            for (t, (freq, played)) in result.teams.iter().enumerate() {
+                for (k, p) in played.iter().enumerate() {
+                    let key = teams[t][k].0.clone();
+                    let outcome = match result.winner {
+                        None => Outcome::Draw,
+                        Some(w) if w == *freq => Outcome::Win,
+                        Some(_) => Outcome::Loss,
+                    };
+                    let rating = b
+                        .ratings
+                        .get(&(key.clone(), group.clone()))
+                        .and_then(|r| rating::display(r.rating, r.games));
+                    let mut d = b.duels.get(&key).cloned().unwrap_or_else(|| StoredDuel {
+                        player: key.clone(),
+                        ..StoredDuel::default()
+                    });
+                    add_duel(&mut d, group, outcome, p.kills, p.deaths, rating);
+                    writes.push(Write::DuelStats(d.clone()));
+                    b.duels.insert(key, d);
+                }
+            }
+        }
         writes.insert(0, Write::Match(record));
         submit(zone, Write::Batch(writes));
         changes
+    }
+
+    fn duel_stats(&self, zone: &mut Zone, name: &str) -> Option<DuelStats> {
+        let now = unix(zone);
+        let b = book(zone);
+        let key = name.to_ascii_lowercase();
+        let d = b.duels.get(&key)?.clone();
+        let row = b.current(&key, &d.group, now);
+        let r = b.decayed(&row, now);
+        Some(DuelStats {
+            name: name.to_owned(),
+            played: d.played,
+            wins: d.wins,
+            losses: d.losses,
+            draws: d.draws,
+            kills: d.kills,
+            deaths: d.deaths,
+            rating: rating::display(r, row.games),
+            uncertainty: (rating::DISPLAY_SCALE * r.sigma)
+                .round()
+                .clamp(0.0, f64::from(u16::MAX)) as u16,
+            best_rating: d.best_rating,
+            streak: d.streak,
+            best_streak: d.best_streak,
+            placement_left: PLACEMENT_MATCHES.saturating_sub(row.games),
+        })
+    }
+}
+
+/// How a duel went for one player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Win,
+    Loss,
+    Draw,
+}
+
+/// Adds one rated duel to a player's record: `rating` is their displayed
+/// rating after it, `None` while placing. A win extends the streak; a loss
+/// or a draw ends it.
+pub fn add_duel(
+    d: &mut StoredDuel,
+    group: &str,
+    outcome: Outcome,
+    kills: u32,
+    deaths: u32,
+    rating: Option<u16>,
+) {
+    d.group = group.to_owned();
+    d.played = d.played.saturating_add(1);
+    d.kills = d.kills.saturating_add(kills);
+    d.deaths = d.deaths.saturating_add(deaths);
+    match outcome {
+        Outcome::Win => {
+            d.wins = d.wins.saturating_add(1);
+            d.streak = d.streak.saturating_add(1);
+            d.best_streak = d.best_streak.max(d.streak);
+        }
+        Outcome::Loss => {
+            d.losses = d.losses.saturating_add(1);
+            d.streak = 0;
+        }
+        Outcome::Draw => {
+            d.draws = d.draws.saturating_add(1);
+            d.streak = 0;
+        }
+    }
+    if let Some(r) = rating {
+        d.best_rating = Some(d.best_rating.map_or(r, |b| b.max(r)));
     }
 }
 
@@ -997,6 +1093,9 @@ pub(crate) fn install(zone: &mut Zone, me: Owner) {
         book.holds.entry(h.player.clone()).or_default().push(h);
     }
     book.manual = snap.manual_seasons.into_iter().collect();
+    for d in snap.duel_stats {
+        book.duels.insert(d.player.clone(), d);
+    }
     book.writer = Some(Writer::spawn(store, Box::new(report)));
     zone.res.insert(book);
     super::set_ratings(zone, Arc::new(StoredRatings));

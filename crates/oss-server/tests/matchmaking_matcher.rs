@@ -47,7 +47,7 @@ CountdownSeconds = 2\nReturnSeconds = 5\nSubPrioritySeconds = 0\nRatingGap = 500
 [Queue.2v2]\nTeams = 2\nTeamSize = 2\nArena = twos\nMode = stub\nRatingGroup = teams\n";
 
 const GROUPDEF: &str = "[default]\ncmd_go = 1\ncmd_next = 1\ncmd_cancel = 1\ncmd_group = 1\n\
-cmd_ready = 1\ncmd_return = 1\ncmd_sub = 1\ncmd_requestsub = 1\ncmd_mm = 1\n\
+cmd_ready = 1\ncmd_return = 1\ncmd_sub = 1\ncmd_requestsub = 1\ncmd_mm = 1\ncmd_duelstats = 1\n\
 cmd_insmod = 1\ncmd_rmmod = 1\nmatchmaking_admin = 1\n";
 
 /// 2026-12-01 00:00 UTC.
@@ -133,6 +133,8 @@ fn build(dir: &TempDir) -> (Zone, Log) {
     let log: Log = Arc::default();
     let stub = Arc::new(Stub(log.clone()));
     assert!(mm::register_mode(&mut zone, "stub", stub.clone()));
+    // the Duel mode's match type, for the duel records
+    assert!(mm::register_mode(&mut zone, "duel", stub.clone()));
     mm::add_events(&mut zone, stub);
     (zone, log)
 }
@@ -311,7 +313,12 @@ impl H {
 
     /// A duel `winner` wins against `loser`.
     fn duel(&mut self, winner: PlayerId, loser: PlayerId) -> MatchEnd {
-        let (id, info) = self.play(&[winner, loser], "duel");
+        self.duel_in("duel", winner, loser)
+    }
+
+    /// [`H::duel`] in `queue`.
+    fn duel_in(&mut self, queue: &str, winner: PlayerId, loser: PlayerId) -> MatchEnd {
+        let (id, info) = self.play(&[winner, loser], queue);
         let freq = info
             .teams
             .iter()
@@ -1312,4 +1319,229 @@ fn the_rating_command_takes_a_group_in_any_case() {
     let a = h.join("ace-pilot", "twos");
     h.say(a, "?mm rating ace-pilot TEAMS");
     h.heard_has(a, "ace-pilot in teams (season s0)");
+}
+
+// ---- duel records ----------------------------------------------------------------
+
+/// A queue of the Duel mode, by its old name, which reads as `duel`.
+const DUEL_GLOBAL: &str = "[Chat]\nMessageReliable = 1\n\
+[Matchmaking]\nQueues = rated\nArriveSeconds = 10\nReadySeconds = 10\n\
+CountdownSeconds = 2\nReturnSeconds = 5\nSubPrioritySeconds = 0\nRatingGap = 5000\n\
+[Queue.rated]\nTeams = 2\nTeamSize = 1\nArena = pit\nMode = lives-duel\n";
+
+impl H {
+    fn duel_stats(&mut self, name: &str) -> Option<mm::DuelStats> {
+        StoredRatings.duel_stats(&mut self.zone, name)
+    }
+
+    fn stored_duel(&mut self, name: &str) -> Option<oss_mm::store::DuelStats> {
+        let n = name.to_owned();
+        matcher::with_store(&mut self.zone, WAIT, move |s| {
+            s.duel_stats(&n).expect("read")
+        })
+        .expect("answer")
+    }
+
+    /// `killer` kills `killed` in arena `pit`.
+    fn kill(&mut self, killer: PlayerId, killed: PlayerId) {
+        let arena = self
+            .zone
+            .players
+            .get(killed)
+            .and_then(|p| p.arena)
+            .expect("in an arena");
+        self.zone.fire(&oss_server::modules::game::Kill {
+            arena,
+            killer,
+            killed,
+            bounty: 0,
+            flags: 0,
+            points: std::cell::Cell::new(0),
+            green: std::cell::Cell::new(0),
+        });
+    }
+}
+
+/// `(played, wins, losses, draws, streak, best streak)`.
+fn tally(d: &mm::DuelStats) -> (u32, u32, u32, u32, u32, u32) {
+    (d.played, d.wins, d.losses, d.draws, d.streak, d.best_streak)
+}
+
+#[test]
+fn rated_duels_count_wins_losses_and_streaks() {
+    let mut h = H::with(DUEL_GLOBAL);
+    let a = h.join("ace-pilot", "pit");
+    let b = h.join("bolt-pilot", "pit");
+    assert_eq!(h.duel_stats("ace-pilot"), None);
+    h.duel_in("rated", a, b);
+    h.duel_in("rated", a, b);
+    let ace = h.duel_stats("ace-pilot").expect("ace");
+    assert_eq!(tally(&ace), (2, 2, 0, 0, 2, 2));
+    assert_eq!((ace.rating, ace.placement_left), (None, 3));
+    h.duel_in("rated", b, a);
+    let ace = h.duel_stats("Ace-Pilot").expect("ace");
+    assert_eq!(tally(&ace), (3, 2, 1, 0, 0, 2), "a loss ends the run");
+    let bolt = h.duel_stats("bolt-pilot").expect("bolt");
+    assert_eq!(tally(&bolt), (3, 1, 2, 0, 1, 1));
+    // the store has them, and so does the next start
+    let stored = h.stored_duel("ace-pilot").expect("stored");
+    assert_eq!(
+        (stored.played, stored.wins, stored.group.as_str()),
+        (3, 2, "rated")
+    );
+    h.restart();
+    h.clock(DEC_1);
+    assert_eq!(
+        tally(&h.duel_stats("ace-pilot").expect("after a restart")),
+        (3, 2, 1, 0, 0, 2)
+    );
+}
+
+#[test]
+fn a_rated_draw_counts_and_ends_the_run_an_unrated_one_counts_for_nothing() {
+    let mut h = H::with(DUEL_GLOBAL);
+    let a = h.join("ace-pilot", "pit");
+    let b = h.join("bolt-pilot", "pit");
+    h.duel_in("rated", a, b);
+    // a draw at the time limit, rated
+    let (id, _) = h.play(&[a, b], "rated");
+    assert!(lifecycle::finish(
+        &mut h.zone,
+        id,
+        None,
+        EndReason::TimeLimit
+    ));
+    h.tick(2);
+    assert_eq!(
+        tally(&h.duel_stats("ace-pilot").expect("ace")),
+        (2, 1, 0, 1, 0, 1)
+    );
+    h.heard_has(a, "Duel: rating shown after 3 more rated duels, 1-0-1");
+    // a cancelled match: not rated, so nothing changes
+    let (id, _) = h.play(&[a, b], "rated");
+    h.say(a, &format!("?mm cancel {id}"));
+    h.tick(2);
+    assert_eq!(
+        tally(&h.duel_stats("ace-pilot").expect("ace")),
+        (2, 1, 0, 1, 0, 1)
+    );
+    assert!(
+        !h.heard(a).iter().any(|l| l.starts_with("Duel: ")),
+        "no line after an unrated end"
+    );
+    // a player who has played only unrated duels has no record
+    let c = h.join("cove-pilot", "pit");
+    let d = h.join("dune-pilot", "pit");
+    h.play(&[c, d], "rated");
+    // the mode stops (a reload would): the match ends unrated
+    mm::unregister_mode(&mut h.zone, "duel");
+    h.tick(2);
+    assert_eq!(h.duel_stats("cove-pilot"), None);
+    h.say(c, "?duelstats");
+    h.heard_has(c, "cove-pilot has played no rated duels.");
+}
+
+#[test]
+fn kills_deaths_the_line_after_each_duel_and_duelstats() {
+    let mut h = H::with(DUEL_GLOBAL);
+    let a = h.join("ace-pilot", "pit");
+    let b = h.join("bolt-pilot", "pit");
+    for n in 1..=5 {
+        let (id, info) = h.play(&[a, b], "rated");
+        h.kill(a, b);
+        h.kill(a, b);
+        h.kill(b, a);
+        let freq = info
+            .teams
+            .iter()
+            .find(|t| t.players.contains(&a))
+            .expect("team")
+            .freq;
+        assert!(lifecycle::finish(
+            &mut h.zone,
+            id,
+            Some(freq),
+            EndReason::Decided
+        ));
+        h.tick(2);
+        if n < 5 {
+            let left = 5 - n;
+            h.heard_has(
+                a,
+                &format!(
+                    "Duel: rating shown after {left} more rated duel{}, {n}-0",
+                    if left == 1 { "" } else { "s" }
+                ),
+            );
+        }
+    }
+    let ace = h.duel_stats("ace-pilot").expect("ace");
+    assert_eq!((ace.kills, ace.deaths), (10, 5));
+    let shown = ace.rating.expect("shown after 5");
+    assert_eq!(ace.best_rating, Some(shown));
+    assert!(ace.uncertainty > 0);
+    assert_eq!(h.rating("ace-pilot", "rated"), Some(shown));
+    // the fifth duel's line shows the rating and its change
+    let line = h
+        .heard(b)
+        .into_iter()
+        .find(|l| l.starts_with("Duel: rating "))
+        .expect("bolt's line");
+    assert!(line.ends_with(", 0-5"), "{line}");
+    h.say(b, "?duelstats ace-pilot");
+    h.heard_has(
+        b,
+        &format!(
+            "ace-pilot: 5 rated duels, 5-0, 10 kills, 5 deaths; rating {shown} +/-{} (best {shown}); streak 5 (best 5).",
+            ace.uncertainty
+        ),
+    );
+}
+
+#[test]
+fn a_player_out_of_a_match_kills_nothing_for_it() {
+    let mut h = H::with(DUEL_GLOBAL);
+    let a = h.join("ace-pilot", "pit");
+    let b = h.join("bolt-pilot", "pit");
+    let watcher = h.join("cove-pilot", "pit");
+    let (id, info) = h.play(&[a, b], "rated");
+    h.kill(watcher, a);
+    h.kill(a, watcher);
+    let freq = info
+        .teams
+        .iter()
+        .find(|t| t.players.contains(&b))
+        .expect("team")
+        .freq;
+    assert!(lifecycle::finish(
+        &mut h.zone,
+        id,
+        Some(freq),
+        EndReason::Decided
+    ));
+    h.tick(2);
+    let ace = h.duel_stats("ace-pilot").expect("ace");
+    assert_eq!(
+        (ace.kills, ace.deaths),
+        (1, 1),
+        "the match player's own only"
+    );
+    assert_eq!(h.duel_stats("cove-pilot"), None);
+}
+
+#[test]
+fn add_duel_keeps_the_best_rating_and_run() {
+    use matcher::{Outcome, add_duel};
+    let mut d = oss_mm::store::DuelStats::default();
+    add_duel(&mut d, "g", Outcome::Win, 2, 1, None);
+    add_duel(&mut d, "g", Outcome::Win, 1, 0, Some(540));
+    add_duel(&mut d, "g", Outcome::Win, 0, 0, Some(560));
+    add_duel(&mut d, "g", Outcome::Loss, 0, 3, Some(548));
+    add_duel(&mut d, "g", Outcome::Win, 1, 0, Some(552));
+    add_duel(&mut d, "g", Outcome::Draw, 0, 0, Some(551));
+    assert_eq!(
+        (d.played, d.wins, d.losses, d.draws, d.kills, d.deaths),
+        (6, 4, 1, 1, 4, 4)
+    );
+    assert_eq!((d.streak, d.best_streak, d.best_rating), (0, 3, Some(560)));
 }

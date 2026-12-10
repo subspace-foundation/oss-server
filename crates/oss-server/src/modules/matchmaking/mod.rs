@@ -160,13 +160,50 @@ impl EndReason {
 }
 
 /// One player's part in a finished match, for ratings.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Played {
     /// The player's name.
     pub name: String,
     /// Ticks they played in the match (subs and lag-outs make this less
     /// than the whole match).
     pub ticks: u64,
+    /// Their kills in the match's arena while they played in it.
+    pub kills: u32,
+    /// Their deaths there.
+    pub deaths: u32,
+}
+
+/// The match type of the Duel game mode (`examples/lua/duel`): its rated
+/// matches count toward each player's [`DuelStats`].
+pub const DUEL_MODE: &str = "duel";
+/// What the Duel mode's type was called before; a queue whose `Mode` says
+/// it plays [`DUEL_MODE`].
+pub const OLD_DUEL_MODE: &str = "lives-duel";
+
+/// A player's duel record, as `?duelstats` shows it and a zone link op
+/// (`duel_stats`, not yet in the zone-link spec) would serve it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct DuelStats {
+    /// The player's name, as last written.
+    pub name: String,
+    /// Rated duels played.
+    pub played: u32,
+    pub wins: u32,
+    pub losses: u32,
+    pub draws: u32,
+    pub kills: u32,
+    pub deaths: u32,
+    /// The displayed rating now, `None` while placing.
+    pub rating: Option<u16>,
+    /// One standard deviation of it, in display points.
+    pub uncertainty: u16,
+    /// The best displayed rating after a duel.
+    pub best_rating: Option<u16>,
+    /// Rated duels won in a row, up to the last.
+    pub streak: u32,
+    pub best_streak: u32,
+    /// Rated duels left before the rating shows.
+    pub placement_left: u32,
 }
 
 /// A finished match, given to [`Ratings::record`].
@@ -190,6 +227,8 @@ pub struct MatchResult {
     pub rated: bool,
     /// Ticks the match was played for.
     pub ticks: u64,
+    /// The queue's match type (`Mode`).
+    pub mode: String,
 }
 
 /// A rating change, as `MATCH_END` lists them: name, frequency, change.
@@ -202,6 +241,10 @@ pub trait Ratings: Send + Sync {
     fn rating(&self, zone: &mut Zone, name: &str, group: &str) -> Option<u16>;
     /// Records a finished match and returns each player's change.
     fn record(&self, zone: &mut Zone, result: &MatchResult) -> Vec<RatingChange>;
+    /// A player's duel record, if they have played a rated duel.
+    fn duel_stats(&self, _zone: &mut Zone, _name: &str) -> Option<DuelStats> {
+        None
+    }
 }
 
 /// Why a player is held.
@@ -429,7 +472,7 @@ pub fn mode_names(zone: &Zone) -> Vec<String> {
 /// Registers the game mode a queue's `Mode` names. Returns false if the name
 /// is taken.
 pub fn register_mode(zone: &mut Zone, name: &str, mode: Arc<dyn Mode>) -> bool {
-    let key = name.to_ascii_lowercase();
+    let key = mode_key(name);
     let h = hooks(zone);
     if h.modes.contains_key(&key) {
         return false;
@@ -440,7 +483,7 @@ pub fn register_mode(zone: &mut Zone, name: &str, mode: Arc<dyn Mode>) -> bool {
 
 /// Removes a game mode. Matches it is playing end as a cancelled draw.
 pub fn unregister_mode(zone: &mut Zone, name: &str) {
-    let key = name.to_ascii_lowercase();
+    let key = mode_key(name);
     hooks(zone).modes.remove(&key);
     lifecycle::cancel_mode(zone, &key);
 }
@@ -486,7 +529,19 @@ pub(crate) fn quiet(zone: &mut Zone, player: PlayerId) -> bool {
 }
 
 pub(crate) fn mode_of(zone: &mut Zone, name: &str) -> Option<Arc<dyn Mode>> {
-    hooks(zone).modes.get(&name.to_ascii_lowercase()).cloned()
+    hooks(zone).modes.get(&mode_key(name)).cloned()
+}
+
+/// A match type as the modes are kept: lower case, and the Duel mode's old
+/// name as [`DUEL_MODE`], so a zone still running the module under its old
+/// name plays the same queues.
+pub(crate) fn mode_key(name: &str) -> String {
+    let key = name.to_ascii_lowercase();
+    if key == OLD_DUEL_MODE {
+        DUEL_MODE.to_owned()
+    } else {
+        key
+    }
 }
 
 pub(crate) fn ratings(zone: &mut Zone) -> Arc<dyn Ratings> {
