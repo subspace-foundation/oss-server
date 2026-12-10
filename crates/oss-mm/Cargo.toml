@@ -1,0 +1,14 @@
+[package]
+name = "oss-mm"
+description = "Matchmaking ratings (OpenSkill, Plackett-Luce) and their storage for the Open SubSpace server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rusqlite = { version = "0.41", features = ["bundled"] }
+
+[lints]
+workspace = true
