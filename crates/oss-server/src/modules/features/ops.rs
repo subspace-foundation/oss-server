@@ -1864,7 +1864,7 @@ pub fn recover(zone: &mut Zone) {
     match store::read_journal(&p) {
         store::Found::None => {
             // what a crash after an op's journal went may have left
-            if let Err(e) = delete_unused(zone, &p) {
+            if let Err(e) = delete_unused(zone, &p, true) {
                 tracing::warn!(target: "features", "can't delete unused feature folders: {e}");
             }
         }
@@ -1876,7 +1876,7 @@ pub fn recover(zone: &mut Zone) {
         }
         store::Found::Whole(j) => {
             let who = Who::default();
-            let result = undo(zone, &p, &j).and_then(|()| delete_unused(zone, &p));
+            let result = undo(zone, &p, &j).and_then(|()| delete_unused(zone, &p, true));
             match result {
                 Ok(()) => {
                     tracing::warn!(target: "features", op = %j.op, id = %j.id, "an op was interrupted; rolled back");
@@ -1934,7 +1934,8 @@ pub fn unblock(zone: &mut Zone, who: &Who) -> Result<String, OpError> {
     }
     let what = match store::read_journal(&p) {
         store::Found::Whole(j) => {
-            if let Err(e) = undo(zone, &p, &j).and_then(|()| delete_unused(zone, &p)) {
+            // the zone runs: pack archives stay (a player may be fetching one)
+            if let Err(e) = undo(zone, &p, &j).and_then(|()| delete_unused(zone, &p, false)) {
                 audit(
                     &p,
                     who,
@@ -1974,11 +1975,14 @@ pub fn unblock(zone: &mut Zone, who: &Who) -> Result<String, OpError> {
     };
     store::clear_blocked(&p)
         .map_err(|e| OpError::internal(None, format!("can't clear blocked: {e}")))?;
-    let held = zone
+    // the host's holds too: a features module reloaded while blocked has
+    // none of its own on record (only this store holds modules)
+    let mut held = zone
         .res
         .get_mut::<Store>()
         .map(|s| std::mem::take(&mut s.held))
         .unwrap_or_default();
+    held.extend(host::held_modules(zone));
     for m in held {
         host::release_module(zone, &m);
     }
@@ -2018,9 +2022,10 @@ pub(crate) fn sync_grants(zone: &mut Zone, records: &Records) {
 }
 
 /// Deletes unpacked folders under `features/` that no installed feature
-/// uses, and `.zip` archives in the pack folder that no installed feature
-/// and no `[Packs]` entry (global or any arena) names.
-fn delete_unused(zone: &Zone, p: &Paths) -> std::io::Result<()> {
+/// uses, and, with `archives` (at start only), `.zip` archives in the pack
+/// folder that no installed feature and no `[Packs]` entry (global or any
+/// arena) names.
+fn delete_unused(zone: &Zone, p: &Paths, archives: bool) -> std::io::Result<()> {
     let records = store::read_records(p)?;
     // pack archives no feature and no [Packs] entry names: those an update
     // or remove left (kept while the zone ran, since a connected player may
@@ -2047,8 +2052,11 @@ fn delete_unused(zone: &Zone, p: &Paths) -> std::io::Result<()> {
             }
         }
     }
-    for e in std::fs::read_dir(&p.pack_dir)
+    let pack_dir = archives.then_some(p.pack_dir.as_path());
+    for e in pack_dir
+        .map(std::fs::read_dir)
         .into_iter()
+        .flatten()
         .flatten()
         .flatten()
     {

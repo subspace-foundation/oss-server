@@ -1465,6 +1465,10 @@ fn a_failed_rollback_holds_the_module_stopped_until_unblock_rolls_back() {
     let records = p.records();
     std::fs::remove_file(&records).expect("rm");
     std::fs::create_dir_all(records.join("in-the-way")).expect("mkdir");
+    // an archive nothing names, as an earlier update leaves while the zone runs
+    let unnamed = p.pack_archive("example.old", "1.0.0");
+    std::fs::create_dir_all(&p.pack_dir).expect("mkdir");
+    std::fs::write(&unnamed, b"an old archive").expect("write");
     h.says(Says::Failed);
     let e = h.wait(&s).expect_err("rollback failed");
     assert_eq!(e.code, "rollback_failed", "{e:?}");
@@ -1515,6 +1519,10 @@ fn a_failed_rollback_holds_the_module_stopped_until_unblock_rolls_back() {
     assert!(ok.iter().any(|t| t.contains("no longer blocked")), "{ok:?}");
     assert!(!store::is_blocked(&p));
     assert!(!p.journal().exists());
+    assert!(
+        unnamed.is_file(),
+        "unblock leaves archives while the zone runs"
+    );
     let status = h.chat(op, "?luastatus");
     assert!(
         status
@@ -1602,4 +1610,52 @@ fn a_crash_before_the_journal_goes_rolls_back_with_the_old_folder_there() {
     );
     let last = audit(&dir).pop().expect("line");
     assert_eq!(last.result, "rolled_back_at_start");
+}
+
+#[test]
+fn unblock_releases_held_modules_after_the_features_module_was_reloaded() {
+    let dir = temp_zone();
+    let p = paths(&dir);
+    let mut h = H::new(&dir);
+    let op = h.join("zone-op", "turf");
+    h.install(install_req(bundle(&Spec::default()), "0.1.0"))
+        .expect("installed");
+    let old_records = std::fs::read(p.records()).expect("records");
+    h.says(Says::Nothing);
+    let (s, done) = slot::<(
+        store::Record,
+        BTreeMap<String, oss_server::modules::features::bundle::Migrated>,
+    )>();
+    let mut req = update_req("0.2.0");
+    req.bundle = bundle(&Spec {
+        version: "0.2.0",
+        ..Spec::default()
+    });
+    ops::update(&mut h.zone, Who::default(), req, done);
+    h.tick(3);
+    std::fs::remove_file(p.records()).expect("rm");
+    std::fs::create_dir_all(p.records().join("in-the-way")).expect("mkdir");
+    h.says(Says::Failed);
+    assert_eq!(h.wait(&s).expect_err("failed").code, "rollback_failed");
+    // the sysop repairs by hand: the records as they were, no journal
+    std::fs::remove_dir_all(p.records()).expect("rm");
+    std::fs::write(p.records(), old_records).expect("records back");
+    std::fs::remove_file(p.journal()).expect("rm journal");
+    // the features module reloads: its own record of what it held is gone
+    oss_server::module::unload(&mut h.zone, "features").expect("unloaded");
+    oss_server::module::load(&mut h.zone, "features").expect("loaded");
+    assert_eq!(
+        oss_server::lua::host::held_modules(&h.zone),
+        [MODULE.to_string()]
+    );
+    let ok = h.chat(op, "?features unblock");
+    assert!(ok.iter().any(|t| t.contains("no longer blocked")), "{ok:?}");
+    assert!(oss_server::lua::host::held_modules(&h.zone).is_empty());
+    let status = h.chat(op, "?luastatus");
+    assert!(
+        status
+            .iter()
+            .any(|t| t == &format!("{MODULE} [no pack]: running")),
+        "{status:?}"
+    );
 }

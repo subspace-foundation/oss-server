@@ -1425,7 +1425,6 @@ fn fire_drop(zone: &mut Zone, arena: ArenaId, carrier: PlayerId, fid: usize, rea
     });
 }
 
-/// Starts or reloads `name` in `arena` from disk.
 /// The native capability the Lua host's ledger calls (`wallet`, `items`)
 /// offer to feature bundles, and its version.
 pub const LEDGER_CAPABILITY: &str = "ledger";
@@ -1451,6 +1450,14 @@ pub fn hold_module(zone: &mut Zone, name: &str) {
     }
 }
 
+/// The modules [`hold_module`] holds now, by name.
+pub fn held_modules(zone: &Zone) -> Vec<String> {
+    zone.res
+        .get::<Held>()
+        .map(|h| h.0.iter().cloned().collect())
+        .unwrap_or_default()
+}
+
 /// Ends [`hold_module`] for `name`: it starts again in each arena whose
 /// configuration lists it.
 pub fn release_module(zone: &mut Zone, name: &str) {
@@ -1462,6 +1469,7 @@ pub fn release_module(zone: &mut Zone, name: &str) {
     }
 }
 
+/// Starts or reloads `name` in `arena` from disk.
 fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
     if zone.res.get::<Held>().is_some_and(|h| h.0.contains(name)) {
         tracing::warn!(target: "lua", module = name, "not started: held stopped");
