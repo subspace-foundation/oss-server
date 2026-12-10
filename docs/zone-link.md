@@ -124,9 +124,9 @@ An update whose pack no longer lists a stored layout drops it (it shows in
 feature's log gets `layout "<id>" is not in <pack id> <version>; using the
 default.` for each arena of that target.
 
-The zone writes the key for the arenas of its configuration, the running
-ones, and those a feature names when the op runs. An arena whose base name
-first appears later gets the key with the next feature op.
+An arena created later, such as a newly owned one, gets its keys when it is
+created, written and journaled as an op's are. If an op is applying at the
+time, they are written once it finishes.
 
 ### Features for arena owners
 

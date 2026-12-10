@@ -37,6 +37,7 @@ use std::sync::Arc;
 use crate::arena::ArenaId;
 use crate::commands::Invocation;
 use crate::module::{Module, ModuleError};
+use crate::modules::arenaman::{ArenaAction, ArenaActionKind};
 use crate::registry::Owner;
 use crate::zone::Zone;
 
@@ -114,6 +115,9 @@ pub(crate) struct Store {
     /// The lines the zone wrote for each feature itself (zone-link 0.9.0,
     /// `feature_log`): feature id → `(arena, level, text)`, oldest first.
     notes: BTreeMap<String, Vec<(String, &'static str, String)>>,
+    /// Arenas created while an op applied: their pack choice keys are
+    /// written once it finishes ([`ops::arena_keys`]).
+    late: std::collections::BTreeSet<String>,
 }
 
 /// Most lines the zone keeps of its own for one feature.
@@ -156,6 +160,7 @@ impl Module for FeaturesModule {
             held: Default::default(),
             stage: None,
             notes: BTreeMap::new(),
+            late: Default::default(),
         });
         if zone.res.get::<StatusSource>().is_none() {
             zone.res.insert(StatusSource(Arc::new(HostStatus)));
@@ -170,6 +175,15 @@ impl Module for FeaturesModule {
         if store::is_blocked(&p) {
             tracing::error!(target: "features", file = %p.blocked().display(), "the zone is blocked after a failed rollback: repair it, then ?features unblock");
         }
+        // an arena created after the feature ops gets its pack choice keys
+        zone.on::<ArenaAction>(me, crate::registry::Scope::Global, |z, ev| {
+            if ev.action != ArenaActionKind::Create {
+                return;
+            }
+            if let Some(name) = z.arenas.get(ev.arena).map(|a| a.name.clone()) {
+                ops::arena_keys(z, &name);
+            }
+        });
         zone.add_command(
             me,
             "features",
