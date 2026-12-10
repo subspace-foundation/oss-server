@@ -2,7 +2,8 @@
 //!
 //! Nothing yet: players use the commands.
 
+use crate::registry::Owner;
 use crate::zone::Zone;
 
 /// Installs the pack side.
-pub(crate) fn install(_zone: &mut Zone) {}
+pub(crate) fn install(_zone: &mut Zone, _me: Owner) {}

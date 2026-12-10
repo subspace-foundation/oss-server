@@ -4,6 +4,7 @@
 //! every team, keeping each group on one team, and ignores ratings.
 
 use super::{Matcher, Waiting};
+use crate::registry::Owner;
 use crate::time::Ticks;
 use crate::zone::Zone;
 
@@ -43,4 +44,4 @@ impl Matcher for FirstCome {
 }
 
 /// Installs the default matcher (the module starts with it already).
-pub(crate) fn install(_zone: &mut Zone) {}
+pub(crate) fn install(_zone: &mut Zone, _me: Owner) {}

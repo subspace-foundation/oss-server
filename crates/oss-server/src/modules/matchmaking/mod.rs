@@ -456,7 +456,8 @@ pub(crate) fn mm_usages(zone: &mut Zone) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Whether every listener lets the module's chat lines reach `player`.
+/// Whether any listener asks for the module's chat lines to `player` to be
+/// left out ([`Events::quiet`]).
 pub(crate) fn quiet(zone: &mut Zone, player: PlayerId) -> bool {
     let events = hooks(zone).events.clone();
     events.iter().any(|e| e.quiet(zone, player))
@@ -491,10 +492,10 @@ pub struct MatchmakingModule;
 impl Module for MatchmakingModule {
     fn load(&self, zone: &mut Zone, me: Owner) -> Result<(), ModuleError> {
         queue::load_config(zone);
-        matcher::install(zone);
-        holds::install(zone);
-        team_versus::install(zone);
-        wire::install(zone);
+        matcher::install(zone, me);
+        holds::install(zone, me);
+        team_versus::install(zone, me);
+        wire::install(zone, me);
         lifecycle::install(zone, me);
         commands::install(zone, me);
         Ok(())

@@ -19,7 +19,7 @@ Players use the commands below. A matchmaking pack, which speaks the `matchmakin
 
 **If the match falls through before play** (a player didn't arrive, didn't ready, or left), those players are held. Everyone else goes back to their old place in the queue.
 
-**During play, a player lags out** when they leave the arena, go to spectator, change frequency or disconnect.
+**During play, a player lags out** when they leave the arena, go to spectator, change frequency or disconnect. A player who changes frequency is also put in spectator, so no one stays on another team's frequency. While arriving, a player who changes frequency in a ship is put straight back on their team.
 - They have `ReturnSeconds` to type `?return`, which puts them back on their team in their ship. Only `?return` does: a player who puts themselves back on the team's frequency is sent to spectator and told to type it.
 - After that their slot is open, and the player who left is held. The arena, and everyone searching in the match's queue, is told.
 - **Taking an open slot:** anyone in the arena may type `?sub`. For the first `SubPrioritySeconds`, only players searching in that queue may.
@@ -64,6 +64,7 @@ A queue name is 1–16 bytes. A queue with a bad setting is skipped, with a warn
 - A block never holds one of the arena's public team frequencies (below `Team:DesiredTeams`), its spectator frequency (8025 unless the arena sets another) or any frequency from `Team:MaxFrequency` up.
 - When no block is free, the match waits, and its players keep searching.
 - A `FreqBase` whose first block would hold 8025, or run past 9999, is refused.
+- The game's frequency balancer doesn't know about matches. With `Team:MaxPerTeam` set and every public team full, it puts new players on the frequencies just above the public teams. Keep `FreqBase` well above them (the default 100 is), or such a player lands on a match's frequency and is sent to spectator.
 
 **Teams:** for now teams are picked first come, first served. A player in a match (a sub, say) keeps their place in other queues but isn't picked until they're free. Each group is kept on one team, and solo players fill the rest. Rating-balanced matching, holds and ratings are added separately; until then nobody is held and everyone counts as 500.
 

@@ -1177,8 +1177,19 @@ fn on_ship(zone: &mut Zone, ev: &ShipFreqChange) {
         }
         return;
     }
-    if ev.ship.is_spec() || ev.freq != freq {
+    if phase == Phase::Arriving && !ev.ship.is_spec() && ev.freq != freq {
+        // another frequency in a ship: straight back onto the team
+        if let Some(m) = st(zone).matches.get_mut(&id) {
+            m.teams[t].slots[i].arrived = false;
+        }
+        arrivals(zone, id);
+    } else if ev.ship.is_spec() || ev.freq != freq {
         on_gone(zone, ev.player, Gone::Ship);
+        // a frequency change lags out too, and doesn't keep them on the
+        // frequency they moved to (another team's, or another match's)
+        if phase == Phase::Playing && !ev.ship.is_spec() {
+            spec(zone, ev.player);
+        }
     } else if phase == Phase::Playing && slot.lagged_until.is_some() {
         // back on the team by hand: ?return is the way in
         spec(zone, ev.player);

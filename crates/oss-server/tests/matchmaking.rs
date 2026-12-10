@@ -1212,3 +1212,41 @@ fn an_arrived_player_who_spectates_has_not_arrived() {
     assert_eq!(h.ship_freq(a), (1, 100));
     assert_eq!(h.phase(id), Some(Phase::ReadyCheck));
 }
+
+fn set_freq(h: &mut H, p: PlayerId, freq: i16) {
+    let mut buf = Vec::new();
+    SetFreq { freq }.encode(&mut buf);
+    h.send(p, &buf);
+    h.tick(10);
+}
+
+#[test]
+fn a_frequency_change_in_play_lags_out_to_spectator() {
+    let mut h = H::new();
+    let (a, b, id) = h.duel();
+    set_freq(&mut h, a, 101);
+    assert!(h.heard_has(b, "ace-pilot lagged out"));
+    assert_eq!(h.ship_freq(a).0, 8, "not left on the other team");
+    assert_ne!(h.ship_freq(a).1, 101);
+    let v = lifecycle::view(&mut h.zone, id).expect("view");
+    assert!(v.teams[0].slots[0].lagged_out);
+    h.say(a, "?return");
+    assert_eq!(h.ship_freq(a), (0, 100));
+}
+
+#[test]
+fn an_arriving_player_who_changes_frequency_is_put_back() {
+    let mut h = H::new();
+    let a = h.join("ace-pilot", "duel");
+    let b = h.join("bolt-pilot", "lobby");
+    h.say(a, "?next duel");
+    h.say(b, "?next duel");
+    h.seconds(1);
+    let id = h.the_match();
+    assert_eq!(h.ship_freq(a), (0, 100));
+    set_freq(&mut h, a, 300);
+    assert_eq!(h.ship_freq(a), (0, 100), "straight back onto the team");
+    h.go(b, "duel");
+    h.seconds(1);
+    assert_eq!(h.phase(id), Some(Phase::ReadyCheck));
+}

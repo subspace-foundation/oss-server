@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use super::{MatchInfo, Mode};
+use crate::registry::Owner;
 use crate::zone::Zone;
 
 /// The mode's name, as a queue's `Mode` gives it.
@@ -18,6 +19,6 @@ impl Mode for TeamVersus {
 }
 
 /// Registers the mode.
-pub(crate) fn install(zone: &mut Zone) {
+pub(crate) fn install(zone: &mut Zone, _me: Owner) {
     super::register_mode(zone, NAME, Arc::new(TeamVersus));
 }

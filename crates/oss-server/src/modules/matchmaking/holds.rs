@@ -3,6 +3,7 @@
 //! The default, [`NoHolds`], holds nobody.
 
 use super::{HoldKind, Holds};
+use crate::registry::Owner;
 use crate::zone::Zone;
 
 /// Holds nobody.
@@ -16,4 +17,4 @@ impl Holds for NoHolds {
 }
 
 /// Installs the default holds (the module starts with them already).
-pub(crate) fn install(_zone: &mut Zone) {}
+pub(crate) fn install(_zone: &mut Zone, _me: Owner) {}
