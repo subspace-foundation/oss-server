@@ -419,6 +419,18 @@ impl Book {
         });
     }
 
+    /// Archives an active arena as the zone (`by` null), for
+    /// `ArchiveAfterDays`; gives the event.
+    pub fn archive_by_zone(&mut self, name: &str, at: u64) -> Option<Event> {
+        let r = self.records.get_mut(name)?;
+        if r.state != State::Active {
+            return None;
+        }
+        r.state = State::Archived;
+        self.append(at, name, Kind::Archived, None, None);
+        self.log.last().cloned()
+    }
+
     /// The frames that catch a site up after a `ready` with `after`: an
     /// `arena_event` for each event with a greater `seq`, oldest first, at
     /// most the first [`MAX_CATCH_UP`].

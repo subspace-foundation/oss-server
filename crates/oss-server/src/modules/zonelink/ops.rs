@@ -100,6 +100,25 @@ pub trait ZoneView {
     fn arena_policy(&mut self) -> Option<serde_json::Value> {
         None
     }
+    /// `[Features] OwnerMay` is `listed`, and `OwnerList`'s ids.
+    fn owner_may(&mut self) -> (bool, Vec<String>) {
+        (false, Vec::new())
+    }
+    /// Whether `player` owns `arena` and its record is active.
+    fn owns_active(&mut self, player: &str, arena: &str) -> bool {
+        let _ = (player, arena);
+        false
+    }
+    /// Whether `player` owns an arena whose record is active.
+    fn owns_any_active(&mut self, player: &str) -> bool {
+        let _ = player;
+        false
+    }
+    /// An installed feature's scope (`zone` or `arena`) and arenas.
+    fn installed(&mut self, id: &str) -> Option<(String, Vec<String>)> {
+        let _ = id;
+        None
+    }
 }
 
 /// Whether `player` passes the arena check for `arena`.

@@ -87,6 +87,8 @@ enum Source {
     Global,
     Arena,
     Temp,
+    /// The owner of the arena's active record (`arenaown`).
+    Owner,
 }
 
 #[derive(Debug, Clone)]
@@ -132,18 +134,27 @@ fn compute_group(zone: &mut Zone, player: PlayerId, arena: Option<ArenaId>) -> G
         .and_then(|a| zone.arenas.get(a))
         .map(|a| a.basename.clone());
     let (_, staff) = files(zone);
+    if let Some(g) = base.as_deref().and_then(|b| staff.as_ref()?.get(b, &name)) {
+        return GroupData {
+            group: g.to_owned(),
+            source: Source::Arena,
+        };
+    }
+    // the owner of an owned arena, unless the staff list says otherwise there
+    if let Some(b) = base.as_deref()
+        && super::arenaown::owns_active(zone, &name, b)
+    {
+        return GroupData {
+            group: super::zonelink::arenas::OWNER_GROUP.to_owned(),
+            source: Source::Owner,
+        };
+    }
     let Some(staff) = staff else {
         return GroupData {
             group: DEFAULT_GROUP.to_owned(),
             source: Source::Default,
         };
     };
-    if let Some(g) = base.as_deref().and_then(|b| staff.get(b, &name)) {
-        return GroupData {
-            group: g.to_owned(),
-            source: Source::Arena,
-        };
-    }
     if let Some(g) = staff.get(GLOBAL_SECTION, &name) {
         return GroupData {
             group: g.to_owned(),
@@ -230,13 +241,17 @@ impl Capabilities for CapMan {
         cap: &str,
     ) -> bool {
         let staff = files(zone).1;
-        let group = staff
-            .as_ref()
-            .and_then(|s| {
-                s.get(arena_base, name)
-                    .or_else(|| s.get(GLOBAL_SECTION, name))
-            })
-            .map_or_else(|| DEFAULT_GROUP.to_owned(), str::to_owned);
+        let in_arena = staff.as_ref().and_then(|s| s.get(arena_base, name));
+        let group = match in_arena {
+            Some(g) => g.to_owned(),
+            None if super::arenaown::owns_active(zone, name, arena_base) => {
+                super::zonelink::arenas::OWNER_GROUP.to_owned()
+            }
+            None => staff
+                .as_ref()
+                .and_then(|s| s.get(GLOBAL_SECTION, name))
+                .map_or_else(|| DEFAULT_GROUP.to_owned(), str::to_owned),
+        };
         group_has(zone, &group, cap)
     }
 
@@ -318,7 +333,7 @@ impl Groups for CapMan {
         let section = match old.source {
             Source::Global => Some(GLOBAL_SECTION.to_owned()),
             Source::Arena => Some(base),
-            Source::Default | Source::Temp => None,
+            Source::Default | Source::Temp | Source::Owner => None,
         };
         if let (Some(sec), Some(staff)) = (section, files(zone).1) {
             zone.cfg

@@ -290,6 +290,7 @@ async fn session(
         return End::Retry(e);
     }
     // ---- handshake
+    let mut arena_after = None;
     let ready = timeout(HANDSHAKE, async {
         loop {
             match next_frame(&mut ws).await? {
@@ -303,16 +304,17 @@ async fn session(
                     let proof = proto::auth_proof(&secret, &s.zone_id, &nonce);
                     send(&mut ws, &Frame::Auth { proof }).await?;
                 }
-                Frame::Ready { zone_id, .. }
-                    if stored.as_ref().is_some_and(|s| s.zone_id == zone_id) =>
-                {
-                    return Ok(None);
+                Frame::Ready {
+                    zone_id,
+                    arena_after,
+                } if stored.as_ref().is_some_and(|s| s.zone_id == zone_id) => {
+                    return Ok(Err(arena_after));
                 }
                 Frame::Welcome {
                     zone_id,
                     secret,
                     binding,
-                } if stored.is_none() => return Ok(Some((zone_id, secret, binding))),
+                } if stored.is_none() => return Ok(Ok((zone_id, secret, binding))),
                 Frame::Revoked => return Err("revoked".to_owned()),
                 Frame::Error { error } => return Err(format!("site:{}", error.code)),
                 _ => return Err("unexpected frame in the handshake".to_owned()),
@@ -353,7 +355,7 @@ async fn session(
             return End::Retry(format!("the site refused the connection ({code})"));
         }
         Err(e) => return End::Retry(e),
-        Ok(Some((zone_id, secret, binding))) => {
+        Ok(Ok((zone_id, secret, binding))) => {
             let who = claim.take().and_then(|c| c.1);
             let mut st = Stored {
                 site: cfg.site.clone(),
@@ -381,7 +383,7 @@ async fn session(
                 );
             }
         }
-        Ok(None) => {}
+        Ok(Err(after)) => arena_after = after,
     }
     set_status(shared, Status::Ready);
     *ready_at = Some(Instant::now());
@@ -390,6 +392,9 @@ async fn session(
     // ---- requests
     let in_flight = Arc::new(AtomicUsize::new(0));
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Frame>();
+    // the arena log: caught up after `arena_after`, then each event as it
+    // is appended, on the same channel as the res frames (spec: ordering)
+    let _events = Subscription::start(handle, &out_tx, arena_after);
     let mut pending_binds: std::collections::HashMap<String, (PlayerId, String)> =
         Default::default();
     let mut next_ref = 0u64;
@@ -511,6 +516,44 @@ async fn session(
     }
 }
 
+/// This connection's place among those that get the arena log; ends with it.
+struct Subscription {
+    handle: ZoneHandle,
+    id: Arc<Mutex<Option<u64>>>,
+}
+
+impl Subscription {
+    fn start(handle: &ZoneHandle, out: &mpsc::UnboundedSender<Frame>, after: Option<u64>) -> Self {
+        let id: Arc<Mutex<Option<u64>>> = Arc::default();
+        let (slot, tx) = (id.clone(), out.clone());
+        handle.run(move |z| {
+            *slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                crate::modules::arenaown::subscribe(z, tx, after);
+        });
+        Self {
+            handle: handle.clone(),
+            id,
+        }
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let id = self.id.clone();
+        self.handle.run(move |z| {
+            if let Some(id) = id
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                crate::modules::arenaown::unsubscribe(z, id);
+            }
+        });
+    }
+}
+
 /// Answers one request on the game thread; the `res` comes back on `out`.
 #[allow(clippy::too_many_arguments)]
 fn dispatch(
@@ -553,6 +596,33 @@ fn dispatch(
     let flight = in_flight.clone();
     let tx = out.clone();
     let rid = id.clone();
+    if super::arenas::OPS.contains(&op.as_str()) {
+        let ran = handle.run(move |z| {
+            let (res, events) = crate::modules::arenaown::answer(
+                z, &bindings, &scopes, busy, &id, &op, &binding, &args,
+            );
+            let outcome = match &res {
+                Frame::Res { error: Some(e), .. } => e.code.clone(),
+                _ => "ok".into(),
+            };
+            let name = bindings.get(&binding).cloned();
+            let arena = args.get("name").and_then(|v| v.as_str()).map(str::to_owned);
+            tracing::info!(target: "zonelink", op, name = ?name, arena = ?arena, outcome, "request");
+            flight.fetch_sub(1, Ordering::SeqCst);
+            // the res, then its events (spec: ordering)
+            let _ = tx.send(res);
+            crate::modules::arenaown::publish(z, &events);
+        });
+        if !ran {
+            in_flight.fetch_sub(1, Ordering::SeqCst);
+            let _ = out.send(Frame::Res {
+                id: rid,
+                ok: None,
+                error: Some(ErrorObj::new("internal", "The zone is shutting down.")),
+            });
+        }
+        return;
+    }
     let ran = handle.run(move |z| {
         let name = bindings.get(&binding).cloned();
         let arena = ops::arena_arg(&args);
