@@ -181,6 +181,18 @@ pub const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../../examples/lua/flag-announcer/module.toml"),
     ),
     (
+        "lua/streaks/README.md",
+        include_bytes!("../../../examples/lua/streaks/README.md"),
+    ),
+    (
+        "lua/streaks/main.lua",
+        include_bytes!("../../../examples/lua/streaks/main.lua"),
+    ),
+    (
+        "lua/streaks/module.toml",
+        include_bytes!("../../../examples/lua/streaks/module.toml"),
+    ),
+    (
         "maps/smallmap.lvl",
         include_bytes!("../../../zone/maps/smallmap.lvl"),
     ),
