@@ -186,3 +186,126 @@ fn admin_api() {
     drop(ws);
     assert!(server.stop().is_some());
 }
+
+/// Runs `f` on the game thread and gives its result.
+fn on_zone<T: Send + 'static>(
+    server: &oss_server::runtime::RunningServer,
+    f: impl FnOnce(&mut oss_server::zone::Zone) -> T + Send + 'static,
+) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    assert!(server.handle().run(move |z| {
+        let _ = tx.send(f(z));
+    }));
+    rx.recv_timeout(Duration::from_secs(10))
+        .expect("game thread")
+}
+
+#[test]
+fn reload_announces_newly_listed_packs_to_pack_list_clients() {
+    use oss_proto::c2s::{self, Login};
+    use oss_proto::ext::{Capabilities, Caps, Frame, Message, Via};
+    use oss_proto::wire::FixedStr;
+    use oss_server::modules::{DEFAULT_MODULES, arenaman, extension, pack_archive};
+    use oss_server::player::ClientKind;
+
+    let dir = std::env::temp_dir().join(format!("oss-admin-reload-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let w = |p: &str, data: &[u8]| {
+        let p = dir.join(p);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("dir");
+        std::fs::write(p, data).expect("write");
+    };
+    w(
+        "conf/global.conf",
+        b"[Admin]\nListen = 127.0.0.1:0\nToken = s3cret\n[Config]\nCheckModifiedFilesInterval = 0\n",
+    );
+    w(
+        "conf/passwd.conf",
+        b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n",
+    );
+    w("arenas/(default)/arena.conf", b"");
+    let server = ServerBuilder::new(&dir)
+        .modules(DEFAULT_MODULES.iter().copied().chain(["extension"]))
+        .bind(([127, 0, 0, 1], 0).into())
+        .start()
+        .expect("server");
+    let addr = server.admin_addr().expect("admin api");
+    let t = Some("s3cret");
+
+    // a client granted pack_list, logged in on the game thread
+    let pid = on_zone(&server, |z| {
+        let p = oss_server::modules::core::new_connection(z, ClientKind::Vie, None).expect("slot");
+        let mut buf = Vec::new();
+        Login {
+            kind: c2s::kind::LOGIN,
+            flags: 0,
+            name: FixedStr::new(b"list-pilot"),
+            password: FixedStr::new(b"x"),
+            machine_id: 1,
+            connect_type: 4,
+            timezone_bias: 0,
+            unknown1: 0,
+            client_version: 134,
+            field444: 444,
+            bound_ip: 0,
+            permission_id: 1,
+            server_ip: 0,
+            bound_port: 0,
+            redirect_id: 0,
+            using_proxy: 0,
+            unused: 0,
+            cont_id: None,
+        }
+        .encode(&mut buf);
+        z.handle_packet(p, &buf);
+        p
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    on_zone(&server, move |z| {
+        let caps = Frame::control(Message::Caps(Caps {
+            ext_protocol: 1,
+            api_version: 1,
+            caps: Capabilities {
+                pack_list: true,
+                ..Capabilities::default()
+            },
+            packs: Vec::new(),
+        }));
+        z.handle_packet(pid, &caps.encode(Via::DATAGRAM).expect("encode"));
+    });
+    std::thread::sleep(Duration::from_millis(300));
+
+    // an operator lists a pack and reloads: the client is told of it
+    let list = |id: &str| {
+        w(
+            &format!("packs/{id}-1.0.0.zip"),
+            &pack_archive::build_archive(id, "1.0.0", "", &[]),
+        );
+        let g = std::fs::read_to_string(dir.join("conf/global.conf")).expect("global");
+        let g = match g.find("[Packs]") {
+            Some(_) => g.replace("Optional = ", &format!("Optional = {id} 1.0.0, ")),
+            None => format!("{g}[Packs]\nOptional = {id} 1.0.0\n"),
+        };
+        std::fs::write(dir.join("conf/global.conf"), g).expect("global");
+    };
+    list("example.first-hud");
+    let (code, body) = http(addr, "POST", "/api/reload", t, "");
+    assert_eq!((code, body.as_str()), (200, r#"{"files":1}"#));
+    assert_eq!(
+        on_zone(&server, extension::announce_catalogue),
+        0,
+        "the reload told the client already"
+    );
+    // a second reload sends nothing
+    let (code, body) = http(addr, "POST", "/api/reload", t, "");
+    assert_eq!((code, body.as_str()), (200, r#"{"files":0}"#));
+    assert_eq!(on_zone(&server, extension::announce_catalogue), 0);
+
+    // the client could be told: a plain re-read of the config leaves a new
+    // pack untold, as /api/reload would without the announce
+    list("example.second-hud");
+    assert_eq!(on_zone(&server, arenaman::reload_config), 1);
+    assert_eq!(on_zone(&server, extension::announce_catalogue), 1);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}

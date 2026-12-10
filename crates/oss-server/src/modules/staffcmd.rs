@@ -749,7 +749,7 @@ fn c_shutdown(zone: &mut Zone, inv: &Invocation<'_>) {
 }
 
 fn c_reloadconf(zone: &mut Zone, inv: &Invocation<'_>) {
-    let n = super::arenaman::reload_config(zone);
+    let n = super::features::operator_reload(zone);
     message(
         zone,
         inv.sender,
