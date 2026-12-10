@@ -26,7 +26,13 @@
 //!   packs. Any other client gets the packs that fit in the `CAPS_ACK` frame,
 //!   required first; the rest are left out for it, with a warning. `CAPS` arrives
 //!   right after login, before the player picks an arena, so the offer can't
-//!   depend on the arena, and it is fixed for the session.
+//!   depend on the arena. For a client without `pack_list` it is fixed for
+//!   the session. A `pack_list` client is told of packs the zone adds later
+//!   (a feature installed while it is online) in `PACK_LIST_ADD` frames, sent
+//!   by [`announce_catalogue`] once the change has succeeded; until then,
+//!   entry to an arena that already requires such a pack, while global
+//!   `[Packs]` lists it, is held rather than refused, for at most
+//!   `PackWaitSeconds` (or [`DEFAULT_PACK_WAIT_SECONDS`] when that is 0).
 //! - In an arena's `arena.conf` it is what the arena needs, chosen from the
 //!   catalog. An arena that requires a pack the catalog doesn't list can't be
 //!   satisfied by anyone, so it refuses everyone and the error is logged; an
@@ -430,6 +436,19 @@ fn failed_pack(zone: &Zone, r: &PackRef) -> Option<String> {
     })
 }
 
+/// Whether the zone's global `[Packs]` lists `pack` now. The catalog only
+/// grows (a session may still fetch a pack taken off the list), so a pack an
+/// install added and its rollback took off again is still in it: only a
+/// listed one may be announced or waited for.
+fn listed_now(zone: &Zone, pack: &ZonePack) -> bool {
+    read_setting(zone.cfg.global()).is_ok_and(|s| {
+        s.required
+            .iter()
+            .chain(s.optional.iter())
+            .any(|r| r.pack_id == pack.pack_id && parse_version(&r.version) == Some(pack.version))
+    })
+}
+
 fn read_setting(cfg: &crate::config::ConfigFile) -> Result<PacksSetting, PacksError> {
     parse_packs_setting(
         cfg.get("Packs", "Required").unwrap_or(""),
@@ -461,6 +480,15 @@ pub struct PositionsExt {
 /// `Extensions:PackWaitSeconds` when it is not set: how long arena entry
 /// waits for a client to ask for a required pack.
 pub const DEFAULT_PACK_WAIT_SECONDS: i32 = 30;
+
+/// How long entry waits for a pack not yet announced when
+/// `Extensions:PackWaitSeconds` is 0 (wait forever): the default wait.
+fn coming_wait() -> u64 {
+    Ticks::from_duration(std::time::Duration::from_secs(
+        DEFAULT_PACK_WAIT_SECONDS as u64,
+    ))
+    .0
+}
 
 /// `Extensions:PositionDelay` when it is not set: 20 positions a second.
 pub const DEFAULT_POSITION_DELAY: u8 = 5;
@@ -562,6 +590,9 @@ struct Session {
     /// The extension frame limit for datagrams, from the granted
     /// `max_datagram` ([`ext::Grant::max_frame`]).
     max_frame: usize,
+    /// Granted `pack_list`: the list came in `PACK_LIST` frames, and packs the
+    /// zone adds during the session follow in `PACK_LIST_ADD`.
+    pack_list: bool,
 }
 
 /// How frames to and from `player` travel in datagrams: with the session's
@@ -592,6 +623,9 @@ enum Standing {
     Ok,
     /// Still downloading.
     Waiting,
+    /// Waiting for a pack the zone lists now but hasn't announced to this
+    /// `pack_list` session yet (an install that hasn't finished).
+    Coming,
     /// Can't be satisfied this session.
     Refused,
 }
@@ -617,8 +651,22 @@ fn standing(zone: &Zone, player: PlayerId, arena: ArenaId) -> Standing {
     else {
         return Standing::Refused;
     };
-    if needs.required.iter().any(|sha| !s.offers(sha)) {
-        return Standing::Refused;
+    if let Some(sha) = needs.required.iter().find(|sha| !s.offers(sha)) {
+        // A pack the zone has just added (its install reloaded the arena's
+        // config) is announced to a pack_list session once the install has
+        // succeeded: hold entry until then rather than refuse, as long as
+        // global [Packs] still lists it (a rollback takes it off).
+        let coming = s.pack_list
+            && zone.res.get::<Catalog>().is_some_and(|c| {
+                c.packs
+                    .iter()
+                    .any(|(p, _)| p.sha256 == *sha && listed_now(zone, p))
+            });
+        return if coming {
+            Standing::Coming
+        } else {
+            Standing::Refused
+        };
     }
     if needs.required.iter().all(|sha| s.has(sha)) {
         Standing::Ok
@@ -636,7 +684,8 @@ impl ArenaEntryGate for Gate {
     /// pack not sent before, whichever is later, is let through to [`on_pre_enter`], which refuses
     /// it: a client that hasn't asked for a pack in all that time won't.
     fn ready(&self, zone: &Zone, player: PlayerId, arena: ArenaId) -> bool {
-        if standing(zone, player, arena) != Standing::Waiting {
+        let st = standing(zone, player, arena);
+        if st != Standing::Waiting && st != Standing::Coming {
             return true;
         }
         let Some(s) = zone
@@ -658,7 +707,12 @@ impl ArenaEntryGate for Gate {
             }
         };
         let since = s.asked.map_or(since, |a| a.max(since));
-        let wait = zone.res.get::<Catalog>().map_or(0, |c| c.pack_wait);
+        let mut wait = zone.res.get::<Catalog>().map_or(0, |c| c.pack_wait);
+        if st == Standing::Coming && wait == 0 {
+            // "forever" is for a client that is downloading; an announcement
+            // that never comes must not hold a player for good
+            wait = coming_wait();
+        }
         if wait > 0 && now.since(since) >= wait {
             tracing::info!(target: "extension", pid = player.0, "gave up waiting for required packs");
             return true;
@@ -886,6 +940,7 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         asked: None,
         waiting: Mutex::new(None),
         max_frame: grant.max_frame,
+        pack_list: grant_pack_list,
     };
     if let Some(p) = zone.players.get_mut(player) {
         p.ext.insert(session);
@@ -950,6 +1005,101 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         }
     }
     tracing::debug!(target: "extension", pid = player.0, packs = offered, "CAPS answered");
+}
+
+/// Tells every connected client granted `pack_list` about the packs the
+/// zone's global `[Packs]` lists now (and only those: a pack taken off the
+/// list again, by a rollback say, is never announced) that its session's
+/// list lacks, in
+/// `PACK_LIST_ADD` frames (spec `extension-packet`, 0.10.0). Each new pack
+/// gets the next `pack_idx` of that session; indexes are never reused, so a
+/// newer version of a listed pack is a new entry. Sessions without
+/// `pack_list` (Continuum, older clients) get nothing and keep their list.
+///
+/// Call it once a change that added packs to the zone's list has succeeded,
+/// and never while it may still be rolled back: a feature install or update
+/// calls it after it has finished, an operator's reload after the config is
+/// re-read. Calling it again with nothing new sends nothing. Returns the
+/// number of players told.
+pub fn announce_catalogue(zone: &mut Zone) -> usize {
+    refresh_catalog(zone);
+    let catalog: Vec<(Arc<ZonePack>, bool)> = match zone.res.get::<Catalog>() {
+        Some(c) => c.packs.clone(),
+        None => return 0,
+    };
+    // only what global [Packs] lists now: the catalog keeps packs a rollback
+    // took off the list
+    let catalog: Vec<(Arc<ZonePack>, bool)> = catalog
+        .into_iter()
+        .filter(|(p, _)| listed_now(zone, p))
+        .collect();
+    let mut told = 0;
+    for player in zone.players.ids() {
+        let Some(s) = zone
+            .players
+            .get(player)
+            .and_then(|p| p.ext.get::<Session>())
+        else {
+            continue;
+        };
+        if !s.pack_list {
+            continue;
+        }
+        let mut new: Vec<(Arc<ZonePack>, bool)> = catalog
+            .iter()
+            .filter(|(p, _)| !s.offers(&p.sha256))
+            .cloned()
+            .collect();
+        if new.is_empty() {
+            continue;
+        }
+        new.sort_by_key(|(_, required)| !required);
+        // pack_idx is a u16 below 0xFFFF
+        let first = s.offered.len();
+        new.truncate(usize::from(ext::CONTROL).saturating_sub(first));
+        if new.is_empty() {
+            tracing::warn!(target: "extension", pid = player.0, "no pack_idx left in this session; new packs not announced");
+            continue;
+        }
+        let entries: Vec<AckPack> = new
+            .iter()
+            .enumerate()
+            .map(|(i, (p, required))| AckPack {
+                pack: p.entry(),
+                required: *required,
+                pack_idx: (first + i) as u16,
+            })
+            .collect();
+        let max_frame = s.max_frame;
+        let frames = match ext::split_pack_list_add(&entries, max_frame) {
+            Ok(f) => f,
+            Err(e) => {
+                tracing::warn!(target: "extension", pid = player.0, "can't split the pack list update: {e}");
+                continue;
+            }
+        };
+        // assigned before the frames go out, so nothing sent later can name
+        // an index the session doesn't know
+        if let Some(s) = zone
+            .players
+            .get_mut(player)
+            .and_then(|p| p.ext.get_mut::<Session>())
+        {
+            s.offered.extend(new.into_iter().map(|(p, _)| p));
+        }
+        let via = Via::Datagram { max_frame };
+        for f in &frames {
+            match f.encode(via) {
+                Ok(bytes) => zone.send(player, &bytes, SendFlags::RELIABLE),
+                Err(e) => {
+                    tracing::warn!(target: "extension", pid = player.0, "can't encode PACK_LIST_ADD: {e}")
+                }
+            }
+        }
+        tracing::info!(target: "extension", pid = player.0, packs = entries.len(), "pack list update sent");
+        told += 1;
+    }
+    told
 }
 
 fn on_pack_want(zone: &mut Zone, player: PlayerId, sha256: [u8; 32]) {
