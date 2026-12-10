@@ -199,5 +199,10 @@ which only sites that ask for them (`ready.arena_changes`) are sent.
 - **The arena of a suspended or archived record still loads** for a moment
   when someone asks for it by name: nobody is let in, and the empty arena
   closes as any empty arena does.
+- **An owner pack is not offered to players yet.** It is checked, stored in
+  the pack folder and listed in the arena's `[Packs] Optional`, but the
+  zone's pack catalogue takes only the packs `global.conf` lists, so it logs
+  the owner pack as skipped. Serving it needs a change to the `extension`
+  module.
 - **A text setting keeps no spaces at its ends**: the configuration reader
   trims them, as for any setting.
