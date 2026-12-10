@@ -1873,3 +1873,54 @@ fn the_reload_timer_announces_only_when_no_feature_op_could_roll_back() {
 fn reloadconf_announces_only_when_no_feature_op_could_roll_back() {
     reload_announces_only_when_no_op_could_roll_back(Reload::Command);
 }
+
+/// zone-link 0.5.0: in an owner arena a feature's pack is always Optional,
+/// even where another arena requires it, and an update keeps it so.
+#[test]
+fn a_pack_required_elsewhere_stays_optional_in_an_owner_arena_after_an_update() {
+    let dir = temp_zone();
+    std::fs::create_dir_all(dir.0.join("arenas/duel")).expect("mkdir");
+    std::fs::write(dir.0.join("arenas/duel/arena.conf"), ARENA_CONF).expect("duel");
+    let mut h = H::new(&dir);
+    let mut req = install_req(
+        bundle(&Spec {
+            pack: true,
+            ..Spec::default()
+        }),
+        "0.1.0",
+    );
+    req.pack_required = true;
+    h.install(req).expect("0.1");
+    // the owner of duel installs it there too (as install_arena_feature does)
+    let p = paths(&dir);
+    let mut records = store::read_records(&p).expect("records");
+    let r = records.get_mut(ID).expect("record");
+    r.arenas.push("duel".into());
+    r.owner_arenas.push("duel".into());
+    let duel = r.settings["turf"].clone();
+    r.settings.insert("duel".into(), duel);
+    std::fs::write(p.records(), store::records_bytes(&records).expect("bytes")).expect("write");
+    ops::render_records(&mut h.zone).expect("render");
+    h.update(update_req("0.2.0")).expect("0.2");
+
+    let record = &store::read_records(&p).expect("records")[ID];
+    assert_eq!(record.owner_arenas, ["duel"], "kept by the update");
+    assert!(record.pack.as_ref().is_some_and(|k| k.required));
+    let turf = read(&dir, "arenas/turf/arena.conf");
+    let duel = read(&dir, "arenas/duel/arena.conf");
+    let want = format!("{PACK} 0.2.0");
+    let line = |text: &str, key: &str| {
+        text.lines()
+            .find(|l| l.starts_with(&format!("Packs:{key} =")) && l.contains(PACK))
+            .map(str::to_owned)
+    };
+    assert!(
+        line(&turf, "Required").is_some_and(|l| l.contains(&want)),
+        "{turf}"
+    );
+    assert!(line(&duel, "Required").is_none(), "{duel}");
+    assert!(
+        line(&duel, "Optional").is_some_and(|l| l.contains(&want)),
+        "{duel}"
+    );
+}

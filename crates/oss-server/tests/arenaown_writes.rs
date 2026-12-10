@@ -556,33 +556,58 @@ fn a_new_map_waits_until_the_arena_is_empty() {
     assert_eq!(t.file("arenas/duel/owner/second.lvl").as_deref(), Some(two));
 }
 
-#[test]
-fn an_owner_pack_is_refused_until_it_can_be_offered_to_its_arena_only() {
-    // OwnerWrites lists pack, but the zone doesn't offer owner packs yet: a
-    // session's pack list can't drop a pack, so it would reach everyone
-    let mut t = T::new("");
-    let zip = std::fs::read(
+fn owner_skin() -> Vec<u8> {
+    std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/vectors/extensions/fixtures/zone-link/example.owner-skin-1.0.0.zip"),
     )
-    .expect("fixture");
-    for who in ["b_alice", "b_op"] {
-        assert_eq!(
-            t.err(
-                who,
-                "set_arena_pack",
-                json!({"name": "duel", "url": "https://files.example/skin.zip", "sha256": sha(&zip)}),
-                Some(&zip),
-            ),
-            "forbidden",
-            "{who}"
-        );
-    }
+    .expect("fixture")
+}
+
+#[test]
+fn an_owner_pack_is_listed_in_its_arena_only() {
+    // zone-link 0.5.0: offered as an arena-only pack, never in global.conf
+    let mut t = T::new("");
+    let zip = owner_skin();
+    let ok = t.ok(
+        "b_alice",
+        "set_arena_pack",
+        json!({"name": "duel", "url": "https://files.example/skin.zip", "sha256": sha(&zip)}),
+        Some(&zip),
+    );
+    assert_eq!(ok["pack"]["id"], "example.owner-skin");
+    assert_eq!(
+        t.setting("Packs", "Optional").as_deref(),
+        Some("example.owner-skin 1.0.0")
+    );
+    assert_eq!(
+        t.file("packs/example.owner-skin-1.0.0.zip").as_deref(),
+        Some(&zip[..])
+    );
+    let global = String::from_utf8(t.file("conf/global.conf").expect("global")).expect("utf-8");
+    assert!(!global.contains("owner-skin"), "{global}");
+    let (policy, warn) = arenaown::owner_policy(&t.zone);
+    assert!(policy.writes.contains(&"pack"));
+    assert!(warn.is_empty(), "{warn:?}");
+}
+
+#[test]
+fn an_owner_pack_never_takes_a_pack_id_the_zone_names() {
+    // a module's configuration names the id: pack_conflict, nothing written
+    let mut t = T::new("[Lua]\nModules = skins:example.owner-skin");
+    let zip = owner_skin();
+    assert_eq!(
+        t.err(
+            "b_alice",
+            "set_arena_pack",
+            json!({"name": "duel", "url": "https://files.example/skin.zip", "sha256": sha(&zip)}),
+            Some(&zip),
+        ),
+        "pack_conflict"
+    );
     assert_eq!(t.setting("Packs", "Optional"), None);
     assert!(t.file("packs/example.owner-skin-1.0.0.zip").is_none());
-    let (policy, warn) = arenaown::owner_policy(&t.zone);
-    assert!(!policy.writes.contains(&"pack"));
-    assert!(warn.iter().any(|w| w.contains("not offered")), "{warn:?}");
+    assert!(t.staged_left().is_empty());
 }
 
 #[test]

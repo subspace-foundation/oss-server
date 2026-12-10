@@ -7,22 +7,22 @@
 //! [`Fetch`], and both are given.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 
+use super::arenas::Event;
 use super::features::{self as lf, Arrival, Fetching, InstallArgs, Request};
 use super::fetch::{Fetch, FetchError, Https};
 use super::live::LiveZone;
-use super::arenas::Event;
 use super::proto::{ErrorObj, Frame};
 use super::writes::FeatureBegun;
 use crate::modules::arenaown;
 use crate::modules::features::ops::{
-    self as fops, Bundle, Configure, Install, OpError, OwnerInstall, OwnerRemove, OwnerSet,
-    Remove, Update, Who,
+    self as fops, Bundle, Configure, Install, OpError, OwnerInstall, OwnerRemove, OwnerSet, Remove,
+    Update, Who,
 };
 use crate::zone::Zone;
 
@@ -258,10 +258,7 @@ pub async fn serve(link: Link, req: Req, emit: Emit) {
     } = req;
     let started = std::time::Instant::now();
     let events: Events = Arc::default();
-    let (answer, name) = answer(
-        &link, &id, &op, &binding, &args, in_flight, &emit, &events,
-    )
-    .await;
+    let (answer, name) = answer(&link, &id, &op, &binding, &args, in_flight, &emit, &events).await;
     let outcome = match &answer {
         Ok(_) => "ok".to_owned(),
         Err(e) => e.code.clone(),
@@ -535,11 +532,17 @@ fn owner_first(
                 Err(e) => First::Done(Err(err(&e))),
                 Ok(installed) => {
                     let fetch = (!installed).then(|| {
-                        let t = to_fetch(z, who.clone(), Request::List, Fetching {
-                            url: String::new(),
-                            sha256: String::new(),
-                            signature: String::new(),
-                        }, None);
+                        let t = to_fetch(
+                            z,
+                            who.clone(),
+                            Request::List,
+                            Fetching {
+                                url: String::new(),
+                                sha256: String::new(),
+                                signature: String::new(),
+                            },
+                            None,
+                        );
                         (t.sources, t.fetcher)
                     });
                     First::Owner(Box::new(OwnerGo {
@@ -552,7 +555,8 @@ fn owner_first(
             }
         }
         "set_arena_feature_settings" => {
-            let (arena, fid, player) = (begun.arena.clone(), begun.id.clone(), begun.player.clone());
+            let (arena, fid, player) =
+                (begun.arena.clone(), begun.id.clone(), begun.player.clone());
             let given: Map<String, Value> = begun
                 .settings
                 .iter()
@@ -570,8 +574,12 @@ fn owner_first(
                 Box::new(move |z, r| {
                     let a = match r {
                         Ok((changes, _)) => {
-                            let change = json!({"what": "feature_settings", "id": fid, "settings": given});
-                            push(&events, arenaown::feature_changed(z, &arena, &player, change));
+                            let change =
+                                json!({"what": "feature_settings", "id": fid, "settings": given});
+                            push(
+                                &events,
+                                arenaown::feature_changed(z, &arena, &player, change),
+                            );
                             Ok(obj(json!({
                                 "arena": arena,
                                 "changes": lf::changes_json(&changes),
@@ -586,7 +594,8 @@ fn owner_first(
             First::Later(rx)
         }
         _ => {
-            let (arena, fid, player) = (begun.arena.clone(), begun.id.clone(), begun.player.clone());
+            let (arena, fid, player) =
+                (begun.arena.clone(), begun.id.clone(), begun.player.clone());
             fops::owner_remove(
                 z,
                 who,
@@ -599,7 +608,10 @@ fn owner_first(
                     let a = match r {
                         Ok(()) => {
                             let change = json!({"what": "feature_removed", "id": fid});
-                            push(&events, arenaown::feature_changed(z, &arena, &player, change));
+                            push(
+                                &events,
+                                arenaown::feature_changed(z, &arena, &player, change),
+                            );
                             Ok(obj(json!({"arena": arena, "removed": fid})))
                         }
                         Err(e) => Err(lf::error(&op_s, &args_c, &e)),
@@ -625,12 +637,15 @@ fn push(events: &Events, more: Vec<Event>) {
 }
 
 fn owner_install_req(b: &FeatureBegun, bytes: Vec<u8>) -> OwnerInstall {
-    let f = b.fetch.clone().unwrap_or_else(|| super::writes::FeatureFetch {
-        version: String::new(),
-        url: String::new(),
-        sha256: String::new(),
-        signature: String::new(),
-    });
+    let f = b
+        .fetch
+        .clone()
+        .unwrap_or_else(|| super::writes::FeatureFetch {
+            version: String::new(),
+            url: String::new(),
+            sha256: String::new(),
+            signature: String::new(),
+        });
     OwnerInstall {
         arena: b.arena.clone(),
         id: b.id.clone(),
@@ -669,7 +684,11 @@ async fn owner_install(
         features_max,
         fetch,
     } = g;
-    let url = begun.fetch.as_ref().map(|f| f.url.clone()).unwrap_or_default();
+    let url = begun
+        .fetch
+        .as_ref()
+        .map(|f| f.url.clone())
+        .unwrap_or_default();
     let bytes = match fetch {
         None => Vec::new(),
         Some((sources, fetcher)) => match fetcher.fetch(url, sources).await {
@@ -728,7 +747,10 @@ async fn owner_install(
                     Ok(_) => {
                         let change =
                             json!({"what": "feature_installed", "id": fid, "version": version});
-                        push(&events, arenaown::feature_changed(z, &arena, &player, change));
+                        push(
+                            &events,
+                            arenaown::feature_changed(z, &arena, &player, change),
+                        );
                         Ok(obj(json!({
                             "arena": arena,
                             "feature": owner_entry_of(z, &arena, &fid),

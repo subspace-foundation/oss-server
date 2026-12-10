@@ -595,13 +595,18 @@ impl H {
 fn install(h: &mut H, f: &Value, regions: &[String], names: &[String]) {
     let bytes = fixture(f["bundle_file"].as_str().expect("bundle_file"));
     let checked = bundle::check_feature(&bytes).expect("a good bundle");
-    let sig = Some(harness_sign(&sha_hex(&bytes)));
+    let sig = harness_sign(&sha_hex(&bytes));
     let here: Vec<String> = strings(&f["arenas"])
         .into_iter()
         .filter(|a| h.zone.arenas.iter().any(|x| x.basename == *a) || folder_exists(h, a))
         .collect();
     let here = if here.is_empty() {
-        names.iter().filter(|a| folder(a) == **a).take(1).cloned().collect()
+        names
+            .iter()
+            .filter(|a| folder(a) == **a)
+            .take(1)
+            .cloned()
+            .collect()
     } else {
         here
     };
@@ -612,7 +617,7 @@ fn install(h: &mut H, f: &Value, regions: &[String], names: &[String]) {
         bundle: Bundle {
             sha256: sha_hex(&bytes),
             bytes,
-            signature: sig.unwrap_or_default(),
+            signature: sig,
         },
         scope,
         settings: BTreeMap::new(),
@@ -906,13 +911,31 @@ fn run(c: &Value) -> Value {
     // arena_content, with the arena's owner features
     if oss_server::modules::zonelink::writes::OPS.contains(&op.as_str()) {
         let (begun, _) = arenaown::begin_write(
-            &mut h.zone, &bindings, &scopes, in_flight, &id, &op, &binding, &args,
+            &mut h.zone,
+            &bindings,
+            &scopes,
+            in_flight,
+            &id,
+            &op,
+            &binding,
+            &args,
         );
         let oss_server::modules::zonelink::writes::Begun::Done(res) = begun else {
             panic!("the owner writes run in zonelink_vectors");
         };
         frames.lock().expect("lock").push(res);
-        return finish(c, h, frames, &mut erx, &model, &p, None, audit_before, log_before, &dir);
+        return finish(
+            c,
+            h,
+            frames,
+            &mut erx,
+            &model,
+            &p,
+            None,
+            audit_before,
+            log_before,
+            &dir,
+        );
     }
     let f2 = frames.clone();
     let link = Link {
@@ -996,7 +1019,7 @@ fn finish(
         }
     }
     let listing = fops::list(&h.zone).expect("list");
-    let audit: Vec<Value> = store::read_audit(&p)
+    let audit: Vec<Value> = store::read_audit(p)
         .into_iter()
         .skip(audit_before)
         .map(|l| {
@@ -1039,12 +1062,21 @@ fn finish(
             "events".into(),
             serde_json::to_value(&book.log[log_before.min(book.log.len())..]).expect("events"),
         );
-        let arena = i["request"]["args"]["name"].as_str().unwrap_or_default().to_owned();
+        let arena = i["request"]["args"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         // null after an error from steps 1 to 5 of Authorizing a request
         let early = frames.iter().any(|f| {
             f["type"] == "res"
-                && ["unknown_op", "scope_denied", "unknown_binding", "bad_request", "not_found"]
-                    .contains(&f["error"]["code"].as_str().unwrap_or_default())
+                && [
+                    "unknown_op",
+                    "scope_denied",
+                    "unknown_binding",
+                    "bad_request",
+                    "not_found",
+                ]
+                .contains(&f["error"]["code"].as_str().unwrap_or_default())
         });
         let mut content = if early {
             Value::Null

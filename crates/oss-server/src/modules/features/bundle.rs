@@ -641,7 +641,8 @@ pub fn check_owner(owner: &Owner, schema: Option<&[settings::Setting]>) -> Resul
             return Err(owner_mismatch(key, "the module has no such setting."));
         };
         let t = kind_name(&set.kind);
-        let not_for = |m: &str| owner_mismatch(key, &format!("{m} is not allowed for a {t} setting."));
+        let not_for =
+            |m: &str| owner_mismatch(key, &format!("{m} is not allowed for a {t} setting."));
         // the setting's own range, as numbers; `None` when it has none
         let own: Option<(f64, f64)> = match &set.kind {
             Kind::Int { min, max } => Some((*min as f64, *max as f64)),
@@ -655,7 +656,11 @@ pub fn check_owner(owner: &Owner, schema: Option<&[settings::Setting]>) -> Resul
         let float_ok = matches!(set.kind, Kind::Number { .. });
         let min_ok = matches!(
             set.kind,
-            Kind::Int { .. } | Kind::Number { .. } | Kind::Regions { .. } | Kind::Path { .. } | Kind::Stops { .. }
+            Kind::Int { .. }
+                | Kind::Number { .. }
+                | Kind::Regions { .. }
+                | Kind::Path { .. }
+                | Kind::Stops { .. }
         );
         let max_ok = min_ok || matches!(set.kind, Kind::Text { .. });
         for (m, v, allowed) in [("min", lim.min, min_ok), ("max", lim.max, max_ok)] {
@@ -668,7 +673,10 @@ pub fn check_owner(owner: &Owner, schema: Option<&[settings::Setting]>) -> Resul
             // min at least the setting's own min, max at most its own max
             let inside = if m == "min" { x >= lo } else { x <= hi };
             if !inside {
-                return Err(owner_mismatch(key, &format!("{m} is outside the setting's own range.")));
+                return Err(owner_mismatch(
+                    key,
+                    &format!("{m} is outside the setting's own range."),
+                ));
             }
         }
         if let Some(c) = &lim.choices {

@@ -489,6 +489,12 @@ pub trait OwnerWorld: ArenaWorld {
     fn features(&mut self, _arena: &str) -> Vec<Value> {
         Vec::new()
     }
+    /// Whether anything but the arena's own `[Packs]` names the pack id:
+    /// global `[Packs]`, another arena's configuration, or a module's
+    /// configuration or manifest.
+    fn pack_named(&mut self, _arena: &str, _id: &str) -> bool {
+        false
+    }
 }
 
 // ---- answering ---------------------------------------------------------------
@@ -1012,9 +1018,7 @@ fn feature_args(op: &str, args: &Map<String, Value>) -> Option<(String, FeatureB
     let mut settings = BTreeMap::new();
     if let Some(v) = args.get("settings") {
         let o = v.as_object()?;
-        if o.len() > MAX_OWNER_SETTINGS
-            || (op == "set_arena_feature_settings" && o.is_empty())
-        {
+        if o.len() > MAX_OWNER_SETTINGS || (op == "set_arena_feature_settings" && o.is_empty()) {
             return None;
         }
         let mut seen = BTreeSet::new();
@@ -1075,10 +1079,16 @@ pub fn begin_feature(
         e
     };
     if !FEATURE_OPS.contains(&op) {
-        return Err(err("unknown_op", "This zone does not offer that operation."));
+        return Err(err(
+            "unknown_op",
+            "This zone does not offer that operation.",
+        ));
     }
     if !scopes.iter().any(|s| s == SCOPE) {
-        return Err(fail("scope_denied", "This zone does not allow arena requests."));
+        return Err(fail(
+            "scope_denied",
+            "This zone does not allow arena requests.",
+        ));
     }
     let Some(player) = world.binding(binding) else {
         return Err(fail("unknown_binding", "This zone has no such binding."));
@@ -1098,7 +1108,7 @@ pub fn begin_feature(
     let may = if op == "remove_arena_feature" {
         owner || features || world.has_global_cap(&player, CAP_ARENAS)
     } else {
-        (owner || features) && listed && list.iter().any(|f| *f == begun.id)
+        (owner || features) && listed && list.contains(&begun.id)
     };
     if !may {
         return Err(fail(
@@ -1107,11 +1117,17 @@ pub fn begin_feature(
         ));
     }
     if in_flight >= super::ops::MAX_IN_FLIGHT || changing {
-        return Err(fail("busy", "Another feature op is in progress; try again."));
+        return Err(fail(
+            "busy",
+            "Another feature op is in progress; try again.",
+        ));
     }
     // 1. the record's state
     if !feature_open(op, record.state) {
-        return Err(fail("wrong_state", "The arena's record does not allow that now."));
+        return Err(fail(
+            "wrong_state",
+            "The arena's record does not allow that now.",
+        ));
     }
     // 2. the per-minute limit, shared with the owner writes
     let now = world.now();
@@ -1405,11 +1421,13 @@ pub fn finish(
             let Some(p) = c.pack else {
                 return fail(err("internal", "The pack was not checked."));
             };
-            // 5. no clash with the arena's other packs or what the zone serves
+            // 5. no clash with the arena's other packs or what the zone
+            // serves, and no pack id the zone's config or modules name
             if content.packs.contains(&p.id)
                 || world
                     .served_pack(&p.archive())
                     .is_some_and(|s| s != p.sha256)
+                || world.pack_named(&name, &p.id)
             {
                 return fail(err(
                     "pack_conflict",
@@ -1484,10 +1502,10 @@ mod tests {
             _ => None,
         }
         });
-        // pack is not offered yet: ignored, with a warning
-        assert_eq!(p.writes, ["settings", "map"]);
+        // pack is offered again (zone-link 0.5.0, arena-only packs)
+        assert_eq!(p.writes, ["settings", "map", "pack"]);
         assert_eq!(p.settings.len(), 2);
-        assert_eq!(warn.len(), 7, "{warn:?}");
+        assert_eq!(warn.len(), 6, "{warn:?}");
     }
 
     #[test]

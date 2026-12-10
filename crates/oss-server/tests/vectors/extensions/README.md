@@ -91,3 +91,15 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   the oss-proto functions `oss_server::modules::bots` uses, and each
   `who_plays` case again through a zone with real pilots and bots;
   `tests/bots.rs` runs them and checks the case counts.
+- `zone-link/answer.json`, `arenas.json`, `features.json` and
+  `owner-features.json`, `fixtures/zone-link/*.feature.zip`, the
+  `feature-bundle/` vectors and their fixtures, and
+  `lua-server-api/settings.json` (copied later, at commit
+  `c2de3a889e641e97aa7982fae8b3eb2c1c9018b3`, zone-link 0.5.0 and feature-bundle 0.4.0;
+  `feature-bundle/owner.json` from the later commit `a0d76091045fdec19231ed37a5bf845229f727ca`): the owner
+  feature ops, arena-only packs and the `[owner]` table.
+  `tests/zonelink_features_vectors.rs` runs the zone-link ones against a
+  real zone and `tests/features_vectors.rs` the feature-bundle ones. The
+  `features.json` cases that install pack-only bundles are skipped by name,
+  and `settings/run-bad-manifest` (written before lua-server-api 0.9.0,
+  which this server implements) is skipped in `tests/lua_vectors.rs`.

@@ -180,7 +180,11 @@ fn owner_vectors() {
 fn every_pack_only_case_is_named_once() {
     // pack-only is in both manifest.json and archive.json
     let mut named = 0;
-    for (f, n) in [("manifest.json", 57), ("archive.json", 41), ("owner.json", 24)] {
+    for (f, n) in [
+        ("manifest.json", 57),
+        ("archive.json", 41),
+        ("owner.json", 24),
+    ] {
         named += run_bundle_cases(f, n);
     }
     assert_eq!(named, PACK_ONLY.len() + 1);
@@ -194,7 +198,7 @@ fn check_case(c: &Value, fixtures: &std::path::Path) -> Value {
         if let Some(n) = input.get("append_zeros").and_then(Value::as_u64) {
             bytes.resize(bytes.len() + n as usize, 0);
         }
-        let got = match bundle::check_feature(&bytes) {
+        match bundle::check_feature(&bytes) {
             Ok(b) => json!({
                 "valid": true,
                 "archive_sha256_hex": pack_archive::hex(&b.archive_sha256),
@@ -209,8 +213,7 @@ fn check_case(c: &Value, fixtures: &std::path::Path) -> Value {
                 })),
             }),
             Err(e) => invalid(&e),
-        };
-        got
+        }
     }
 }
 

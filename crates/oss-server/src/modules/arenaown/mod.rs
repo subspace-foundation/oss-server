@@ -285,6 +285,14 @@ pub fn owns_active(zone: &Zone, player: &str, arena: &str) -> bool {
         .is_some_and(|r| r.state == State::Active && r.owner.eq_ignore_ascii_case(player))
 }
 
+/// Whether the arena of base name `arena` has a record: it is an owner
+/// arena, in any state.
+pub fn has_record(zone: &Zone, arena: &str) -> bool {
+    zone.res
+        .get::<ArenaOwn>()
+        .is_some_and(|s| s.book.records.contains_key(&arena.to_ascii_lowercase()))
+}
+
 /// Whether `player` owns any arena with an active record.
 pub fn owns_any_active(zone: &Zone, player: &str) -> bool {
     zone.res.get::<ArenaOwn>().is_some_and(|s| {

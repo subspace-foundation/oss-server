@@ -1425,7 +1425,10 @@ fn owner_install_state(
             return Err(e);
         }
         if r.arenas.len() >= 64 {
-            return Err(limit("arenas", "The feature runs in as many arenas as it may."));
+            return Err(limit(
+                "arenas",
+                "The feature runs in as many arenas as it may.",
+            ));
         }
     }
     let n = records
@@ -1441,7 +1444,7 @@ fn owner_install_state(
     Ok(installed.cloned())
 }
 
-/// [`owner_install_state`] on the installed features now: the checks the
+/// `owner_install_state` on the installed features now: the checks the
 /// link makes before fetching. Gives whether the feature is installed (and
 /// so needs no fetch).
 pub fn admit_owner_install(
@@ -1512,7 +1515,11 @@ fn in_use(records: &Records, id: &str) -> Result<(), OpError> {
 }
 
 /// An installed feature's bundle, checked again from its unpacked folder.
-fn installed_bundle(p: &Paths, r: &Record, stage: Option<&'static str>) -> Result<CheckedBundle, OpError> {
+fn installed_bundle(
+    p: &Paths,
+    r: &Record,
+    stage: Option<&'static str>,
+) -> Result<CheckedBundle, OpError> {
     let files = store::read_tree(&p.unpacked(&r.id, &r.version))
         .map_err(|e| OpError::internal(stage, format!("can't read the installed bundle: {e}")))?;
     let hash: [u8; 32] = from_hex(&r.sha256)
@@ -1549,7 +1556,9 @@ fn with_rects(
         }
         let rect = values
             .iter()
-            .find(|(k, v)| k.eq_ignore_ascii_case(&s.key) && crate::lua::map::parse_rect(v).is_some())
+            .find(|(k, v)| {
+                k.eq_ignore_ascii_case(&s.key) && crate::lua::map::parse_rect(v).is_some()
+            })
             .map(|(k, _)| k.clone());
         if let Some(k) = rect {
             let name = format!("{}:{}", m.id, s.key);
@@ -1570,9 +1579,8 @@ fn installed_owner(p: &Paths, r: &Record) -> Option<bundle::Owner> {
 /// checks the rest).
 fn owner_fits(kind: &settings::Kind, l: &bundle::OwnerLimits, value: &str) -> bool {
     use settings::Kind;
-    let num_ok = |x: f64| {
-        l.min.is_none_or(|m| x >= m.as_f64()) && l.max.is_none_or(|m| x <= m.as_f64())
-    };
+    let num_ok =
+        |x: f64| l.min.is_none_or(|m| x >= m.as_f64()) && l.max.is_none_or(|m| x <= m.as_f64());
     match kind {
         Kind::Int { .. } => value.trim().parse::<i64>().is_ok_and(|x| num_ok(x as f64)),
         Kind::Number { .. } => value.trim().parse::<f64>().is_ok_and(num_ok),
@@ -1603,7 +1611,12 @@ fn owner_problems(
     let declared = |k: &str| {
         manifest.is_some_and(|m| m.settings.iter().any(|s| s.key.eq_ignore_ascii_case(k)))
     };
-    let named = |k: &str| owner.settings.iter().find(|(o, _)| o.eq_ignore_ascii_case(k));
+    let named = |k: &str| {
+        owner
+            .settings
+            .iter()
+            .find(|(o, _)| o.eq_ignore_ascii_case(k))
+    };
     let mut out: Vec<SettingProblem> = Vec::new();
     for k in given.keys().filter(|k| !declared(k)) {
         out.push(SettingProblem {
@@ -1728,7 +1741,10 @@ pub fn owner_install(
             return Err(OpError::new(
                 "bundle_mismatch",
                 STAGE,
-                format!("The bundle is {} {}, not {} {}.", f.id, f.version, req.id, req.version),
+                format!(
+                    "The bundle is {} {}, not {} {}.",
+                    f.id, f.version, req.id, req.version
+                ),
             ));
         }
         let Some(owner) = f.owner.clone() else {
@@ -1748,7 +1764,11 @@ pub fn owner_install(
                 "arena",
             );
             if !unmet.is_empty() {
-                let mut e = OpError::new("unmet", STAGE, "The bundle does not resolve against the zone.");
+                let mut e = OpError::new(
+                    "unmet",
+                    STAGE,
+                    "The bundle does not resolve against the zone.",
+                );
                 e.detail.unmet = unmet;
                 return Err(e);
             }
@@ -1846,7 +1866,13 @@ pub fn owner_install(
         sha256: Some(record.sha256.clone()),
     };
     let r2 = record.clone();
-    apply(zone, p, tx, plan, Box::new(move |z, r| done(z, r.map(|()| r2))));
+    apply(
+        zone,
+        p,
+        tx,
+        plan,
+        Box::new(move |z, r| done(z, r.map(|()| r2))),
+    );
 }
 
 /// `set_arena_feature_settings`: the arena's own settings for one of its
@@ -2635,7 +2661,12 @@ fn succeed(zone: &mut Zone, p: &Paths, tx: &Tx, remove_after: &[PathBuf], finish
     // only now, past the point it could be rolled back (a journal left on
     // disk would be at the next start), are players in the zone told of a
     // pack it added (zone-link, Applying)
-    if gone.is_ok() && matches!(tx.op, "install_feature" | "update_feature" | "install_arena_feature") {
+    if gone.is_ok()
+        && matches!(
+            tx.op,
+            "install_feature" | "update_feature" | "install_arena_feature"
+        )
+    {
         crate::modules::extension::announce_catalogue(zone);
     }
 }

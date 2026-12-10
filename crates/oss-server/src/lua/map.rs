@@ -74,7 +74,9 @@ pub fn parse_rect(s: &str) -> Option<(u32, u32, u32, u32)> {
                 && p.len() <= 4
                 && p.bytes().all(|b| b.is_ascii_digit())
                 && !(p.len() > 1 && p.starts_with('0'));
-            ok.then(|| p.parse::<u32>().ok()).flatten().filter(|&v| v <= 1023)
+            ok.then(|| p.parse::<u32>().ok())
+                .flatten()
+                .filter(|&v| v <= 1023)
         })
         .collect::<Option<_>>()?;
     let [x1, y1, x2, y2] = n[..] else {
@@ -111,10 +113,7 @@ pub fn with_rects(
             continue;
         }
         // read by its first spelling, as settings are
-        let Some((k, v)) = config
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(&s.key))
-        else {
+        let Some((k, v)) = config.iter().find(|(k, _)| k.eq_ignore_ascii_case(&s.key)) else {
             continue;
         };
         if let Some(r) = parse_rect(v) {
