@@ -29,9 +29,10 @@ use oss_server::time::Ticks;
 use oss_server::zone::Zone;
 
 const GLOBAL: &str = "[Chat]\nMessageReliable = 1\n\
-[Matchmaking]\nQueues = duel\nArriveSeconds = 10\nReadySeconds = 10\n\
+[Matchmaking]\nQueues = duel, tv\nArriveSeconds = 10\nReadySeconds = 10\n\
 CountdownSeconds = 2\nReturnSeconds = 5\nSubPrioritySeconds = 0\n\
-[Queue.duel]\nTeams = 2\nTeamSize = 1\nArena = duel\nMode = lua_duel\nTimeLimitSeconds = 20\n";
+[Queue.duel]\nTeams = 2\nTeamSize = 1\nArena = duel\nMode = lua_duel\nTimeLimitSeconds = 20\n\
+[Queue.tv]\nTeams = 2\nTeamSize = 1\nArena = duel\nMode = team_versus\nTimeLimitSeconds = 60\n";
 
 const GROUPDEF: &str = "[default]\ncmd_go = 1\ncmd_next = 1\ncmd_cancel = 1\n\
 cmd_ready = 1\ncmd_return = 1\ncmd_sub = 1\ncmd_requestsub = 1\ncmd_luareload = 1\n";
@@ -416,4 +417,112 @@ fn a_substitute_takes_the_slot_of_a_player_who_left() {
         Some(Some(2)),
         "mm.lives reached the substitute's slot"
     );
+}
+
+/// How many of the module's prints are `line`.
+fn count(prints: &[String], line: &str) -> usize {
+    prints.iter().filter(|p| *p == line).count()
+}
+
+#[test]
+fn a_matchmaking_reload_ends_the_lua_match_and_its_old_id_reaches_nothing() {
+    let src = "local last
+mm.play('lua_duel', { on_start = function(m) last = m.id end,
+  on_end = function(id, winner, reason) print('end', id, winner, reason) end })
+on('chat.message', function(p, kind, text)
+  if text == 'poke' and last then
+    print('poke', mm.score(last, 100, 9), mm.finish(last, 100, 'decided'))
+  end
+end)";
+    let mut h = H::new(src);
+    let (a, _b, id) = h.duel();
+    oss_server::module::unload(&mut h.zone, "matchmaking").expect("unload");
+    oss_server::module::load(&mut h.zone, "matchmaking").expect("load");
+    h.tick(2);
+    assert!(
+        mm::mode_names(&h.zone).contains(&"lua_duel".to_owned()),
+        "the type is played again"
+    );
+    // a built-in match gets the same id now
+    let c = h.join("comet-pilot");
+    let d = h.join("dash-pilot");
+    h.say(c, "?next tv");
+    h.say(d, "?next tv");
+    h.seconds(1);
+    assert_eq!(lifecycle::matches(&mut h.zone), vec![id]);
+    assert_eq!(
+        lifecycle::view(&mut h.zone, id).map(|v| v.match_type),
+        Some("tv".to_owned())
+    );
+    h.say(a, "poke");
+    h.seconds(1);
+    let v = lifecycle::view(&mut h.zone, id).expect("the built-in match still runs");
+    assert!(v.teams.iter().all(|t| t.score == 0), "no score reached it");
+    // the module was told its match ended, once
+    let line = format!("end\t{id}\tnil\tcancelled");
+    assert_eq!(count(&h.prints(a), &line), 1, "{:?}", h.prints(a));
+}
+
+#[test]
+fn a_matchmaking_reload_registers_the_lua_type_again() {
+    let mut h = H::new(DUEL);
+    let a = h.join("ace-pilot");
+    oss_server::module::unload(&mut h.zone, "matchmaking").expect("unload");
+    oss_server::module::load(&mut h.zone, "matchmaking").expect("load");
+    mm::set_ratings(&mut h.zone, Arc::new(Results(Arc::clone(&h.results))));
+    h.tick(2);
+    assert!(mm::mode_names(&h.zone).contains(&"lua_duel".to_owned()));
+    let b = h.join("bolt-pilot");
+    h.say(a, "?next duel");
+    h.say(b, "?next duel");
+    h.seconds(1);
+    let id = lifecycle::matches(&mut h.zone)[0];
+    h.say(a, "?ready");
+    h.say(b, "?ready");
+    h.seconds(6);
+    let r = h.result(a, b, id);
+    assert!(r.rated, "the Lua mode played it to a result");
+    assert_eq!(r.winner, Some(100));
+}
+
+#[test]
+fn a_match_the_zone_cancels_runs_on_end_once_with_that_reason() {
+    let src = "mm.play('lua_duel', { on_start = function() end,
+      on_end = function(id, winner, reason) print('end', id, winner, reason) end })";
+    let mut h = H::new(src);
+    let (a, _b, id) = h.duel();
+    assert!(lifecycle::cancel(&mut h.zone, id));
+    h.seconds(2);
+    assert!(lifecycle::view(&mut h.zone, id).is_none());
+    let line = format!("end\t{id}\tnil\tcancelled");
+    assert_eq!(count(&h.prints(a), &line), 1, "{:?}", h.prints(a));
+}
+
+#[test]
+fn mm_calls_from_on_start_and_on_end() {
+    let src = "mm.play('lua_duel', {
+      on_start = function(m) print('start', mm.score(m.id, 100, 5)) end,
+      on_tick = function(id) mm.finish(id, 100, 'decided') end,
+      on_end = function(id, winner, reason)
+        print('end', reason, mm.score(id, 100, 7), mm.finish(id, 200, 'decided'))
+      end })";
+    let mut h = H::new(src);
+    let (a, b, id) = h.duel();
+    assert_eq!(
+        lifecycle::view(&mut h.zone, id).map(|v| v.teams[0].score),
+        Some(5),
+        "mm.score in on_start reaches the match"
+    );
+    h.seconds(2);
+    let r = h.result(a, b, id);
+    assert!(r.rated);
+    assert_eq!((r.winner, r.reason), (Some(100), EndReason::Decided));
+    let prints = h.prints(a);
+    assert!(prints.contains(&"start\ttrue".to_owned()), "{prints:?}");
+    assert_eq!(
+        prints.iter().filter(|p| p.starts_with("end\t")).count(),
+        1,
+        "{prints:?}"
+    );
+    assert!(module_state(&h.zone, h.arena(a), "duelmode").is_some_and(|s| s.running));
 }

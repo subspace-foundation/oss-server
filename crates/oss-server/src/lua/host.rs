@@ -129,8 +129,17 @@ struct ZoneLua {
     /// The match types Lua modules play, and which module in which arena
     /// plays each (0.8.0).
     modes: HashMap<String, (ArenaId, String)>,
-    /// Their matches being played, and the module playing each.
-    matches: HashMap<MatchId, (ArenaId, String)>,
+    /// The game mode registered for each of those types. Matchmaking keeps
+    /// its own copy, which a reload of it drops: a type is the module's only
+    /// while matchmaking still has this one ([`plays`]).
+    /// Each registration has a serial number, so a match started under an
+    /// earlier one is never taken for the module's now.
+    mode_refs: HashMap<String, (Arc<dyn Mode>, u64)>,
+    /// The serial number of the last registration.
+    last_serial: u64,
+    /// Their matches being played: the module playing each, its type, and
+    /// the serial number of the registration it started under.
+    matches: HashMap<MatchId, (ArenaId, String, String, u64)>,
 }
 
 impl ZoneLua {
@@ -1218,7 +1227,7 @@ fn reason_name(r: EndReason) -> &'static str {
 /// disabled). A type another mode took in the meantime is left to it.
 fn sync_modes(zone: &mut Zone, arena: ArenaId, module: &str) {
     let types = with_running(zone, arena, module, |r| r.engine.mm_types()).unwrap_or_default();
-    let owned: Vec<String> = with_zone(zone, |zl| {
+    let mine: Vec<String> = with_zone(zone, |zl| {
         zl.modes
             .iter()
             .filter(|(_, (a, m))| *a == arena && m == module)
@@ -1226,19 +1235,59 @@ fn sync_modes(zone: &mut Zone, arena: ArenaId, module: &str) {
             .collect()
     })
     .unwrap_or_default();
+    // matchmaking reloaded or stopped: what it dropped is no longer the
+    // module's, and its matches there are over for the module
+    let (owned, stale): (Vec<String>, Vec<String>) = mine.into_iter().partition(|t| plays(zone, t));
+    if !stale.is_empty() {
+        let gone: Vec<MatchId> = with_zone(zone, |zl| {
+            for t in &stale {
+                zl.modes.remove(t);
+                zl.mode_refs.remove(t);
+            }
+            let ids: Vec<MatchId> = zl
+                .matches
+                .iter()
+                .filter(|(_, (a, m, t, _))| *a == arena && m == module && stale.contains(t))
+                .map(|(id, _)| *id)
+                .collect();
+            for id in &ids {
+                zl.matches.remove(id);
+            }
+            ids
+        })
+        .unwrap_or_default();
+        for id in gone {
+            one(zone, arena, module, |e, now| {
+                e.mm_zone_end(id, None, "cancelled", now)
+            });
+        }
+    }
     for t in owned.iter().filter(|t| !types.contains(t)) {
-        with_zone(zone, |zl| zl.modes.remove(t));
+        with_zone(zone, |zl| {
+            zl.modes.remove(t);
+            zl.mode_refs.remove(t);
+        });
         mm::unregister_mode(zone, t);
     }
+    if !zone.modules.is_loaded("matchmaking") {
+        return;
+    }
     for t in types.iter().filter(|t| !owned.contains(t)) {
-        let mode = LuaMode {
+        let serial = with_zone(zone, |zl| {
+            zl.last_serial += 1;
+            zl.last_serial
+        })
+        .unwrap_or_default();
+        let mode: Arc<dyn Mode> = Arc::new(LuaMode {
             arena,
             module: module.to_owned(),
             ty: t.clone(),
-        };
-        if mm::register_mode(zone, t, Arc::new(mode)) {
+            serial,
+        });
+        if mm::register_mode(zone, t, mode.clone()) {
             with_zone(zone, |zl| {
-                zl.modes.insert(t.clone(), (arena, module.to_owned()))
+                zl.modes.insert(t.clone(), (arena, module.to_owned()));
+                zl.mode_refs.insert(t.clone(), (mode, serial));
             });
             mm::add_events_once(zone, "lua", Arc::new(LuaMatchEnds));
         } else {
@@ -1247,11 +1296,43 @@ fn sync_modes(zone: &mut Zone, arena: ArenaId, module: &str) {
     }
 }
 
+/// Whether matchmaking still has the game mode a Lua module registered for
+/// type `t`: false once matchmaking reloaded or stopped, or `t` went.
+fn plays(zone: &mut Zone, t: &str) -> bool {
+    let Some((ours, _)) = with_zone(zone, |zl| zl.mode_refs.get(t).cloned()).flatten() else {
+        return false;
+    };
+    if !zone.modules.is_loaded("matchmaking") {
+        return false;
+    }
+    mm::mode_of(zone, t).is_some_and(|m| Arc::ptr_eq(&m, &ours))
+}
+
+/// Whether match `id` is one module `module` in `arena` plays now, under
+/// the registration of its type in force: a match id it holds may since
+/// name another mode's match (matchmaking reloaded and counts from 1 again).
+fn owns_match(zone: &mut Zone, arena: ArenaId, module: &str, id: MatchId) -> bool {
+    let Some(ty) = with_zone(zone, |zl| {
+        zl.matches
+            .get(&id)
+            .filter(|(a, m, t, n)| {
+                *a == arena && m == module && zl.mode_refs.get(t).is_some_and(|(_, s)| s == n)
+            })
+            .map(|(_, _, t, _)| t.clone())
+    })
+    .flatten() else {
+        return false;
+    };
+    plays(zone, &ty)
+}
+
 /// A match type a Lua module plays (0.8.0).
 struct LuaMode {
     arena: ArenaId,
     module: String,
     ty: String,
+    /// Its registration's serial number.
+    serial: u64,
 }
 
 impl LuaMode {
@@ -1265,7 +1346,15 @@ impl LuaMode {
 impl Mode for LuaMode {
     fn start(&self, zone: &mut Zone, m: &MatchInfo) {
         with_zone(zone, |zl| {
-            zl.matches.insert(m.id, (self.arena, self.module.clone()))
+            zl.matches.insert(
+                m.id,
+                (
+                    self.arena,
+                    self.module.clone(),
+                    self.ty.clone(),
+                    self.serial,
+                ),
+            )
         });
         let start = MatchStart {
             id: m.id,
@@ -1336,7 +1425,8 @@ struct LuaMatchEnds;
 
 impl Events for LuaMatchEnds {
     fn match_ended(&self, zone: &mut Zone, end: &MatchEnd) {
-        let Some((arena, module)) = with_zone(zone, |zl| zl.matches.remove(&end.id)).flatten()
+        let Some((arena, module, _, _)) =
+            with_zone(zone, |zl| zl.matches.remove(&end.id)).flatten()
         else {
             return;
         };
@@ -1441,12 +1531,16 @@ fn game_action(zone: &mut Zone, arena: ArenaId, module: &str, out: Out) {
     match out {
         // ledger changes are committed in `apply`
         Out::Wallet { .. } | Out::Item { .. } => {}
+        // the module's own matches only: an id it holds may since name
+        // another mode's match (matchmaking reloaded), or none
+        Out::MmScore { id, .. } | Out::MmLives { id, .. } | Out::MmEnd { id, .. }
+            if !owns_match(zone, arena, module, id) => {}
         Out::MmScore { id, freq, score } => mm::lifecycle::set_score(zone, id, freq, score),
         Out::MmLives { id, pid, lives } => {
             mm::lifecycle::set_lives(zone, id, PlayerId(pid), (lives != 255).then_some(lives));
         }
-        // the module's matches only: it knows no other ids. A match the
-        // zone ended itself is gone already, and nothing more happens.
+        // a match the zone ended itself is gone already, and nothing more
+        // happens
         Out::MmEnd {
             id,
             winner,

@@ -47,6 +47,7 @@ and for an arena:
 ; arena.conf
 [Lua]
 HudPack = foundation.round-hud  ; the pack hud.* messages go to, for every module
+WithholdMatchmaking =           ; modules that get no mm; unset: none (see Matchmaking modes)
 ```
 
 Paths are relative to the zone directory. Saved data is kept only for
@@ -147,7 +148,11 @@ and says how it ends.
 - `mm` is there only for a module whose manifest asks for it,
   `uses = ["matchmaking"]`, in a zone that loads `matchmaking`. An arena can
   withhold it with `[Lua] WithholdMatchmaking`, a list of module names, or
-  `*` for every module. Elsewhere `mm` is `nil`.
+  `*` for every module; it is unset by default, so every module that asks
+  gets `mm`. Elsewhere `mm` is `nil`.
+- A reload of `matchmaking` itself ends the modules' matches for them
+  (`on_end` with `cancelled`) and registers their types again; an id from
+  before it never reaches a match that starts after.
 - The callbacks are `on_start(match)`, `on_lagout`, `on_return`,
   `on_slot_open`, `on_sub`, `on_tick` (once a second), `on_time_up`,
   `decided` and `on_end(id, winner, reason)`. `mm.score`, `mm.lives` and
