@@ -66,6 +66,8 @@ struct Spec<'a> {
     settings: &'a str,
     migrate: &'a str,
     requires_server: &'a str,
+    /// More `[uses]` lines.
+    uses: &'a str,
     pack: bool,
 }
 
@@ -77,6 +79,7 @@ impl Default for Spec<'_> {
             settings: "[[setting]]\nkey = \"RoundSecs\"\ntype = \"int\"\nlabel = \"Round\"\ndefault = 300\nmin = 10\nmax = 3600\n",
             migrate: "",
             requires_server: "",
+            uses: "",
             pack: false,
         }
     }
@@ -97,8 +100,9 @@ fn bundle(s: &Spec<'_>) -> Bundle {
         )
     });
     let feature = format!(
-        "id = \"{ID}\"\nversion = \"{v}\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n{pack_line}\n[requires]\nserver_api = \">=0.4\"\n{rs}\n[uses]\nstore = \"module\"\n{mig}",
+        "id = \"{ID}\"\nversion = \"{v}\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n{pack_line}\n[requires]\nserver_api = \">=0.4\"\n{rs}\n[uses]\nstore = \"module\"\n{uses}\n{mig}",
         v = s.version,
+        uses = s.uses,
         rs = s.requires_server,
         mig = s.migrate,
     );
@@ -262,8 +266,13 @@ impl H {
     }
 
     fn with_status(dir: &TempDir, status: bool) -> Self {
+        Self::build(dir, status, &[])
+    }
+
+    fn build(dir: &TempDir, status: bool, more: &[&'static str]) -> Self {
         let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
         modules.extend(["extension", "features", "lua"]);
+        modules.extend(more);
         let mut zone = ServerBuilder::new(&dir.0)
             .modules(modules)
             .build_zone()
@@ -1234,4 +1243,106 @@ fn real_host_a_failed_update_keeps_the_old_version_running() {
     );
     let q = h.join("player-two", "turf");
     assert!(h.texts(q).iter().any(|t| t == "beacon 240"), "0.1 answers");
+}
+
+// ---- ledger access ------------------------------------------------------------
+
+/// A zone with the items module in turf, whose own `[Ledger.beacon_run]`
+/// would give the module wide access.
+fn ledger_zone() -> TempDir {
+    let dir = temp_zone();
+    let add = |path: &str, text: &str| {
+        let p = dir.0.join(path);
+        let mut s = std::fs::read_to_string(&p).expect("read");
+        s.push_str(text);
+        std::fs::write(&p, s).expect("write");
+    };
+    add(
+        "conf/global.conf",
+        "[Packs]\nOptional = example.shop 1.0.0\n[Items]\nStartMoney = 1000\nCategory1 = Hull\n\
+         [Item1]\nName = Test Cell\nKey = cell\nCategory = 1\nBuy = 300\nSell = 150\nShips = all\nMax = 3\n",
+    );
+    add(
+        "arenas/turf/arena.conf",
+        "[Modules]\nAttachModules = items\n[Ledger.beacon_run]\nEarnPerPlayerHour = 100000\n\
+         SpendPerPlayerHour = 100000\nItems = cell\nItemsPerPlayerHour = 100\n",
+    );
+    let shop = pack_archive::build_archive(
+        "example.shop",
+        "1.0.0",
+        "",
+        &[("assets/readme.txt", b"shop")],
+    );
+    std::fs::create_dir_all(dir.0.join("packs")).expect("mkdir");
+    std::fs::write(dir.0.join("packs/example.shop-1.0.0.zip"), shop).expect("write");
+    dir
+}
+
+/// Answers `credit <n>` with what `wallet.credit` returned.
+const BANKER: &str = r#"
+on('chat.message', function(p, kind, text)
+  local n = tonumber(text:match('^credit (%d+)$'))
+  if n then
+    local a, b = wallet.credit(p.pid, { money = n }, 'test pay')
+    server.message(p.pid, tostring(a) .. ' ' .. tostring(b))
+  end
+end)
+"#;
+
+fn ledger_h(dir: &TempDir) -> H {
+    let mut h = H::build(dir, true, &["items"]);
+    h.zone
+        .res
+        .insert(NativeCapabilities(BTreeMap::from([("ledger".into(), 1)])));
+    h
+}
+
+#[test]
+fn a_bundle_without_uses_ledger_gets_no_ledger_access_whatever_the_arena_says() {
+    let dir = ledger_zone();
+    let mut h = ledger_h(&dir);
+    let p = h.join("zone-op", "turf");
+    h.install(install_req(
+        bundle(&Spec {
+            main: BANKER,
+            ..Spec::default()
+        }),
+        "0.1.0",
+    ))
+    .expect("installed");
+    assert_eq!(h.chat(p, "credit 10"), ["nil not_allowed"]);
+
+    // an update that fails to start leaves the old grant: still none
+    h.says(Says::Failed);
+    let with_ledger = |v: &'static str| Update {
+        id: ID.into(),
+        version: v.into(),
+        bundle: bundle(&Spec {
+            version: v,
+            main: BANKER,
+            requires_server: "server = [\"ledger>=1\"]",
+            uses: "ledger = { earn_per_player_hour = 50 }",
+            ..Spec::default()
+        }),
+        settings: BTreeMap::new(),
+    };
+    let e = h.update(with_ledger("0.2.0")).expect_err("rolled back");
+    assert_eq!((e.code, e.rolled_back), ("start_failed", true), "{e:?}");
+    assert_eq!(h.chat(p, "credit 10"), ["nil not_allowed"]);
+
+    // a good update gives what the bundle declares, not the arena's 100000
+    h.says(Says::Running);
+    h.update(with_ledger("0.2.0")).expect("updated");
+    assert_eq!(h.chat(p, "credit 40"), ["40 0"]);
+    assert_eq!(h.chat(p, "credit 40"), ["nil rate"]);
+
+    // grants live in memory: a restarted zone sets them again at start
+    drop(h);
+    let mut h = ledger_h(&dir);
+    let p = h.join("zone-op", "turf");
+    assert_eq!(
+        h.chat(p, "credit 60"),
+        ["nil rate"],
+        "50 an hour, as declared"
+    );
 }

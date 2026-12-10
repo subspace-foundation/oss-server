@@ -82,6 +82,9 @@ pub(crate) struct Store {
     owner: Owner,
     /// The op in `starting`, if any: one op applies at a time.
     pending: Option<ops::Pending>,
+    /// Modules given ledger access by their installed feature, as the Lua
+    /// host was last told.
+    granted: std::collections::BTreeSet<String>,
 }
 
 /// The `features` module.
@@ -92,11 +95,17 @@ impl Module for FeaturesModule {
         zone.res.insert(Store {
             owner: me,
             pending: None,
+            granted: Default::default(),
         });
         if zone.res.get::<StatusSource>().is_none() {
             zone.res.insert(StatusSource(Arc::new(HostStatus)));
         }
         ops::recover(zone);
+        // the host keeps grants in memory only: tell it each one at start
+        match store::read_records(&ops::paths(zone)) {
+            Ok(records) => ops::sync_grants(zone, &records),
+            Err(e) => tracing::error!(target: "features", "can't read the installed features: {e}"),
+        }
         let p = ops::paths(zone);
         if store::is_blocked(&p) {
             tracing::error!(target: "features", file = %p.blocked().display(), "the zone is blocked after a failed rollback: repair it, then ?features unblock");

@@ -13,7 +13,8 @@ use std::path::PathBuf;
 
 use crate::arena::{ArenaId, ArenaStatus};
 use crate::config::ConfigFile;
-use crate::lua::host::parse_modules;
+use crate::lua::host::{self, parse_modules};
+use crate::lua::ledger::Access;
 use crate::lua::settings;
 use crate::modules::arenaman;
 use crate::modules::pack_archive::{self, hex, sha256};
@@ -1581,6 +1582,7 @@ fn apply(zone: &mut Zone, p: Paths, tx: Tx, plan: Plan, finish: Done<()>) {
         }
         write_all(&writes)
     })();
+    sync_grants(zone, &plan.records);
     arenaman::reload_config(zone);
     if let Err(e) = changed {
         let e = OpError::internal(STAGE, e);
@@ -1784,6 +1786,7 @@ pub(super) fn undo(zone: &mut Zone, p: &Paths, j: &Journal) -> std::io::Result<(
     if let Some(a) = &j.added_archive {
         store::remove_durably(a)?;
     }
+    sync_grants(zone, &store::read_records(p)?);
     arenaman::reload_config(zone);
     store::delete_journal(p)
 }
@@ -1858,6 +1861,38 @@ pub fn recover(zone: &mut Zone) {
                 }
             }
         }
+    }
+}
+
+/// Tells the Lua host each installed module's ledger access: its bundle's
+/// `[uses] ledger`, or none at all. A module no longer installed gets its
+/// grant cleared, so the arena's own `[Ledger.<module>]` applies again.
+pub(crate) fn sync_grants(zone: &mut Zone, records: &Records) {
+    let now: BTreeMap<String, Option<Access>> = records
+        .values()
+        .filter_map(|r| {
+            let access = r.uses.ledger.as_ref().map(|l| Access {
+                earn_per_player_hour: l.earn_per_player_hour,
+                spend_per_player_hour: l.spend_per_player_hour,
+                items: l.items.iter().cloned().collect(),
+                items_per_player_hour: l.items_per_player_hour,
+            });
+            r.module.clone().map(|m| (m, access))
+        })
+        .collect();
+    let before = zone
+        .res
+        .get_mut::<Store>()
+        .map(|s| std::mem::take(&mut s.granted))
+        .unwrap_or_default();
+    for m in before.iter().filter(|m| !now.contains_key(*m)) {
+        host::clear_ledger_grant(zone, m);
+    }
+    for (m, access) in &now {
+        host::set_ledger_grant(zone, m, access.clone());
+    }
+    if let Some(s) = zone.res.get_mut::<Store>() {
+        s.granted = now.into_keys().collect();
     }
 }
 
