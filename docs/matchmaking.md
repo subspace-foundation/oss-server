@@ -44,6 +44,7 @@ ReturnSeconds = 30       ; for a lagged-out player to ?return
 InviteSeconds = 60       ; until a group invite lapses
 MaxGroupSize = 8         ; 1–8
 SubPrioritySeconds = 10  ; an open slot goes to the queue's searchers first
+Pack = example.matchmaking ; the matchmaking pack the module serves
 
 [Queue.2v2]
 Description = Two on two.   ; up to 32 bytes
@@ -96,6 +97,24 @@ Other modules may add `?mm` subcommands; `?mm` with an unknown one lists them al
 - The sample zone's `groupdef.dir/default` gives every player the player commands, and `groupdef.dir/mod` gives moderators and up `cmd_mm` and `matchmaking_admin`.
 
 **Groups searching:** when a group's members change, its searches stop and its members are told. A group can search only in a queue that takes groups, and only if it isn't larger than one team.
+
+## The matchmaking pack
+
+Players holding the pack named by `Matchmaking:Pack` (offered in `[Packs]` like any pack) talk to the module with the `matchmaking` page's DATA messages, 0.2.0.
+- **What they are sent:**
+  - `QUEUES` when they ask, and when a queue changes while they're in a queue's arena or searching, or their own state changes;
+  - `MATCH_STATE` for their match when they ask and when it changes;
+  - `MATCH_END` when it ends;
+  - `SUB_OFFER` when a slot opens in a match they could take it in (they search in its queue, or are in its arena and in no match);
+  - `GROUP_STATE` when they ask and when their group or invite changes;
+  - `RESULT` for each request.
+- **Batching:** changes are gathered every quarter second, so a burst of them sends one message.
+  - `MATCH_STATE` goes out at most 4 times a second.
+  - `QUEUES` and `GROUP_STATE` go out at most 2 of each per whole second, replies to asking included. One held back is sent with the latest view when the next is allowed.
+- **Requests:** `JOIN`, `LEAVE`, `SUB_ACCEPT`, `READY` and `GROUP` run through the same handling as `?next`, `?cancel`, `?sub`, `?ready` and `?group`, including their permissions (`cmd_next` and so on), and `RESULT` carries the line the command would print.
+- **Limits:** a player may make 8 requests a second. More are answered `busy`, and past 16 dropped.
+- **Names:** a `MATCH_STATE` too long for one frame has its names shortened.
+- **Chat:** a pack holder doesn't get the chat lines the messages repeat (match found, ready check, lag-outs, open slots, group news). They still get the ones the page has no field for: which arena to go to, why a match was cancelled, and how to get back in. While an invite is already waiting, a new one goes to chat too, along with the earlier one, since the page shows only the latest.
 
 ## For game modes and other modules
 
