@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "feature-bundle",
-  "spec_version": "0.5.0",
+  "spec_version": "0.7.1",
   "description": "Pack choices: [pack_settings] in feature.toml, checked against the module and the embedded pack's layouts.",
   "cases": [
     {
@@ -777,6 +777,732 @@
           "code": "owner_mismatch",
           "where": "owner.settings",
           "message": "[owner] settings \"Tint\" does not fit the module: the module has no such setting."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-point-and-path",
+      "description": "A path and a point pack choice: places on the arena's map, read by the pack.",
+      "section": "pack-choices",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.2.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\npack = { id = \"example.duel-hud\", version = \"1.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n\n[pack_settings.gates]\ntype = \"path\"\nmin = 4\nmax = 24\n\n[pack_settings.start]\ntype = \"point\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "feature": {
+            "id": "example.flag-duel",
+            "version": "1.2.0",
+            "name": "Flag duel",
+            "summary": "Hold the base flag longer than the other side.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": null,
+            "pack": {
+              "id": "example.duel-hud",
+              "version": "1.2.0",
+              "sha256": "abababababababababababababababababababababababababababababababab",
+              "cosmetic": false
+            },
+            "requires": {
+              "server_api": null,
+              "client_api": ">=0.14",
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ]
+            },
+            "migrate": {},
+            "owner": null,
+            "pack_settings": {
+              "gates": {
+                "type": "path",
+                "min": 4,
+                "max": 24
+              },
+              "start": {
+                "type": "point"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "map-path-defaults",
+      "description": "A path without min or max has 2 and 64.",
+      "section": "pack-choices",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.2.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\npack = { id = \"example.duel-hud\", version = \"1.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n\n[pack_settings.finish_line]\ntype = \"path\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "feature": {
+            "id": "example.flag-duel",
+            "version": "1.2.0",
+            "name": "Flag duel",
+            "summary": "Hold the base flag longer than the other side.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": null,
+            "pack": {
+              "id": "example.duel-hud",
+              "version": "1.2.0",
+              "sha256": "abababababababababababababababababababababababababababababababab",
+              "cosmetic": false
+            },
+            "requires": {
+              "server_api": null,
+              "client_api": ">=0.14",
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ]
+            },
+            "migrate": {},
+            "owner": null,
+            "pack_settings": {
+              "finish_line": {
+                "type": "path",
+                "min": 2,
+                "max": 64
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "map-with-layout",
+      "description": "A layout and a path choice together.",
+      "section": "pack-choices",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.2.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\npack = { id = \"example.duel-hud\", version = \"1.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n\n[pack_settings.gates]\ntype = \"path\"\n\n[pack_settings.layout]\ntype = \"choice\"\nfrom = \"layouts\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "feature": {
+            "id": "example.flag-duel",
+            "version": "1.2.0",
+            "name": "Flag duel",
+            "summary": "Hold the base flag longer than the other side.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": null,
+            "pack": {
+              "id": "example.duel-hud",
+              "version": "1.2.0",
+              "sha256": "abababababababababababababababababababababababababababababababab",
+              "cosmetic": false
+            },
+            "requires": {
+              "server_api": null,
+              "client_api": ">=0.14",
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ]
+            },
+            "migrate": {},
+            "owner": null,
+            "pack_settings": {
+              "gates": {
+                "type": "path",
+                "min": 2,
+                "max": 64
+              },
+              "layout": {
+                "type": "choice",
+                "from": "layouts"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "map-owner-names-path",
+      "description": "[owner] may narrow a path pack choice by min and max.",
+      "section": "pack-choices",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.2.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\npack = { id = \"example.duel-hud\", version = \"1.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n\n[owner.settings]\ngates = { min = 6, max = 12 }\nstart = {}\n\n[pack_settings.gates]\ntype = \"path\"\nmin = 4\nmax = 24\n\n[pack_settings.start]\ntype = \"point\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "feature": {
+            "id": "example.flag-duel",
+            "version": "1.2.0",
+            "name": "Flag duel",
+            "summary": "Hold the base flag longer than the other side.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": null,
+            "pack": {
+              "id": "example.duel-hud",
+              "version": "1.2.0",
+              "sha256": "abababababababababababababababababababababababababababababababab",
+              "cosmetic": false
+            },
+            "requires": {
+              "server_api": null,
+              "client_api": ">=0.14",
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ]
+            },
+            "migrate": {},
+            "owner": {
+              "settings": {
+                "gates": {
+                  "min": 6,
+                  "max": 12
+                },
+                "start": {}
+              }
+            },
+            "pack_settings": {
+              "gates": {
+                "type": "path",
+                "min": 4,
+                "max": 24
+              },
+              "start": {
+                "type": "point"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "map-point-under-layout",
+      "description": "layout is only a choice of layouts.",
+      "section": "pack-choices",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.2.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\npack = { id = \"example.duel-hud\", version = \"1.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n\n[pack_settings.layout]\ntype = \"point\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_pack_settings",
+          "where": "pack_settings",
+          "message": "pack_settings \"layout\" is not allowed in [pack_settings]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-choice-under-other-key",
+      "description": "A choice of layouts only under layout, also next to map-bound choices.",
+      "section": "pack-choices",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.2.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\npack = { id = \"example.duel-hud\", version = \"1.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n\n[pack_settings.gates]\ntype = \"path\"\n\n[pack_settings.hud]\ntype = \"choice\"\nfrom = \"layouts\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_pack_settings",
+          "where": "pack_settings",
+          "message": "pack_settings \"hud\" is not allowed in [pack_settings]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-key-digit-first",
+      "description": "A key begins with a letter.",
+      "section": "pack-choices",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.2.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\npack = { id = \"example.duel-hud\", version = \"1.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n\n[pack_settings.1st]\ntype = \"point\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_pack_settings",
+          "where": "pack_settings",
+          "message": "pack_settings \"1st\" is not allowed in [pack_settings]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-key-dash",
+      "description": "A key is letters, digits and _ only, so feature.<key> is a store key.",
+      "section": "pack-choices",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.2.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\npack = { id = \"example.duel-hud\", version = \"1.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n\n[pack_settings.start-line]\ntype = \"point\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_pack_settings",
+          "where": "pack_settings",
+          "message": "pack_settings \"start-line\" is not allowed in [pack_settings]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-key-too-long",
+      "description": "A key is at most 24 characters.",
+      "section": "pack-choices",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.2.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\npack = { id = \"example.duel-hud\", version = \"1.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n\n[pack_settings.abcdefghijklmnopqrstuvwxy]\ntype = \"point\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_pack_settings",
+          "where": "pack_settings",
+          "message": "pack_settings \"abcdefghijklmnopqrstuvwxy\" is not allowed in [pack_settings]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-key-24",
+      "description": "A 24-character key is allowed.",
+      "section": "pack-choices",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.2.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\npack = { id = \"example.duel-hud\", version = \"1.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n\n[pack_settings.abcdefghijklmnopqrstuvwx]\ntype = \"point\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "feature": {
+            "id": "example.flag-duel",
+            "version": "1.2.0",
+            "name": "Flag duel",
+            "summary": "Hold the base flag longer than the other side.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": null,
+            "pack": {
+              "id": "example.duel-hud",
+              "version": "1.2.0",
+              "sha256": "abababababababababababababababababababababababababababababababab",
+              "cosmetic": false
+            },
+            "requires": {
+              "server_api": null,
+              "client_api": ">=0.14",
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ]
+            },
+            "migrate": {},
+            "owner": null,
+            "pack_settings": {
+              "abcdefghijklmnopqrstuvwx": {
+                "type": "point"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "map-ninth-key",
+      "description": "At most 8 pack choices: the ninth key in byte order is the problem.",
+      "section": "pack-choices",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.2.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\npack = { id = \"example.duel-hud\", version = \"1.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n\n[pack_settings.p0]\ntype = \"point\"\n\n[pack_settings.p1]\ntype = \"point\"\n\n[pack_settings.p2]\ntype = \"point\"\n\n[pack_settings.p3]\ntype = \"point\"\n\n[pack_settings.p4]\ntype = \"point\"\n\n[pack_settings.p5]\ntype = \"point\"\n\n[pack_settings.p6]\ntype = \"point\"\n\n[pack_settings.p7]\ntype = \"point\"\n\n[pack_settings.p8]\ntype = \"point\"\n\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_pack_settings",
+          "where": "pack_settings",
+          "message": "pack_settings \"p8\" is not allowed in [pack_settings]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-path-min-low",
+      "description": "A path's min is at least 2.",
+      "section": "pack-choices",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.2.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\npack = { id = \"example.duel-hud\", version = \"1.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n\n[pack_settings.gates]\ntype = \"path\"\nmin = 1\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_pack_settings",
+          "where": "pack_settings",
+          "message": "pack_settings.gates \"1\" is not allowed in [pack_settings]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-path-max-high",
+      "description": "A path's max is at most 64.",
+      "section": "pack-choices",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.2.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\npack = { id = \"example.duel-hud\", version = \"1.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n\n[pack_settings.gates]\ntype = \"path\"\nmax = 65\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_pack_settings",
+          "where": "pack_settings",
+          "message": "pack_settings.gates \"65\" is not allowed in [pack_settings]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-path-max-text",
+      "description": "A path's max is a whole number.",
+      "section": "pack-choices",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.2.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\npack = { id = \"example.duel-hud\", version = \"1.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n\n[pack_settings.gates]\ntype = \"path\"\nmax = \"8\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_pack_settings",
+          "where": "pack_settings",
+          "message": "pack_settings.gates \"8\" is not allowed in [pack_settings]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-path-min-over-max",
+      "description": "min greater than max is min's value.",
+      "section": "pack-choices",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.2.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\npack = { id = \"example.duel-hud\", version = \"1.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n\n[pack_settings.gates]\ntype = \"path\"\nmin = 10\nmax = 5\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_pack_settings",
+          "where": "pack_settings",
+          "message": "pack_settings.gates \"10\" is not allowed in [pack_settings]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-path-min-over-default-max",
+      "description": "min over the default max of 64 is caught as out of range first.",
+      "section": "pack-choices",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.2.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\npack = { id = \"example.duel-hud\", version = \"1.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n\n[pack_settings.gates]\ntype = \"path\"\nmin = 70\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_pack_settings",
+          "where": "pack_settings",
+          "message": "pack_settings.gates \"70\" is not allowed in [pack_settings]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-point-member",
+      "description": "A point takes no other member.",
+      "section": "pack-choices",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.2.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\npack = { id = \"example.duel-hud\", version = \"1.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n\n[pack_settings.start]\ntype = \"point\"\nmax = 3\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_pack_settings",
+          "where": "pack_settings",
+          "message": "pack_settings.start \"max\" is not allowed in [pack_settings]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-path-from",
+      "description": "A path takes no from.",
+      "section": "pack-choices",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.2.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\npack = { id = \"example.duel-hud\", version = \"1.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n\n[pack_settings.gates]\ntype = \"path\"\nfrom = \"layouts\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_pack_settings",
+          "where": "pack_settings",
+          "message": "pack_settings.gates \"from\" is not allowed in [pack_settings]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-valid",
+      "description": "A bundle with no module whose owner sets a layout, a path of 6 to 16 gates and a start point.",
+      "section": "pack-choices",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/pc-map-valid.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "1248a5ac7f754665d9a1c8a6c558563c022dcb8c060f179893a90a1e6d4627b6",
+          "feature": {
+            "id": "example.flag-duel",
+            "version": "1.2.0",
+            "name": "Flag duel",
+            "summary": "Hold the base flag longer than the other side.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": null,
+            "pack": {
+              "id": "example.duel-hud",
+              "version": "1.2.0",
+              "sha256": "1d7920e63d0f8aec1c8b8cc1feaf0632a0460b6238272c12c32054342283d255",
+              "cosmetic": false
+            },
+            "requires": {
+              "server_api": null,
+              "client_api": ">=0.14",
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ]
+            },
+            "migrate": {},
+            "owner": {
+              "settings": {
+                "gates": {
+                  "min": 6,
+                  "max": 16
+                },
+                "layout": {
+                  "choices": [
+                    "classic"
+                  ]
+                },
+                "start": {}
+              }
+            },
+            "pack_settings": {
+              "gates": {
+                "type": "path",
+                "min": 4,
+                "max": 24
+              },
+              "layout": {
+                "type": "choice",
+                "from": "layouts"
+              },
+              "start": {
+                "type": "point"
+              }
+            }
+          },
+          "module": null,
+          "pack": {
+            "path": "pack/example.duel-hud-1.2.0.zip",
+            "archive_sha256_hex": "1d7920e63d0f8aec1c8b8cc1feaf0632a0460b6238272c12c32054342283d255",
+            "content_hash_hex": "1b0b7208b9a5d9ada3aa4e437e6f4c78d73ea16e355e48cdb861db198e9de667",
+            "layouts": [
+              "classic",
+              "minimal",
+              "big-score"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "map-owner-below-entry",
+      "description": "An owner's min for a path pack choice is within the entry's own min and max.",
+      "section": "pack-choices",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/pc-map-owner-below.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "owner_mismatch",
+          "where": "owner.settings",
+          "message": "[owner] settings \"gates\" does not fit the module: min is outside the setting's own range."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-owner-over-max",
+      "description": "An owner's min, given alone, above the entry's max: within the range, as min is checked against the entry's min only, but greater than max, the entry's.",
+      "section": "pack-choices",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/pc-map-owner-over.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "owner_mismatch",
+          "where": "owner.settings",
+          "message": "[owner] settings \"gates\" does not fit the module: min is greater than max."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-owner-min-over-max",
+      "description": "An owner's min is at most its max.",
+      "section": "pack-choices",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/pc-map-owner-min-max.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "owner_mismatch",
+          "where": "owner.settings",
+          "message": "[owner] settings \"gates\" does not fit the module: min is greater than max."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-owner-point-member",
+      "description": "A point pack choice takes no owner members.",
+      "section": "pack-choices",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/pc-map-owner-point.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "owner_mismatch",
+          "where": "owner.settings",
+          "message": "[owner] settings \"start\" does not fit the module: max is not allowed for a point setting."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-owner-path-choices",
+      "description": "A path pack choice takes no choices.",
+      "section": "pack-choices",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/pc-map-owner-path-choices.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "owner_mismatch",
+          "where": "owner.settings",
+          "message": "[owner] settings \"gates\" does not fit the module: choices is not allowed for a path setting."
         }
       },
       "tags": [

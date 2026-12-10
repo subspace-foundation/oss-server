@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use super::bundle::PackChoice;
 use serde::{Deserialize, Serialize};
 
 /// The zone's store paths.
@@ -107,21 +108,94 @@ pub struct Record {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub owner_order: BTreeMap<String, u64>,
     /// Its pack choices (feature-bundle 0.5.0): key as `[pack_settings]`
-    /// spells it → the ids it chooses from (the pack's layouts), in order.
-    /// The zone writes each arena's value into the pack's settings store as
-    /// `feature.<key>` (zone-link 0.9.0).
+    /// spells it → what it chooses from. The zone writes each arena's value
+    /// into the pack's settings store as `feature.<key>` (zone-link 0.9.0,
+    /// and 0.15.0 for a point or path).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub pack_choices: BTreeMap<String, Vec<String>>,
+    pub pack_choices: BTreeMap<String, Choice>,
+}
+
+/// What a pack choice chooses from, as a record keeps it. A record written
+/// before feature-bundle 0.7.0 holds a list of ids, which reads as
+/// [`Choice::Layouts`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Choice {
+    /// A layout choice: the ids of the pack's layouts, in order.
+    Layouts(Vec<String>),
+    /// A point or a path on the arena's map (feature-bundle 0.7.0).
+    Map(MapChoice),
+}
+
+/// A map-bound pack choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum MapChoice {
+    /// A tile.
+    Point,
+    /// `min` to `max` tiles, in order.
+    Path { min: usize, max: usize },
+}
+
+impl Choice {
+    /// A bundle's pack choice, `layouts` being its pack's layout ids.
+    pub fn of(choice: PackChoice, layouts: &[String]) -> Choice {
+        match choice {
+            PackChoice::Layout => Choice::Layouts(layouts.to_vec()),
+            PackChoice::Point => Choice::Map(MapChoice::Point),
+            PackChoice::Path { min, max } => Choice::Map(MapChoice::Path { min, max }),
+        }
+    }
+
+    /// The bundle's kind of choice this is.
+    pub fn kind(&self) -> PackChoice {
+        match self {
+            Choice::Layouts(_) => PackChoice::Layout,
+            Choice::Map(MapChoice::Point) => PackChoice::Point,
+            Choice::Map(MapChoice::Path { min, max }) => PackChoice::Path {
+                min: *min,
+                max: *max,
+            },
+        }
+    }
+
+    /// `value` as the pack's settings store holds it, or `None` when it is
+    /// not a value of this choice: a layout id, compared exactly; a point or
+    /// path as the `point` and `path` setting types read it, spaces around
+    /// its parts allowed, written `tx,ty` separated by `;` with no spaces or
+    /// leading zeros (pack-settings 0.3.0).
+    pub fn canonical(&self, value: &str) -> Option<String> {
+        let (lo, hi) = match self {
+            Choice::Layouts(ids) => return ids.iter().any(|i| i == value).then(|| value.into()),
+            Choice::Map(MapChoice::Point) => (1, 1),
+            Choice::Map(MapChoice::Path { min, max }) => (*min, *max),
+        };
+        let tiles: Vec<String> = value
+            .split(';')
+            .map(|t| {
+                let (a, b) = t.split_once(',')?;
+                let n = |x: &str| {
+                    let x = x.trim_matches(' ');
+                    (!x.is_empty() && x.bytes().all(|c| c.is_ascii_digit()))
+                        .then(|| x.parse::<u32>().ok())
+                        .flatten()
+                        .filter(|n| *n <= 1023)
+                };
+                Some(format!("{},{}", n(a)?, n(b)?))
+            })
+            .collect::<Option<_>>()?;
+        (lo..=hi).contains(&tiles.len()).then(|| tiles.join(";"))
+    }
 }
 
 impl Record {
     /// The pack choice a setting key names, without regard to case, with
     /// its key as `[pack_settings]` spells it.
-    pub fn pack_choice(&self, key: &str) -> Option<(&str, &[String])> {
+    pub fn pack_choice(&self, key: &str) -> Option<(&str, &Choice)> {
         self.pack_choices
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(key))
-            .map(|(k, ids)| (k.as_str(), ids.as_slice()))
+            .map(|(k, c)| (k.as_str(), c))
     }
 
     /// Its settings for a target that go to its module: all but the pack

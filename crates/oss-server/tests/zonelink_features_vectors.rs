@@ -1167,7 +1167,7 @@ fn check(c: &Value, got: &Value) {
 /// zone-link 0.9.0, Pack choices in the store.
 #[test]
 fn pack_choice_vectors() {
-    run_all(load("pack-choices"), 16);
+    run_all(load("pack-choices"), 22);
 }
 
 #[test]

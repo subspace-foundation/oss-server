@@ -196,24 +196,63 @@ pub struct Feature {
 }
 
 /// A pack choice (feature-bundle 0.5.0, "Pack choices"): a setting the zone
-/// passes to the bundle's pack. This version defines one kind.
+/// passes to the bundle's pack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackChoice {
     /// `{ type = "choice", from = "layouts" }`: one of the embedded pack's
     /// `[[layout]]` ids.
     Layout,
+    /// `{ type = "point" }` (0.7.0): a tile of the arena's map.
+    Point,
+    /// `{ type = "path", min, max }` (0.7.0): `min` to `max` tiles in order.
+    Path { min: usize, max: usize },
 }
 
 impl PackChoice {
     /// The entry's `type`, as the manifest writes it.
     pub fn kind(self) -> &'static str {
-        "choice"
+        match self {
+            PackChoice::Layout => "choice",
+            PackChoice::Point => "point",
+            PackChoice::Path { .. } => "path",
+        }
     }
 
-    /// The entry's `from`, as the manifest writes it.
-    pub fn source(self) -> &'static str {
-        "layouts"
+    /// The entry's `from`, as the manifest writes it: a layout choice's only.
+    pub fn source(self) -> Option<&'static str> {
+        matches!(self, PackChoice::Layout).then_some("layouts")
     }
+
+    /// A map-bound choice as the setting type it is checked as.
+    pub fn setting_kind(self) -> Option<settings::Kind> {
+        match self {
+            PackChoice::Layout => None,
+            PackChoice::Point => Some(settings::Kind::Point),
+            PackChoice::Path { min, max } => Some(settings::Kind::Path { min, max }),
+        }
+    }
+
+    /// The room the pack's settings store keeps for its zone key
+    /// `feature.<key>` while unset (pack-settings 0.3.0): the key's length and
+    /// its longest value, an id of 32 bytes, a point's 9 or a path's
+    /// `10 × max − 1`.
+    pub fn room(self, key: &str) -> usize {
+        let longest = match self {
+            PackChoice::Layout => 32,
+            PackChoice::Point => 9,
+            PackChoice::Path { max, .. } => 10 * max - 1,
+        };
+        "feature.".len() + key.len() + longest
+    }
+}
+
+/// A pack choice key (feature-bundle 0.7.0): 1 to 24 of `a`–`z`, `0`–`9`
+/// and `_`, beginning with a letter.
+fn is_choice_key(k: &str) -> bool {
+    (1..=24).contains(&k.len())
+        && k.as_bytes()[0].is_ascii_lowercase()
+        && k.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 impl Feature {
@@ -586,8 +625,9 @@ fn bad_pack_settings(f: &str, v: &str) -> Problem {
 }
 
 /// `[pack_settings]`'s shape (`bad_pack_settings`), in the spec's order:
-/// the table, then each key in byte order, and within an entry `type`, then
-/// `from`, then an unknown member.
+/// the table, then each key in byte order (the key rule, at most 8), and
+/// within an entry `type`, whether its kind fits the key, then `from`, or a
+/// path's `min` and `max` and `min` over `max`, then an unknown member.
 fn parse_pack_settings(v: &toml::Value) -> Result<BTreeMap<String, PackChoice>, Problem> {
     let t = v
         .as_table()
@@ -595,30 +635,54 @@ fn parse_pack_settings(v: &toml::Value) -> Result<BTreeMap<String, PackChoice>, 
     let mut keys: Vec<&String> = t.keys().collect();
     keys.sort();
     let mut out = BTreeMap::new();
-    for key in keys {
-        if key != "layout" {
+    for (i, key) in keys.into_iter().enumerate() {
+        if !is_choice_key(key) || i >= 8 {
             return Err(bad_pack_settings("pack_settings", key));
         }
         let e = t[key]
             .as_table()
             .ok_or_else(|| bad_pack_settings("pack_settings", key))?;
         let at = format!("pack_settings.{key}");
-        for (m, want) in [("type", "choice"), ("from", "layouts")] {
-            match e.get(m) {
-                None => return Err(bad_pack_settings(&at, m)),
-                Some(toml::Value::String(s)) if s == want => {}
-                Some(other) => return Err(bad_pack_settings(&at, &written(other))),
+        let kind = match e.get("type") {
+            None => return Err(bad_pack_settings(&at, "type")),
+            Some(toml::Value::String(s)) if matches!(s.as_str(), "choice" | "point" | "path") => {
+                s.as_str()
             }
+            Some(other) => return Err(bad_pack_settings(&at, &written(other))),
+        };
+        if (kind == "choice") != (key == "layout") {
+            return Err(bad_pack_settings("pack_settings", key));
         }
+        let (choice, allowed): (PackChoice, &[&str]) = match kind {
+            "choice" => {
+                match e.get("from") {
+                    None => return Err(bad_pack_settings(&at, "from")),
+                    Some(toml::Value::String(s)) if s == "layouts" => {}
+                    Some(other) => return Err(bad_pack_settings(&at, &written(other))),
+                }
+                (PackChoice::Layout, &["type", "from"])
+            }
+            "point" => (PackChoice::Point, &["type"]),
+            _ => {
+                let count = |m: &str, default: usize| match e.get(m) {
+                    None => Ok(default),
+                    Some(toml::Value::Integer(n)) if (2..=64).contains(n) => Ok(*n as usize),
+                    Some(other) => Err(bad_pack_settings(&at, &written(other))),
+                };
+                let min = count("min", 2)?;
+                let max = count("max", 64)?;
+                if min > max {
+                    return Err(bad_pack_settings(&at, &min.to_string()));
+                }
+                (PackChoice::Path { min, max }, &["type", "min", "max"])
+            }
+        };
         let mut members: Vec<&String> = e.keys().collect();
         members.sort();
-        if let Some(m) = members
-            .iter()
-            .find(|m| !matches!(m.as_str(), "type" | "from"))
-        {
+        if let Some(m) = members.iter().find(|m| !allowed.contains(&m.as_str())) {
             return Err(bad_pack_settings(&at, m));
         }
-        out.insert(key.clone(), PackChoice::Layout);
+        out.insert(key.clone(), choice);
     }
     Ok(out)
 }
@@ -1588,14 +1652,31 @@ fn check_pack_choices(feature: &Feature, pack: &PackHalf) -> Result<(), Problem>
                     ),
                 ));
             }
-            PackChoice::Layout => {}
+            PackChoice::Layout | PackChoice::Point | PackChoice::Path { .. } => {}
         }
     }
     let Some(owner) = &feature.owner else {
         return Ok(());
     };
     for (key, lim) in &owner.settings {
-        if feature.pack_choice(key).is_none() {
+        let Some((_, choice)) = feature.pack_choice(key) else {
+            continue;
+        };
+        // a point or path is checked as that setting, its range its entry's
+        if let Some(kind) = choice.setting_kind() {
+            let as_setting = settings::Setting {
+                key: key.clone(),
+                kind,
+                label: String::new(),
+                help: String::new(),
+                group: String::new(),
+                default: None,
+                advanced: false,
+            };
+            let one = Owner {
+                settings: vec![(key.clone(), lim.clone())],
+            };
+            check_owner(&one, Some(std::slice::from_ref(&as_setting)))?;
             continue;
         }
         for (m, v) in [("min", lim.min), ("max", lim.max)] {

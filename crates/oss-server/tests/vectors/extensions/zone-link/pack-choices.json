@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "zone-link",
-  "spec_version": "0.9.0",
+  "spec_version": "0.16.1",
   "description": "Pack choices: a feature's layout as a setting, and the feature.layout key the zone writes to the pack's store.",
   "cases": [
     {
@@ -4015,6 +4015,1400 @@
               "features": []
             },
             "stores": {}
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-configure-path",
+      "description": "A path pack choice set for duel, with spaces inside it: kept as given, written to duel's store as feature.gates in the store's form.",
+      "section": "pack-choices-in-the-store",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "keys": [
+          "3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d"
+        ],
+        "installed": [
+          {
+            "bundle_file": "zone-link/course-race-1.0.0.feature.zip",
+            "scope": "zone",
+            "arenas": [],
+            "pack_required": false,
+            "settings": {
+              "zone": {
+                "layout": "classic"
+              }
+            }
+          }
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "configure_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.course-race",
+            "target": "duel",
+            "settings": {
+              "gates": "10 , 20 ; 30,40;30 ,90"
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "r1",
+              "ok": {
+                "changes": [
+                  {
+                    "key": "gates",
+                    "old": null,
+                    "new": "10 , 20 ; 30,40;30 ,90"
+                  }
+                ],
+                "feature": {
+                  "id": "example.course-race",
+                  "version": "1.0.0",
+                  "sha256": "d0d331be65fcef77cca7770421b0bde45be28adf75c7f0e443e4515fbf5bef90",
+                  "name": "Course race",
+                  "module": null,
+                  "pack": {
+                    "id": "example.score-hud",
+                    "version": "1.0.0",
+                    "sha256": "65fcffa2ed706978c8ce5ef9ed2d9275dd8152b974129b2e918e915d0b282fcc",
+                    "required": false
+                  },
+                  "scope": "zone",
+                  "arenas": [],
+                  "uses": {
+                    "ledger": null,
+                    "store": "none",
+                    "scope": [
+                      "zone",
+                      "arena"
+                    ]
+                  },
+                  "settings": {
+                    "zone": {
+                      "layout": "classic"
+                    },
+                    "duel": {
+                      "gates": "10 , 20 ; 30,40;30 ,90"
+                    }
+                  },
+                  "status": [
+                    {
+                      "arena": "0",
+                      "state": "running",
+                      "error": null
+                    },
+                    {
+                      "arena": "duel",
+                      "state": "running",
+                      "error": null
+                    },
+                    {
+                      "arena": "pub",
+                      "state": "stopped",
+                      "error": null
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "after": {
+            "features": [
+              {
+                "id": "example.course-race",
+                "version": "1.0.0",
+                "sha256": "d0d331be65fcef77cca7770421b0bde45be28adf75c7f0e443e4515fbf5bef90",
+                "name": "Course race",
+                "module": null,
+                "pack": {
+                  "id": "example.score-hud",
+                  "version": "1.0.0",
+                  "sha256": "65fcffa2ed706978c8ce5ef9ed2d9275dd8152b974129b2e918e915d0b282fcc",
+                  "required": false
+                },
+                "scope": "zone",
+                "arenas": [],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "zone": {
+                    "layout": "classic"
+                  },
+                  "duel": {
+                    "gates": "10 , 20 ; 30,40;30 ,90"
+                  }
+                },
+                "status": [
+                  {
+                    "arena": "0",
+                    "state": "running",
+                    "error": null
+                  },
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  },
+                  {
+                    "arena": "pub",
+                    "state": "stopped",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "configure_feature",
+                "id": "example.course-race",
+                "from": "1.0.0",
+                "to": "1.0.0",
+                "sha256": "d0d331be65fcef77cca7770421b0bde45be28adf75c7f0e443e4515fbf5bef90",
+                "result": "done"
+              }
+            ],
+            "stores": {
+              "0": {
+                "example.score-hud": {
+                  "feature.layout": "classic"
+                }
+              },
+              "duel": {
+                "example.score-hud": {
+                  "feature.gates": "10,20;30,40;30,90",
+                  "feature.layout": "classic"
+                }
+              },
+              "pub": {
+                "example.score-hud": {
+                  "feature.layout": "classic"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "map-configure-path-max",
+      "description": "Eight tiles, the entry's max.",
+      "section": "pack-choices-in-the-store",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "keys": [
+          "3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d"
+        ],
+        "installed": [
+          {
+            "bundle_file": "zone-link/course-race-1.0.0.feature.zip",
+            "scope": "zone",
+            "arenas": [],
+            "pack_required": false,
+            "settings": {
+              "zone": {
+                "layout": "classic"
+              }
+            }
+          }
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "configure_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.course-race",
+            "target": "duel",
+            "settings": {
+              "gates": "0,0;1,0;2,0;3,0;4,0;5,0;6,0;1023,1023"
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "r1",
+              "ok": {
+                "changes": [
+                  {
+                    "key": "gates",
+                    "old": null,
+                    "new": "0,0;1,0;2,0;3,0;4,0;5,0;6,0;1023,1023"
+                  }
+                ],
+                "feature": {
+                  "id": "example.course-race",
+                  "version": "1.0.0",
+                  "sha256": "d0d331be65fcef77cca7770421b0bde45be28adf75c7f0e443e4515fbf5bef90",
+                  "name": "Course race",
+                  "module": null,
+                  "pack": {
+                    "id": "example.score-hud",
+                    "version": "1.0.0",
+                    "sha256": "65fcffa2ed706978c8ce5ef9ed2d9275dd8152b974129b2e918e915d0b282fcc",
+                    "required": false
+                  },
+                  "scope": "zone",
+                  "arenas": [],
+                  "uses": {
+                    "ledger": null,
+                    "store": "none",
+                    "scope": [
+                      "zone",
+                      "arena"
+                    ]
+                  },
+                  "settings": {
+                    "zone": {
+                      "layout": "classic"
+                    },
+                    "duel": {
+                      "gates": "0,0;1,0;2,0;3,0;4,0;5,0;6,0;1023,1023"
+                    }
+                  },
+                  "status": [
+                    {
+                      "arena": "0",
+                      "state": "running",
+                      "error": null
+                    },
+                    {
+                      "arena": "duel",
+                      "state": "running",
+                      "error": null
+                    },
+                    {
+                      "arena": "pub",
+                      "state": "stopped",
+                      "error": null
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "after": {
+            "features": [
+              {
+                "id": "example.course-race",
+                "version": "1.0.0",
+                "sha256": "d0d331be65fcef77cca7770421b0bde45be28adf75c7f0e443e4515fbf5bef90",
+                "name": "Course race",
+                "module": null,
+                "pack": {
+                  "id": "example.score-hud",
+                  "version": "1.0.0",
+                  "sha256": "65fcffa2ed706978c8ce5ef9ed2d9275dd8152b974129b2e918e915d0b282fcc",
+                  "required": false
+                },
+                "scope": "zone",
+                "arenas": [],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "zone": {
+                    "layout": "classic"
+                  },
+                  "duel": {
+                    "gates": "0,0;1,0;2,0;3,0;4,0;5,0;6,0;1023,1023"
+                  }
+                },
+                "status": [
+                  {
+                    "arena": "0",
+                    "state": "running",
+                    "error": null
+                  },
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  },
+                  {
+                    "arena": "pub",
+                    "state": "stopped",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "configure_feature",
+                "id": "example.course-race",
+                "from": "1.0.0",
+                "to": "1.0.0",
+                "sha256": "d0d331be65fcef77cca7770421b0bde45be28adf75c7f0e443e4515fbf5bef90",
+                "result": "done"
+              }
+            ],
+            "stores": {
+              "0": {
+                "example.score-hud": {
+                  "feature.layout": "classic"
+                }
+              },
+              "duel": {
+                "example.score-hud": {
+                  "feature.gates": "0,0;1,0;2,0;3,0;4,0;5,0;6,0;1023,1023",
+                  "feature.layout": "classic"
+                }
+              },
+              "pub": {
+                "example.score-hud": {
+                  "feature.layout": "classic"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "map-configure-path-too-few",
+      "description": "Two tiles where the entry's min is 3.",
+      "section": "settings",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "keys": [
+          "3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d"
+        ],
+        "installed": [
+          {
+            "bundle_file": "zone-link/course-race-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "pack_required": false,
+            "settings": {
+              "duel": {
+                "layout": "minimal"
+              }
+            }
+          }
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "configure_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.course-race",
+            "target": "duel",
+            "settings": {
+              "gates": "10,20;30,40"
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "r1",
+              "error": {
+                "code": "bad_settings",
+                "message": "",
+                "stage": "checking",
+                "rolled_back": false,
+                "settings": [
+                  {
+                    "arena": "duel",
+                    "key": "gates",
+                    "problem": "invalid"
+                  }
+                ]
+              }
+            }
+          ],
+          "after": {
+            "features": [
+              {
+                "id": "example.course-race",
+                "version": "1.0.0",
+                "sha256": "d0d331be65fcef77cca7770421b0bde45be28adf75c7f0e443e4515fbf5bef90",
+                "name": "Course race",
+                "module": null,
+                "pack": {
+                  "id": "example.score-hud",
+                  "version": "1.0.0",
+                  "sha256": "65fcffa2ed706978c8ce5ef9ed2d9275dd8152b974129b2e918e915d0b282fcc",
+                  "required": false
+                },
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {
+                    "layout": "minimal"
+                  }
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "configure_feature",
+                "id": "example.course-race",
+                "from": "1.0.0",
+                "to": "1.0.0",
+                "sha256": "d0d331be65fcef77cca7770421b0bde45be28adf75c7f0e443e4515fbf5bef90",
+                "result": "bad_settings"
+              }
+            ],
+            "stores": {
+              "duel": {
+                "example.score-hud": {
+                  "feature.layout": "minimal"
+                }
+              }
+            }
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-configure-path-too-many",
+      "description": "Nine tiles where the entry's max is 8.",
+      "section": "settings",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "keys": [
+          "3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d"
+        ],
+        "installed": [
+          {
+            "bundle_file": "zone-link/course-race-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "pack_required": false,
+            "settings": {
+              "duel": {
+                "layout": "minimal"
+              }
+            }
+          }
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "configure_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.course-race",
+            "target": "duel",
+            "settings": {
+              "gates": "0,1;1,1;2,1;3,1;4,1;5,1;6,1;7,1;8,1"
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "r1",
+              "error": {
+                "code": "bad_settings",
+                "message": "",
+                "stage": "checking",
+                "rolled_back": false,
+                "settings": [
+                  {
+                    "arena": "duel",
+                    "key": "gates",
+                    "problem": "invalid"
+                  }
+                ]
+              }
+            }
+          ],
+          "after": {
+            "features": [
+              {
+                "id": "example.course-race",
+                "version": "1.0.0",
+                "sha256": "d0d331be65fcef77cca7770421b0bde45be28adf75c7f0e443e4515fbf5bef90",
+                "name": "Course race",
+                "module": null,
+                "pack": {
+                  "id": "example.score-hud",
+                  "version": "1.0.0",
+                  "sha256": "65fcffa2ed706978c8ce5ef9ed2d9275dd8152b974129b2e918e915d0b282fcc",
+                  "required": false
+                },
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {
+                    "layout": "minimal"
+                  }
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "configure_feature",
+                "id": "example.course-race",
+                "from": "1.0.0",
+                "to": "1.0.0",
+                "sha256": "d0d331be65fcef77cca7770421b0bde45be28adf75c7f0e443e4515fbf5bef90",
+                "result": "bad_settings"
+              }
+            ],
+            "stores": {
+              "duel": {
+                "example.score-hud": {
+                  "feature.layout": "minimal"
+                }
+              }
+            }
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-configure-path-off-map",
+      "description": "A tile is 0 to 1023.",
+      "section": "settings",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "keys": [
+          "3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d"
+        ],
+        "installed": [
+          {
+            "bundle_file": "zone-link/course-race-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "pack_required": false,
+            "settings": {
+              "duel": {
+                "layout": "minimal"
+              }
+            }
+          }
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "configure_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.course-race",
+            "target": "duel",
+            "settings": {
+              "gates": "10,20;30,40;1024,5"
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "r1",
+              "error": {
+                "code": "bad_settings",
+                "message": "",
+                "stage": "checking",
+                "rolled_back": false,
+                "settings": [
+                  {
+                    "arena": "duel",
+                    "key": "gates",
+                    "problem": "invalid"
+                  }
+                ]
+              }
+            }
+          ],
+          "after": {
+            "features": [
+              {
+                "id": "example.course-race",
+                "version": "1.0.0",
+                "sha256": "d0d331be65fcef77cca7770421b0bde45be28adf75c7f0e443e4515fbf5bef90",
+                "name": "Course race",
+                "module": null,
+                "pack": {
+                  "id": "example.score-hud",
+                  "version": "1.0.0",
+                  "sha256": "65fcffa2ed706978c8ce5ef9ed2d9275dd8152b974129b2e918e915d0b282fcc",
+                  "required": false
+                },
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {
+                    "layout": "minimal"
+                  }
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "configure_feature",
+                "id": "example.course-race",
+                "from": "1.0.0",
+                "to": "1.0.0",
+                "sha256": "d0d331be65fcef77cca7770421b0bde45be28adf75c7f0e443e4515fbf5bef90",
+                "result": "bad_settings"
+              }
+            ],
+            "stores": {
+              "duel": {
+                "example.score-hud": {
+                  "feature.layout": "minimal"
+                }
+              }
+            }
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "map-configure-path-form",
+      "description": "Not tiles separated by ;.",
+      "section": "settings",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "keys": [
+          "3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d"
+        ],
+        "installed": [
+          {
+            "bundle_file": "zone-link/course-race-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "pack_required": false,
+            "settings": {
+              "duel": {
+                "layout": "minimal"
+              }
+            }
+          }
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "configure_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.course-race",
+            "target": "duel",
+            "settings": {
+              "gates": "10,20;30,40;north"
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "r1",
+              "error": {
+                "code": "bad_settings",
+                "message": "",
+                "stage": "checking",
+                "rolled_back": false,
+                "settings": [
+                  {
+                    "arena": "duel",
+                    "key": "gates",
+                    "problem": "invalid"
+                  }
+                ]
+              }
+            }
+          ],
+          "after": {
+            "features": [
+              {
+                "id": "example.course-race",
+                "version": "1.0.0",
+                "sha256": "d0d331be65fcef77cca7770421b0bde45be28adf75c7f0e443e4515fbf5bef90",
+                "name": "Course race",
+                "module": null,
+                "pack": {
+                  "id": "example.score-hud",
+                  "version": "1.0.0",
+                  "sha256": "65fcffa2ed706978c8ce5ef9ed2d9275dd8152b974129b2e918e915d0b282fcc",
+                  "required": false
+                },
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {
+                    "layout": "minimal"
+                  }
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "configure_feature",
+                "id": "example.course-race",
+                "from": "1.0.0",
+                "to": "1.0.0",
+                "sha256": "d0d331be65fcef77cca7770421b0bde45be28adf75c7f0e443e4515fbf5bef90",
+                "result": "bad_settings"
+              }
+            ],
+            "stores": {
+              "duel": {
+                "example.score-hud": {
+                  "feature.layout": "minimal"
+                }
+              }
+            }
           }
         }
       },

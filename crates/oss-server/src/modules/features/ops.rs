@@ -24,7 +24,9 @@ use crate::zone::Zone;
 use super::bundle::{self, CheckedBundle, Problem, Unmet, ZoneView};
 use super::conf::{self, Stripped};
 use super::sandbox::{self, SettingProblem};
-use super::store::{self, AuditLine, Journal, Paths, Record, Records, Saved, SavedLive};
+use super::store::{
+    self, AuditLine, Choice, Journal, MapChoice, Paths, Record, Records, Saved, SavedLive,
+};
 use super::{ModuleState, NativeCapabilities, StatusSource, Store};
 
 /// How long `starting` waits for a module to report running: 10 seconds.
@@ -411,8 +413,9 @@ fn apply_changes(
 }
 
 /// A bundle's pack choices (feature-bundle 0.5.0): key as `[pack_settings]`
-/// spells it → the ids it chooses from, its pack's layouts.
-fn choices_of(b: &CheckedBundle) -> BTreeMap<String, Vec<String>> {
+/// spells it → what it chooses from: its pack's layouts, or (0.7.0) a point
+/// or path on the arena's map.
+fn choices_of(b: &CheckedBundle) -> BTreeMap<String, Choice> {
     let ids: Vec<String> = b
         .pack
         .as_ref()
@@ -427,18 +430,18 @@ fn choices_of(b: &CheckedBundle) -> BTreeMap<String, Vec<String>> {
         .unwrap_or_default();
     b.feature
         .pack_settings
-        .keys()
-        .map(|k| (k.clone(), ids.clone()))
+        .iter()
+        .map(|(k, c)| (k.clone(), Choice::of(*c, &ids)))
         .collect()
 }
 
-fn is_choice(choices: &BTreeMap<String, Vec<String>>, key: &str) -> bool {
+fn is_choice(choices: &BTreeMap<String, Choice>, key: &str) -> bool {
     choices.keys().any(|k| k.eq_ignore_ascii_case(key))
 }
 
 /// `values` without the pack choices: what the module sees.
 fn without_choices(
-    choices: &BTreeMap<String, Vec<String>>,
+    choices: &BTreeMap<String, Choice>,
     values: &BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
     values
@@ -449,18 +452,19 @@ fn without_choices(
 }
 
 /// An arena's pack choice values that are not one of the ids they choose
-/// from, compared exactly (zone-link 0.9.0, Settings): `invalid`, in byte
-/// order of the keys.
+/// from, compared exactly (zone-link 0.9.0, Settings), or (0.15.0) not a
+/// point or path within the entry's range: `invalid`, in byte order of the
+/// keys.
 fn choice_problems(
-    choices: &BTreeMap<String, Vec<String>>,
+    choices: &BTreeMap<String, Choice>,
     arena: &str,
     values: &BTreeMap<String, String>,
 ) -> Vec<SettingProblem> {
     choices
         .iter()
-        .filter_map(|(k, ids)| {
+        .filter_map(|(k, c)| {
             let (_, v) = values.iter().find(|(vk, _)| vk.eq_ignore_ascii_case(k))?;
-            (!ids.contains(v)).then(|| SettingProblem {
+            c.canonical(v).is_none().then(|| SettingProblem {
                 arena: Some(arena.to_string()),
                 key: k.clone(),
                 problem: "invalid",
@@ -474,7 +478,7 @@ fn choice_problems(
 /// settings.
 fn check_all(
     manifest: Option<&settings::Manifest>,
-    choices: &BTreeMap<String, Vec<String>>,
+    choices: &BTreeMap<String, Choice>,
     requested: &BTreeSet<String>,
     per_arena: &BTreeMap<String, (BTreeMap<String, String>, BTreeSet<String>)>,
 ) -> Vec<SettingProblem> {
@@ -1142,8 +1146,9 @@ pub fn update(
                     let before = installed.settings.get(&t).cloned().unwrap_or_default();
                     let mut m = bundle::migrate(&b.feature, &installed.version, &before);
                     // zone-link 0.9.0: a layout the new pack lacks falls
-                    // back to its default
-                    for (k, ids) in &choices {
+                    // back to its default; 0.15.0: a point or path whose
+                    // type changed, or that no longer fits, to the pack's own
+                    for (k, c) in &choices {
                         let Some((sk, v)) = m
                             .settings
                             .iter()
@@ -1152,11 +1157,14 @@ pub fn update(
                         else {
                             continue;
                         };
-                        if ids.contains(&v) {
+                        let was = installed.pack_choice(k).map(|(_, o)| o.kind().kind());
+                        let map = matches!(c, Choice::Map(_));
+                        let same_type = !map || was.is_none_or(|w| w == c.kind().kind());
+                        if same_type && c.canonical(&v).is_some() {
                             continue;
                         }
                         m.settings.remove(&sk);
-                        m.dropped.push(sk);
+                        m.dropped.push(sk.clone());
                         let (pid, pver) = pack.clone().unwrap_or_default();
                         let mut covered = if t == "zone" {
                             arenas_of(zone, &p, &Scope::Zone)
@@ -1165,12 +1173,14 @@ pub fn update(
                         };
                         covered.sort();
                         for a in covered {
-                            notes.borrow_mut().push((
-                                a,
+                            let note = if map {
                                 format!(
-                                    "layout \"{v}\" is not in {pid} {pver}; using the default."
-                                ),
-                            ));
+                                    "{sk} \"{v}\" does not fit {pid} {pver}; using the pack's own."
+                                )
+                            } else {
+                                format!("layout \"{v}\" is not in {pid} {pver}; using the default.")
+                            };
+                            notes.borrow_mut().push((a, note));
                         }
                     }
                     let mut s = m.settings.clone();
@@ -1825,7 +1835,7 @@ fn owner_fits(kind: &settings::Kind, l: &bundle::OwnerLimits, value: &str) -> bo
 fn owner_problems(
     zone: &Zone,
     manifest: Option<&settings::Manifest>,
-    choices: &BTreeMap<String, Vec<String>>,
+    choices: &BTreeMap<String, Choice>,
     owner: &bundle::Owner,
     arena: &str,
     given: &BTreeMap<String, Option<String>>,
@@ -1856,18 +1866,27 @@ fn owner_problems(
             problem: "not_owner",
         });
     }
-    // a pack choice: not a layout, or not one of [owner]'s choices
+    // a pack choice: not a layout, or not one of [owner]'s choices; a point
+    // or path not within its entry's range, or a path's tiles outside
+    // [owner]'s min and max
     let choice_problems = || {
-        choices.iter().filter_map(|(k, ids)| {
+        choices.iter().filter_map(|(k, c)| {
             let (_, v) = after.iter().find(|(a, _)| a.eq_ignore_ascii_case(k))?;
             let gave = given
                 .iter()
                 .any(|(g, gv)| g.eq_ignore_ascii_case(k) && gv.is_some());
+            let fit = c.canonical(v);
             let outside = gave
-                && named(k)
-                    .and_then(|(_, l)| l.choices.as_ref())
-                    .is_some_and(|c| !c.contains(v));
-            (!ids.contains(v) || outside).then(|| SettingProblem {
+                && named(k).is_some_and(|(_, l)| {
+                    l.choices.as_ref().is_some_and(|c| !c.contains(v))
+                        || fit.as_ref().is_some_and(|t| {
+                            let n = t.split(';').count() as f64;
+                            matches!(c, Choice::Map(MapChoice::Path { .. }))
+                                && (l.min.is_some_and(|m| n < m.as_f64())
+                                    || l.max.is_some_and(|m| n > m.as_f64()))
+                        })
+                });
+            (fit.is_none() || outside).then(|| SettingProblem {
                 arena: Some(arena.to_string()),
                 key: k.clone(),
                 problem: "invalid",
@@ -2713,9 +2732,14 @@ fn store_writes_for(
             }
             let values = merged(r.settings.get("zone"), r.settings.get(n));
             let keys = want.entry((base.clone(), pk.id.clone())).or_default();
-            for k in r.pack_choices.keys() {
-                if let Some((_, v)) = values.iter().find(|(vk, _)| vk.eq_ignore_ascii_case(k)) {
-                    keys.insert(format!("{}{k}", packsettings::ZONE_PREFIX), v.clone());
+            for (k, c) in &r.pack_choices {
+                // a point or path as the store writes it (pack-settings 0.3.0)
+                if let Some(v) = values
+                    .iter()
+                    .find(|(vk, _)| vk.eq_ignore_ascii_case(k))
+                    .and_then(|(_, v)| c.canonical(v))
+                {
+                    keys.insert(format!("{}{k}", packsettings::ZONE_PREFIX), v);
                 }
             }
         }
@@ -3328,15 +3352,22 @@ pub fn unblock(zone: &mut Zone, who: &Who) -> Result<String, OpError> {
 /// `[uses] ledger`, or none at all. A module no longer installed gets its
 /// grant cleared, so the arena's own `[Ledger.<module>]` applies again.
 pub(crate) fn sync_grants(zone: &mut Zone, records: &Records) {
-    // the zone keys a pack's store keeps room for (pack-settings 0.2.0)
+    // the zone keys a pack's store keeps room for, each with its own room
+    // (pack-settings 0.3.0)
     packsettings::set_choices(
         zone,
         records
             .values()
             .filter_map(|r| {
                 let pk = r.pack.as_ref()?;
-                (!r.pack_choices.is_empty())
-                    .then(|| (pk.id.clone(), r.pack_choices.keys().cloned().collect()))
+                (!r.pack_choices.is_empty()).then(|| {
+                    let rooms = r
+                        .pack_choices
+                        .iter()
+                        .map(|(k, c)| (k.clone(), c.kind().room(k)))
+                        .collect();
+                    (pk.id.clone(), rooms)
+                })
             })
             .collect(),
     );

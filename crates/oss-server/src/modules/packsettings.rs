@@ -106,21 +106,23 @@ pub const MAGIC: &[u8; 8] = b"OSSPSET1";
 
 /// The prefix of the zone's own keys (pack-settings 0.2.0, Zone keys).
 pub const ZONE_PREFIX: &str = "feature.";
-/// The room kept for each zone key not yet set: `feature.layout` and an id
-/// of at most 32 bytes.
+/// The room kept for `feature.layout` while it is not set: the key and an
+/// id of at most 32 bytes. Since pack-settings 0.3.0 each pack choice has
+/// its own room, its key's length and its longest value
+/// (`bundle::PackChoice::room`).
 pub const ZONE_KEY_ROOM: usize = 46;
 
-/// Each pack's pack choice keys (`layout`), as the features store last set
-/// them: the zone keys a server keeps room for.
+/// Each pack's pack choice keys with the room each keeps, as the features
+/// store last set them: the zone keys a server keeps room for.
 #[derive(Debug, Default, Clone)]
-pub struct ZoneChoices(pub HashMap<String, Vec<String>>);
+pub struct ZoneChoices(pub HashMap<String, Vec<(String, usize)>>);
 
 /// Sets the pack choices of every pack, replacing the last ones.
-pub fn set_choices(zone: &mut Zone, choices: HashMap<String, Vec<String>>) {
+pub fn set_choices(zone: &mut Zone, choices: HashMap<String, Vec<(String, usize)>>) {
     zone.res.insert(ZoneChoices(choices));
 }
 
-fn choices_of(zone: &Zone, pack_id: &str) -> Vec<String> {
+fn choices_of(zone: &Zone, pack_id: &str) -> Vec<(String, usize)> {
     zone.res
         .get::<ZoneChoices>()
         .and_then(|c| c.0.get(pack_id).cloned())
@@ -131,7 +133,7 @@ fn choices_of(zone: &Zone, pack_id: &str) -> Vec<String> {
 /// (`apply_write`): `denied`, `stale` for the epoch and `invalid` as
 /// [`Store::apply_write`] checks them, then, since 0.2.0, `denied` for a
 /// zone key in the list, then the base revision and the limits, with the
-/// room kept for `choices`' zone keys.
+/// room kept for `choices`' zone keys: each key not yet set, with its room.
 pub fn apply_zone_write(
     store: &mut Store,
     epoch: u32,
@@ -139,7 +141,7 @@ pub fn apply_zone_write(
     base: u32,
     list: &[u8],
     may_write: bool,
-    choices: &[String],
+    choices: &[(String, usize)],
 ) -> Status {
     let changes = match decode_list(ListKind::Changes, list) {
         Ok(c) if may_write && epoch == current => c,
@@ -154,12 +156,15 @@ pub fn apply_zone_write(
     if status != Status::Ok {
         return status;
     }
-    let unset = choices
+    let unset: Vec<usize> = choices
         .iter()
-        .filter(|k| !after.entries.contains_key(&format!("{ZONE_PREFIX}{k}")))
-        .count();
+        .filter(|(k, _)| !after.entries.contains_key(&format!("{ZONE_PREFIX}{k}")))
+        .map(|(_, room)| *room)
+        .collect();
     let bytes = size(&after.entries);
-    if after.entries.len() + unset > MAX_KEYS || bytes + unset * ZONE_KEY_ROOM > MAX_BYTES {
+    if after.entries.len() + unset.len() > MAX_KEYS
+        || bytes + unset.iter().sum::<usize>() > MAX_BYTES
+    {
         return Status::TooLarge;
     }
     *store = after;
