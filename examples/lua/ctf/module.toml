@@ -1,0 +1,110 @@
+id = "ctf"
+name = "Capture the flag"
+version = "0.1.0"
+# Written for Lua server API 0.8.0, and runs as it is on 0.9.0: an owner's base rectangle (0.9.0)
+# reaches the module as a region named "ctf:BaseA", which it reads like any other region.
+api = "0.8.0"
+summary = "Two teams, a flag each: carry the other team's flag into your own base while yours is at home."
+
+# ---- Map ----
+
+[[setting]]
+key = "BaseA"
+type = "region"
+label = "Base of the first team"
+help = "Where the first team's flag stands, and where it brings the other flag to score."
+group = "Map"
+
+[[setting]]
+key = "BaseB"
+type = "region"
+label = "Base of the second team"
+help = "Where the second team's flag stands, and where it brings the other flag to score."
+group = "Map"
+
+# ---- Teams ----
+
+[[setting]]
+key = "TeamA"
+type = "freq"
+label = "First team's frequency"
+group = "Teams"
+default = 0
+
+[[setting]]
+key = "TeamB"
+type = "freq"
+label = "Second team's frequency"
+group = "Teams"
+default = 1
+
+[[setting]]
+key = "NameA"
+type = "text"
+label = "First team's name"
+group = "Teams"
+max = 16
+default = "Red"
+
+[[setting]]
+key = "NameB"
+type = "text"
+label = "Second team's name"
+group = "Teams"
+max = 16
+default = "Blue"
+
+# ---- Rules ----
+
+[[setting]]
+key = "CapturesToWin"
+type = "int"
+label = "Captures to win"
+help = "The first team to capture the flag this many times wins the round."
+group = "Rules"
+min = 1
+max = 20
+default = 3
+
+[[setting]]
+key = "RoundSecs"
+type = "int"
+label = "Round length"
+help = "When the clock runs out, the team with more captures wins; level captures are a draw."
+group = "Rules"
+unit = "seconds"
+min = 10
+max = 3600
+default = 600
+
+[[setting]]
+key = "ReturnSecs"
+type = "int"
+label = "Dropped flag returns after"
+help = "A dropped flag goes back to its base after this long, unless someone picks it up first. 0: it waits where it fell."
+group = "Rules"
+unit = "seconds"
+min = 0
+max = 300
+default = 30
+
+[[setting]]
+key = "CapturePoints"
+type = "int"
+label = "Points for a capture"
+help = "Flag points the capturing player gets."
+group = "Rules"
+min = 0
+max = 10000
+default = 100
+
+[[setting]]
+key = "OverSecs"
+type = "int"
+label = "Pause between rounds"
+group = "Rules"
+unit = "seconds"
+min = 1
+max = 60
+default = 10
+advanced = true

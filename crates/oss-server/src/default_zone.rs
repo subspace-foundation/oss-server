@@ -161,6 +161,19 @@ pub const FILES: &[(&str, &[u8])] = &[
         "conf/svs/svs.conf",
         include_bytes!("../../../zone/conf/svs/svs.conf"),
     ),
+    // the capture the flag example module; no arena runs it by default
+    (
+        "lua/ctf/README.md",
+        include_bytes!("../../../examples/lua/ctf/README.md"),
+    ),
+    (
+        "lua/ctf/main.lua",
+        include_bytes!("../../../examples/lua/ctf/main.lua"),
+    ),
+    (
+        "lua/ctf/module.toml",
+        include_bytes!("../../../examples/lua/ctf/module.toml"),
+    ),
     // the Escort example module, for the escort arena
     (
         "lua/escort/README.md",
