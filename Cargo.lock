@@ -1127,6 +1127,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "oss-mm"
+version = "0.1.0-dev11"
+dependencies = [
+ "rusqlite",
+]
+
+[[package]]
 name = "oss-net"
 version = "0.1.0-dev11"
 dependencies = [
