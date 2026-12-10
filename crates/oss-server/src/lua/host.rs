@@ -435,6 +435,8 @@ struct ArenaView {
     balls: Vec<BallView>,
     /// The arena's settings, `(section, key, value)`, sections lower-case.
     cfg: Vec<(String, String, String)>,
+    /// Ledger access set by installed features, by module.
+    grants: HashMap<String, Option<Access>>,
     /// Command names a player in the arena can use.
     commands: std::collections::BTreeSet<String>,
     flag_owner: Option<String>,
@@ -491,6 +493,45 @@ fn section<'a>(
 /// `[Ledger.<module>]`, keys `EarnPerPlayerHour`, `SpendPerPlayerHour`,
 /// `Items` (keys separated by commas or spaces) and `ItemsPerPlayerHour`.
 /// `None` without the section.
+/// Ledger access set by an installed feature, by module name: its bundle's
+/// `[uses] ledger`, or `None` for a bundle without one. Takes the place of
+/// the arena's `[Ledger.<module>]` for that module.
+#[derive(Default)]
+struct Grants(HashMap<String, Option<Access>>);
+
+/// Gives module `name` the ledger access `uses` declares, in every arena,
+/// from its next call on: a feature bundle's `[uses] ledger`, or `None` for
+/// a bundle without one, which leaves the module no access at all. It takes
+/// the place of the arena's `[Ledger.<module>]`, so the zone's configuration
+/// can't widen what the bundle declared; the zone's per-call caps
+/// (`[Ledger] MoneyPerCall`, ...) still apply on top. Values past the
+/// bundle format's limits are cut to them. The features store calls this
+/// when it installs or updates a bundle, and for each installed one when
+/// the zone starts; it isn't stored.
+pub fn set_ledger_grant(zone: &mut Zone, name: &str, uses: Option<Access>) {
+    let uses = uses.map(|mut a| {
+        a.earn_per_player_hour = a.earn_per_player_hour.min(1_000_000);
+        a.spend_per_player_hour = a.spend_per_player_hour.min(1_000_000);
+        a.items_per_player_hour = a.items_per_player_hour.min(1000);
+        a.items = a.items.into_iter().take(32).collect();
+        a
+    });
+    tracing::info!(target: "lua", module = name, ?uses, "ledger access set by its feature");
+    zone.res
+        .get_or_default::<Grants>()
+        .0
+        .insert(name.to_owned(), uses);
+}
+
+/// Undoes [`set_ledger_grant`] for module `name` (its feature was removed):
+/// from its next call on, its access comes from the arena's
+/// `[Ledger.<module>]` again, if any.
+pub fn clear_ledger_grant(zone: &mut Zone, name: &str) {
+    if let Some(g) = zone.res.get_mut::<Grants>() {
+        g.0.remove(name);
+    }
+}
+
 fn access(cfg: &[(String, String, String)], module: &str) -> Option<Access> {
     let sec = format!("ledger.{}", module.to_ascii_lowercase());
     let mut a = None::<Access>;
@@ -651,7 +692,18 @@ fn view_for(
     }
     let pstores = pstores(zone, &players, &modules);
     let store = items::accounts(zone).map(|a| a as Rc<RefCell<dyn Store>>);
+    let grants = zone
+        .res
+        .get::<Grants>()
+        .map(|g| {
+            g.0.iter()
+                .filter(|(m, _)| modules.contains(m))
+                .map(|(m, a)| (m.clone(), a.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
     ArenaView {
+        grants,
         here: store.is_some() && items::runs_in(zone, arena),
         store,
         pstores,
@@ -693,7 +745,10 @@ fn fill(name: &str, own: &BTreeMap<String, String>, sh: &mut Shared, v: &ArenaVi
     sh.flags_taken = v.flag_owner.as_deref().is_some_and(|o| o != name);
     sh.regions = v.regions.clone();
     sh.module = name.to_owned();
-    sh.access = access(&v.cfg, name);
+    sh.access = match v.grants.get(name) {
+        Some(granted) => granted.clone(),
+        None => access(&v.cfg, name),
+    };
     sh.ledger = v.store.clone();
     sh.here = v.here;
     sh.cap = cap(&v.cfg);

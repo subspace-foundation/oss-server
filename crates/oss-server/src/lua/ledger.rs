@@ -634,6 +634,9 @@ pub(crate) fn install(api: &ServerApi, lua: &Lua, env: &Table, host: &Host) -> m
             let (op, why, note) = parse(&args)?;
             let now = h.now_ms();
             let r = call(&mut s.borrow_mut(), (&v, &h), now, p, (&op, &why, note));
+            if let Err(code) = r {
+                tracing::info!(target: "lua", module = %s.borrow().module, pid = p, code, "ledger call refused");
+            }
             answer(lua, r)
         })
     };
