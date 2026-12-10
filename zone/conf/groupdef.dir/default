@@ -87,3 +87,11 @@ cmd_find
 
 ; zone link: ?link <code> binds a logged-in player (it refuses everyone else)
 cmd_link
+; the matchmaking module: queues, groups, ready checks and substitutes
+cmd_next
+cmd_cancel
+cmd_group
+cmd_ready
+cmd_return
+cmd_sub
+cmd_requestsub
