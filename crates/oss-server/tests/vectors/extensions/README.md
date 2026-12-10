@@ -129,3 +129,12 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `tests/features_vectors.rs` and `tests/pack_archive_vectors.rs` run them
   and check the case counts. The older feature-bundle files lack
   `pack_settings` and `layouts`, which compare as `{}` and `[]`.
+- `zone-link/pack-choices.json` with `fixtures/zone-link/score-race-*.feature.zip`,
+  and `pack-settings/zone-keys.json` (copied at commit
+  `17bd28988ff47b5940cde65e6f5e425da18d7615`, zone-link 0.9.0 and
+  pack-settings 0.2.0): `feature.layout` in the pack's settings store, and
+  zone keys. `tests/zonelink_features_vectors.rs` runs the first, reading
+  `after.stores` from each case arena's store for the packs of the case's
+  bundles; `tests/packsettings_zone_keys.rs` runs the second through
+  `oss_server::modules::packsettings::apply_zone_write`. Both check the
+  case counts.

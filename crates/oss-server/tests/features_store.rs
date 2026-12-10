@@ -72,6 +72,10 @@ struct Spec<'a> {
     pack_id: &'a str,
     /// Has a module; without one (and with a pack) it is a pack-only bundle.
     module: bool,
+    /// More pack manifest lines (`[[layout]]`).
+    pack_extra: &'a str,
+    /// More `feature.toml` lines, at its end (`[pack_settings]`).
+    feature_extra: &'a str,
 }
 
 impl Default for Spec<'_> {
@@ -86,6 +90,8 @@ impl Default for Spec<'_> {
             pack: false,
             pack_id: PACK,
             module: true,
+            pack_extra: "",
+            feature_extra: "",
         }
     }
 }
@@ -98,7 +104,7 @@ fn pack_zip(version: &str) -> Vec<u8> {
 fn bundle(s: &Spec<'_>) -> Bundle {
     let pack = s
         .pack
-        .then(|| pack_archive::build_archive(s.pack_id, s.version, "", &[]));
+        .then(|| pack_archive::build_archive(s.pack_id, s.version, s.pack_extra, &[]));
     let pack_line = pack.as_ref().map_or(String::new(), |z| {
         format!(
             "pack = {{ id = \"{}\", version = \"{}\", sha256 = \"{}\" }}\n",
@@ -107,7 +113,7 @@ fn bundle(s: &Spec<'_>) -> Bundle {
             pack_archive::hex(&pack_archive::sha256(z))
         )
     });
-    let feature = if s.module {
+    let mut feature = if s.module {
         format!(
             "id = \"{ID}\"\nversion = \"{v}\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n{pack_line}\n[requires]\nserver_api = \">=0.4\"\n{rs}\n[uses]\nstore = \"module\"\n{uses}\n{mig}",
             v = s.version,
@@ -121,6 +127,7 @@ fn bundle(s: &Spec<'_>) -> Bundle {
             v = s.version,
         )
     };
+    feature.push_str(&format!("\n{}", s.feature_extra));
     let module = format!(
         "id = \"{MODULE}\"\nname = \"Beacon run\"\nversion = \"{}\"\napi = \"0.4.0\"\nsummary = \"Carry the beacon.\"\n\n{}",
         s.version, s.settings
@@ -2109,4 +2116,129 @@ fn a_pack_only_install_that_fails_to_place_its_pack_is_rolled_back() {
             .expect("records")
             .contains_key(ID)
     );
+}
+
+// ---- pack choices (zone-link 0.9.0) ---------------------------------------------
+
+const LAYOUTS: &str = "[[layout]]\nid = \"classic\"\nname = \"Classic\"\ndescription = \"The usual.\"\n\n[[layout]]\nid = \"minimal\"\nname = \"Minimal\"\ndescription = \"Less.\"\n";
+const CHOICE: &str = "[pack_settings]\nlayout = { type = \"choice\", from = \"layouts\" }\n";
+
+fn layout_spec(version: &'static str) -> Spec<'static> {
+    Spec {
+        version,
+        pack: true,
+        pack_extra: LAYOUTS,
+        feature_extra: CHOICE,
+        ..Spec::default()
+    }
+}
+
+/// The pack's store for arena `turf`.
+fn turf_store(h: &H) -> oss_proto::ext::settings::Store {
+    let dir = oss_server::modules::packsettings::store_dir(&h.zone).expect("store dir");
+    let path = oss_server::modules::packsettings::settings_path(&dir, "turf", PACK);
+    oss_server::modules::packsettings::read_file(&path).expect("readable")
+}
+
+fn layout_of(s: &oss_proto::ext::settings::Store) -> Option<String> {
+    s.entries
+        .get("feature.layout")
+        .map(|v| String::from_utf8_lossy(v).into_owned())
+}
+
+#[test]
+fn a_layout_goes_to_the_packs_store_and_a_rollback_puts_it_back_as_a_new_revision() {
+    let dir = temp_zone();
+    let mut h = H::build(&dir, true, &["packsettings"]);
+    h.join("zone-op", "turf");
+    let mut req = install_req(bundle(&layout_spec("0.1.0")), "0.1.0");
+    req.settings.insert("layout".into(), "minimal".into());
+    h.install(req).expect("installed");
+    let s = turf_store(&h);
+    assert_eq!(layout_of(&s).as_deref(), Some("minimal"));
+    assert_eq!(s.revision, 1);
+    // the module's config has its own settings only
+    let conf = read(&dir, "arenas/turf/arena.conf");
+    assert!(conf.contains("RoundSecs"), "{conf}");
+    assert!(!conf.to_lowercase().contains("layout"), "{conf}");
+
+    // an update that sets another layout and fails to start
+    h.says(Says::Failed);
+    let mut up = update_req("0.2.0");
+    up.bundle = bundle(&layout_spec("0.2.0"));
+    up.settings.insert("layout".into(), Some("classic".into()));
+    let e = h.update(up).expect_err("rolled back");
+    assert_eq!((e.code, e.rolled_back), ("start_failed", true), "{e:?}");
+    let s = turf_store(&h);
+    assert_eq!(
+        layout_of(&s).as_deref(),
+        Some("minimal"),
+        "the layout is back"
+    );
+    assert_eq!(s.revision, 3, "the write and the rollback each a revision");
+
+    // a layout not in the pack is refused before anything changes
+    h.says(Says::Running);
+    let mut up = update_req("0.2.0");
+    up.bundle = bundle(&layout_spec("0.2.0"));
+    up.settings.insert("layout".into(), Some("Classic".into()));
+    let e = h.update(up).expect_err("not a layout");
+    assert_eq!(e.code, "bad_settings", "{e:?}");
+    assert_eq!(turf_store(&h).revision, 3);
+
+    // removing the feature deletes the key, keeping the revision going
+    h.remove(Remove {
+        id: ID.into(),
+        delete_data: false,
+        confirm: None,
+    })
+    .expect("removed");
+    let s = turf_store(&h);
+    assert_eq!(layout_of(&s), None);
+    assert_eq!(s.revision, 4);
+}
+
+#[test]
+fn a_rollback_at_start_puts_a_stores_keys_back_as_a_new_revision() {
+    let dir = temp_zone();
+    let mut h = H::build(&dir, true, &["packsettings"]);
+    let mut req = install_req(bundle(&layout_spec("0.1.0")), "0.1.0");
+    req.settings.insert("layout".into(), "minimal".into());
+    h.install(req).expect("installed");
+    // a journal for an op that wrote `classic`, as a crash would leave it
+    let path = {
+        let d = oss_server::modules::packsettings::store_dir(&h.zone).expect("dir");
+        oss_server::modules::packsettings::settings_path(&d, "turf", PACK)
+    };
+    let old = std::fs::read(&path).expect("store file");
+    let mut next = turf_store(&h);
+    next.entries
+        .insert("feature.layout".into(), b"classic".to_vec());
+    next.revision += 1;
+    std::fs::write(
+        &path,
+        oss_server::modules::packsettings::encode_file(&next).expect("bytes"),
+    )
+    .expect("write");
+    let p = paths(&dir);
+    let j = store::Journal {
+        op: "configure_feature".into(),
+        id: ID.into(),
+        snapshot: vec![store::Saved {
+            path: path.clone(),
+            old: Some(pack_archive::hex(&old)),
+        }],
+        live: Vec::new(),
+        added_dirs: Vec::new(),
+        added_archive: None,
+        modules: Vec::new(),
+        stores: vec![path.clone()],
+    };
+    store::write_journal(&p, &j).expect("journal");
+    drop(h);
+    let h = H::build(&dir, true, &["packsettings"]);
+    let s = turf_store(&h);
+    assert_eq!(layout_of(&s).as_deref(), Some("minimal"));
+    assert_eq!(s.revision, 3);
+    assert!(!p.journal().exists(), "the journal goes");
 }

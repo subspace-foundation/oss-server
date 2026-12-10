@@ -1,0 +1,4026 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "zone-link",
+  "spec_version": "0.9.0",
+  "description": "Pack choices: a feature's layout as a setting, and the feature.layout key the zone writes to the pack's store.",
+  "cases": [
+    {
+      "id": "install-layout",
+      "description": "A sysop installs the feature in one arena with a layout: the zone writes feature.layout to that arena's store for the pack.",
+      "section": "pack-choices-in-the-store",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/score-race-1.1.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.1.0.feature.zip"
+          }
+        },
+        "keys": [
+          "3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d"
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "install_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.score-race",
+            "version": "1.0.0",
+            "url": "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip",
+            "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+            "signature": "feature-bundle-signature 1\nkey 3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d\nsig 119bcd8da86a84848b0dbf8612427dc2ea95b06928c63d88e2cd3ee1aba67f5968f7354f8e7b69b0ffda3d62fa6e8cbcfaab397e213b3db8808485ffbf4b560b\n",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "layout": "minimal"
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "fetching"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "checking"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "installing"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "starting"
+            },
+            {
+              "type": "res",
+              "id": "r1",
+              "ok": {
+                "feature": {
+                  "id": "example.score-race",
+                  "version": "1.0.0",
+                  "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                  "name": "Score race",
+                  "module": null,
+                  "pack": {
+                    "id": "example.score-hud",
+                    "version": "1.0.0",
+                    "sha256": "65fcffa2ed706978c8ce5ef9ed2d9275dd8152b974129b2e918e915d0b282fcc",
+                    "required": false
+                  },
+                  "scope": "arena",
+                  "arenas": [
+                    "duel"
+                  ],
+                  "uses": {
+                    "ledger": null,
+                    "store": "none",
+                    "scope": [
+                      "zone",
+                      "arena"
+                    ]
+                  },
+                  "settings": {
+                    "duel": {
+                      "layout": "minimal"
+                    }
+                  },
+                  "status": [
+                    {
+                      "arena": "duel",
+                      "state": "running",
+                      "error": null
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "after": {
+            "features": [
+              {
+                "id": "example.score-race",
+                "version": "1.0.0",
+                "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                "name": "Score race",
+                "module": null,
+                "pack": {
+                  "id": "example.score-hud",
+                  "version": "1.0.0",
+                  "sha256": "65fcffa2ed706978c8ce5ef9ed2d9275dd8152b974129b2e918e915d0b282fcc",
+                  "required": false
+                },
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {
+                    "layout": "minimal"
+                  }
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "install_feature",
+                "id": "example.score-race",
+                "from": null,
+                "to": "1.0.0",
+                "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                "result": "done"
+              }
+            ],
+            "stores": {
+              "duel": {
+                "example.score-hud": {
+                  "feature.layout": "minimal"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "install-default",
+      "description": "Without a layout nothing is written: the pack draws its default.",
+      "section": "pack-choices-in-the-store",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/score-race-1.1.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.1.0.feature.zip"
+          }
+        },
+        "keys": [
+          "3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d"
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "install_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.score-race",
+            "version": "1.0.0",
+            "url": "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip",
+            "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+            "signature": "feature-bundle-signature 1\nkey 3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d\nsig 119bcd8da86a84848b0dbf8612427dc2ea95b06928c63d88e2cd3ee1aba67f5968f7354f8e7b69b0ffda3d62fa6e8cbcfaab397e213b3db8808485ffbf4b560b\n",
+            "scope": "zone",
+            "settings": {}
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "fetching"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "checking"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "installing"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "starting"
+            },
+            {
+              "type": "res",
+              "id": "r1",
+              "ok": {
+                "feature": {
+                  "id": "example.score-race",
+                  "version": "1.0.0",
+                  "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                  "name": "Score race",
+                  "module": null,
+                  "pack": {
+                    "id": "example.score-hud",
+                    "version": "1.0.0",
+                    "sha256": "65fcffa2ed706978c8ce5ef9ed2d9275dd8152b974129b2e918e915d0b282fcc",
+                    "required": false
+                  },
+                  "scope": "zone",
+                  "arenas": [],
+                  "uses": {
+                    "ledger": null,
+                    "store": "none",
+                    "scope": [
+                      "zone",
+                      "arena"
+                    ]
+                  },
+                  "settings": {
+                    "zone": {}
+                  },
+                  "status": [
+                    {
+                      "arena": "0",
+                      "state": "running",
+                      "error": null
+                    },
+                    {
+                      "arena": "duel",
+                      "state": "running",
+                      "error": null
+                    },
+                    {
+                      "arena": "pub",
+                      "state": "stopped",
+                      "error": null
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "after": {
+            "features": [
+              {
+                "id": "example.score-race",
+                "version": "1.0.0",
+                "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                "name": "Score race",
+                "module": null,
+                "pack": {
+                  "id": "example.score-hud",
+                  "version": "1.0.0",
+                  "sha256": "65fcffa2ed706978c8ce5ef9ed2d9275dd8152b974129b2e918e915d0b282fcc",
+                  "required": false
+                },
+                "scope": "zone",
+                "arenas": [],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "zone": {}
+                },
+                "status": [
+                  {
+                    "arena": "0",
+                    "state": "running",
+                    "error": null
+                  },
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  },
+                  {
+                    "arena": "pub",
+                    "state": "stopped",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "install_feature",
+                "id": "example.score-race",
+                "from": null,
+                "to": "1.0.0",
+                "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                "result": "done"
+              }
+            ],
+            "stores": {}
+          }
+        }
+      }
+    },
+    {
+      "id": "install-not-a-layout",
+      "description": "A layout the pack does not offer is invalid.",
+      "section": "settings",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/score-race-1.1.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.1.0.feature.zip"
+          }
+        },
+        "keys": [
+          "3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d"
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "install_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.score-race",
+            "version": "1.0.0",
+            "url": "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip",
+            "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+            "signature": "feature-bundle-signature 1\nkey 3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d\nsig 119bcd8da86a84848b0dbf8612427dc2ea95b06928c63d88e2cd3ee1aba67f5968f7354f8e7b69b0ffda3d62fa6e8cbcfaab397e213b3db8808485ffbf4b560b\n",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "layout": "huge"
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "fetching"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "checking"
+            },
+            {
+              "type": "res",
+              "id": "r1",
+              "error": {
+                "code": "bad_settings",
+                "message": "",
+                "stage": "checking",
+                "rolled_back": false,
+                "settings": [
+                  {
+                    "arena": "duel",
+                    "key": "layout",
+                    "problem": "invalid"
+                  }
+                ]
+              }
+            }
+          ],
+          "after": {
+            "features": [],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "install_feature",
+                "id": "example.score-race",
+                "from": null,
+                "to": "1.0.0",
+                "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                "result": "bad_settings"
+              }
+            ],
+            "stores": {}
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "install-layout-case",
+      "description": "Layout ids compare exactly: Classic is not classic.",
+      "section": "settings",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/score-race-1.1.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.1.0.feature.zip"
+          }
+        },
+        "keys": [
+          "3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d"
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "install_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.score-race",
+            "version": "1.0.0",
+            "url": "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip",
+            "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+            "signature": "feature-bundle-signature 1\nkey 3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d\nsig 119bcd8da86a84848b0dbf8612427dc2ea95b06928c63d88e2cd3ee1aba67f5968f7354f8e7b69b0ffda3d62fa6e8cbcfaab397e213b3db8808485ffbf4b560b\n",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "layout": "Classic"
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "fetching"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "checking"
+            },
+            {
+              "type": "res",
+              "id": "r1",
+              "error": {
+                "code": "bad_settings",
+                "message": "",
+                "stage": "checking",
+                "rolled_back": false,
+                "settings": [
+                  {
+                    "arena": "duel",
+                    "key": "layout",
+                    "problem": "invalid"
+                  }
+                ]
+              }
+            }
+          ],
+          "after": {
+            "features": [],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "install_feature",
+                "id": "example.score-race",
+                "from": null,
+                "to": "1.0.0",
+                "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                "result": "bad_settings"
+              }
+            ],
+            "stores": {}
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "install-zone-key",
+      "description": "A feature.layout setting is not a pack choice, and nothing reaches the store.",
+      "section": "settings",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/score-race-1.1.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.1.0.feature.zip"
+          }
+        },
+        "keys": [
+          "3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d"
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "install_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.score-race",
+            "version": "1.0.0",
+            "url": "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip",
+            "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+            "signature": "feature-bundle-signature 1\nkey 3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d\nsig 119bcd8da86a84848b0dbf8612427dc2ea95b06928c63d88e2cd3ee1aba67f5968f7354f8e7b69b0ffda3d62fa6e8cbcfaab397e213b3db8808485ffbf4b560b\n",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "feature.layout": "classic"
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "fetching"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "checking"
+            },
+            {
+              "type": "res",
+              "id": "r1",
+              "error": {
+                "code": "bad_settings",
+                "message": "",
+                "stage": "checking",
+                "rolled_back": false,
+                "settings": [
+                  {
+                    "arena": null,
+                    "key": "feature.layout",
+                    "problem": "unknown"
+                  }
+                ]
+              }
+            }
+          ],
+          "after": {
+            "features": [],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "install_feature",
+                "id": "example.score-race",
+                "from": null,
+                "to": "1.0.0",
+                "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                "result": "bad_settings"
+              }
+            ],
+            "stores": {}
+          }
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "install-unknown-and-invalid",
+      "description": "A pack-only bundle takes no other settings; unknown keys come first.",
+      "section": "settings",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/score-race-1.1.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.1.0.feature.zip"
+          }
+        },
+        "keys": [
+          "3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d"
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "install_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.score-race",
+            "version": "1.0.0",
+            "url": "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip",
+            "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+            "signature": "feature-bundle-signature 1\nkey 3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d\nsig 119bcd8da86a84848b0dbf8612427dc2ea95b06928c63d88e2cd3ee1aba67f5968f7354f8e7b69b0ffda3d62fa6e8cbcfaab397e213b3db8808485ffbf4b560b\n",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "Tint": "red",
+              "layout": "huge"
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "fetching"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "checking"
+            },
+            {
+              "type": "res",
+              "id": "r1",
+              "error": {
+                "code": "bad_settings",
+                "message": "",
+                "stage": "checking",
+                "rolled_back": false,
+                "settings": [
+                  {
+                    "arena": null,
+                    "key": "Tint",
+                    "problem": "unknown"
+                  },
+                  {
+                    "arena": "duel",
+                    "key": "layout",
+                    "problem": "invalid"
+                  }
+                ]
+              }
+            }
+          ],
+          "after": {
+            "features": [],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "install_feature",
+                "id": "example.score-race",
+                "from": null,
+                "to": "1.0.0",
+                "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                "result": "bad_settings"
+              }
+            ],
+            "stores": {}
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "configure-arena-over-zone",
+      "description": "The zone's layout is classic; duel picks big-score, and only duel's store changes.",
+      "section": "pack-choices-in-the-store",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/score-race-1.1.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.1.0.feature.zip"
+          }
+        },
+        "keys": [
+          "3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d"
+        ],
+        "installed": [
+          {
+            "bundle_file": "zone-link/score-race-1.0.0.feature.zip",
+            "scope": "zone",
+            "arenas": [],
+            "pack_required": false,
+            "settings": {
+              "zone": {
+                "layout": "classic"
+              }
+            }
+          }
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "configure_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.score-race",
+            "target": "duel",
+            "settings": {
+              "layout": "big-score"
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "r1",
+              "ok": {
+                "changes": [
+                  {
+                    "key": "layout",
+                    "old": null,
+                    "new": "big-score"
+                  }
+                ],
+                "feature": {
+                  "id": "example.score-race",
+                  "version": "1.0.0",
+                  "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                  "name": "Score race",
+                  "module": null,
+                  "pack": {
+                    "id": "example.score-hud",
+                    "version": "1.0.0",
+                    "sha256": "65fcffa2ed706978c8ce5ef9ed2d9275dd8152b974129b2e918e915d0b282fcc",
+                    "required": false
+                  },
+                  "scope": "zone",
+                  "arenas": [],
+                  "uses": {
+                    "ledger": null,
+                    "store": "none",
+                    "scope": [
+                      "zone",
+                      "arena"
+                    ]
+                  },
+                  "settings": {
+                    "zone": {
+                      "layout": "classic"
+                    },
+                    "duel": {
+                      "layout": "big-score"
+                    }
+                  },
+                  "status": [
+                    {
+                      "arena": "0",
+                      "state": "running",
+                      "error": null
+                    },
+                    {
+                      "arena": "duel",
+                      "state": "running",
+                      "error": null
+                    },
+                    {
+                      "arena": "pub",
+                      "state": "stopped",
+                      "error": null
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "after": {
+            "features": [
+              {
+                "id": "example.score-race",
+                "version": "1.0.0",
+                "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                "name": "Score race",
+                "module": null,
+                "pack": {
+                  "id": "example.score-hud",
+                  "version": "1.0.0",
+                  "sha256": "65fcffa2ed706978c8ce5ef9ed2d9275dd8152b974129b2e918e915d0b282fcc",
+                  "required": false
+                },
+                "scope": "zone",
+                "arenas": [],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "zone": {
+                    "layout": "classic"
+                  },
+                  "duel": {
+                    "layout": "big-score"
+                  }
+                },
+                "status": [
+                  {
+                    "arena": "0",
+                    "state": "running",
+                    "error": null
+                  },
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  },
+                  {
+                    "arena": "pub",
+                    "state": "stopped",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "configure_feature",
+                "id": "example.score-race",
+                "from": "1.0.0",
+                "to": "1.0.0",
+                "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                "result": "done"
+              }
+            ],
+            "stores": {
+              "0": {
+                "example.score-hud": {
+                  "feature.layout": "classic"
+                }
+              },
+              "duel": {
+                "example.score-hud": {
+                  "feature.layout": "big-score"
+                }
+              },
+              "pub": {
+                "example.score-hud": {
+                  "feature.layout": "classic"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "configure-unset",
+      "description": "Removing the layout deletes feature.layout: the pack falls back to its default.",
+      "section": "pack-choices-in-the-store",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/score-race-1.1.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.1.0.feature.zip"
+          }
+        },
+        "keys": [
+          "3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d"
+        ],
+        "installed": [
+          {
+            "bundle_file": "zone-link/score-race-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "pack_required": false,
+            "settings": {
+              "duel": {
+                "layout": "minimal"
+              }
+            }
+          }
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "configure_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.score-race",
+            "target": "duel",
+            "settings": {
+              "layout": null
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "r1",
+              "ok": {
+                "changes": [
+                  {
+                    "key": "layout",
+                    "old": "minimal",
+                    "new": null
+                  }
+                ],
+                "feature": {
+                  "id": "example.score-race",
+                  "version": "1.0.0",
+                  "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                  "name": "Score race",
+                  "module": null,
+                  "pack": {
+                    "id": "example.score-hud",
+                    "version": "1.0.0",
+                    "sha256": "65fcffa2ed706978c8ce5ef9ed2d9275dd8152b974129b2e918e915d0b282fcc",
+                    "required": false
+                  },
+                  "scope": "arena",
+                  "arenas": [
+                    "duel"
+                  ],
+                  "uses": {
+                    "ledger": null,
+                    "store": "none",
+                    "scope": [
+                      "zone",
+                      "arena"
+                    ]
+                  },
+                  "settings": {
+                    "duel": {}
+                  },
+                  "status": [
+                    {
+                      "arena": "duel",
+                      "state": "running",
+                      "error": null
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "after": {
+            "features": [
+              {
+                "id": "example.score-race",
+                "version": "1.0.0",
+                "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                "name": "Score race",
+                "module": null,
+                "pack": {
+                  "id": "example.score-hud",
+                  "version": "1.0.0",
+                  "sha256": "65fcffa2ed706978c8ce5ef9ed2d9275dd8152b974129b2e918e915d0b282fcc",
+                  "required": false
+                },
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "configure_feature",
+                "id": "example.score-race",
+                "from": "1.0.0",
+                "to": "1.0.0",
+                "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                "result": "done"
+              }
+            ],
+            "stores": {}
+          }
+        }
+      }
+    },
+    {
+      "id": "configure-not-a-layout",
+      "description": "Configuring a layout the pack lacks is bad_settings; the store keeps its value.",
+      "section": "settings",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/score-race-1.1.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.1.0.feature.zip"
+          }
+        },
+        "keys": [
+          "3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d"
+        ],
+        "installed": [
+          {
+            "bundle_file": "zone-link/score-race-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "pack_required": false,
+            "settings": {
+              "duel": {
+                "layout": "minimal"
+              }
+            }
+          }
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "configure_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.score-race",
+            "target": "duel",
+            "settings": {
+              "layout": "huge"
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "r1",
+              "error": {
+                "code": "bad_settings",
+                "message": "",
+                "stage": "checking",
+                "rolled_back": false,
+                "settings": [
+                  {
+                    "arena": "duel",
+                    "key": "layout",
+                    "problem": "invalid"
+                  }
+                ]
+              }
+            }
+          ],
+          "after": {
+            "features": [
+              {
+                "id": "example.score-race",
+                "version": "1.0.0",
+                "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                "name": "Score race",
+                "module": null,
+                "pack": {
+                  "id": "example.score-hud",
+                  "version": "1.0.0",
+                  "sha256": "65fcffa2ed706978c8ce5ef9ed2d9275dd8152b974129b2e918e915d0b282fcc",
+                  "required": false
+                },
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {
+                    "layout": "minimal"
+                  }
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "configure_feature",
+                "id": "example.score-race",
+                "from": "1.0.0",
+                "to": "1.0.0",
+                "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                "result": "bad_settings"
+              }
+            ],
+            "stores": {
+              "duel": {
+                "example.score-hud": {
+                  "feature.layout": "minimal"
+                }
+              }
+            }
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "update-fallback",
+      "description": "1.1.0's pack no longer offers big-score: the layout is dropped, feature.layout deleted, and the update succeeds.",
+      "section": "update_feature",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/score-race-1.1.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.1.0.feature.zip"
+          }
+        },
+        "keys": [
+          "3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d"
+        ],
+        "installed": [
+          {
+            "bundle_file": "zone-link/score-race-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "pack_required": false,
+            "settings": {
+              "duel": {
+                "layout": "big-score"
+              }
+            }
+          }
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "update_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.score-race",
+            "version": "1.1.0",
+            "url": "https://subspacefoundation.com/features/score-race-1.1.0.feature.zip",
+            "sha256": "4a3a70a0b55a84ea796c2d623bb5ce3123ee1cc09e92d3f5fee706bba49c775c",
+            "signature": "feature-bundle-signature 1\nkey 3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d\nsig da98ebb23b092739d78ab938b71870c0b3f2fe58318be9d2654063d1c2ee2011c903547c770876836e2bff783996b098be277a6c2703a34ad50327dfa2193f01\n"
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "fetching"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "checking"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "installing"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "starting"
+            },
+            {
+              "type": "res",
+              "id": "r1",
+              "ok": {
+                "feature": {
+                  "id": "example.score-race",
+                  "version": "1.1.0",
+                  "sha256": "4a3a70a0b55a84ea796c2d623bb5ce3123ee1cc09e92d3f5fee706bba49c775c",
+                  "name": "Score race",
+                  "module": null,
+                  "pack": {
+                    "id": "example.score-hud",
+                    "version": "1.1.0",
+                    "sha256": "a17737391a3ea9f2af2b50696101807f5cd9bf254db2cf047fdf62074bc2d706",
+                    "required": false
+                  },
+                  "scope": "arena",
+                  "arenas": [
+                    "duel"
+                  ],
+                  "uses": {
+                    "ledger": null,
+                    "store": "none",
+                    "scope": [
+                      "zone",
+                      "arena"
+                    ]
+                  },
+                  "settings": {
+                    "duel": {}
+                  },
+                  "status": [
+                    {
+                      "arena": "duel",
+                      "state": "running",
+                      "error": null
+                    }
+                  ]
+                },
+                "migrated": {
+                  "duel": {
+                    "renamed": [],
+                    "dropped": [
+                      "layout"
+                    ],
+                    "conflicts": []
+                  }
+                }
+              }
+            }
+          ],
+          "after": {
+            "features": [
+              {
+                "id": "example.score-race",
+                "version": "1.1.0",
+                "sha256": "4a3a70a0b55a84ea796c2d623bb5ce3123ee1cc09e92d3f5fee706bba49c775c",
+                "name": "Score race",
+                "module": null,
+                "pack": {
+                  "id": "example.score-hud",
+                  "version": "1.1.0",
+                  "sha256": "a17737391a3ea9f2af2b50696101807f5cd9bf254db2cf047fdf62074bc2d706",
+                  "required": false
+                },
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "update_feature",
+                "id": "example.score-race",
+                "from": "1.0.0",
+                "to": "1.1.0",
+                "sha256": "4a3a70a0b55a84ea796c2d623bb5ce3123ee1cc09e92d3f5fee706bba49c775c",
+                "result": "done"
+              }
+            ],
+            "stores": {}
+          }
+        }
+      }
+    },
+    {
+      "id": "update-fallback-to-zone",
+      "description": "Only duel's big-score is dropped; duel then follows the zone's minimal.",
+      "section": "update_feature",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/score-race-1.1.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.1.0.feature.zip"
+          }
+        },
+        "keys": [
+          "3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d"
+        ],
+        "installed": [
+          {
+            "bundle_file": "zone-link/score-race-1.0.0.feature.zip",
+            "scope": "zone",
+            "arenas": [],
+            "pack_required": false,
+            "settings": {
+              "zone": {
+                "layout": "minimal"
+              },
+              "duel": {
+                "layout": "big-score"
+              }
+            }
+          }
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "update_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.score-race",
+            "version": "1.1.0",
+            "url": "https://subspacefoundation.com/features/score-race-1.1.0.feature.zip",
+            "sha256": "4a3a70a0b55a84ea796c2d623bb5ce3123ee1cc09e92d3f5fee706bba49c775c",
+            "signature": "feature-bundle-signature 1\nkey 3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d\nsig da98ebb23b092739d78ab938b71870c0b3f2fe58318be9d2654063d1c2ee2011c903547c770876836e2bff783996b098be277a6c2703a34ad50327dfa2193f01\n"
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "fetching"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "checking"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "installing"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "starting"
+            },
+            {
+              "type": "res",
+              "id": "r1",
+              "ok": {
+                "feature": {
+                  "id": "example.score-race",
+                  "version": "1.1.0",
+                  "sha256": "4a3a70a0b55a84ea796c2d623bb5ce3123ee1cc09e92d3f5fee706bba49c775c",
+                  "name": "Score race",
+                  "module": null,
+                  "pack": {
+                    "id": "example.score-hud",
+                    "version": "1.1.0",
+                    "sha256": "a17737391a3ea9f2af2b50696101807f5cd9bf254db2cf047fdf62074bc2d706",
+                    "required": false
+                  },
+                  "scope": "zone",
+                  "arenas": [],
+                  "uses": {
+                    "ledger": null,
+                    "store": "none",
+                    "scope": [
+                      "zone",
+                      "arena"
+                    ]
+                  },
+                  "settings": {
+                    "zone": {
+                      "layout": "minimal"
+                    },
+                    "duel": {}
+                  },
+                  "status": [
+                    {
+                      "arena": "0",
+                      "state": "running",
+                      "error": null
+                    },
+                    {
+                      "arena": "duel",
+                      "state": "running",
+                      "error": null
+                    },
+                    {
+                      "arena": "pub",
+                      "state": "stopped",
+                      "error": null
+                    }
+                  ]
+                },
+                "migrated": {
+                  "duel": {
+                    "renamed": [],
+                    "dropped": [
+                      "layout"
+                    ],
+                    "conflicts": []
+                  },
+                  "zone": {
+                    "renamed": [],
+                    "dropped": [],
+                    "conflicts": []
+                  }
+                }
+              }
+            }
+          ],
+          "after": {
+            "features": [
+              {
+                "id": "example.score-race",
+                "version": "1.1.0",
+                "sha256": "4a3a70a0b55a84ea796c2d623bb5ce3123ee1cc09e92d3f5fee706bba49c775c",
+                "name": "Score race",
+                "module": null,
+                "pack": {
+                  "id": "example.score-hud",
+                  "version": "1.1.0",
+                  "sha256": "a17737391a3ea9f2af2b50696101807f5cd9bf254db2cf047fdf62074bc2d706",
+                  "required": false
+                },
+                "scope": "zone",
+                "arenas": [],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "zone": {
+                    "layout": "minimal"
+                  },
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "0",
+                    "state": "running",
+                    "error": null
+                  },
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  },
+                  {
+                    "arena": "pub",
+                    "state": "stopped",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "update_feature",
+                "id": "example.score-race",
+                "from": "1.0.0",
+                "to": "1.1.0",
+                "sha256": "4a3a70a0b55a84ea796c2d623bb5ce3123ee1cc09e92d3f5fee706bba49c775c",
+                "result": "done"
+              }
+            ],
+            "stores": {
+              "0": {
+                "example.score-hud": {
+                  "feature.layout": "minimal"
+                }
+              },
+              "duel": {
+                "example.score-hud": {
+                  "feature.layout": "minimal"
+                }
+              },
+              "pub": {
+                "example.score-hud": {
+                  "feature.layout": "minimal"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "update-keeps",
+      "description": "A layout the new pack still offers is kept.",
+      "section": "update_feature",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/score-race-1.1.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.1.0.feature.zip"
+          }
+        },
+        "keys": [
+          "3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d"
+        ],
+        "installed": [
+          {
+            "bundle_file": "zone-link/score-race-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "pack_required": false,
+            "settings": {
+              "duel": {
+                "layout": "minimal"
+              }
+            }
+          }
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "update_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.score-race",
+            "version": "1.1.0",
+            "url": "https://subspacefoundation.com/features/score-race-1.1.0.feature.zip",
+            "sha256": "4a3a70a0b55a84ea796c2d623bb5ce3123ee1cc09e92d3f5fee706bba49c775c",
+            "signature": "feature-bundle-signature 1\nkey 3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d\nsig da98ebb23b092739d78ab938b71870c0b3f2fe58318be9d2654063d1c2ee2011c903547c770876836e2bff783996b098be277a6c2703a34ad50327dfa2193f01\n"
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "fetching"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "checking"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "installing"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "starting"
+            },
+            {
+              "type": "res",
+              "id": "r1",
+              "ok": {
+                "feature": {
+                  "id": "example.score-race",
+                  "version": "1.1.0",
+                  "sha256": "4a3a70a0b55a84ea796c2d623bb5ce3123ee1cc09e92d3f5fee706bba49c775c",
+                  "name": "Score race",
+                  "module": null,
+                  "pack": {
+                    "id": "example.score-hud",
+                    "version": "1.1.0",
+                    "sha256": "a17737391a3ea9f2af2b50696101807f5cd9bf254db2cf047fdf62074bc2d706",
+                    "required": false
+                  },
+                  "scope": "arena",
+                  "arenas": [
+                    "duel"
+                  ],
+                  "uses": {
+                    "ledger": null,
+                    "store": "none",
+                    "scope": [
+                      "zone",
+                      "arena"
+                    ]
+                  },
+                  "settings": {
+                    "duel": {
+                      "layout": "minimal"
+                    }
+                  },
+                  "status": [
+                    {
+                      "arena": "duel",
+                      "state": "running",
+                      "error": null
+                    }
+                  ]
+                },
+                "migrated": {
+                  "duel": {
+                    "renamed": [],
+                    "dropped": [],
+                    "conflicts": []
+                  }
+                }
+              }
+            }
+          ],
+          "after": {
+            "features": [
+              {
+                "id": "example.score-race",
+                "version": "1.1.0",
+                "sha256": "4a3a70a0b55a84ea796c2d623bb5ce3123ee1cc09e92d3f5fee706bba49c775c",
+                "name": "Score race",
+                "module": null,
+                "pack": {
+                  "id": "example.score-hud",
+                  "version": "1.1.0",
+                  "sha256": "a17737391a3ea9f2af2b50696101807f5cd9bf254db2cf047fdf62074bc2d706",
+                  "required": false
+                },
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {
+                    "layout": "minimal"
+                  }
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "update_feature",
+                "id": "example.score-race",
+                "from": "1.0.0",
+                "to": "1.1.0",
+                "sha256": "4a3a70a0b55a84ea796c2d623bb5ce3123ee1cc09e92d3f5fee706bba49c775c",
+                "result": "done"
+              }
+            ],
+            "stores": {
+              "duel": {
+                "example.score-hud": {
+                  "feature.layout": "minimal"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "log-fallback",
+      "description": "feature_log gives the zone's own lines for a feature without a module, here the update fallback's.",
+      "section": "feature_log",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/score-race-1.1.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.1.0.feature.zip"
+          }
+        },
+        "keys": [
+          "3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d"
+        ],
+        "installed": [
+          {
+            "bundle_file": "zone-link/score-race-1.1.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "pack_required": false,
+            "settings": {
+              "duel": {}
+            },
+            "log": [
+              {
+                "arena": "duel",
+                "level": "warn",
+                "text": "layout \"big-score\" is not in example.score-hud 1.1.0; using the default."
+              }
+            ]
+          }
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "feature_log",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.score-race"
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "r1",
+              "ok": {
+                "lines": [
+                  {
+                    "arena": "duel",
+                    "level": "warn",
+                    "text": "layout \"big-score\" is not in example.score-hud 1.1.0; using the default."
+                  }
+                ]
+              }
+            }
+          ],
+          "after": {
+            "features": [
+              {
+                "id": "example.score-race",
+                "version": "1.1.0",
+                "sha256": "4a3a70a0b55a84ea796c2d623bb5ce3123ee1cc09e92d3f5fee706bba49c775c",
+                "name": "Score race",
+                "module": null,
+                "pack": {
+                  "id": "example.score-hud",
+                  "version": "1.1.0",
+                  "sha256": "a17737391a3ea9f2af2b50696101807f5cd9bf254db2cf047fdf62074bc2d706",
+                  "required": false
+                },
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {}
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [],
+            "stores": {}
+          }
+        }
+      }
+    },
+    {
+      "id": "remove",
+      "description": "Removing the feature deletes feature.layout from every store it wrote.",
+      "section": "pack-choices-in-the-store",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/score-race-1.1.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.1.0.feature.zip"
+          }
+        },
+        "keys": [
+          "3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d"
+        ],
+        "installed": [
+          {
+            "bundle_file": "zone-link/score-race-1.0.0.feature.zip",
+            "scope": "zone",
+            "arenas": [],
+            "pack_required": false,
+            "settings": {
+              "zone": {
+                "layout": "classic"
+              },
+              "duel": {
+                "layout": "big-score"
+              }
+            }
+          }
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "remove_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.score-race"
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "r1",
+              "ok": {
+                "removed": "example.score-race",
+                "data_deleted": false
+              }
+            }
+          ],
+          "after": {
+            "features": [],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "remove_feature",
+                "id": "example.score-race",
+                "from": "1.0.0",
+                "to": null,
+                "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                "result": "done"
+              }
+            ],
+            "stores": {}
+          }
+        }
+      }
+    },
+    {
+      "id": "owner-install",
+      "description": "An owner installs the feature in their arena with a layout [owner] allows.",
+      "section": "owner-feature-settings",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.5.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "base_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "cove",
+              "live": false,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "base_a",
+                "base_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "race",
+              "live": true,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "arenas"
+        ],
+        "bindings": {
+          "b_owner": "Duel Owner",
+          "b_race": "Race Owner",
+          "b_cove": "Cove Owner",
+          "b_nest": "Nest Owner",
+          "b_mod": "Zone Mod",
+          "b_sys": "Zone Sysop",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone mod": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1
+          }
+        },
+        "keys": [
+          "3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d"
+        ],
+        "fetch": {
+          "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.0.0.feature.zip"
+          }
+        },
+        "owner_may": "listed",
+        "owner_list": [
+          "example.score-race"
+        ],
+        "policy": {},
+        "records": [
+          {
+            "name": "duel",
+            "owner": "duel owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Two ships, one lane.",
+            "reason": null
+          },
+          {
+            "name": "race",
+            "owner": "race owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Laps around the rocks.",
+            "reason": null
+          },
+          {
+            "name": "cove",
+            "owner": "cove owner",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "A quiet bay.",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "name": "nest",
+            "owner": "nest owner",
+            "state": "requested",
+            "template": "default",
+            "pitch": "High ledges.",
+            "reason": null
+          }
+        ],
+        "log": [
+          {
+            "seq": 1,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "requested",
+            "owner": "duel owner",
+            "by": "duel owner",
+            "reason": null
+          },
+          {
+            "seq": 2,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "approved",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 3,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "created",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 4,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "requested",
+            "owner": "race owner",
+            "by": "race owner",
+            "reason": null
+          },
+          {
+            "seq": 5,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "approved",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 6,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "created",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 7,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "requested",
+            "owner": "cove owner",
+            "by": "cove owner",
+            "reason": null
+          },
+          {
+            "seq": 8,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "approved",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 9,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "created",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 10,
+            "at": 1765300000,
+            "arena": "cove",
+            "kind": "suspended",
+            "owner": "cove owner",
+            "by": "zone mod",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "seq": 11,
+            "at": 1765400000,
+            "arena": "nest",
+            "kind": "requested",
+            "owner": "nest owner",
+            "by": "nest owner",
+            "reason": null
+          }
+        ],
+        "now": 1766000000,
+        "arena_changes": true,
+        "installed": [],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "install_arena_feature",
+          "binding": "b_owner",
+          "args": {
+            "name": "duel",
+            "id": "example.score-race",
+            "version": "1.0.0",
+            "url": "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip",
+            "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+            "signature": "feature-bundle-signature 1\nkey 3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d\nsig 119bcd8da86a84848b0dbf8612427dc2ea95b06928c63d88e2cd3ee1aba67f5968f7354f8e7b69b0ffda3d62fa6e8cbcfaab397e213b3db8808485ffbf4b560b\n",
+            "settings": {
+              "layout": "classic"
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "fetching"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "checking"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "installing"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "starting"
+            },
+            {
+              "type": "res",
+              "id": "r1",
+              "ok": {
+                "arena": "duel",
+                "feature": {
+                  "id": "example.score-race",
+                  "version": "1.0.0",
+                  "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                  "name": "Score race",
+                  "module": null,
+                  "pack": {
+                    "id": "example.score-hud",
+                    "version": "1.0.0",
+                    "sha256": "65fcffa2ed706978c8ce5ef9ed2d9275dd8152b974129b2e918e915d0b282fcc",
+                    "required": false
+                  },
+                  "settings": {
+                    "layout": "classic"
+                  },
+                  "state": "running",
+                  "error": null
+                }
+              }
+            },
+            {
+              "type": "arena_event",
+              "event": {
+                "seq": 12,
+                "at": 1766000000,
+                "arena": "duel",
+                "kind": "changed",
+                "owner": "duel owner",
+                "by": "duel owner",
+                "reason": null,
+                "change": {
+                  "what": "feature_installed",
+                  "id": "example.score-race",
+                  "version": "1.0.0"
+                }
+              },
+              "record": {
+                "name": "duel",
+                "owner": "duel owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Two ships, one lane.",
+                "reason": null
+              }
+            }
+          ],
+          "after": {
+            "records": [
+              {
+                "name": "cove",
+                "owner": "cove owner",
+                "state": "suspended",
+                "template": "default",
+                "pitch": "A quiet bay.",
+                "reason": "Pitch broke the zone rules."
+              },
+              {
+                "name": "duel",
+                "owner": "duel owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Two ships, one lane.",
+                "reason": null
+              },
+              {
+                "name": "nest",
+                "owner": "nest owner",
+                "state": "requested",
+                "template": "default",
+                "pitch": "High ledges.",
+                "reason": null
+              },
+              {
+                "name": "race",
+                "owner": "race owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Laps around the rocks.",
+                "reason": null
+              }
+            ],
+            "events": [
+              {
+                "seq": 12,
+                "at": 1766000000,
+                "arena": "duel",
+                "kind": "changed",
+                "owner": "duel owner",
+                "by": "duel owner",
+                "reason": null,
+                "change": {
+                  "what": "feature_installed",
+                  "id": "example.score-race",
+                  "version": "1.0.0"
+                }
+              }
+            ],
+            "features": [
+              {
+                "id": "example.score-race",
+                "version": "1.0.0",
+                "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                "name": "Score race",
+                "module": null,
+                "pack": {
+                  "id": "example.score-hud",
+                  "version": "1.0.0",
+                  "sha256": "65fcffa2ed706978c8ce5ef9ed2d9275dd8152b974129b2e918e915d0b282fcc",
+                  "required": false
+                },
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {
+                    "layout": "classic"
+                  }
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_owner",
+                "name": "duel owner",
+                "op": "install_arena_feature",
+                "id": "example.score-race",
+                "from": null,
+                "to": "1.0.0",
+                "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                "result": "done"
+              }
+            ],
+            "content": {
+              "arena": "duel",
+              "settings": [],
+              "map": null,
+              "pending_map": null,
+              "files": [],
+              "pack": null,
+              "features": [
+                {
+                  "id": "example.score-race",
+                  "version": "1.0.0",
+                  "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                  "name": "Score race",
+                  "module": null,
+                  "pack": {
+                    "id": "example.score-hud",
+                    "version": "1.0.0",
+                    "sha256": "65fcffa2ed706978c8ce5ef9ed2d9275dd8152b974129b2e918e915d0b282fcc",
+                    "required": false
+                  },
+                  "settings": {
+                    "layout": "classic"
+                  },
+                  "state": "running",
+                  "error": null
+                }
+              ]
+            },
+            "stores": {
+              "duel": {
+                "example.score-hud": {
+                  "feature.layout": "classic"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "owner-not-allowed",
+      "description": "big-score is a layout of the pack but not one of [owner]'s choices: invalid for an owner.",
+      "section": "owner-feature-settings",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.5.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "base_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "cove",
+              "live": false,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "base_a",
+                "base_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "race",
+              "live": true,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "arenas"
+        ],
+        "bindings": {
+          "b_owner": "Duel Owner",
+          "b_race": "Race Owner",
+          "b_cove": "Cove Owner",
+          "b_nest": "Nest Owner",
+          "b_mod": "Zone Mod",
+          "b_sys": "Zone Sysop",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone mod": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1
+          }
+        },
+        "keys": [
+          "3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d"
+        ],
+        "fetch": {
+          "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/score-race-1.0.0.feature.zip"
+          }
+        },
+        "owner_may": "listed",
+        "owner_list": [
+          "example.score-race"
+        ],
+        "policy": {},
+        "records": [
+          {
+            "name": "duel",
+            "owner": "duel owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Two ships, one lane.",
+            "reason": null
+          },
+          {
+            "name": "race",
+            "owner": "race owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Laps around the rocks.",
+            "reason": null
+          },
+          {
+            "name": "cove",
+            "owner": "cove owner",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "A quiet bay.",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "name": "nest",
+            "owner": "nest owner",
+            "state": "requested",
+            "template": "default",
+            "pitch": "High ledges.",
+            "reason": null
+          }
+        ],
+        "log": [
+          {
+            "seq": 1,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "requested",
+            "owner": "duel owner",
+            "by": "duel owner",
+            "reason": null
+          },
+          {
+            "seq": 2,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "approved",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 3,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "created",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 4,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "requested",
+            "owner": "race owner",
+            "by": "race owner",
+            "reason": null
+          },
+          {
+            "seq": 5,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "approved",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 6,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "created",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 7,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "requested",
+            "owner": "cove owner",
+            "by": "cove owner",
+            "reason": null
+          },
+          {
+            "seq": 8,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "approved",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 9,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "created",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 10,
+            "at": 1765300000,
+            "arena": "cove",
+            "kind": "suspended",
+            "owner": "cove owner",
+            "by": "zone mod",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "seq": 11,
+            "at": 1765400000,
+            "arena": "nest",
+            "kind": "requested",
+            "owner": "nest owner",
+            "by": "nest owner",
+            "reason": null
+          }
+        ],
+        "now": 1766000000,
+        "arena_changes": true,
+        "installed": [],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "install_arena_feature",
+          "binding": "b_owner",
+          "args": {
+            "name": "duel",
+            "id": "example.score-race",
+            "version": "1.0.0",
+            "url": "https://subspacefoundation.com/features/score-race-1.0.0.feature.zip",
+            "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+            "signature": "feature-bundle-signature 1\nkey 3b2a0e4e7dbb632f34e57d2783bdb856a5918e5b676486b23ae0191d0afd2a1d\nsig 119bcd8da86a84848b0dbf8612427dc2ea95b06928c63d88e2cd3ee1aba67f5968f7354f8e7b69b0ffda3d62fa6e8cbcfaab397e213b3db8808485ffbf4b560b\n",
+            "settings": {
+              "layout": "big-score"
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "fetching"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "checking"
+            },
+            {
+              "type": "res",
+              "id": "r1",
+              "error": {
+                "code": "bad_settings",
+                "message": "",
+                "stage": "checking",
+                "rolled_back": false,
+                "settings": [
+                  {
+                    "arena": "duel",
+                    "key": "layout",
+                    "problem": "invalid"
+                  }
+                ]
+              }
+            }
+          ],
+          "after": {
+            "records": [
+              {
+                "name": "cove",
+                "owner": "cove owner",
+                "state": "suspended",
+                "template": "default",
+                "pitch": "A quiet bay.",
+                "reason": "Pitch broke the zone rules."
+              },
+              {
+                "name": "duel",
+                "owner": "duel owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Two ships, one lane.",
+                "reason": null
+              },
+              {
+                "name": "nest",
+                "owner": "nest owner",
+                "state": "requested",
+                "template": "default",
+                "pitch": "High ledges.",
+                "reason": null
+              },
+              {
+                "name": "race",
+                "owner": "race owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Laps around the rocks.",
+                "reason": null
+              }
+            ],
+            "events": [],
+            "features": [],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_owner",
+                "name": "duel owner",
+                "op": "install_arena_feature",
+                "id": "example.score-race",
+                "from": null,
+                "to": "1.0.0",
+                "sha256": "a570d37eb2dd4b823e620a2a4d882dbbeb1cf40df44aef312effe763a687cff6",
+                "result": "bad_settings"
+              }
+            ],
+            "content": {
+              "arena": "duel",
+              "settings": [],
+              "map": null,
+              "pending_map": null,
+              "files": [],
+              "pack": null,
+              "features": []
+            },
+            "stores": {}
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}

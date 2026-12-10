@@ -106,9 +106,36 @@ pub struct Record {
     /// arena: `arena_content` lists an arena's features in this order.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub owner_order: BTreeMap<String, u64>,
+    /// Its pack choices (feature-bundle 0.5.0): key as `[pack_settings]`
+    /// spells it → the ids it chooses from (the pack's layouts), in order.
+    /// The zone writes each arena's value into the pack's settings store as
+    /// `feature.<key>` (zone-link 0.9.0).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pack_choices: BTreeMap<String, Vec<String>>,
 }
 
 impl Record {
+    /// The pack choice a setting key names, without regard to case, with
+    /// its key as `[pack_settings]` spells it.
+    pub fn pack_choice(&self, key: &str) -> Option<(&str, &[String])> {
+        self.pack_choices
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(k, ids)| (k.as_str(), ids.as_slice()))
+    }
+
+    /// Its settings for a target that go to its module: all but the pack
+    /// choices.
+    pub fn module_settings(&self, target: &str) -> BTreeMap<String, String> {
+        self.settings
+            .get(target)
+            .into_iter()
+            .flatten()
+            .filter(|(k, _)| self.pack_choice(k).is_none())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
     /// Whether its pack is offered only as an owner arena's: it runs in
     /// owner arenas only.
     pub fn arena_only_pack(&self) -> bool {
@@ -207,6 +234,10 @@ pub struct Journal {
     pub added_dirs: Vec<PathBuf>,
     /// The pack archive the op adds, if it was not there.
     pub added_archive: Option<PathBuf>,
+    /// The pack settings files among `snapshot` (zone-link 0.9.0): put
+    /// back as a new revision, never an old one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stores: Vec<PathBuf>,
     /// The Lua modules the op touches: held stopped if its rollback fails.
     #[serde(default)]
     pub modules: Vec<String>,

@@ -263,9 +263,8 @@ fn settings(
     let mut seen = BTreeSet::new();
     let mut out = BTreeMap::new();
     for (k, v) in obj {
-        if !fops::valid_key(k) {
-            return Err(format!("setting key \"{k}\" is not a setting key."));
-        }
+        // any other key is the settings checks' `unknown` (zone-link
+        // 0.9.0: `feature.layout`)
         if !seen.insert(k.to_ascii_lowercase()) {
             return Err(format!("settings names {k} twice, in different case."));
         }

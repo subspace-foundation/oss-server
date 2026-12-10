@@ -107,6 +107,27 @@ with `min`, `max` or a choice that is not one of the pack's layouts
 (`owner_mismatch`) all refuse the bundle. `[owner] settings` of a pack-only
 bundle may name only its pack choices.
 
+The values are settings like any other in `install_feature`,
+`configure_feature`, `update_feature` and the owner ops, but they never
+reach the module's config: a value must be one of the pack's layout ids,
+compared exactly (`invalid`), and the zone writes each arena's value (the
+zone's, with the arena's own on top) into the pack's settings store as
+`feature.layout` (zone-link 0.9.0). Those writes are part of the op: they
+are in its journal, and a rollback puts the store's keys back as a new
+revision, since a store's revision never goes back. Removing the feature,
+or unsetting the value, deletes the key. Players in the arena get the new
+`SETTINGS` at once. A player's own `SETTINGS_SET` that names a `feature.`
+key is `denied`, staff included (pack-settings 0.2.0).
+
+An update whose pack no longer lists a stored layout drops it (it shows in
+`migrated` as dropped), so the pack falls back to its first layout, and the
+feature's log gets `layout "<id>" is not in <pack id> <version>; using the
+default.` for each arena of that target.
+
+The zone writes the key for the arenas of its configuration, the running
+ones, and those a feature names when the op runs. An arena whose base name
+first appears later gets the key with the next feature op.
+
 ### Features for arena owners
 
 By default (`[Features] OwnerMay = none`) only `zonelink_features` lets a
