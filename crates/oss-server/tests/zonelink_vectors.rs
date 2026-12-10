@@ -450,12 +450,8 @@ impl OwnerWorld for OwnerModel<'_> {
                     }
                 }
             }
-            Change::Map {
-                name,
-                data,
-                pending,
-            } => {
-                let f = FileInfo::of(name, data);
+            Change::Map { info, pending, .. } => {
+                let f = info.clone();
                 if *pending {
                     c.pending_map = Some(f);
                 } else {
@@ -463,9 +459,9 @@ impl OwnerWorld for OwnerModel<'_> {
                     c.pending_map = None;
                 }
             }
-            Change::AddFile { name, data } => {
-                let f = FileInfo::of(name, data);
-                match c.owner_files.iter_mut().find(|o| o.name == *name) {
+            Change::AddFile { info, .. } => {
+                let f = info.clone();
+                match c.owner_files.iter_mut().find(|o| o.name == info.name) {
                     Some(o) => *o = f,
                     None => c.owner_files.push(f),
                 }

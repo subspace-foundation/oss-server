@@ -1,6 +1,7 @@
 //! The connection to the site: dials out, proves the link, keeps it open and
 //! hands requests to the game thread.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,6 +13,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 
+use super::fetch::Fetch;
 use super::live::LiveZone;
 use super::proto::{self, Claim, ErrorObj, Frame, Software};
 use super::serve::{self, Link, Req};
@@ -564,6 +566,166 @@ impl Drop for Subscription {
     }
 }
 
+/// An owner write or `arena_content` from the link: its checks and its
+/// turn on the game thread, its fetch, file checks and staging off it, so a
+/// slow fetch holds up nothing else.
+struct OwnerWrite {
+    handle: ZoneHandle,
+    bindings: BTreeMap<String, String>,
+    scopes: Vec<String>,
+    in_flight: usize,
+    id: String,
+    op: String,
+    binding: String,
+    args: serde_json::Map<String, serde_json::Value>,
+}
+
+impl OwnerWrite {
+    /// Runs it; the `res` (its events are published on the game thread,
+    /// after the `res` is queued).
+    async fn run(self) -> Frame {
+        use super::writes::{self, Begun};
+        let gone = |id: &str| Frame::Res {
+            id: id.to_owned(),
+            ok: None,
+            error: Some(ErrorObj::new("internal", "The zone is shutting down.")),
+        };
+        let Self {
+            handle,
+            bindings,
+            scopes,
+            in_flight,
+            id,
+            op,
+            binding,
+            args,
+        } = self;
+        let name = bindings.get(&binding).cloned();
+        let arena = args.get("name").and_then(|v| v.as_str()).map(str::to_owned);
+        let op_logged = op.clone();
+        let log = move |res: &Frame| {
+            let op = &op_logged;
+            let outcome = match res {
+                Frame::Res { error: Some(e), .. } => e.code.clone(),
+                _ => "ok".into(),
+            };
+            tracing::info!(target: "zonelink", op, name = ?name, arena = ?arena, outcome, "request");
+        };
+        let b = bindings.clone();
+        let rid = id.clone();
+        let Some((begun, dir, fetcher)) = on_game(&handle, move |z| {
+            let (begun, dir) = crate::modules::arenaown::begin_write(
+                z, &b, &scopes, in_flight, &rid, &op, &binding, &args,
+            );
+            let fetcher = z.res.get::<serve::FetchWith>().map_or_else(
+                || Arc::new(super::fetch::Https) as Arc<dyn Fetch>,
+                |f| f.0.clone(),
+            );
+            (begun, dir, fetcher)
+        })
+        .await
+        else {
+            return gone(&id);
+        };
+        let plan = match begun {
+            Begun::Done(res) => {
+                log(&res);
+                return res;
+            }
+            Begun::Go(plan) => plan,
+        };
+        // the fetch and the file's checks, off the game thread
+        let (fetched, staged) = match plan.fetch.clone() {
+            None => (Ok(None), None),
+            Some((need, check)) => {
+                let limits = super::fetch::Limits {
+                    max_bytes: need.limit as usize,
+                    timeout: std::time::Duration::from_secs(writes::FETCH_SECONDS),
+                };
+                let got = if super::features::allowed(&need.url, &need.sources) {
+                    fetcher
+                        .fetch_limited(need.url.clone(), need.sources.clone(), limits)
+                        .await
+                        .map_err(|e| ErrorObj::new(e.code, e.message))
+                } else {
+                    Err(ErrorObj::new(
+                        "source_denied",
+                        "That url is not from a source this zone fetches from.",
+                    ))
+                };
+                let checked = tokio::task::spawn_blocking(move || {
+                    let fetched = match got {
+                        Ok(bytes) => writes::check_fetched(
+                            &need,
+                            check,
+                            Ok(bytes),
+                            crate::modules::pack_archive::ANY,
+                            crate::modules::pack_archive::ANY,
+                        ),
+                        Err(e) => Err(e),
+                    };
+                    // write the checked file to a staging file, still off the game thread
+                    let staged = match (&fetched, &dir) {
+                        (Ok(Some(c)), Some(d)) => {
+                            crate::modules::arenaown::owner::stage(d, &c.data)
+                                .map(Some)
+                                .map_err(|e| e.to_string())
+                        }
+                        _ => Ok(None),
+                    };
+                    match staged {
+                        Ok(s) => (fetched, s),
+                        Err(e) => (
+                            Err(ErrorObj::new(
+                                "internal",
+                                format!("The file couldn't be written: {e}"),
+                            )),
+                            None,
+                        ),
+                    }
+                })
+                .await;
+                match checked {
+                    Ok(c) => c,
+                    Err(_) => (
+                        Err(ErrorObj::new(
+                            "internal",
+                            "The file's checks failed to run.",
+                        )),
+                        None,
+                    ),
+                }
+            }
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let ran = handle.run(move |z| {
+            let (res, events) =
+                crate::modules::arenaown::finish_write(z, &bindings, &plan, fetched, staged);
+            log(&res);
+            // the res first, then its events (spec: ordering)
+            let _ = tx.send(res);
+            crate::modules::arenaown::publish(z, &events);
+        });
+        if !ran {
+            return gone(&id);
+        }
+        rx.await.unwrap_or_else(|_| gone(&id))
+    }
+}
+
+async fn on_game<T: Send + 'static>(
+    handle: &ZoneHandle,
+    f: impl FnOnce(&mut crate::zone::Zone) -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if !handle.run(move |z| {
+        let _ = tx.send(f(z));
+    }) {
+        return None;
+    }
+    rx.await.ok()
+}
+
 /// Answers one request on the game thread; the `res` comes back on `out`.
 #[allow(clippy::too_many_arguments)]
 fn dispatch(
@@ -606,6 +768,24 @@ fn dispatch(
     let flight = in_flight.clone();
     let tx = out.clone();
     let rid = id.clone();
+    if super::writes::OPS.contains(&op.as_str()) {
+        let w = OwnerWrite {
+            handle: handle.clone(),
+            bindings,
+            scopes,
+            in_flight: busy,
+            id,
+            op,
+            binding,
+            args,
+        };
+        tokio::spawn(async move {
+            let res = w.run().await;
+            flight.fetch_sub(1, Ordering::SeqCst);
+            let _ = tx.send(res);
+        });
+        return;
+    }
     if super::arenas::OPS.contains(&op.as_str()) {
         let ran = handle.run(move |z| {
             let (res, events) = crate::modules::arenaown::answer(

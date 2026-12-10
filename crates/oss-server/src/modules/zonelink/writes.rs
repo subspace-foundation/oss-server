@@ -443,12 +443,12 @@ pub enum Change {
     Settings(Vec<(String, String, Option<String>)>),
     /// The map, now or pending (when players are in the arena).
     Map {
-        name: String,
+        info: FileInfo,
         data: Vec<u8>,
         pending: bool,
     },
     AddFile {
-        name: String,
+        info: FileInfo,
         data: Vec<u8>,
     },
     RemoveFile {
@@ -525,6 +525,8 @@ pub type Fetched = Result<Option<Checked>, ErrorObj>;
 #[derive(Debug, Clone)]
 pub struct Checked {
     pub data: Vec<u8>,
+    /// Its SHA-256, in hex.
+    pub sha256: String,
     /// For a pack: what it is.
     pub pack: Option<PackInfo>,
 }
@@ -992,11 +994,15 @@ pub fn check_fetched(
             Some(PackInfo {
                 id: p.manifest.pack_id.clone(),
                 version: p.manifest.version.clone(),
-                sha256: sha,
+                sha256: sha.clone(),
             })
         }
     };
-    Ok(Some(Checked { data, pack }))
+    Ok(Some(Checked {
+        data,
+        sha256: sha,
+        pack,
+    }))
 }
 
 /// Whether a zip that passed the archive checks has any file under
@@ -1034,6 +1040,23 @@ fn has_script_files(zip: &[u8]) -> bool {
         at += 46 + n + x + c;
     }
     false
+}
+
+/// A fetched file's info (its hash taken off the game thread) and bytes.
+fn fetched_file(name: &str, checked: Option<Checked>) -> (FileInfo, Vec<u8>) {
+    let c = checked.unwrap_or(Checked {
+        data: Vec::new(),
+        sha256: String::new(),
+        pack: None,
+    });
+    (
+        FileInfo {
+            name: name.to_owned(),
+            size: c.data.len() as u64,
+            sha256: c.sha256,
+        },
+        c.data,
+    )
 }
 
 /// Step 3, on the game thread in turn: the record checked again, a pack's
@@ -1075,12 +1098,11 @@ pub fn finish(
             )
         }
         What::Map(file) => {
-            let data = checked.map(|c| c.data).unwrap_or_default();
-            let info = FileInfo::of(file, &data);
+            let (info, data) = fetched_file(file, checked);
             let pending = world.occupied(&name);
             (
                 Change::Map {
-                    name: file.clone(),
+                    info: info.clone(),
                     data,
                     pending,
                 },
@@ -1089,8 +1111,7 @@ pub fn finish(
             )
         }
         What::AddFile(file) => {
-            let data = checked.map(|c| c.data).unwrap_or_default();
-            let info = FileInfo::of(file, &data);
+            let (info, data) = fetched_file(file, checked);
             let mut files = content.owner_files.clone();
             match files.iter_mut().find(|f| f.name == *file) {
                 Some(f) => *f = info.clone(),
@@ -1098,7 +1119,7 @@ pub fn finish(
             }
             (
                 Change::AddFile {
-                    name: file.clone(),
+                    info: info.clone(),
                     data,
                 },
                 json!({"arena": name, "files": files.iter().map(FileInfo::json).collect::<Vec<_>>()}),
@@ -1121,6 +1142,7 @@ pub fn finish(
         What::Pack => {
             let c = checked.unwrap_or(Checked {
                 data: Vec::new(),
+                sha256: String::new(),
                 pack: None,
             });
             let Some(p) = c.pack else {
