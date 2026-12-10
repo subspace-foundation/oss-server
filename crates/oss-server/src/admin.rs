@@ -339,7 +339,7 @@ struct Reloaded {
 
 async fn reload(State(st): State<AdminState>) -> Result<Json<Reloaded>, StatusCode> {
     on_zone(&st, |z| Reloaded {
-        files: crate::modules::arenaman::reload_config(z),
+        files: crate::modules::features::operator_reload(z),
     })
     .await
     .map(Json)

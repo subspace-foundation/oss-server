@@ -1717,9 +1717,16 @@ fn with_pack_wait_off_the_hold_for_an_unannounced_pack_still_ends() {
         .into_iter()
         .map(|(path, d)| {
             if path == "conf/global.conf" {
+                // The reload timer is off: an operator's reload announces a
+                // newly listed pack (oss-server#173), and this test is about
+                // a pack that is never announced.
                 (
                     path.into(),
-                    [d, b"[Extensions]\nPackWaitSeconds = 0\n"].concat(),
+                    [
+                        d,
+                        b"[Extensions]\nPackWaitSeconds = 0\n[Config]\nCheckModifiedFilesInterval = 0\n",
+                    ]
+                    .concat(),
                 )
             } else {
                 (path.into(), d.to_vec())
