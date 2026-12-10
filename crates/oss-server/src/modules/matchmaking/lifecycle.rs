@@ -264,18 +264,24 @@ pub(crate) fn create(zone: &mut Zone, qi: usize, teams: Vec<Vec<Waiting>>) -> bo
     };
     let players = st(zone).matches[&id].players();
     for p in players {
-        let text = if in_arena(zone, p, &q.arena) {
-            format!("Match found: {} (match {id}). Get ready.", q.name)
+        if in_arena(zone, p, &q.arena) {
+            // the pack's match card says as much
+            tell(
+                zone,
+                p,
+                &format!("Match found: {} (match {id}). Get ready.", q.name),
+            );
         } else {
-            format!(
+            // the arena to go to is in no message, so everyone hears it
+            let text = format!(
                 "Match found: {} (match {id}), in arena {}. Type ?go {} within {} s.",
                 q.name,
                 q.arena,
                 q.arena,
                 arrive / TICKS_PER_SECOND
-            )
-        };
-        say(zone, p, &text);
+            );
+            say(zone, p, &text);
+        }
     }
     arrivals(zone, id);
     super::emit(zone, |e, z| e.match_changed(z, id));
