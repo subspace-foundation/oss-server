@@ -10,6 +10,11 @@
 //! ; <<< features
 //! ```
 //!
+//! The block also names, in a comment, each feature and version that runs
+//! where the file applies. So an update rewrites the file even when no
+//! setting changes, and the Lua host, which reloads an arena's modules when
+//! its config files change, loads the new version.
+//!
 //! The block is built afresh from the installed records on every
 //! transaction, on top of what the file says without it (the operator's own
 //! lines). Taking the block out leaves the file byte-for-byte as the
@@ -75,7 +80,8 @@ pub fn line(section: &str, key: &str, value: &str) -> String {
 }
 
 /// `base` (a file without its block) with a block of `lines` at the end;
-/// `base` itself when there are none.
+/// `base` itself when there are none. A line with an empty section is a
+/// comment, its value the text.
 pub fn with_block(base: &[u8], lines: &[(String, String, String)]) -> Vec<u8> {
     if lines.is_empty() {
         return base.to_vec();
@@ -89,7 +95,11 @@ pub fn with_block(base: &[u8], lines: &[(String, String, String)]) -> Vec<u8> {
     };
     let mut text = format!("{begin}\n");
     for (s, k, v) in lines {
-        text.push_str(&line(s, k, v));
+        if s.is_empty() {
+            text.push_str(&format!("; {v}\n"));
+        } else {
+            text.push_str(&line(s, k, v));
+        }
     }
     text.push_str(END);
     text.push('\n');

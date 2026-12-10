@@ -1431,10 +1431,15 @@ fn render(
                 Vec::new()
             }
         };
-        let mods: Vec<String> = reach(conf::sets_own(&path, "Lua", "Modules"))
-            .iter()
-            .filter_map(|r| r.module.clone())
-            .collect();
+        let runs_here = reach(conf::sets_own(&path, "Lua", "Modules"));
+        for r in &runs_here {
+            lines.push((
+                String::new(),
+                String::new(),
+                format!("feature {} {}", r.id, r.version),
+            ));
+        }
+        let mods: Vec<String> = runs_here.iter().filter_map(|r| r.module.clone()).collect();
         if !mods.is_empty() {
             let v = conf::add_modules(&get("Lua", "Modules"), &mods);
             if v != get("Lua", "Modules").trim() {
@@ -1654,7 +1659,7 @@ fn poll(zone: &mut Zone) -> bool {
         let mut e = OpError::new(
             "start_failed",
             Some("starting"),
-            "This server cannot yet tell whether a Lua module started (it needs oss-server#148), so it does not install modules into running arenas.",
+            "This zone has no way to tell whether a Lua module started (no module status), so it does not start modules in running arenas.",
         );
         e.detail.arena = pending.targets.first().map(|(_, n)| n.clone());
         finish_pending(zone, pending, Err(e));

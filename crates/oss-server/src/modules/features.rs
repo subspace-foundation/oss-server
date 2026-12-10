@@ -18,9 +18,10 @@
 //!   is rolled back before any Lua module loads.
 //!
 //! `starting` asks a [`ModuleStatus`] whether the module runs in each
-//! target arena. The Lua host does not offer one yet (oss-server#148);
-//! until it does, a zone has no [`StatusSource`] and an op that would start
-//! a module in a running arena is refused at `starting` and rolled back.
+//! target arena: [`HostStatus`], the Lua host's
+//! [`module_state`](crate::lua::host::module_state), unless a test put
+//! another in. A zone without one refuses, at `starting`, an op that would
+//! start a module in a running arena, and rolls it back.
 
 pub mod bundle;
 pub mod conf;
@@ -56,6 +57,20 @@ pub trait ModuleStatus: Send + Sync {
 /// The zone's [`ModuleStatus`], as a zone resource.
 pub struct StatusSource(pub Arc<dyn ModuleStatus>);
 
+/// The Lua host's module state, as `?luastatus` shows it. It borrows the
+/// host's per-zone table, so it is asked from timers and commands, never
+/// from inside a Lua dispatch.
+pub struct HostStatus;
+
+impl ModuleStatus for HostStatus {
+    fn state(&self, zone: &Zone, arena: ArenaId, module: &str) -> Option<ModuleState> {
+        crate::lua::host::module_state(zone, arena, module).map(|s| ModuleState {
+            running: s.running,
+            last_error: s.last_error,
+        })
+    }
+}
+
 /// The zone's native capabilities (name → version), for resolving
 /// `[requires] server`. Modules that implement one add it here; none does
 /// yet.
@@ -78,6 +93,9 @@ impl Module for FeaturesModule {
             owner: me,
             pending: None,
         });
+        if zone.res.get::<StatusSource>().is_none() {
+            zone.res.insert(StatusSource(Arc::new(HostStatus)));
+        }
         ops::recover(zone);
         let p = ops::paths(zone);
         if store::is_blocked(&p) {

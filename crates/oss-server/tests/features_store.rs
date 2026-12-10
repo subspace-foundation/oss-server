@@ -3,9 +3,10 @@
 //! back a failed start byte-for-byte; the journal at start; `blocked`; the
 //! audit log; and `?features`.
 //!
-//! Whether a module started comes from a fake [`ModuleStatus`]: the Lua
-//! host offers none yet (oss-server#148). `?luastatus`, from the real host,
-//! shows what actually runs.
+//! Most tests say whether a module started through a fake
+//! [`ModuleStatus`], so they can fail a start at will; `?luastatus` shows
+//! what actually runs. The `real_host` tests use the Lua host's own
+//! `module_state`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -596,13 +597,14 @@ fn no_answer_in_ten_seconds_is_a_failed_start() {
 fn without_a_module_status_a_running_arena_install_is_refused_and_rolled_back() {
     let dir = temp_zone();
     let mut h = H::with_status(&dir, false);
+    h.zone.res.remove::<StatusSource>();
     h.join("zone-op", "turf");
     let before = tree(&dir.0);
     let e = h
         .install(install_req(bundle(&Spec::default()), "0.1.0"))
         .expect_err("refused");
     assert_eq!((e.code, e.rolled_back), ("start_failed", true), "{e:?}");
-    assert!(e.message.contains("oss-server#148"), "{}", e.message);
+    assert!(e.message.contains("no module status"), "{}", e.message);
     assert_eq!(tree(&dir.0), before);
 }
 
@@ -1138,4 +1140,98 @@ fn an_old_error_does_not_fail_a_good_update_and_a_new_one_does() {
     let e = h.update(update("0.3.0")).expect_err("rolled back");
     assert_eq!((e.code, e.rolled_back), ("start_failed", true));
     assert!(e.message.contains("new version's error"), "{}", e.message);
+}
+
+#[test]
+fn real_host_a_good_install_and_update_start() {
+    let dir = temp_zone();
+    let mut h = H::with_status(&dir, false);
+    let p = h.join("zone-op", "turf");
+    h.install(install_req(bundle(&Spec::default()), "0.1.0"))
+        .expect("installed");
+    let v2 = Spec {
+        version: "0.2.0",
+        main: "on('player.enter', function(p) server.message(p.pid, 'beacon two') end)",
+        ..Spec::default()
+    };
+    h.update(Update {
+        id: ID.into(),
+        version: "0.2.0".into(),
+        bundle: bundle(&v2),
+        settings: BTreeMap::new(),
+    })
+    .expect("updated");
+    let status = h.chat(p, "?luastatus");
+    assert!(
+        status
+            .iter()
+            .any(|t| t == &format!("{MODULE} [no pack]: running")),
+        "{status:?}"
+    );
+    let q = h.join("player-two", "turf");
+    assert!(h.texts(q).iter().any(|t| t == "beacon two"));
+}
+
+#[test]
+fn real_host_a_start_failure_in_a_live_arena_is_rolled_back() {
+    let dir = temp_zone();
+    let mut h = H::with_status(&dir, false);
+    let p = h.join("zone-op", "turf");
+    let before = tree(&dir.0);
+    // passes the throwaway host, which has no players, and fails in turf
+    let b = bundle(&Spec {
+        main: "if #server.players() > 0 then error('not with players about') end",
+        ..Spec::default()
+    });
+    let e = h.install(install_req(b, "0.1.0")).expect_err("rolled back");
+    assert_eq!(
+        (e.code, e.stage, e.rolled_back),
+        ("start_failed", Some("starting"), true),
+        "{e:?}"
+    );
+    assert_eq!(e.detail.arena.as_deref(), Some("turf"));
+    assert!(
+        e.message.contains("not with players about"),
+        "{}",
+        e.message
+    );
+    assert_eq!(tree(&dir.0), before);
+    let status = h.chat(p, "?luastatus");
+    assert!(status.iter().any(|t| t.starts_with("greet")), "{status:?}");
+    assert!(!status.iter().any(|t| t.starts_with(MODULE)), "{status:?}");
+}
+
+#[test]
+fn real_host_a_failed_update_keeps_the_old_version_running() {
+    let dir = temp_zone();
+    let mut h = H::with_status(&dir, false);
+    let p = h.join("zone-op", "turf");
+    h.install(install_req(bundle(&Spec::default()), "0.1.0"))
+        .expect("installed");
+    let before = tree(&dir.0);
+    let v2 = Spec {
+        version: "0.2.0",
+        main: "if #server.players() > 0 then error('0.2 breaks here') end",
+        ..Spec::default()
+    };
+    let e = h
+        .update(Update {
+            id: ID.into(),
+            version: "0.2.0".into(),
+            bundle: bundle(&v2),
+            settings: BTreeMap::new(),
+        })
+        .expect_err("rolled back");
+    assert_eq!((e.code, e.rolled_back), ("start_failed", true), "{e:?}");
+    assert!(e.message.contains("0.2 breaks here"), "{}", e.message);
+    assert_eq!(tree(&dir.0), before);
+    let status = h.chat(p, "?luastatus");
+    assert!(
+        status
+            .iter()
+            .any(|t| t == &format!("{MODULE} [no pack]: running")),
+        "{status:?}"
+    );
+    let q = h.join("player-two", "turf");
+    assert!(h.texts(q).iter().any(|t| t == "beacon 240"), "0.1 answers");
 }
