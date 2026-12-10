@@ -341,23 +341,6 @@ fn global_dir(zone: &Zone, key: &str, default: &str) -> PathBuf {
     root(zone).join(v)
 }
 
-/// The pack ids the zone's Lua modules name in their manifests (`pack` and
-/// `hud`).
-pub fn manifest_packs(zone: &Zone) -> std::collections::BTreeSet<String> {
-    let mut out = std::collections::BTreeSet::new();
-    let Ok(rd) = std::fs::read_dir(global_dir(zone, "Directory", "lua")) else {
-        return out;
-    };
-    for e in rd.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        if let Some(Ok(m)) = read_manifest(&e.path(), &name) {
-            out.extend(m.pack);
-            out.extend(m.hud);
-        }
-    }
-    out
-}
-
 /// A module's main chunk and its other files, path → bytes.
 type Sources = (Vec<u8>, BTreeMap<String, Vec<u8>>);
 

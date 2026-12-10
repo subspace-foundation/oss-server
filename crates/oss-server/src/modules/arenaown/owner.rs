@@ -282,64 +282,6 @@ pub fn clear_staged(dir: &Path) {
     }
 }
 
-/// The pack ids a configuration names: its `[Packs]` lists and the packs of
-/// its `[Lua] Modules` entries.
-fn conf_packs(cfg: &crate::config::ConfigFile) -> Vec<String> {
-    let mut out: Vec<String> = packs(cfg)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(_, id, _)| id)
-        .collect();
-    let modules = crate::lua::host::parse_modules(cfg.get("Lua", "Modules").unwrap_or(""));
-    out.extend(modules.into_values().flatten());
-    out
-}
-
-/// The owner packs of the owner arenas, by id.
-pub fn owner_pack_ids(zone: &Zone) -> Vec<String> {
-    let Some(own) = zone.res.get::<super::ArenaOwn>() else {
-        return Vec::new();
-    };
-    own.record_names()
-        .filter_map(|n| arena_dir(zone, n))
-        .filter_map(|d| load(&d).pack.map(|p| p.id))
-        .collect()
-}
-
-/// Whether anything but `arena`'s own `[Packs]` names the pack id: global
-/// `[Packs]` or modules, another arena's configuration, `arena`'s own
-/// modules, a module's manifest, or an installed feature (whatever arenas
-/// it is in). An owner pack never takes a pack id the zone uses already.
-pub fn pack_named(zone: &mut Zone, arena: &str, id: &str) -> bool {
-    if conf_packs(zone.cfg.global()).iter().any(|p| p == id)
-        || crate::lua::host::manifest_packs(zone).contains(id)
-        || crate::modules::features::ops::feature_pack_ids(zone).contains(id)
-    {
-        return true;
-    }
-    let Some(root) = zone.dir.as_ref().map(|d| d.root().join("arenas")) else {
-        return false;
-    };
-    let names: Vec<String> = std::fs::read_dir(root)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().join("arena.conf").is_file())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    names.iter().any(|n| {
-        let Ok(cfg) = zone.cfg.open_arena(n) else {
-            return false;
-        };
-        if n.eq_ignore_ascii_case(arena) {
-            let modules = crate::lua::host::parse_modules(cfg.get("Lua", "Modules").unwrap_or(""));
-            modules.into_values().flatten().any(|p| p == id)
-        } else {
-            conf_packs(&cfg).iter().any(|p| p == id)
-        }
-    })
-}
-
 /// The archive's SHA-256 if the zone serves a file of that name.
 pub fn served(zone: &Zone, archive: &str) -> Option<String> {
     let p = pack_dir(zone)?.join(archive);
@@ -568,9 +510,6 @@ impl OwnerWorld for Live<'_> {
             times.retain(|&t| t + 60 > at);
             times.push(at);
         }
-    }
-    fn pack_named(&mut self, arena: &str, id: &str) -> bool {
-        pack_named(self.w.zone, arena, id)
     }
     fn features(&mut self, arena: &str) -> Vec<Value> {
         crate::modules::features::ops::owner_entries(self.w.zone, arena)

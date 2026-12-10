@@ -368,7 +368,7 @@ pub struct Event {
     pub change: Option<Value>,
 }
 
-/// What a `changed` event's `change` may say it changed.
+/// What this zone's `changed` events say they changed.
 pub const CHANGES: &[&str] = &[
     "settings",
     "map",
@@ -380,6 +380,15 @@ pub const CHANGES: &[&str] = &[
     "feature_removed",
 ];
 
+/// A `changed` event's `what`: since 0.6.0 open, any string of 1–32
+/// characters, each `a`–`z`, `0`–`9` or `_`, so a reader takes kinds a
+/// newer zone adds.
+pub fn valid_what(w: &str) -> bool {
+    (1..=32).contains(&w.len())
+        && w.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
 impl Event {
     /// Whether every member is in range (`arena_event`'s `event`).
     pub fn valid(&self) -> bool {
@@ -387,7 +396,7 @@ impl Event {
             (Kind::Changed, Some(Value::Object(c))) => c
                 .get("what")
                 .and_then(Value::as_str)
-                .is_some_and(|w| CHANGES.contains(&w)),
+                .is_some_and(valid_what),
             (Kind::Changed, _) => false,
             _ => true,
         };

@@ -16,6 +16,7 @@ fn load(name: &str) -> Vec<Value> {
         "codes" => include_str!("vectors/extensions/zone-link/codes.json"),
         "proof" => include_str!("vectors/extensions/zone-link/proof.json"),
         "arenas" => include_str!("vectors/extensions/zone-link/arenas.json"),
+        "owner-packs" => include_str!("vectors/extensions/zone-link/owner-packs.json"),
         _ => include_str!("vectors/extensions/zone-link/answer.json"),
     };
     let v: Value = serde_json::from_str(text).expect("json");
@@ -587,8 +588,13 @@ fn blank(f: &mut Frame) {
 /// run against a features store in `zonelink_features_vectors`.
 #[test]
 fn arena_vectors() {
-    let cases = load("arenas");
-    assert_eq!(cases.len(), 276);
+    let mut cases = load("arenas");
+    assert_eq!(cases.len(), 281);
+    // zone-link 0.8.0, Owner pack ids: the set_arena_pack cases (the
+    // feature one runs in zonelink_features_vectors)
+    let owner_packs = load("owner-packs");
+    assert_eq!(owner_packs.len(), 4);
+    cases.extend(owner_packs);
     let mut ran = 0;
     let mut failed: Vec<String> = Vec::new();
     let mut check = |c: &Value, got: Result<Value, &str>| {
@@ -696,5 +702,9 @@ fn arena_vectors() {
         failed.len(),
         failed.join("\n")
     );
-    assert_eq!(ran, 276 - 12, "the owners' feature ops run elsewhere");
+    assert_eq!(
+        ran,
+        281 + 4 - 12 - 1,
+        "the owners' feature ops run elsewhere"
+    );
 }

@@ -69,6 +69,7 @@ struct Spec<'a> {
     /// More `[uses]` lines.
     uses: &'a str,
     pack: bool,
+    pack_id: &'a str,
 }
 
 impl Default for Spec<'_> {
@@ -81,6 +82,7 @@ impl Default for Spec<'_> {
             requires_server: "",
             uses: "",
             pack: false,
+            pack_id: PACK,
         }
     }
 }
@@ -91,10 +93,13 @@ fn pack_zip(version: &str) -> Vec<u8> {
 
 /// A signed bundle.
 fn bundle(s: &Spec<'_>) -> Bundle {
-    let pack = s.pack.then(|| pack_zip(s.version));
+    let pack = s
+        .pack
+        .then(|| pack_archive::build_archive(s.pack_id, s.version, "", &[]));
     let pack_line = pack.as_ref().map_or(String::new(), |z| {
         format!(
-            "pack = {{ id = \"{PACK}\", version = \"{}\", sha256 = \"{}\" }}\n",
+            "pack = {{ id = \"{}\", version = \"{}\", sha256 = \"{}\" }}\n",
+            s.pack_id,
             s.version,
             pack_archive::hex(&pack_archive::sha256(z))
         )
@@ -110,7 +115,7 @@ fn bundle(s: &Spec<'_>) -> Bundle {
         "id = \"{MODULE}\"\nname = \"Beacon run\"\nversion = \"{}\"\napi = \"0.4.0\"\nsummary = \"Carry the beacon.\"\n\n{}",
         s.version, s.settings
     );
-    let pack_path = format!("pack/{PACK}-{}.zip", s.version);
+    let pack_path = format!("pack/{}-{}.zip", s.pack_id, s.version);
     let mut files: Vec<(&str, &[u8])> = vec![
         ("feature.toml", feature.as_bytes()),
         ("server/module.toml", module.as_bytes()),
@@ -1925,37 +1930,23 @@ fn a_pack_required_elsewhere_stays_optional_in_an_owner_arena_after_an_update() 
     );
 }
 
-/// A feature whose pack id is an owner arena's owner pack is refused
-/// (`pack_conflict`) and changes nothing: the zone finds packs by id.
+/// A feature whose pack id starts with `owner.`, which owner packs keep,
+/// is refused (`pack_conflict`, zone-link 0.8.0) at `checking`, before
+/// `unmet`, and changes nothing.
 #[test]
-fn a_feature_never_takes_an_owner_packs_id() {
+fn a_feature_never_takes_an_owner_pack_id() {
     let dir = temp_zone();
-    let files: [(&str, &[u8]); 3] = [
-        (
-            "data/arenas.json",
-            br#"{"records": [{"name": "duel", "owner": "duel owner", "state": "active", "template": "default", "pitch": "Two ships.", "reason": null}], "log": []}"#,
-        ),
-        ("arenas/duel/arena.conf", b"[Lua]\nModules =\n#include owner.conf\n"),
-        (
-            "arenas/duel/owner.json",
-            br#"{"pack": {"id": "example.beacon-hud", "version": "9.0.0", "sha256": "00"}}"#,
-        ),
-    ];
-    for (path, data) in files {
-        let p = dir.0.join(path);
-        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
-        std::fs::write(p, data).expect("write");
-    }
-    let mut h = H::build(&dir, true, &["arenaown"]);
+    let mut h = H::new(&dir);
     let before = tree(&dir.0);
+    let spec = Spec {
+        pack: true,
+        pack_id: "owner.turf.hud",
+        // unmet too: pack_conflict comes first
+        requires_server: "server = [\"ledger>=99\"]",
+        ..Spec::default()
+    };
     let e = h
-        .install(install_req(
-            bundle(&Spec {
-                pack: true,
-                ..Spec::default()
-            }),
-            "0.1.0",
-        ))
+        .install(install_req(bundle(&spec), "0.1.0"))
         .expect_err("refused");
     assert_eq!((e.code, e.stage), ("pack_conflict", Some("checking")));
     assert_eq!(tree(&dir.0), before);

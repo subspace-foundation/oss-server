@@ -103,3 +103,12 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `features.json` cases that install pack-only bundles are skipped by name,
   and `settings/run-bad-manifest` (written before lua-server-api 0.9.0,
   which this server implements) is skipped in `tests/lua_vectors.rs`.
+- `zone-link/arenas.json`, `owner-features.json` and `owner-packs.json`,
+  `feature-bundle/owner.json`, and the fixtures they name in
+  `fixtures/zone-link/` (copied later, at commit
+  `78efd41cb02b70498d31551ec9df50aaf3501f07`, zone-link 0.8.0): owner pack ids, read-op errors without
+  `stage` or `rolled_back`, and an open `changed` `what` (0.6.0).
+  `tests/zonelink_vectors.rs` runs the `set_arena_pack` cases of
+  `owner-packs.json` and `tests/zonelink_features_vectors.rs` its feature
+  case. `bots.json` and `join.json` are not vendored: the zone doesn't
+  implement them yet.

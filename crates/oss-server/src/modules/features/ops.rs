@@ -546,27 +546,24 @@ struct Checked {
 /// Settings by target (`zone` or an arena), key → value.
 type Targets = BTreeMap<String, BTreeMap<String, String>>;
 
-/// The pack ids of the installed features, whatever arenas they are in.
-pub fn feature_pack_ids(zone: &Zone) -> BTreeSet<String> {
-    store::read_records(&paths(zone))
-        .unwrap_or_default()
-        .into_values()
-        .filter_map(|r| r.pack.map(|k| k.id))
-        .collect()
-}
-
-/// A bundle whose pack id is an owner arena's owner pack is refused
-/// (`pack_conflict`): the two would share an id, and the zone serves and
-/// finds packs by id.
-fn owner_pack_clash(zone: &Zone, checked: &CheckedBundle) -> Result<(), OpError> {
+/// Checking step 2.3 (zone-link 0.8.0, Owner pack ids): a feature's pack id
+/// never starts with `owner.`, which owner packs keep for themselves
+/// (`pack_conflict`).
+fn owner_pack_clash(checked: &CheckedBundle) -> Result<(), OpError> {
     let Some(pack) = &checked.feature.pack else {
         return Ok(());
     };
-    if crate::modules::arenaown::owner::owner_pack_ids(zone).contains(&pack.id) {
+    if pack
+        .id
+        .starts_with(crate::modules::zonelink::writes::OWNER_PACK_PREFIX)
+    {
         return Err(OpError::new(
             "pack_conflict",
             Some("checking"),
-            format!("An arena's owner pack already has the pack id {}.", pack.id),
+            format!(
+                "The pack id {} starts with owner., which only arenas' owner packs use.",
+                pack.id
+            ),
         ));
     }
     Ok(())
@@ -600,7 +597,7 @@ fn checking(
             format!("The bundle is {} {}, not {id} {version}.", f.id, f.version),
         ));
     }
-    owner_pack_clash(zone, &checked)?;
+    owner_pack_clash(&checked)?;
     let scope_name = match scope {
         Scope::Zone => "zone",
         Scope::Arenas(_) => "arena",
@@ -1785,7 +1782,7 @@ pub fn owner_install(
             ));
         };
         if installed.is_none() {
-            owner_pack_clash(zone, &checked)?;
+            owner_pack_clash(&checked)?;
         }
         let module = checked.module.as_ref().map(|m| &m.manifest);
         if installed.is_none() {

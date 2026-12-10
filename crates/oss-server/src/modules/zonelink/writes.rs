@@ -489,12 +489,17 @@ pub trait OwnerWorld: ArenaWorld {
     fn features(&mut self, _arena: &str) -> Vec<Value> {
         Vec::new()
     }
-    /// Whether anything but the arena's own `[Packs]` names the pack id:
-    /// global `[Packs]`, another arena's configuration, or a module's
-    /// configuration or manifest.
-    fn pack_named(&mut self, _arena: &str, _id: &str) -> bool {
-        false
-    }
+}
+
+/// The prefix pack ids keep for owner packs (zone-link 0.8.0, Owner pack
+/// ids): no feature's pack, `[Packs]` entry or module configuration uses it.
+pub const OWNER_PACK_PREFIX: &str = "owner.";
+
+/// Whether `id` is an owner pack id of the arena `arena`: `owner.<arena>.`,
+/// the arena's name in lower case, and at least one more character.
+pub fn owner_pack_id_of(arena: &str, id: &str) -> bool {
+    let prefix = format!("{OWNER_PACK_PREFIX}{}.", arena.to_ascii_lowercase());
+    id.len() > prefix.len() && id.starts_with(&prefix)
 }
 
 // ---- answering ---------------------------------------------------------------
@@ -1421,13 +1426,13 @@ pub fn finish(
             let Some(p) = c.pack else {
                 return fail(err("internal", "The pack was not checked."));
             };
-            // 5. no clash with the arena's other packs or what the zone
-            // serves, and no pack id the zone's config or modules name
-            if content.packs.contains(&p.id)
+            // 5. the arena's own owner pack id (0.8.0), no clash with the
+            // arena's other packs or what the zone serves
+            if !owner_pack_id_of(&name, &p.id)
+                || content.packs.contains(&p.id)
                 || world
                     .served_pack(&p.archive())
                     .is_some_and(|s| s != p.sha256)
-                || world.pack_named(&name, &p.id)
             {
                 return fail(err(
                     "pack_conflict",

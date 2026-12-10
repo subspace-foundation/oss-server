@@ -124,35 +124,9 @@ const PACK_ONLY: &[&str] = &[
     "remove-pack-only",
 ];
 
-/// Cases whose refusal of an owner's read op or `check_feature` has
-/// `rolled_back` (and, for a read op, `stage`), which Errors of the feature
-/// ops gives only to ops that change features (and `check_feature`): the
-/// zone answers as the spec says, and the case is checked without them.
-const STAGE_ON_READS: &[&str] = &[
-    "owner-log",
-    "old-route-list",
-    "old-route-check",
-    "old-route-owner-may-none",
-    "old-route-not-active",
-];
-
-/// What the case expects, as the spec has it (see [`STAGE_ON_READS`]).
+/// What the case expects.
 fn wanted(c: &Value) -> Value {
-    let mut want = c["expect"]["ok"].clone();
-    let id = c["id"].as_str().unwrap_or_default();
-    if !STAGE_ON_READS.contains(&id) {
-        return want;
-    }
-    let op = c["input"]["request"]["op"].as_str().unwrap_or_default();
-    for f in want["frames"].as_array_mut().into_iter().flatten() {
-        if let Some(e) = f.get_mut("error").and_then(Value::as_object_mut) {
-            e.remove("rolled_back");
-            if op != "check_feature" {
-                e.remove("stage");
-            }
-        }
-    }
-    want
+    c["expect"]["ok"].clone()
 }
 
 /// A level whose regions are named squares, one per name.
@@ -1157,6 +1131,20 @@ fn owner_feature_vectors() {
         })
         .collect();
     run_all(cases, 12);
+}
+
+/// zone-link 0.8.0, Owner pack ids: a feature whose pack has the `owner.`
+/// prefix (the `set_arena_pack` cases run in zonelink_vectors).
+#[test]
+fn owner_pack_feature_vectors() {
+    let cases: Vec<Value> = load("owner-packs")
+        .into_iter()
+        .filter(|c| {
+            !oss_server::modules::zonelink::writes::OPS
+                .contains(&c["input"]["request"]["op"].as_str().unwrap_or_default())
+        })
+        .collect();
+    run_all(cases, 1);
 }
 
 fn run_all(cases: Vec<Value>, count: usize) {

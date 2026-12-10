@@ -32769,9 +32769,7 @@
               "id": "r1",
               "error": {
                 "code": "owner_route_removed",
-                "message": "",
-                "stage": null,
-                "rolled_back": false
+                "message": ""
               }
             }
           ],
@@ -33016,8 +33014,7 @@
               "error": {
                 "code": "owner_route_removed",
                 "message": "",
-                "stage": null,
-                "rolled_back": false
+                "stage": null
               }
             }
           ],
@@ -33733,9 +33730,7 @@
               "id": "r1",
               "error": {
                 "code": "forbidden",
-                "message": "",
-                "stage": null,
-                "rolled_back": false
+                "message": ""
               }
             }
           ],
@@ -33969,9 +33964,7 @@
               "id": "r1",
               "error": {
                 "code": "forbidden",
-                "message": "",
-                "stage": null,
-                "rolled_back": false
+                "message": ""
               }
             }
           ],

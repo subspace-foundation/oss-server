@@ -556,83 +556,59 @@ fn a_new_map_waits_until_the_arena_is_empty() {
     assert_eq!(t.file("arenas/duel/owner/second.lvl").as_deref(), Some(two));
 }
 
-fn owner_skin() -> Vec<u8> {
-    std::fs::read(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/vectors/extensions/fixtures/zone-link/example.owner-skin-1.0.0.zip"),
-    )
-    .expect("fixture")
+/// A cosmetic pack with no scripts, as an owner pack is.
+fn owner_skin(id: &str) -> Vec<u8> {
+    pack_archive::build_archive(id, "1.0.0", "cosmetic = true\n", &[])
 }
 
 #[test]
 fn an_owner_pack_is_listed_in_its_arena_only() {
     // zone-link 0.5.0: offered as an arena-only pack, never in global.conf
     let mut t = T::new("");
-    let zip = owner_skin();
+    let zip = owner_skin("owner.duel.skin");
     let ok = t.ok(
         "b_alice",
         "set_arena_pack",
         json!({"name": "duel", "url": "https://files.example/skin.zip", "sha256": sha(&zip)}),
         Some(&zip),
     );
-    assert_eq!(ok["pack"]["id"], "example.owner-skin");
+    assert_eq!(ok["pack"]["id"], "owner.duel.skin");
     assert_eq!(
         t.setting("Packs", "Optional").as_deref(),
-        Some("example.owner-skin 1.0.0")
+        Some("owner.duel.skin 1.0.0")
     );
     assert_eq!(
-        t.file("packs/example.owner-skin-1.0.0.zip").as_deref(),
+        t.file("packs/owner.duel.skin-1.0.0.zip").as_deref(),
         Some(&zip[..])
     );
     let global = String::from_utf8(t.file("conf/global.conf").expect("global")).expect("utf-8");
-    assert!(!global.contains("owner-skin"), "{global}");
+    assert!(!global.contains("owner.duel"), "{global}");
     let (policy, warn) = arenaown::owner_policy(&t.zone);
     assert!(policy.writes.contains(&"pack"));
     assert!(warn.is_empty(), "{warn:?}");
 }
 
 #[test]
-fn an_owner_pack_never_takes_a_pack_id_the_zone_names() {
-    // a module's configuration names the id: pack_conflict, nothing written
-    let mut t = T::new("[Lua]\nModules = skins:example.owner-skin");
-    let zip = owner_skin();
-    assert_eq!(
-        t.err(
-            "b_alice",
-            "set_arena_pack",
-            json!({"name": "duel", "url": "https://files.example/skin.zip", "sha256": sha(&zip)}),
-            Some(&zip),
-        ),
-        "pack_conflict"
-    );
-    assert_eq!(t.setting("Packs", "Optional"), None);
-    assert!(t.file("packs/example.owner-skin-1.0.0.zip").is_none());
-    assert!(t.staged_left().is_empty());
-}
-
-#[test]
-fn an_owner_pack_never_takes_an_installed_features_pack_id() {
-    // a feature (in no arena's config at all) holds the pack id
+fn an_owner_pack_id_starts_with_its_own_arenas_prefix() {
+    // zone-link 0.8.0, Owner pack ids: anything else is pack_conflict, and
+    // nothing is written
     let mut t = T::new("");
-    write(
-        &t.dir,
-        "data/features/installed.json",
-        br#"{"example.skins": {"id": "example.skins", "version": "1.0.0", "sha256": "00", "name": "Skins", "module": null,
-            "pack": {"id": "example.owner-skin", "version": "1.0.0", "sha256": "00", "required": false},
-            "scope": "arena", "arenas": [], "requires_features": [],
-            "uses": {"ledger": null, "store": "none", "scope": []}, "settings": {}}}"#,
-    );
-    let zip = owner_skin();
-    assert_eq!(
-        t.err(
-            "b_alice",
-            "set_arena_pack",
-            json!({"name": "duel", "url": "https://files.example/skin.zip", "sha256": sha(&zip)}),
-            Some(&zip),
-        ),
-        "pack_conflict"
-    );
+    for id in ["example.owner-skin", "owner.other.skin", "owner.duelx.skin"] {
+        let zip = owner_skin(id);
+        assert_eq!(
+            t.err(
+                "b_alice",
+                "set_arena_pack",
+                json!({"name": "duel", "url": "https://files.example/skin.zip", "sha256": sha(&zip)}),
+                Some(&zip),
+            ),
+            "pack_conflict",
+            "{id}"
+        );
+        assert!(t.file(&format!("packs/{id}-1.0.0.zip")).is_none(), "{id}");
+    }
     assert_eq!(t.setting("Packs", "Optional"), None);
+    assert!(t.staged_left().is_empty());
 }
 
 #[test]

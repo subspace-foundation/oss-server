@@ -167,11 +167,6 @@ pub struct ArenaOwn {
 }
 
 impl ArenaOwn {
-    /// The base names of the arenas with a record, in any state.
-    pub(crate) fn record_names(&self) -> impl Iterator<Item = &str> {
-        self.book.records.keys().map(String::as_str)
-    }
-
     /// The records and the log.
     pub fn book(&self) -> &Book {
         &self.book
