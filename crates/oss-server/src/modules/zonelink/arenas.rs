@@ -552,7 +552,7 @@ fn parse_args(op: &str, policy: &Policy, args: &Map<String, Value>) -> Option<Ar
         None => None,
         Some(v) => {
             let v = v?;
-            policy.templates.iter().any(|t| *t == v).then_some(())?;
+            policy.templates.contains(&v).then_some(())?;
             Some(v)
         }
     };
