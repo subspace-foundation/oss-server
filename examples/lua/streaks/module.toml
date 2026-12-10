@@ -1,0 +1,62 @@
+id = "streaks"
+name = "Kill streaks"
+version = "0.1.0"
+api = "0.5.0"
+summary = "Kills in a row, announced to the arena at set counts, with a bonus paid into the wallet."
+
+[[setting]]
+key = "Thresholds"
+type = "text"
+label = "Streak counts"
+help = "Kill counts that announce and pay, separated by spaces or commas, e.g. 5 10 15 25. Empty turns the module off."
+group = "Streaks"
+max = 128
+default = ""
+
+[[setting]]
+key = "Money"
+type = "text"
+label = "Money bonus"
+help = "The money paid at each streak count, in the same order. A missing entry pays nothing."
+group = "Bonus"
+max = 128
+default = ""
+
+[[setting]]
+key = "Exp"
+type = "text"
+label = "Experience bonus"
+help = "The experience paid at each streak count, in the same order. A missing entry pays nothing."
+group = "Bonus"
+max = 128
+default = ""
+
+[[setting]]
+key = "Repeat"
+type = "int"
+label = "Repeat every"
+help = "Past the last streak count, announce and pay its bonus again every this many kills. 0 never repeats."
+group = "Streaks"
+min = 0
+max = 1000
+default = 0
+
+[[setting]]
+key = "EndAnnounce"
+type = "int"
+label = "Announce ended streaks"
+help = "Announce who ends a streak of at least this many kills. 0 never announces."
+group = "Streaks"
+min = 0
+max = 1000
+default = 0
+
+[[setting]]
+key = "MinPlayers"
+type = "int"
+label = "Players needed"
+help = "Players in ships in the arena needed for a kill to count."
+group = "Streaks"
+min = 0
+max = 255
+default = 2
