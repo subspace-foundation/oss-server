@@ -300,11 +300,21 @@ pub fn now_secs(zone: &Zone) -> u64 {
     now_in(zone)
 }
 
-/// What owners may write (`[Arenas]`, zone-link 0.4.0), and warnings for
+/// What owners may write (`[Arenas]`, zone-link 0.4.0), with the words for
+/// each owner setting (`[OwnerSettingText]`, 0.14.0), and warnings for
 /// values and entries the zone ignores.
 pub fn owner_policy(zone: &Zone) -> (OwnerPolicy, Vec<String>) {
     let g = zone.cfg.global();
-    OwnerPolicy::from_settings(|k| g.get("Arenas", k).map(str::to_owned))
+    let (mut policy, mut warn) =
+        OwnerPolicy::from_settings(|k| g.get("Arenas", k).map(str::to_owned));
+    let text = g.iter().filter_map(|(k, v)| {
+        let (section, key) = k.split_once(':')?;
+        section
+            .eq_ignore_ascii_case("OwnerSettingText")
+            .then_some((key, v))
+    });
+    warn.extend(policy.read_text(text));
+    (policy, warn)
 }
 
 /// The policy in `[Arenas]`, and warnings for values that aren't valid.

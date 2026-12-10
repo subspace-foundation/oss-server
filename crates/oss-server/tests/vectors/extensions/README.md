@@ -151,6 +151,12 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `a9c189592bee6ef635a95cb6de757cc80625f63c`, zone-link 0.12.0): bots'
   skill (0.11.0) and senses (0.12.0) in the bot ops. `tests/zonelink_vectors.rs`
   runs every case of both and checks the counts.
+- `zone-link/owner-settings.json` (copied at commit
+  `d7c6fae949326ee1e8708d0a933a455564216522`, zone-link 0.15.1): owner
+  settings for editors (0.14.0): `bool` and `choice` types, the operator's
+  label, help and group (`[OwnerSettingText]`), and `set_arena_settings`'
+  `dry_run`, which `oss_server::modules::zonelink::writes` implements;
+  `tests/zonelink_vectors.rs` runs every case and checks the count.
 - `feature-bundle/owner.json` and `fixtures/feature-bundle/owner-staged.feature.zip`
   and `owner-staged-range.feature.zip` (copied at commit
   `8f32e172a0b9d74fc130ce1503b0ee524b1032db`, feature-bundle 0.6.0): a
