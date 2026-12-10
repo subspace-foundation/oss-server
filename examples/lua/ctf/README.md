@@ -23,7 +23,9 @@ score a capture.
   round starts with both flags home and the score at 0 to 0.
 - **Asking.** `?ctf` says the round, each team's captures and where each flag is, and the time
   left. Every announcement is an arena message, and a banner for players with a HUD pack;
-  `hud.state` carries the round, the clock and the captures, and a marker follows each flag.
+  `hud.state` carries the round, the clock and the captures, and a marker follows each flag. A
+  round's win banner carries the winner's freq, so a HUD pack can tell a win from a loss; a capture
+  or a draw has none.
 
 A reload or a stopped module ends its flag game: the server takes the flags off the map and out of
 every carrier's hands.
