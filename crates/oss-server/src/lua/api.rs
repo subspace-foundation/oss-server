@@ -441,8 +441,13 @@ pub struct Shared {
     pub flags_taken: bool,
     /// The module's typed settings, from its manifest (0.4.0).
     pub settings: BTreeMap<String, oss_sandbox::Value>,
-    /// The map's named regions.
+    /// The map's named regions, with [`owner_regions`](Self::owner_regions)
+    /// over them.
     pub regions: Rc<super::map::Regions>,
+    /// The regions an arena's owner gave this module as rectangles
+    /// (zone-link 0.5.0), named `<module id>:<key>`, as its settings were
+    /// last read.
+    pub owner_regions: super::map::Regions,
     /// `map.pick`'s draws.
     pub prng: crate::prng::Prng,
     /// Host second and sends in it.

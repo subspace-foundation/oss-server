@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "feature-bundle",
-  "spec_version": "0.1.0",
+  "spec_version": "0.3.0",
   "description": "Moving settings between versions (migrate).",
   "cases": [
     {
@@ -285,6 +285,25 @@
           "settings": {
             "RoundTime": "300"
           },
+          "renamed": [],
+          "dropped": [],
+          "conflicts": []
+        }
+      }
+    },
+    {
+      "id": "pack-only-nothing-moves",
+      "description": "A feature without a module has no settings: its [migrate] entries are checked and move nothing.",
+      "section": "migrate",
+      "op": "migrate",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n\n[migrate]\n\"0.2.0\" = { rename = { Colour = \"HudColour\" }, drop = [\"OldHud\"] }\n",
+        "from_version": "0.1.0",
+        "settings": {}
+      },
+      "expect": {
+        "ok": {
+          "settings": {},
           "renamed": [],
           "dropped": [],
           "conflicts": []

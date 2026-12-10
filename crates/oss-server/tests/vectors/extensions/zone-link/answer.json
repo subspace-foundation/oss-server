@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "zone-link",
-  "spec_version": "0.4.0",
+  "spec_version": "0.5.0",
   "description": "A zone's answer to one request.",
   "cases": [
     {
@@ -185,7 +185,10 @@
               "add_arena_file",
               "remove_arena_file",
               "set_arena_pack",
-              "arena_content"
+              "arena_content",
+              "install_arena_feature",
+              "set_arena_feature_settings",
+              "remove_arena_feature"
             ],
             "scopes": [
               "read"
@@ -4097,7 +4100,10 @@
               "add_arena_file",
               "remove_arena_file",
               "set_arena_pack",
-              "arena_content"
+              "arena_content",
+              "install_arena_feature",
+              "set_arena_feature_settings",
+              "remove_arena_feature"
             ],
             "scopes": [
               "read"
@@ -4631,7 +4637,10 @@
               "add_arena_file",
               "remove_arena_file",
               "set_arena_pack",
-              "arena_content"
+              "arena_content",
+              "install_arena_feature",
+              "set_arena_feature_settings",
+              "remove_arena_feature"
             ],
             "scopes": [
               "read",
@@ -4855,7 +4864,10 @@
               "add_arena_file",
               "remove_arena_file",
               "set_arena_pack",
-              "arena_content"
+              "arena_content",
+              "install_arena_feature",
+              "set_arena_feature_settings",
+              "remove_arena_feature"
             ],
             "scopes": [
               "read"

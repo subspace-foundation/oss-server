@@ -1,0 +1,726 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "feature-bundle",
+  "spec_version": "0.4.0",
+  "description": "The [owner] table: its shape in feature.toml (parse_feature) and its fit with the module (check_feature).",
+  "cases": [
+    {
+      "id": "owner-settings",
+      "description": "An [owner] table with limits, kept as written.",
+      "section": "owner",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.0.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[owner.settings]\nRoundSecs = { min = 120, max = 900 }\nMode = { choices = [\"solo\", \"teams\"] }\nBase = {}\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "feature": {
+            "id": "example.flag-duel",
+            "version": "1.0.0",
+            "name": "Flag duel",
+            "summary": "Hold the base flag longer than the other side.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": "server/",
+            "pack": null,
+            "requires": {
+              "server_api": ">=0.4",
+              "client_api": null,
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ]
+            },
+            "migrate": {},
+            "owner": {
+              "settings": {
+                "RoundSecs": {
+                  "min": 120,
+                  "max": 900
+                },
+                "Mode": {
+                  "choices": [
+                    "solo",
+                    "teams"
+                  ]
+                },
+                "Base": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "owner-empty",
+      "description": "An empty [owner]: owners may install it and set nothing.",
+      "section": "owner",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.0.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[owner]\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "feature": {
+            "id": "example.flag-duel",
+            "version": "1.0.0",
+            "name": "Flag duel",
+            "summary": "Hold the base flag longer than the other side.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": "server/",
+            "pack": null,
+            "requires": {
+              "server_api": ">=0.4",
+              "client_api": null,
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ]
+            },
+            "migrate": {},
+            "owner": {
+              "settings": {}
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "owner-number-limit",
+      "description": "A float limit, for a number setting.",
+      "section": "owner",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.0.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[owner.settings]\nGravity = { min = 0.5, max = 2 }\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "feature": {
+            "id": "example.flag-duel",
+            "version": "1.0.0",
+            "name": "Flag duel",
+            "summary": "Hold the base flag longer than the other side.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": "server/",
+            "pack": null,
+            "requires": {
+              "server_api": ">=0.4",
+              "client_api": null,
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ]
+            },
+            "migrate": {},
+            "owner": {
+              "settings": {
+                "Gravity": {
+                  "min": 0.5,
+                  "max": 2
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "owner-absent",
+      "description": "No [owner]: owner is null.",
+      "section": "owner",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.0.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "feature": {
+            "id": "example.flag-duel",
+            "version": "1.0.0",
+            "name": "Flag duel",
+            "summary": "Hold the base flag longer than the other side.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": "server/",
+            "pack": null,
+            "requires": {
+              "server_api": ">=0.4",
+              "client_api": null,
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ]
+            },
+            "migrate": {},
+            "owner": null
+          }
+        }
+      }
+    },
+    {
+      "id": "owner-unknown-key",
+      "description": "A key of [owner] other than settings.",
+      "section": "manifest-problems",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.0.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[owner]\nplayers = 4\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_owner",
+          "where": "owner",
+          "message": "owner \"players\" is not allowed in [owner]."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "owner-not-table",
+      "description": "[owner] that is not a table.",
+      "section": "manifest-problems",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.0.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\nmodule = \"server/\"\nowner = \"yes\"\n\n[requires]\nserver_api = \">=0.4\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_owner",
+          "where": "owner",
+          "message": "owner \"owner\" is not allowed in [owner]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "owner-settings-not-table",
+      "description": "settings that is a list, not a table.",
+      "section": "manifest-problems",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.0.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[owner]\nsettings = [\"RoundSecs\"]\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_owner",
+          "where": "owner",
+          "message": "owner \"settings\" is not allowed in [owner]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "owner-entry-not-table",
+      "description": "An entry that is not a table.",
+      "section": "manifest-problems",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.0.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[owner.settings]\nRoundSecs = 5\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_owner",
+          "where": "owner",
+          "message": "owner.settings \"RoundSecs\" is not allowed in [owner]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "owner-unknown-member",
+      "description": "A member other than min, max and choices.",
+      "section": "manifest-problems",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.0.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[owner.settings]\nRoundSecs = { min = 120, step = 10 }\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_owner",
+          "where": "owner",
+          "message": "owner.settings.RoundSecs \"step\" is not allowed in [owner]."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "owner-member-wrong-type",
+      "description": "min written as text.",
+      "section": "manifest-problems",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.0.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[owner.settings]\nRoundSecs = { min = \"120\" }\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_owner",
+          "where": "owner",
+          "message": "owner.settings.RoundSecs \"min\" is not allowed in [owner]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "owner-choices-empty",
+      "description": "An empty choices list.",
+      "section": "manifest-problems",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.0.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[owner.settings]\nMode = { choices = [] }\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_owner",
+          "where": "owner",
+          "message": "owner.settings.Mode \"choices\" is not allowed in [owner]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "owner-choices-repeat",
+      "description": "A choice listed twice.",
+      "section": "manifest-problems",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.0.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[owner.settings]\nMode = { choices = [\"solo\", \"solo\"] }\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_owner",
+          "where": "owner",
+          "message": "owner.settings.Mode \"solo\" is not allowed in [owner]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "owner-bad-key",
+      "description": "A key that is not a setting key.",
+      "section": "manifest-problems",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.0.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[owner.settings]\n\"Round-Secs\" = {}\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_owner",
+          "where": "owner",
+          "message": "owner.settings \"Round-Secs\" is not allowed in [owner]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "owner-two-spellings",
+      "description": "Two keys that differ only in case; the later in byte order is refused.",
+      "section": "manifest-problems",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.0.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[owner.settings]\nmode = {}\nMode = {}\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_owner",
+          "where": "owner",
+          "message": "owner.settings \"mode\" is not allowed in [owner]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "owner-too-many",
+      "description": "65 entries; at most 64.",
+      "section": "manifest-problems",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.0.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[owner.settings]\nS00 = {}\nS01 = {}\nS02 = {}\nS03 = {}\nS04 = {}\nS05 = {}\nS06 = {}\nS07 = {}\nS08 = {}\nS09 = {}\nS10 = {}\nS11 = {}\nS12 = {}\nS13 = {}\nS14 = {}\nS15 = {}\nS16 = {}\nS17 = {}\nS18 = {}\nS19 = {}\nS20 = {}\nS21 = {}\nS22 = {}\nS23 = {}\nS24 = {}\nS25 = {}\nS26 = {}\nS27 = {}\nS28 = {}\nS29 = {}\nS30 = {}\nS31 = {}\nS32 = {}\nS33 = {}\nS34 = {}\nS35 = {}\nS36 = {}\nS37 = {}\nS38 = {}\nS39 = {}\nS40 = {}\nS41 = {}\nS42 = {}\nS43 = {}\nS44 = {}\nS45 = {}\nS46 = {}\nS47 = {}\nS48 = {}\nS49 = {}\nS50 = {}\nS51 = {}\nS52 = {}\nS53 = {}\nS54 = {}\nS55 = {}\nS56 = {}\nS57 = {}\nS58 = {}\nS59 = {}\nS60 = {}\nS61 = {}\nS62 = {}\nS63 = {}\nS64 = {}\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_owner",
+          "where": "owner",
+          "message": "owner.settings \"{}\" is not allowed in [owner]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "owner-sixty-four",
+      "description": "64 entries are allowed.",
+      "section": "owner",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.0.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[owner.settings]\nS00 = {}\nS01 = {}\nS02 = {}\nS03 = {}\nS04 = {}\nS05 = {}\nS06 = {}\nS07 = {}\nS08 = {}\nS09 = {}\nS10 = {}\nS11 = {}\nS12 = {}\nS13 = {}\nS14 = {}\nS15 = {}\nS16 = {}\nS17 = {}\nS18 = {}\nS19 = {}\nS20 = {}\nS21 = {}\nS22 = {}\nS23 = {}\nS24 = {}\nS25 = {}\nS26 = {}\nS27 = {}\nS28 = {}\nS29 = {}\nS30 = {}\nS31 = {}\nS32 = {}\nS33 = {}\nS34 = {}\nS35 = {}\nS36 = {}\nS37 = {}\nS38 = {}\nS39 = {}\nS40 = {}\nS41 = {}\nS42 = {}\nS43 = {}\nS44 = {}\nS45 = {}\nS46 = {}\nS47 = {}\nS48 = {}\nS49 = {}\nS50 = {}\nS51 = {}\nS52 = {}\nS53 = {}\nS54 = {}\nS55 = {}\nS56 = {}\nS57 = {}\nS58 = {}\nS59 = {}\nS60 = {}\nS61 = {}\nS62 = {}\nS63 = {}\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "feature": {
+            "id": "example.flag-duel",
+            "version": "1.0.0",
+            "name": "Flag duel",
+            "summary": "Hold the base flag longer than the other side.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": "server/",
+            "pack": null,
+            "requires": {
+              "server_api": ">=0.4",
+              "client_api": null,
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ]
+            },
+            "migrate": {},
+            "owner": {
+              "settings": {
+                "S00": {},
+                "S01": {},
+                "S02": {},
+                "S03": {},
+                "S04": {},
+                "S05": {},
+                "S06": {},
+                "S07": {},
+                "S08": {},
+                "S09": {},
+                "S10": {},
+                "S11": {},
+                "S12": {},
+                "S13": {},
+                "S14": {},
+                "S15": {},
+                "S16": {},
+                "S17": {},
+                "S18": {},
+                "S19": {},
+                "S20": {},
+                "S21": {},
+                "S22": {},
+                "S23": {},
+                "S24": {},
+                "S25": {},
+                "S26": {},
+                "S27": {},
+                "S28": {},
+                "S29": {},
+                "S30": {},
+                "S31": {},
+                "S32": {},
+                "S33": {},
+                "S34": {},
+                "S35": {},
+                "S36": {},
+                "S37": {},
+                "S38": {},
+                "S39": {},
+                "S40": {},
+                "S41": {},
+                "S42": {},
+                "S43": {},
+                "S44": {},
+                "S45": {},
+                "S46": {},
+                "S47": {},
+                "S48": {},
+                "S49": {},
+                "S50": {},
+                "S51": {},
+                "S52": {},
+                "S53": {},
+                "S54": {},
+                "S55": {},
+                "S56": {},
+                "S57": {},
+                "S58": {},
+                "S59": {},
+                "S60": {},
+                "S61": {},
+                "S62": {},
+                "S63": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "owner-fits",
+      "description": "Owner limits inside the module's own; keys match without regard to case.",
+      "section": "owner",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/owner-valid.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "34ab70be2153f549fc77a22a1b3eed2c7ccfbcb79c022627210b5f1c0ce083f1",
+          "feature": {
+            "id": "example.owner-check",
+            "version": "1.0.0",
+            "name": "Owner check",
+            "summary": "A module for checking owner tables.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": "server/",
+            "pack": null,
+            "requires": {
+              "server_api": ">=0.4",
+              "client_api": null,
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ]
+            },
+            "migrate": {},
+            "owner": {
+              "settings": {
+                "roundsecs": {
+                  "min": 120
+                },
+                "Mode": {
+                  "choices": [
+                    "solo"
+                  ]
+                }
+              }
+            }
+          },
+          "module": {
+            "id": "owner_check",
+            "version": "1.0.0",
+            "api": "0.4.0"
+          },
+          "pack": null
+        }
+      }
+    },
+    {
+      "id": "owner-undeclared",
+      "description": "An owner setting the module does not declare.",
+      "section": "owner",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/owner-undeclared.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "owner_mismatch",
+          "where": "owner.settings",
+          "message": "[owner] settings \"Speed\" does not fit the module: the module has no such setting."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "owner-member-for-type",
+      "description": "choices on an int setting.",
+      "section": "owner",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/owner-member.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "owner_mismatch",
+          "where": "owner.settings",
+          "message": "[owner] settings \"RoundSecs\" does not fit the module: choices is not allowed for a int setting."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "owner-outside-range",
+      "description": "min below the setting's own min: an owner limit only narrows.",
+      "section": "owner",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/owner-range.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "owner_mismatch",
+          "where": "owner.settings",
+          "message": "[owner] settings \"RoundSecs\" does not fit the module: min is outside the setting's own range."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "owner-min-over-max",
+      "description": "max below the setting's own min, with no min given.",
+      "section": "owner",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/owner-min-max.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "owner_mismatch",
+          "where": "owner.settings",
+          "message": "[owner] settings \"RoundSecs\" does not fit the module: min is greater than max."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "owner-choice-not-own",
+      "description": "A choice the module does not have.",
+      "section": "owner",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/owner-choice.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "owner_mismatch",
+          "where": "owner.settings",
+          "message": "[owner] settings \"Mode\" does not fit the module: \"duo\" is not one of the setting's choices."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "owner-staged-regions",
+      "description": "A staged_regions setting cannot be an owner setting.",
+      "section": "owner",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/owner-staged.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "owner_mismatch",
+          "where": "owner.settings",
+          "message": "[owner] settings \"Stages\" does not fit the module: a staged_regions setting cannot be an owner setting."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "owner-pack-only-settings",
+      "description": "A bundle without a module has no settings to give owners.",
+      "section": "checking-a-bundle",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/owner-pack-only.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "owner_mismatch",
+          "where": "owner.settings",
+          "message": "[owner] settings \"Tint\" does not fit the module: the module has no such setting."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}

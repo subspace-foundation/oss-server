@@ -1,7 +1,8 @@
-//! Feature bundles (extension spec page `feature-bundle` 0.2.0): the
-//! manifest `feature.toml`, the archive checks, signatures, resolving a
-//! bundle against the zone, and moving settings from one version to the
-//! next.
+//! Feature bundles (extension spec page `feature-bundle` 0.4.0): the
+//! manifest `feature.toml` with its `[owner]` table, the archive checks,
+//! signatures, resolving a bundle against the zone, and moving settings from
+//! one version to the next. Pack-only bundles (0.3.0) are not taken yet: a
+//! bundle with no module still needs a native server half.
 //!
 //! The codes and messages are the spec's, word for word. The spec's
 //! conformance vectors run against [`parse_feature`], [`check_feature`],
@@ -133,6 +134,43 @@ pub struct Migration {
     pub drop: Vec<String>,
 }
 
+/// A number in `[owner]`: a whole number or, for a `number` setting, a
+/// float. Never NaN or infinite.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OwnerNum {
+    Int(i64),
+    Float(f64),
+}
+
+// Never NaN, so equality is total.
+impl Eq for OwnerNum {}
+
+impl OwnerNum {
+    pub fn as_f64(self) -> f64 {
+        match self {
+            Self::Int(i) => i as f64,
+            Self::Float(f) => f,
+        }
+    }
+}
+
+/// One `[owner] settings` entry: what an owner may set it to, narrowing the
+/// module's own schema.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnerLimits {
+    pub min: Option<OwnerNum>,
+    pub max: Option<OwnerNum>,
+    pub choices: Option<Vec<String>>,
+}
+
+/// `[owner]` (0.4.0): the publisher's consent to owners installing the
+/// feature, and the settings they may set.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Owner {
+    /// Key as written → limits, in byte order of the keys.
+    pub settings: Vec<(String, OwnerLimits)>,
+}
+
 /// A valid `feature.toml`, with the defaults filled in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Feature {
@@ -150,6 +188,8 @@ pub struct Feature {
     pub uses: Uses,
     /// Version → entry, in byte order of the versions.
     pub migrate: BTreeMap<String, Migration>,
+    /// `[owner]`, when the bundle has one.
+    pub owner: Option<Owner>,
 }
 
 fn chars(s: &str) -> usize {
@@ -223,6 +263,22 @@ fn bad_uses(f: &str, v: &str) -> Problem {
         "bad_uses",
         Some(f),
         format!("{f} \"{v}\" is not allowed in [uses]."),
+    )
+}
+
+fn bad_owner(f: &str, v: &str) -> Problem {
+    Problem::new(
+        "bad_owner",
+        Some("owner"),
+        format!("{f} \"{v}\" is not allowed in [owner]."),
+    )
+}
+
+fn owner_mismatch(k: &str, d: &str) -> Problem {
+    Problem::new(
+        "owner_mismatch",
+        Some("owner.settings"),
+        format!("[owner] settings \"{k}\" does not fit the module: {d}"),
     )
 }
 
@@ -459,6 +515,10 @@ pub fn parse_feature(text_: &str) -> Result<Feature, Problem> {
         None => BTreeMap::new(),
         Some(v) => parse_migrate(v, &version)?,
     };
+    let owner = match doc.get("owner") {
+        None => None,
+        Some(v) => Some(parse_owner(v)?),
+    };
     Ok(Feature {
         id,
         version,
@@ -472,7 +532,179 @@ pub fn parse_feature(text_: &str) -> Result<Feature, Problem> {
         requires,
         uses,
         migrate,
+        owner,
     })
+}
+
+/// `[owner]`'s shape (`bad_owner`), in the spec's order: the table, its
+/// keys, `settings`, then each entry in byte order of its key.
+fn parse_owner(v: &toml::Value) -> Result<Owner, Problem> {
+    let t = v.as_table().ok_or_else(|| bad_owner("owner", "owner"))?;
+    let mut keys: Vec<&String> = t.keys().collect();
+    keys.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    if let Some(k) = keys.iter().find(|k| k.as_str() != "settings") {
+        return Err(bad_owner("owner", k));
+    }
+    let Some(st) = t.get("settings") else {
+        return Ok(Owner::default());
+    };
+    let st = st
+        .as_table()
+        .ok_or_else(|| bad_owner("owner", "settings"))?;
+    if st.len() > 64 {
+        return Err(bad_owner("owner.settings", "{}"));
+    }
+    let mut entries: Vec<(&String, &toml::Value)> = st.iter().collect();
+    entries.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    let mut seen = BTreeSet::new();
+    let mut settings = Vec::new();
+    for (key, entry) in entries {
+        if !is_setting_key(key) || !seen.insert(key.to_ascii_lowercase()) {
+            return Err(bad_owner("owner.settings", key));
+        }
+        let e = entry
+            .as_table()
+            .ok_or_else(|| bad_owner("owner.settings", key))?;
+        let at = format!("owner.settings.{key}");
+        let mut members: Vec<&String> = e.keys().collect();
+        members.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+        if let Some(m) = members
+            .iter()
+            .find(|m| !matches!(m.as_str(), "min" | "max" | "choices"))
+        {
+            return Err(bad_owner(&at, m));
+        }
+        let num = |m: &str| -> Result<Option<OwnerNum>, Problem> {
+            match e.get(m) {
+                None => Ok(None),
+                Some(toml::Value::Integer(i)) => Ok(Some(OwnerNum::Int(*i))),
+                Some(toml::Value::Float(f)) if f.is_finite() => Ok(Some(OwnerNum::Float(*f))),
+                Some(_) => Err(bad_owner(&at, m)),
+            }
+        };
+        let min = num("min")?;
+        let max = num("max")?;
+        let choices = match e.get("choices") {
+            None => None,
+            Some(c) => {
+                let list = c.as_array().ok_or_else(|| bad_owner(&at, "choices"))?;
+                if list.is_empty() || list.len() > 32 {
+                    return Err(bad_owner(&at, "choices"));
+                }
+                let mut out: Vec<String> = Vec::new();
+                for item in list {
+                    match item.as_str() {
+                        Some(x) if (1..=32).contains(&chars(x)) && !out.iter().any(|o| o == x) => {
+                            out.push(x.to_string());
+                        }
+                        _ => return Err(bad_owner(&at, &written(item))),
+                    }
+                }
+                Some(out)
+            }
+        };
+        settings.push((key.clone(), OwnerLimits { min, max, choices }));
+    }
+    Ok(Owner { settings })
+}
+
+/// A setting type's name as a module manifest writes it.
+fn kind_name(k: &settings::Kind) -> &'static str {
+    use settings::Kind;
+    match k {
+        Kind::Int { .. } => "int",
+        Kind::Number { .. } => "number",
+        Kind::Bool => "bool",
+        Kind::Choice(_) => "choice",
+        Kind::Text { .. } => "text",
+        Kind::Freq => "freq",
+        Kind::Region => "region",
+        Kind::Regions { .. } => "regions",
+        Kind::Staged { .. } => "staged_regions",
+        Kind::Point => "point",
+        Kind::Path { .. } => "path",
+        Kind::Stops { .. } => "stops",
+    }
+}
+
+/// `[owner] settings` against the module's schema (`owner_mismatch`): each
+/// entry in byte order of its key, each in the order of the spec's Owner
+/// section. A bundle without a module has no settings.
+pub fn check_owner(owner: &Owner, schema: Option<&[settings::Setting]>) -> Result<(), Problem> {
+    use settings::Kind;
+    for (key, lim) in &owner.settings {
+        let Some(set) = schema
+            .unwrap_or_default()
+            .iter()
+            .find(|s| s.key.eq_ignore_ascii_case(key))
+        else {
+            return Err(owner_mismatch(key, "the module has no such setting."));
+        };
+        let t = kind_name(&set.kind);
+        let not_for =
+            |m: &str| owner_mismatch(key, &format!("{m} is not allowed for a {t} setting."));
+        // the setting's own range, as numbers; `None` when it has none
+        let own: Option<(f64, f64)> = match &set.kind {
+            Kind::Int { min, max } => Some((*min as f64, *max as f64)),
+            Kind::Number { min, max } => Some((*min, *max)),
+            Kind::Text { max } => Some((0.0, *max as f64)),
+            Kind::Regions { min, max } | Kind::Path { min, max } | Kind::Stops { min, max, .. } => {
+                Some((*min as f64, *max as f64))
+            }
+            _ => None,
+        };
+        let float_ok = matches!(set.kind, Kind::Number { .. });
+        let min_ok = matches!(
+            set.kind,
+            Kind::Int { .. }
+                | Kind::Number { .. }
+                | Kind::Regions { .. }
+                | Kind::Path { .. }
+                | Kind::Stops { .. }
+        );
+        let max_ok = min_ok || matches!(set.kind, Kind::Text { .. });
+        for (m, v, allowed) in [("min", lim.min, min_ok), ("max", lim.max, max_ok)] {
+            let Some(v) = v else { continue };
+            if !allowed || (!float_ok && matches!(v, OwnerNum::Float(_))) {
+                return Err(not_for(m));
+            }
+            let (lo, hi) = own.unwrap_or_default();
+            let x = v.as_f64();
+            // min at least the setting's own min, max at most its own max
+            let inside = if m == "min" { x >= lo } else { x <= hi };
+            if !inside {
+                return Err(owner_mismatch(
+                    key,
+                    &format!("{m} is outside the setting's own range."),
+                ));
+            }
+        }
+        if let Some(c) = &lim.choices {
+            let Kind::Choice(own_choices) = &set.kind else {
+                return Err(not_for("choices"));
+            };
+            if let Some(bad) = c.iter().find(|x| !own_choices.contains(x)) {
+                return Err(owner_mismatch(
+                    key,
+                    &format!("\"{bad}\" is not one of the setting's choices."),
+                ));
+            }
+        }
+        if let Some((lo, hi)) = own {
+            let a = lim.min.map_or(lo, OwnerNum::as_f64);
+            let b = lim.max.map_or(hi, OwnerNum::as_f64);
+            if a > b {
+                return Err(owner_mismatch(key, "min is greater than max."));
+            }
+        }
+        if matches!(set.kind, Kind::Staged { .. }) {
+            return Err(owner_mismatch(
+                key,
+                "a staged_regions setting cannot be an owner setting.",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn parse_pack(v: &toml::Value) -> Result<PackDecl, Problem> {
@@ -1047,7 +1279,24 @@ pub fn check_feature(bytes: &[u8]) -> Result<CheckedBundle, Problem> {
             .map_err(|p| Problem::new(p.code, p.at.as_deref(), p.message))?;
         files.insert(e.name.clone(), data);
     }
-    let manifest_text = std::str::from_utf8(&files["feature.toml"]).map_err(|_| {
+    check_files(files, sha256(bytes))
+}
+
+/// Steps 9 on of [`check_feature`], on a bundle's files already read: an
+/// installed bundle's unpacked folder is checked again this way, its
+/// archive's checks having passed when it was installed.
+pub fn check_files(
+    files: BTreeMap<String, Vec<u8>>,
+    archive_sha256: [u8; 32],
+) -> Result<CheckedBundle, Problem> {
+    let Some(manifest) = files.get("feature.toml") else {
+        return Err(Problem::new(
+            "missing_manifest",
+            None,
+            "The bundle has no feature.toml at its root.".into(),
+        ));
+    };
+    let manifest_text = std::str::from_utf8(manifest).map_err(|_| {
         Problem::new(
             "toml_syntax",
             Some("feature.toml"),
@@ -1107,12 +1356,15 @@ pub fn check_feature(bytes: &[u8]) -> Result<CheckedBundle, Problem> {
         None => None,
         Some(_) => Some(check_module(&feature, &files)?),
     };
+    if let Some(o) = &feature.owner {
+        check_owner(o, module.as_ref().map(|m| m.manifest.settings.as_slice()))?;
+    }
     let pack = match &feature.pack {
         None => None,
         Some(p) => Some(check_pack(p, &files)?),
     };
     Ok(CheckedBundle {
-        archive_sha256: sha256(bytes),
+        archive_sha256,
         feature,
         module,
         pack,

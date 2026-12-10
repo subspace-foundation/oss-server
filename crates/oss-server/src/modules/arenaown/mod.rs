@@ -243,6 +243,22 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// A zone resource that fixes the time the arena ops read, in seconds:
+/// for tests and the conformance vectors.
+pub struct FixedNow(pub u64);
+
+fn now_in(zone: &Zone) -> u64 {
+    zone.res.get::<FixedNow>().map_or_else(now, |n| n.0)
+}
+
+/// Sets when owner writes were begun for the arena (the per-minute limit's
+/// count): for tests and the conformance vectors.
+pub fn set_begun(zone: &mut Zone, arena: &str, times: Vec<u64>) {
+    if let Some(s) = zone.res.get_mut::<ArenaOwn>() {
+        s.begun.insert(arena.to_owned(), times);
+    }
+}
+
 /// What owners may write (`[Arenas]`, zone-link 0.4.0), and warnings for
 /// values and entries the zone ignores.
 pub fn owner_policy(zone: &Zone) -> (OwnerPolicy, Vec<String>) {
@@ -267,6 +283,14 @@ pub fn owns_active(zone: &Zone, player: &str, arena: &str) -> bool {
         .records
         .get(&arena)
         .is_some_and(|r| r.state == State::Active && r.owner.eq_ignore_ascii_case(player))
+}
+
+/// Whether the arena of base name `arena` has a record: it is an owner
+/// arena, in any state.
+pub fn has_record(zone: &Zone, arena: &str) -> bool {
+    zone.res
+        .get::<ArenaOwn>()
+        .is_some_and(|s| s.book.records.contains_key(&arena.to_ascii_lowercase()))
 }
 
 /// Whether `player` owns any arena with an active record.
@@ -352,7 +376,7 @@ impl ArenaWorld for World<'_> {
     }
 
     fn now(&mut self) -> u64 {
-        now()
+        now_in(self.zone)
     }
 
     fn create(&mut self, record: &Record) -> Result<(), String> {
@@ -581,6 +605,104 @@ pub fn begin_write(
         Begun::Done(_) => None,
     };
     (begun, dir)
+}
+
+/// An owner feature op (zone-link 0.5.0) up to step 2 of carrying it out,
+/// on the game thread: see [`writes::begin_feature`]. A zone without this
+/// module refuses the scope.
+#[allow(clippy::too_many_arguments)]
+pub fn begin_feature(
+    zone: &mut Zone,
+    bindings: &BTreeMap<String, String>,
+    scopes: &[String],
+    (in_flight, changing): (usize, bool),
+    op: &str,
+    binding: &str,
+    args: &Map<String, Value>,
+) -> Result<writes::FeatureBegun, ErrorObj> {
+    let Some(state) = zone.res.get_mut::<ArenaOwn>() else {
+        let mut e = ErrorObj::new("scope_denied", "This zone does not run arenaown.");
+        e.extra.insert("stage".into(), Value::Null);
+        e.extra.insert("rolled_back".into(), false.into());
+        return Err(e);
+    };
+    let book = std::mem::take(&mut state.book);
+    let (policy, _) = owner_policy(zone);
+    let g = zone.cfg.global();
+    let (listed, _) = crate::modules::zonelink::arenas::owner_may(g.get("Features", "OwnerMay"));
+    let (list, _) = crate::modules::zonelink::arenas::owner_list(g.get("Features", "OwnerList"));
+    let begun = writes::begin_feature(
+        &book,
+        &mut owner::Live {
+            w: World { zone, bindings },
+            staged: None,
+        },
+        &policy,
+        (listed, &list),
+        scopes,
+        (in_flight, changing),
+        op,
+        binding,
+        args,
+    );
+    if let Some(s) = zone.res.get_mut::<ArenaOwn>() {
+        s.book = book;
+    }
+    begun
+}
+
+/// `arena_content`'s answer for `arena` now, as a site that may read it
+/// gets it.
+pub fn content_now(zone: &mut Zone, arena: &str) -> Value {
+    let (policy, _) = owner_policy(zone);
+    let c = owner::content(zone, arena);
+    let features = crate::modules::features::ops::owner_entries(zone, arena)
+        .iter()
+        .map(|(r, st)| crate::modules::zonelink::features::owner_entry(r, arena, st))
+        .collect();
+    writes::content_json(&policy, arena, c.as_ref(), features)
+}
+
+/// The records, by name, and the log.
+pub fn book(zone: &Zone) -> Option<&Book> {
+    zone.res.get::<ArenaOwn>().map(ArenaOwn::book)
+}
+
+/// Whether the owner feature op `op` may still change `arena` in its turn
+/// (step 1 again).
+pub fn feature_open(zone: &Zone, op: &str, arena: &str) -> bool {
+    zone.res.get::<ArenaOwn>().is_some_and(|s| {
+        s.book
+            .records
+            .get(arena)
+            .is_some_and(|r| writes::feature_open(op, r.state))
+    })
+}
+
+/// Appends the `changed` event of an owner feature op that succeeded, by
+/// `player`; gives it, for [`publish`] after the `res`.
+pub fn feature_changed(zone: &mut Zone, arena: &str, player: &str, change: Value) -> Vec<Event> {
+    let at = now_in(zone);
+    let Some(s) = zone.res.get_mut::<ArenaOwn>() else {
+        return Vec::new();
+    };
+    let Some(owner) = s.book.records.get(arena).map(|r| r.owner.clone()) else {
+        return Vec::new();
+    };
+    let seq = s.book.log.last().map_or(1, |e| e.seq + 1);
+    let event = Event {
+        seq,
+        at,
+        arena: arena.to_owned(),
+        kind: Kind::Changed,
+        owner,
+        by: Some(player.to_owned()),
+        reason: None,
+        change: Some(change),
+    };
+    s.book.log.push(event.clone());
+    s.save_book();
+    vec![event]
 }
 
 /// Step 3 of an owner write, in its turn on the game thread: see

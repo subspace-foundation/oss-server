@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::{ArenaOwn, World, write_durably};
 use crate::config::search::{LVL_SEARCH_PATH, is_valid_path};
@@ -509,6 +510,12 @@ impl OwnerWorld for Live<'_> {
             times.retain(|&t| t + 60 > at);
             times.push(at);
         }
+    }
+    fn features(&mut self, arena: &str) -> Vec<Value> {
+        crate::modules::features::ops::owner_entries(self.w.zone, arena)
+            .iter()
+            .map(|(r, st)| crate::modules::zonelink::features::owner_entry(r, arena, st))
+            .collect()
     }
     fn apply(&mut self, arena: &str, change: &Change) -> Result<(), String> {
         let r = apply(self.w.zone, arena, change, self.staged.as_deref());

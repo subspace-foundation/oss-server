@@ -62,6 +62,69 @@ impl Region {
 /// The map's regions by name; the first region of a name wins.
 pub type Regions = BTreeMap<String, Region>;
 
+/// An owner's rectangle of tiles (zone-link 0.5.0): `rect:tx1,ty1,tx2,ty2`,
+/// four whole numbers 0–1023 with no spaces or leading zeros, `tx1` at most
+/// `tx2` and `ty1` at most `ty2`. Gives the corners, both included.
+pub fn parse_rect(s: &str) -> Option<(u32, u32, u32, u32)> {
+    let rest = s.strip_prefix("rect:")?;
+    let n: Vec<u32> = rest
+        .split(',')
+        .map(|p| {
+            let ok = !p.is_empty()
+                && p.len() <= 4
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && !(p.len() > 1 && p.starts_with('0'));
+            ok.then(|| p.parse::<u32>().ok())
+                .flatten()
+                .filter(|&v| v <= 1023)
+        })
+        .collect::<Option<_>>()?;
+    let [x1, y1, x2, y2] = n[..] else {
+        return None;
+    };
+    (x1 <= x2 && y1 <= y2).then_some((x1, y1, x2, y2))
+}
+
+/// The region of a rectangle's tiles.
+pub fn rect_region((x1, y1, x2, y2): (u32, u32, u32, u32)) -> Region {
+    let mut bits = RegionBitmap::new();
+    for y in y1..=y2 {
+        for x in x1..=x2 {
+            bits.set(x, y, true);
+        }
+    }
+    Region::new(bits)
+}
+
+/// A module's view of its arena's regions with its owners' rectangles
+/// (zone-link 0.5.0): each `region` setting of `manifest` whose value in
+/// `config` (keys in any case) is a rectangle becomes a region named
+/// `<module id>:<key>`, the key as the manifest spells it, in place of a map
+/// region of that name, and the setting's value becomes that name. Gives the
+/// config to read the settings from.
+pub fn with_rects(
+    manifest: &super::settings::Manifest,
+    config: &BTreeMap<String, String>,
+    regions: &mut Regions,
+) -> BTreeMap<String, String> {
+    let mut out = config.clone();
+    for s in &manifest.settings {
+        if s.kind != super::settings::Kind::Region {
+            continue;
+        }
+        // read by its first spelling, as settings are
+        let Some((k, v)) = config.iter().find(|(k, _)| k.eq_ignore_ascii_case(&s.key)) else {
+            continue;
+        };
+        if let Some(r) = parse_rect(v) {
+            let name = format!("{}:{}", manifest.id, s.key);
+            regions.insert(name.clone(), rect_region(r));
+            out.insert(k.clone(), name);
+        }
+    }
+    out
+}
+
 type Sh = Rc<RefCell<Shared>>;
 
 fn name_arg(v: &LuaValue) -> mlua::Result<String> {

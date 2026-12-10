@@ -12,6 +12,7 @@
 //!    the record checked again, the pack's conflicts, then the write and its
 //!    `changed` event.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 
 use serde_json::{Map, Value, json};
@@ -27,6 +28,14 @@ pub const OPS: &[&str] = &[
     "remove_arena_file",
     "set_arena_pack",
     "arena_content",
+];
+
+/// The owner feature ops (zone-link 0.5.0), in the order of the spec's
+/// headings.
+pub const FEATURE_OPS: &[&str] = &[
+    "install_arena_feature",
+    "set_arena_feature_settings",
+    "remove_arena_feature",
 ];
 
 /// The kinds of owner write, in the order `zone_info` lists them.
@@ -163,6 +172,8 @@ pub struct OwnerPolicy {
     pub file_max_bytes: u64,
     /// `Sources`, as origins.
     pub sources: Vec<String>,
+    /// `FeaturesMax` (0.5.0): the most owner features one arena may have.
+    pub features_max: u32,
 }
 
 impl OwnerPolicy {
@@ -178,13 +189,6 @@ impl OwnerPolicy {
             .filter(|e| !e.is_empty())
         {
             match KINDS.iter().find(|k| k.eq_ignore_ascii_case(e)) {
-                // An owner pack can't be offered to one arena's players
-                // only: a session's pack list can't drop a pack again, so
-                // it would reach every player online. Not offered yet.
-                Some(&"pack") => warn.push(
-                    "Arenas:OwnerWrites entry \"pack\": owner packs are not offered yet, so set_arena_pack is refused: ignored"
-                        .to_owned(),
-                ),
                 Some(k) => writes.push(*k),
                 None => warn.push(format!(
                     "Arenas:OwnerWrites entry {e:?} is not settings, map, files or pack: ignored"
@@ -235,6 +239,7 @@ impl OwnerPolicy {
         let map_max_bytes = num("MapMaxBytes", 2_097_152, 2_097_152);
         let files_max = num("FilesMax", 10, 65535) as u32;
         let file_max_bytes = num("FileMaxBytes", 5_242_880, 8_388_608);
+        let features_max = num("FeaturesMax", 5, 64) as u32;
         let (sources, bad) = super::features::sources(get("Sources").as_deref());
         for b in bad {
             warn.push(format!(
@@ -250,6 +255,7 @@ impl OwnerPolicy {
                 files_max,
                 file_max_bytes,
                 sources,
+                features_max,
             },
             warn,
         )
@@ -268,6 +274,7 @@ impl OwnerPolicy {
         into["files_max"] = self.files_max.into();
         into["file_max_bytes"] = self.file_max_bytes.into();
         into["sources"] = json!(self.sources);
+        into["features_max"] = self.features_max.into();
     }
 
     fn allows(&self, kind: &str) -> bool {
@@ -478,6 +485,21 @@ pub trait OwnerWorld: ArenaWorld {
     fn begin(&mut self, arena: &str, at: u64);
     /// Puts a checked change in place, all at once.
     fn apply(&mut self, arena: &str, change: &Change) -> Result<(), String>;
+    /// The arena's owner feature entries (zone-link 0.5.0), by id.
+    fn features(&mut self, _arena: &str) -> Vec<Value> {
+        Vec::new()
+    }
+}
+
+/// The prefix pack ids keep for owner packs (zone-link 0.8.0, Owner pack
+/// ids): no feature's pack, `[Packs]` entry or module configuration uses it.
+pub const OWNER_PACK_PREFIX: &str = "owner.";
+
+/// Whether `id` is an owner pack id of the arena `arena`: `owner.<arena>.`,
+/// the arena's name in lower case, and at least one more character.
+pub fn owner_pack_id_of(arena: &str, id: &str) -> bool {
+    let prefix = format!("{OWNER_PACK_PREFIX}{}.", arena.to_ascii_lowercase());
+    id.len() > prefix.len() && id.starts_with(&prefix)
 }
 
 // ---- answering ---------------------------------------------------------------
@@ -685,7 +707,12 @@ fn parse_args(op: &str, args: &Map<String, Value>) -> Option<Args> {
 
 /// `arena_content`'s answer for the arena of `record` (`None`: no content
 /// yet).
-pub fn content_json(policy: &OwnerPolicy, name: &str, c: Option<&Content>) -> Value {
+pub fn content_json(
+    policy: &OwnerPolicy,
+    name: &str,
+    c: Option<&Content>,
+    features: Vec<Value>,
+) -> Value {
     let empty = Content::default();
     let c = c.unwrap_or(&empty);
     let settings: Vec<Value> = policy
@@ -707,6 +734,7 @@ pub fn content_json(policy: &OwnerPolicy, name: &str, c: Option<&Content>) -> Va
         "pending_map": c.pending_map.as_ref().map(FileInfo::json),
         "files": c.owner_files.iter().map(FileInfo::json).collect::<Vec<_>>(),
         "pack": c.owner_pack.as_ref().map(PackInfo::json),
+        "features": features,
     })
 }
 
@@ -795,7 +823,8 @@ pub fn begin(
     }
     if op == "arena_content" {
         let c = world.content(&a.name);
-        let ok = content_json(policy, &a.name, c.as_ref());
+        let features = world.features(&a.name);
+        let ok = content_json(policy, &a.name, c.as_ref(), features);
         return Begun::Done(Frame::Res {
             id: id.to_owned(),
             ok: ok.as_object().cloned(),
@@ -915,6 +944,214 @@ pub fn begin(
         fetch,
         what,
     }))
+}
+
+/// An owner feature op that passed [`begin_feature`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeatureBegun {
+    /// The arena (its record's name).
+    pub arena: String,
+    /// The binding's player, in lower case.
+    pub player: String,
+    /// The feature id.
+    pub id: String,
+    /// `install_arena_feature`'s `version`, `url`, `sha256` and `signature`.
+    pub fetch: Option<FeatureFetch>,
+    /// The `settings` argument; `None` removes a key.
+    pub settings: BTreeMap<String, Option<String>>,
+}
+
+/// What `install_arena_feature` names to fetch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeatureFetch {
+    pub version: String,
+    pub url: String,
+    pub sha256: String,
+    pub signature: String,
+}
+
+/// Most keys an owner's `settings` has.
+const MAX_OWNER_SETTINGS: usize = 64;
+
+fn feature_args(op: &str, args: &Map<String, Value>) -> Option<(String, FeatureBegun)> {
+    let spec: &[(&str, bool)] = match op {
+        "install_arena_feature" => &[
+            ("name", true),
+            ("id", true),
+            ("version", true),
+            ("url", true),
+            ("sha256", true),
+            ("signature", true),
+            ("settings", false),
+        ],
+        "set_arena_feature_settings" => &[("name", true), ("id", true), ("settings", true)],
+        _ => &[("name", true), ("id", true)],
+    };
+    if args.keys().any(|k| !spec.iter().any(|(n, _)| n == k))
+        || spec.iter().any(|(n, req)| *req && !args.contains_key(*n))
+    {
+        return None;
+    }
+    let text = |k: &str| args.get(k).and_then(Value::as_str);
+    let name = arenas::arena_name(text("name")?)?;
+    let id = text("id")?;
+    if !crate::modules::pack_archive::is_pack_id(id) {
+        return None;
+    }
+    let fetch = match op {
+        "install_arena_feature" => {
+            let version = text("version")?;
+            let url = text("url")?;
+            let sha256 = text("sha256")?;
+            let signature = text("signature")?;
+            let ok = crate::modules::pack_archive::is_version(version)
+                && url.chars().count() <= MAX_URL
+                && is_sha(sha256)
+                && signature.chars().count() <= crate::modules::features::bundle::MAX_SIGNATURE;
+            if !ok {
+                return None;
+            }
+            Some(FeatureFetch {
+                version: version.to_owned(),
+                url: url.to_owned(),
+                sha256: sha256.to_owned(),
+                signature: signature.to_owned(),
+            })
+        }
+        _ => None,
+    };
+    let mut settings = BTreeMap::new();
+    if let Some(v) = args.get("settings") {
+        let o = v.as_object()?;
+        if o.len() > MAX_OWNER_SETTINGS || (op == "set_arena_feature_settings" && o.is_empty()) {
+            return None;
+        }
+        let mut seen = BTreeSet::new();
+        for (k, v) in o {
+            if !crate::modules::features::ops::valid_key(k) || !seen.insert(k.to_ascii_lowercase())
+            {
+                return None;
+            }
+            let v = match v {
+                Value::String(t) if t.chars().count() <= MAX_VALUE => Some(t.clone()),
+                Value::Null if op == "set_arena_feature_settings" => None,
+                _ => return None,
+            };
+            settings.insert(k.clone(), v);
+        }
+    }
+    Some((
+        name.clone(),
+        FeatureBegun {
+            arena: name,
+            player: String::new(),
+            id: id.to_owned(),
+            fetch,
+            settings,
+        },
+    ))
+}
+
+/// Whether an owner feature op may change the arena of `record` now:
+/// step 1 of carrying one out, asked again in its turn.
+pub fn feature_open(op: &str, state: State) -> bool {
+    state == State::Active
+        || (op == "remove_arena_feature" && matches!(state, State::Suspended | State::Archived))
+}
+
+/// An owner feature op (zone-link 0.5.0) up to step 2 of carrying it out:
+/// the checks of Authorizing a request, who may use it (`OwnerMay` and
+/// `OwnerList` as `listed` and `list` say), `busy` (`changing`: another op
+/// that changes features is in progress), the record's state, and the
+/// per-minute limit, which it is counted towards once it passes. The
+/// errors have `stage` `null` and `rolled_back` `false`.
+#[allow(clippy::too_many_arguments)]
+pub fn begin_feature(
+    book: &Book,
+    world: &mut dyn OwnerWorld,
+    policy: &OwnerPolicy,
+    (listed, list): (bool, &[String]),
+    scopes: &[String],
+    (in_flight, changing): (usize, bool),
+    op: &str,
+    binding: &str,
+    args: &Map<String, Value>,
+) -> Result<FeatureBegun, ErrorObj> {
+    let fail = |code: &str, msg: &str| {
+        let mut e = err(code, msg);
+        e.extra.insert("stage".into(), Value::Null);
+        e.extra.insert("rolled_back".into(), false.into());
+        e
+    };
+    if !FEATURE_OPS.contains(&op) {
+        return Err(err(
+            "unknown_op",
+            "This zone does not offer that operation.",
+        ));
+    }
+    if !scopes.iter().any(|s| s == SCOPE) {
+        return Err(fail(
+            "scope_denied",
+            "This zone does not allow arena requests.",
+        ));
+    }
+    let Some(player) = world.binding(binding) else {
+        return Err(fail("unknown_binding", "This zone has no such binding."));
+    };
+    let player = player.to_ascii_lowercase();
+    let Some((name, mut begun)) = feature_args(op, args) else {
+        return Err(fail(
+            "bad_request",
+            "Those arguments aren't right for this operation.",
+        ));
+    };
+    let Some(record) = book.records.get(&name) else {
+        return Err(fail("not_found", "No arena of that name has a record."));
+    };
+    let owner = record.owner == player;
+    let features = world.has_global_cap(&player, crate::modules::features::CAP_FEATURES);
+    let may = if op == "remove_arena_feature" {
+        owner || features || world.has_global_cap(&player, CAP_ARENAS)
+    } else {
+        (owner || features) && listed && list.contains(&begun.id)
+    };
+    if !may {
+        return Err(fail(
+            "forbidden",
+            "Only the arena's owner or staff may do that, with a feature this zone lists for owners.",
+        ));
+    }
+    if in_flight >= super::ops::MAX_IN_FLIGHT || changing {
+        return Err(fail(
+            "busy",
+            "Another feature op is in progress; try again.",
+        ));
+    }
+    // 1. the record's state
+    if !feature_open(op, record.state) {
+        return Err(fail(
+            "wrong_state",
+            "The arena's record does not allow that now.",
+        ));
+    }
+    // 2. the per-minute limit, shared with the owner writes
+    let now = world.now();
+    let recent = world
+        .begun(&name)
+        .into_iter()
+        .filter(|&t| t + 60 > now)
+        .count();
+    if recent >= policy.writes_per_minute as usize {
+        let mut e = fail(
+            "limit_reached",
+            "Too many changes to this arena in a minute; try again soon.",
+        );
+        e.extra.insert("limit".into(), "per_minute".into());
+        return Err(e);
+    }
+    world.begin(&name, now);
+    begun.player = player;
+    Ok(begun)
 }
 
 /// Step 2: fetches what `need` names with `get` (which reads at most
@@ -1189,8 +1426,10 @@ pub fn finish(
             let Some(p) = c.pack else {
                 return fail(err("internal", "The pack was not checked."));
             };
-            // 5. no clash with the arena's other packs or what the zone serves
-            if content.packs.contains(&p.id)
+            // 5. the arena's own owner pack id (0.8.0), no clash with the
+            // arena's other packs or what the zone serves
+            if !owner_pack_id_of(&name, &p.id)
+                || content.packs.contains(&p.id)
                 || world
                     .served_pack(&p.archive())
                     .is_some_and(|s| s != p.sha256)
@@ -1268,10 +1507,10 @@ mod tests {
             _ => None,
         }
         });
-        // pack is not offered yet: ignored, with a warning
-        assert_eq!(p.writes, ["settings", "map"]);
+        // pack is offered again (zone-link 0.5.0, arena-only packs)
+        assert_eq!(p.writes, ["settings", "map", "pack"]);
         assert_eq!(p.settings.len(), 2);
-        assert_eq!(warn.len(), 7, "{warn:?}");
+        assert_eq!(warn.len(), 6, "{warn:?}");
     }
 
     #[test]

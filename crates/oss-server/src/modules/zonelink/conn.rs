@@ -757,7 +757,9 @@ fn dispatch(
 ) {
     let busy = in_flight.fetch_add(1, Ordering::SeqCst);
     let bindings = super::bindings(shared);
-    if super::features::OPS.contains(&op.as_str()) {
+    if super::features::OPS.contains(&op.as_str())
+        || super::writes::FEATURE_OPS.contains(&op.as_str())
+    {
         let link = Link {
             game: Arc::new(handle.clone()),
             scopes: cfg.scopes.clone(),

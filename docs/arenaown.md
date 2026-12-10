@@ -5,7 +5,7 @@ linked creator site, the zone makes it from a template, and the owner gets
 the group `arenaowner` in that arena, and only there. Staff decide on
 requests, suspend, archive, revive and transfer arenas from the site, and
 an owner may change some of their arena from there (owner writes). It
-implements the arena ownership part of the `zone-link` 0.4.0 spec of
+implements the arena ownership part of the `zone-link` 0.5.0 spec of
 [subspace-extensions](https://github.com/subspace-foundation/subspace-extensions)
 (`spec/zone-link.md`, "Arena ownership"); why the policy is what it is is in
 [ADR 0002](adr/0002-arena-ownership.md).
@@ -123,8 +123,8 @@ the operation, the arena and the outcome.
 
 Owner writes are off until the operator turns them on. With them, the owner
 of an active arena (or staff, with global `zonelink_arenas`) changes from
-the site some of the arena's settings, its map and its level files (LVZ).
-Owner packs are not offered yet (see [Known limits](#known-limits)). In
+the site some of the arena's settings, its map, its level files (LVZ), its
+pack and its features ([Owner features](#owner-features)). In
 `conf/global.conf`, with the defaults:
 
 ```ini
@@ -132,6 +132,7 @@ Owner packs are not offered yet (see [Known limits](#known-limits)). In
 OwnerWrites =
 OwnerSettings =
 WritesPerMinute = 20
+FeaturesMax = 5
 MapMaxBytes = 2097152
 FilesMax = 10
 FileMaxBytes = 5242880
@@ -140,9 +141,10 @@ Sources = https://subspacefoundation.com
 
 | Key | Meaning |
 |---|---|
-| `OwnerWrites` | Which kinds of write the zone takes, comma-separated: `settings`, `map`, `files`. Empty takes none. A kind not listed is refused for staff too. `pack` is ignored with a warning for now, so `set_arena_pack` is refused. |
+| `OwnerWrites` | Which kinds of write the zone takes, comma-separated: `settings`, `map`, `files`, `pack`. Empty takes none. A kind not listed is refused for staff too. |
 | `OwnerSettings` | The settings owners may change, comma-separated, each `Section:Key int <min> <max>` or `Section:Key text <max>` (for example `Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000`). Settings the link never sends (`[Modules]`, `General:Map`, `General:LevelFiles`, `General:ScoreGroup`, `General:NeedCap`, `Misc:LevelFiles`) and anything in `[Packs]` are ignored with a warning. |
 | `WritesPerMinute` | Writes begun for one arena in any 60 seconds, refused ones and staff ones included (0–65535). |
+| `FeaturesMax` | Most owner features one arena may have (0–64). |
 | `MapMaxBytes` | Largest map (at most 2 MiB). |
 | `FilesMax` | Most level files an owner adds to one arena (0–65535). |
 | `FileMaxBytes` | Largest level file (at most 8 MiB). |
@@ -194,19 +196,72 @@ one replaces it) and goes in once the arena is empty; the zone looks every
 second. Each write that succeeds appends a `changed` event to the arena log,
 which only sites that ask for them (`ready.arena_changes`) are sent.
 
+### The owner's pack
+
+`set_arena_pack` gives the arena a cosmetic pack with no scripts, listed as
+Optional in the arena's `[Packs]` (in `owner.conf`). Pack ids that start
+with `owner.` are kept for owner packs (zone-link 0.8.0, "Owner pack ids"):
+
+- an owner pack's id starts with `owner.<arena>.`, the arena's name in
+  lower case, and has more after it, such as `owner.duel.banner` for the
+  arena `duel`; any other id is refused with `pack_conflict`;
+- a feature whose pack id starts with `owner.` is refused with
+  `pack_conflict` when it is checked (install, update, `check_feature`, and
+  an owner's install of a feature not yet installed).
+
+So an owner pack can never take a feature's pack id, installed or not, or
+another arena's. Don't use the `owner.` prefix for any other pack, in
+`[Packs]` or in a module's configuration.
+
+### Arena-only packs
+
+An owner arena's packs (the owner's pack and its owner features' packs)
+that global `[Packs]` doesn't list are *arena-only*:
+
+- they are not in the pack list a client gets at login;
+- a client with `pack_list` is sent them in `PACK_LIST_ADD` when it asks to
+  enter the arena, before it enters, and when one is added to the arena
+  while it is there;
+- they are always Optional, after an update too, even when another arena
+  requires the same pack;
+- a client is never offered one outside its arena: a `PACK_WANT` for it from
+  elsewhere is answered `PACK_UNAVAILABLE`, as for any pack not offered.
+
+A session's list never loses an entry, so a player who leaves the arena
+keeps the pack in their list until they reconnect.
+
+## Owner features
+
+With `[Features] OwnerMay = listed`, the owner of an active arena may
+install, configure and remove the features on `[Features] OwnerList` in
+their arena (`install_arena_feature`, `set_arena_feature_settings`,
+`remove_arena_feature`, in scope `arenas`). A feature is installable only
+when it is on `OwnerList` and its manifest has an `[owner]` table, which
+says which settings an owner may set and within what bounds; the bundle's
+signature is checked as for any install. Each arena holds at most
+`FeaturesMax` owner features.
+
+- A feature already installed elsewhere is shared: an owner install names
+  the installed version, and any other is `wrong_version`.
+- An owner's rectangle settings (`rect:x1,y1,x2,y2`, in tiles) become regions
+  named `<module id>:<key>` for that module in that arena.
+- Removing it from the last arena removes the feature, keeping its saved
+  data.
+- `arena_content` lists the arena's owner features, in the order they were
+  first installed in it.
+- Staff with global `zonelink_features` may do the same in any owner arena,
+  and staff with `zonelink_arenas` or `zonelink_features` may remove one.
+
+Since zone-link 0.5.0, an owner's use of the old route (the feature ops of
+scope `features`) is refused with `owner_route_removed`. Staff use is
+unchanged.
+
 ## Known limits
 
 - **The arena of a suspended or archived record still loads** for a moment
   when someone asks for it by name: nobody is let in, and the empty arena
   closes as any empty arena does.
-- **Owner packs are not offered yet.** A client gets the zone's pack list
-  once, at login and before it picks an arena, and later additions can't be
-  taken back in that session. So an owner pack would be offered to every
-  player online, not only to its arena's, and a client that fetches the
-  packs it is offered would download each one. Until the extension protocol
-  can offer a pack to one arena's players only, `pack` in `OwnerWrites` is
-  ignored with a warning, `zone_info` doesn't list it, and `set_arena_pack`
-  is refused (`forbidden`). The zone-link vectors that set a pack are
-  skipped by name in `tests/zonelink_vectors.rs`.
+- **Pack-only feature bundles** are not supported yet, so the zone-link
+  vectors that install one are skipped by name.
 - **A text setting keeps no spaces at its ends**: the configuration reader
   trims them, as for any setting.

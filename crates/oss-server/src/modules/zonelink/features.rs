@@ -42,7 +42,12 @@ pub const MAX_ARENAS: usize = 64;
 /// is in progress, and while the zone is blocked.
 pub fn changes(op: &str, args: &Map<String, Value>) -> bool {
     match op {
-        "install_feature" | "update_feature" | "remove_feature" => true,
+        "install_feature"
+        | "update_feature"
+        | "remove_feature"
+        | "install_arena_feature"
+        | "set_arena_feature_settings"
+        | "remove_arena_feature" => true,
         "configure_feature" => args.get("preview") != Some(&Value::Bool(true)),
         _ => false,
     }
@@ -437,8 +442,14 @@ pub fn authorize(
     }
     let reads = matches!(req, Request::List | Request::Log { .. });
     let may = view.has_cap(&player, None, crate::modules::features::CAP_FEATURES)
-        || (reads && view.has_cap(&player, None, super::ops::CAP_ZONE))
-        || owner_may(view, &player, &req);
+        || (reads && view.has_cap(&player, None, super::ops::CAP_ZONE));
+    if !may && view.owner_may().0 && view.owns_any_active(&player) {
+        // since 0.5.0 owners use the owner feature ops only
+        return Err(no(
+            "owner_route_removed",
+            "Arena owners manage features with the owner feature ops now; update the site.",
+        ));
+    }
     if !may {
         return Err(no(
             "forbidden",
@@ -449,45 +460,6 @@ pub fn authorize(
         return Err(no("busy", "Another feature op is in progress; try again."));
     }
     Ok((player, req))
-}
-
-/// Whether `[Features] OwnerMay = listed` lets `player`, as the owner of an
-/// active arena, use this op (spec: who may change features).
-fn owner_may(view: &mut dyn ZoneView, player: &str, req: &Request) -> bool {
-    let (listed, list) = view.owner_may();
-    if !listed {
-        return false;
-    }
-    let theirs = |view: &mut dyn ZoneView, a: &str| view.owns_active(player, a);
-    let id = match req {
-        Request::List => return view.owns_any_active(player),
-        Request::Check(a) | Request::Install(a) => {
-            return list.contains(&a.id)
-                && matches!(&a.scope, Scope::Arenas(l) if l.len() == 1 && theirs(view, &l[0]));
-        }
-        Request::Configure { id, .. }
-        | Request::Update { id, .. }
-        | Request::Remove { id, .. }
-        | Request::Log { id, .. } => id,
-    };
-    if !list.contains(id) {
-        return false;
-    }
-    // an installed feature in exactly one arena of theirs
-    let Some((scope, arenas)) = view.installed(id) else {
-        return false;
-    };
-    let [arena] = arenas.as_slice() else {
-        return false;
-    };
-    if scope != "arena" || !theirs(view, arena) {
-        return false;
-    }
-    match req {
-        Request::Configure { target, .. } => target == arena,
-        Request::Log { arena: a, .. } => a.as_ref().is_none_or(|a| a == arena),
-        _ => true,
-    }
 }
 
 // ---- results -----------------------------------------------------------------
@@ -519,6 +491,24 @@ pub fn entry(r: &Record, status: &[ArenaState]) -> Value {
         "status": status.iter().map(|s| json!({
             "arena": s.arena, "state": s.state, "error": s.error,
         })).collect::<Vec<_>>(),
+    })
+}
+
+/// An owner feature entry (zone-link 0.5.0): what an owner sees of one of
+/// their arena's owner features, its pack listed there always Optional.
+pub fn owner_entry(r: &Record, arena: &str, status: &ArenaState) -> Value {
+    json!({
+        "id": r.id,
+        "version": r.version,
+        "sha256": r.sha256,
+        "name": r.name,
+        "module": r.module,
+        "pack": r.pack.as_ref().map(|p| json!({
+            "id": p.id, "version": p.version, "sha256": p.sha256, "required": false,
+        })),
+        "settings": r.settings.get(arena).cloned().unwrap_or_default(),
+        "state": status.state,
+        "error": status.error,
     })
 }
 
@@ -559,6 +549,9 @@ pub fn error(op: &str, args: &Map<String, Value>, e: &OpError) -> ErrorObj {
     }
     if !d.by.is_empty() {
         o.extra.insert("by".into(), d.by.clone().into());
+    }
+    if let Some(l) = d.limit {
+        o.extra.insert("limit".into(), l.into());
     }
     o
 }

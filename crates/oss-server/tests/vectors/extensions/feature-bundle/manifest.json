@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "feature-bundle",
-  "spec_version": "0.1.0",
+  "spec_version": "0.4.0",
   "description": "Parsing feature.toml (parse_feature).",
   "cases": [
     {
@@ -72,7 +72,8 @@
                   "OldMode"
                 ]
               }
-            }
+            },
+            "owner": null
           }
         }
       }
@@ -112,14 +113,15 @@
                 "arena"
               ]
             },
-            "migrate": {}
+            "migrate": {},
+            "owner": null
           }
         }
       }
     },
     {
-      "id": "pack-only",
-      "description": "A pack-only manifest whose server half is a native capability.",
+      "id": "pack-native",
+      "description": "A manifest with a pack whose server half is a native capability.",
       "section": "manifest-fields",
       "op": "parse_feature",
       "input": {
@@ -159,10 +161,97 @@
                 "arena"
               ]
             },
-            "migrate": {}
+            "migrate": {},
+            "owner": null
           }
         }
       }
+    },
+    {
+      "id": "pack-only",
+      "description": "A pack-only manifest: a pack and nothing for the server.",
+      "section": "pack-only-bundles",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "feature": {
+            "id": "example.beacon-run",
+            "version": "0.2.0",
+            "name": "Beacon run",
+            "summary": "Carry the beacon through every gate before time runs out.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": null,
+            "pack": {
+              "id": "example.beacon-hud",
+              "version": "0.2.0",
+              "sha256": "abababababababababababababababababababababababababababababababab",
+              "cosmetic": false
+            },
+            "requires": {
+              "server_api": null,
+              "client_api": ">=0.14",
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ]
+            },
+            "migrate": {},
+            "owner": null
+          }
+        }
+      }
+    },
+    {
+      "id": "pack-only-ledger",
+      "description": "A pack-only manifest cannot ask for ledger access.",
+      "section": "pack-only-bundles",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[uses]\nledger = { earn_per_player_hour = 10 }\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "ledger_not_required",
+          "where": "uses.ledger",
+          "message": "[uses] ledger needs \"ledger\" in [requires] server."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "pack-only-server-api",
+      "description": "A pack-only manifest cannot name a server API.",
+      "section": "pack-only-bundles",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nserver_api = \">=0.4\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_requires",
+          "where": "requires.server_api",
+          "message": "requires.server_api is only for a bundle with a module."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
     },
     {
       "id": "unknown-field-ignored",
@@ -199,7 +288,8 @@
                 "arena"
               ]
             },
-            "migrate": {}
+            "migrate": {},
+            "owner": null
           }
         }
       }

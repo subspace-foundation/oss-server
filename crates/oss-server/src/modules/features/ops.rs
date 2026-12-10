@@ -140,6 +140,8 @@ pub struct Detail {
     pub unmet: Vec<Unmet>,
     pub settings: Vec<SettingProblem>,
     pub by: Vec<String>,
+    /// For `limit_reached`: which limit.
+    pub limit: Option<&'static str>,
 }
 
 impl OpError {
@@ -544,6 +546,29 @@ struct Checked {
 /// Settings by target (`zone` or an arena), key → value.
 type Targets = BTreeMap<String, BTreeMap<String, String>>;
 
+/// Checking step 2.3 (zone-link 0.8.0, Owner pack ids): a feature's pack id
+/// never starts with `owner.`, which owner packs keep for themselves
+/// (`pack_conflict`).
+fn owner_pack_clash(checked: &CheckedBundle) -> Result<(), OpError> {
+    let Some(pack) = &checked.feature.pack else {
+        return Ok(());
+    };
+    if pack
+        .id
+        .starts_with(crate::modules::zonelink::writes::OWNER_PACK_PREFIX)
+    {
+        return Err(OpError::new(
+            "pack_conflict",
+            Some("checking"),
+            format!(
+                "The pack id {} starts with owner., which only arenas' owner packs use.",
+                pack.id
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// `checking`, steps 1–5. `targets` gives the settings each target will
 /// have from the checked bundle (for an update, after migrating).
 #[allow(clippy::too_many_arguments)]
@@ -572,6 +597,7 @@ fn checking(
             format!("The bundle is {} {}, not {id} {version}.", f.id, f.version),
         ));
     }
+    owner_pack_clash(&checked)?;
     let scope_name = match scope {
         Scope::Zone => "zone",
         Scope::Arenas(_) => "arena",
@@ -596,11 +622,16 @@ fn checking(
     let settings = targets(&checked);
     let arenas = arenas_of(zone, p, scope);
     let values = |a: &str| merged(settings.get("zone"), settings.get(a));
+    let owner = checked.feature.owner.as_ref();
     let per_arena: BTreeMap<String, (BTreeMap<String, String>, BTreeSet<String>)> = arenas
         .iter()
         .map(|a| {
             let regions = sandbox::arena_regions(zone, a).into_keys().collect();
-            (a.clone(), (values(a), regions))
+            let view = match module {
+                Some(m) => with_rects(m, owner, values(a), regions),
+                None => (values(a), regions),
+            };
+            (a.clone(), view)
         })
         .collect();
     let problems = sandbox::check_settings(module, requested, &per_arena);
@@ -758,6 +789,8 @@ fn new_record(c: &Checked, scope: &Scope, pack_required: bool) -> Record {
         requires_features: f.requires.features.clone(),
         uses: (&f.uses).into(),
         settings: c.settings.clone(),
+        owner_arenas: Vec::new(),
+        owner_order: BTreeMap::new(),
     }
 }
 
@@ -1054,11 +1087,14 @@ pub fn update(
             );
         }
     };
-    let record = new_record(
+    let mut record = new_record(
         &c,
         &scope_of(&installed),
         installed.pack.as_ref().is_some_and(|p| p.required),
     );
+    // owner arenas stay owner arenas, their pack Optional (zone-link 0.5.0)
+    record.owner_arenas = installed.owner_arenas.clone();
+    record.owner_order = installed.owner_order.clone();
     let old = records.clone();
     records.insert(record.id.clone(), record.clone());
     // the old version's folder goes only once the new one runs
@@ -1147,14 +1183,17 @@ pub fn configure(zone: &mut Zone, who: Who, req: Configure, done: Done<(Vec<Chan
         } else {
             vec![req.target.clone()]
         };
+        let owner = installed_owner(&p, &installed);
         let per_arena = covered
             .iter()
             .map(|a| {
                 let v = merged(record.settings.get("zone"), record.settings.get(a));
-                (
-                    a.clone(),
-                    (v, sandbox::arena_regions(zone, a).into_keys().collect()),
-                )
+                let regions = sandbox::arena_regions(zone, a).into_keys().collect();
+                let view = match &manifest {
+                    Some(m) => with_rects(m, owner.as_ref(), v, regions),
+                    None => (v, regions),
+                };
+                (a.clone(), view)
             })
             .collect();
         // a null only removes a key, so an undeclared key may go
@@ -1342,6 +1381,731 @@ fn delete_saved_data(zone: &Zone, module: &str) {
     }
 }
 
+// ---- owner features (zone-link 0.5.0) ------------------------------------
+
+/// `install_arena_feature`: a feature in one owner's arena. `bundle.bytes`
+/// is empty when the feature is installed already: a shared install
+/// fetches nothing.
+#[derive(Debug, Clone)]
+pub struct OwnerInstall {
+    pub arena: String,
+    pub id: String,
+    pub version: String,
+    pub bundle: Bundle,
+    pub settings: BTreeMap<String, String>,
+}
+
+/// `set_arena_feature_settings`. A `None` removes the key.
+#[derive(Debug, Clone)]
+pub struct OwnerSet {
+    pub arena: String,
+    pub id: String,
+    pub settings: BTreeMap<String, Option<String>>,
+}
+
+/// `remove_arena_feature`.
+#[derive(Debug, Clone)]
+pub struct OwnerRemove {
+    pub arena: String,
+    pub id: String,
+}
+
+/// Whether the arena's record still lets the op happen, asked again in its
+/// turn (`wrong_state` if not).
+pub type StillOpen = Box<dyn Fn(&Zone) -> bool + Send>;
+
+fn limit(which: &'static str, message: &str) -> OpError {
+    let mut e = OpError::new("limit_reached", None, message);
+    e.detail.limit = Some(which);
+    e
+}
+
+/// `install_arena_feature`'s own checks before any fetch, step 4: gives the
+/// installed record, for a shared install.
+fn owner_install_state(
+    records: &Records,
+    req: &OwnerInstall,
+    features_max: u32,
+) -> Result<Option<Record>, OpError> {
+    let installed = records.get(&req.id);
+    if let Some(r) = installed
+        && (r.scope == "zone" || r.arenas.contains(&req.arena))
+    {
+        return Err(OpError::new(
+            "already_installed",
+            None,
+            format!("{} already runs in {}.", req.id, req.arena),
+        ));
+    }
+    if let Some(r) = installed {
+        if r.version != req.version || r.sha256 != req.bundle.sha256 {
+            let mut e = OpError::new(
+                "wrong_version",
+                None,
+                format!(
+                    "{} is installed at {}; an owner adds their arena at that version and archive.",
+                    r.id, r.version
+                ),
+            );
+            e.detail.arena = None;
+            return Err(e);
+        }
+        if r.arenas.len() >= 64 {
+            return Err(limit(
+                "arenas",
+                "The feature runs in as many arenas as it may.",
+            ));
+        }
+    }
+    let n = records
+        .values()
+        .filter(|r| r.owner_arenas.contains(&req.arena))
+        .count();
+    if n >= features_max as usize {
+        return Err(limit(
+            "features",
+            "The arena has as many owner features as it may.",
+        ));
+    }
+    Ok(installed.cloned())
+}
+
+/// `owner_install_state` on the installed features now: the checks the
+/// link makes before fetching. Gives whether the feature is installed (and
+/// so needs no fetch).
+pub fn admit_owner_install(
+    zone: &Zone,
+    req: &OwnerInstall,
+    features_max: u32,
+) -> Result<bool, OpError> {
+    let p = paths(zone);
+    let records = records(&p, None)?;
+    owner_install_state(&records, req, features_max).map(|r| r.is_some())
+}
+
+/// The installed feature `id` if `arena` is one of its owner arenas
+/// (`not_installed` otherwise).
+fn owner_feature(records: &Records, id: &str, arena: &str) -> Result<Record, OpError> {
+    records
+        .get(id)
+        .filter(|r| r.owner_arenas.iter().any(|a| a == arena))
+        .cloned()
+        .ok_or_else(|| {
+            OpError::new(
+                "not_installed",
+                None,
+                format!("{id} is not an owner feature of {arena}."),
+            )
+        })
+}
+
+/// The steps before an owner op's fetch or turn that need the features
+/// store: `blocked`, then the op's own checks that read the installed
+/// features (`not_installed`, `in_use`).
+pub fn admit_owner(zone: &Zone, op: &str, id: &str, arena: &str) -> Result<(), OpError> {
+    let p = paths(zone);
+    may_change(zone, &p)?;
+    if op == "install_arena_feature" {
+        return Ok(());
+    }
+    let records = records(&p, None)?;
+    let r = owner_feature(&records, id, arena)?;
+    if op == "remove_arena_feature" && r.arenas.len() == 1 {
+        in_use(&records, id)?;
+    }
+    Ok(())
+}
+
+/// `in_use`: other installed features require `id`.
+fn in_use(records: &Records, id: &str) -> Result<(), OpError> {
+    let by: Vec<String> = records
+        .values()
+        .filter(|r| {
+            r.requires_features
+                .iter()
+                .filter_map(|e| bundle::feature_requirement(e))
+                .any(|(rid, _)| rid == id)
+        })
+        .map(|r| r.id.clone())
+        .collect();
+    if by.is_empty() {
+        return Ok(());
+    }
+    let mut e = OpError::new(
+        "in_use",
+        None,
+        format!("Other installed features require {id}."),
+    );
+    e.detail.by = by;
+    Err(e)
+}
+
+/// An installed feature's bundle, checked again from its unpacked folder.
+fn installed_bundle(
+    p: &Paths,
+    r: &Record,
+    stage: Option<&'static str>,
+) -> Result<CheckedBundle, OpError> {
+    let files = store::read_tree(&p.unpacked(&r.id, &r.version))
+        .map_err(|e| OpError::internal(stage, format!("can't read the installed bundle: {e}")))?;
+    let hash: [u8; 32] = from_hex(&r.sha256)
+        .ok()
+        .and_then(|h| h.try_into().ok())
+        .unwrap_or_default();
+    bundle::check_files(files, hash).map_err(|p| {
+        let mut e = OpError::new("invalid_bundle", stage, p.message.clone());
+        e.detail.check = Some(p);
+        e
+    })
+}
+
+/// An arena's settings and region names as the schema checks see them
+/// (zone-link 0.5.0): the value of each `region` setting `[owner]` names
+/// that is a rectangle, whoever wrote it, stands for a region of the
+/// module's own, `<module id>:<key>`.
+fn with_rects(
+    m: &settings::Manifest,
+    owner: Option<&bundle::Owner>,
+    mut values: BTreeMap<String, String>,
+    mut regions: BTreeSet<String>,
+) -> (BTreeMap<String, String>, BTreeSet<String>) {
+    let Some(owner) = owner else {
+        return (values, regions);
+    };
+    for s in &m.settings {
+        let named = owner
+            .settings
+            .iter()
+            .any(|(o, _)| o.eq_ignore_ascii_case(&s.key));
+        if s.kind != settings::Kind::Region || !named {
+            continue;
+        }
+        let rect = values
+            .iter()
+            .find(|(k, v)| {
+                k.eq_ignore_ascii_case(&s.key) && crate::lua::map::parse_rect(v).is_some()
+            })
+            .map(|(k, _)| k.clone());
+        if let Some(k) = rect {
+            let name = format!("{}:{}", m.id, s.key);
+            regions.insert(name.clone());
+            values.insert(k, name);
+        }
+    }
+    (values, regions)
+}
+
+/// The `[owner]` table of an installed feature's bundle.
+fn installed_owner(p: &Paths, r: &Record) -> Option<bundle::Owner> {
+    let text = std::fs::read_to_string(p.unpacked(&r.id, &r.version).join("feature.toml")).ok()?;
+    bundle::parse_feature(&text).ok()?.owner
+}
+
+/// Whether an owner's value fits what `[owner]` lets them set (the schema
+/// checks the rest).
+fn owner_fits(kind: &settings::Kind, l: &bundle::OwnerLimits, value: &str) -> bool {
+    use settings::Kind;
+    let num_ok =
+        |x: f64| l.min.is_none_or(|m| x >= m.as_f64()) && l.max.is_none_or(|m| x <= m.as_f64());
+    match kind {
+        Kind::Int { .. } => value.trim().parse::<i64>().is_ok_and(|x| num_ok(x as f64)),
+        Kind::Number { .. } => value.trim().parse::<f64>().is_ok_and(num_ok),
+        // bytes, as a text setting's own `max` (lua-server-api, Settings)
+        Kind::Text { .. } => l.max.is_none_or(|m| value.len() as f64 <= m.as_f64()),
+        Kind::Choice(_) => l
+            .choices
+            .as_ref()
+            .is_none_or(|c| c.iter().any(|c| c.eq_ignore_ascii_case(value.trim()))),
+        _ => true,
+    }
+}
+
+/// An owner's settings problems (zone-link, Owner feature settings): keys
+/// the module does not declare (`unknown`), then keys `[owner]` does not
+/// name (`not_owner`), each in byte order; then for the arena, in the
+/// schema's order, what the schema refuses and what an owner gave outside
+/// `[owner]`'s limits (`invalid`), and map-bound settings left with no
+/// value (`unbound`). A rectangle is a region for a `region` setting
+/// `[owner]` names.
+fn owner_problems(
+    zone: &Zone,
+    manifest: Option<&settings::Manifest>,
+    owner: &bundle::Owner,
+    arena: &str,
+    given: &BTreeMap<String, Option<String>>,
+    after: &BTreeMap<String, String>,
+) -> Vec<SettingProblem> {
+    let declared = |k: &str| {
+        manifest.is_some_and(|m| m.settings.iter().any(|s| s.key.eq_ignore_ascii_case(k)))
+    };
+    let named = |k: &str| {
+        owner
+            .settings
+            .iter()
+            .find(|(o, _)| o.eq_ignore_ascii_case(k))
+    };
+    let mut out: Vec<SettingProblem> = Vec::new();
+    for k in given.keys().filter(|k| !declared(k)) {
+        out.push(SettingProblem {
+            arena: None,
+            key: k.clone(),
+            problem: "unknown",
+        });
+    }
+    for k in given.keys().filter(|k| declared(k) && named(k).is_none()) {
+        out.push(SettingProblem {
+            arena: None,
+            key: k.clone(),
+            problem: "not_owner",
+        });
+    }
+    let Some(m) = manifest else {
+        return out;
+    };
+    let regions = sandbox::arena_regions(zone, arena).into_keys().collect();
+    let (values, regions) = with_rects(m, Some(owner), after.clone(), regions);
+    let per_arena = BTreeMap::from([(arena.to_string(), (values, regions))]);
+    let schema = sandbox::check_settings(Some(m), &BTreeSet::new(), &per_arena);
+    for s in &m.settings {
+        let problem = schema
+            .iter()
+            .find(|p| p.key == s.key)
+            .map(|p| p.problem)
+            .or_else(|| {
+                let (gk, v) = given.iter().find(|(k, _)| k.eq_ignore_ascii_case(&s.key))?;
+                let v = v.as_ref()?;
+                let (_, l) = named(gk)?;
+                (!owner_fits(&s.kind, l, v)).then_some("invalid")
+            });
+        if let Some(problem) = problem {
+            out.push(SettingProblem {
+                arena: Some(arena.to_string()),
+                key: s.key.clone(),
+                problem,
+            });
+        }
+    }
+    out
+}
+
+fn bad_settings(problems: Vec<SettingProblem>) -> OpError {
+    let mut e = OpError::new(
+        "bad_settings",
+        Some("checking"),
+        "The settings do not fit what an owner may set.",
+    );
+    e.detail.settings = problems;
+    e
+}
+
+fn moved_on() -> OpError {
+    OpError::new(
+        "wrong_state",
+        Some("installing"),
+        "The arena's record changed while the op ran; it can no longer be changed.",
+    )
+}
+
+/// `install_arena_feature`, from `fetching`'s checks on: the stages in this
+/// arena only. The first owner installs the feature with scope `arena`;
+/// later owners add their arena to the same install.
+pub fn owner_install(
+    zone: &mut Zone,
+    who: Who,
+    req: OwnerInstall,
+    features_max: u32,
+    still: StillOpen,
+    done: Done<Record>,
+) {
+    let p = paths(zone);
+    let op = "install_arena_feature";
+    let mut from: Option<String> = None;
+    let result = (|| {
+        let records = records(&p, None)?;
+        // the installed features may have changed while it fetched
+        let installed = owner_install_state(&records, &req, features_max).map_err(|mut e| {
+            e.stage = Some("installing");
+            e
+        })?;
+        from = installed.as_ref().map(|r| r.version.clone());
+        let checked = match &installed {
+            None => {
+                if req.bundle.bytes.is_empty() {
+                    return Err(OpError::new(
+                        "wrong_version",
+                        Some("installing"),
+                        "The feature was removed while the op ran; try again.",
+                    ));
+                }
+                fetched(zone, &req.bundle)?;
+                stage(zone, "checking");
+                bundle::check_feature(&req.bundle.bytes).map_err(|p| {
+                    let mut e = OpError::new("invalid_bundle", Some("checking"), p.message.clone());
+                    e.detail.check = Some(p);
+                    e
+                })?
+            }
+            Some(r) => {
+                // the zone holds the archive: its signature, against the keys now
+                let hash: [u8; 32] = from_hex(&r.sha256)
+                    .ok()
+                    .and_then(|h| h.try_into().ok())
+                    .unwrap_or_default();
+                bundle::verify_signature(&hash, &req.bundle.signature, &trusted_keys(zone))
+                    .map_err(|p| {
+                        let mut e =
+                            OpError::new("signature_rejected", Some("fetching"), p.message.clone());
+                        e.detail.check = Some(p);
+                        e
+                    })?;
+                stage(zone, "checking");
+                installed_bundle(&p, r, Some("checking"))?
+            }
+        };
+        const STAGE: Option<&str> = Some("checking");
+        let f = &checked.feature;
+        if f.id != req.id || f.version != req.version {
+            return Err(OpError::new(
+                "bundle_mismatch",
+                STAGE,
+                format!(
+                    "The bundle is {} {}, not {} {}.",
+                    f.id, f.version, req.id, req.version
+                ),
+            ));
+        }
+        let Some(owner) = f.owner.clone() else {
+            return Err(OpError::new(
+                "not_for_owners",
+                STAGE,
+                "The bundle has no [owner] table: it is for the zone's staff only.",
+            ));
+        };
+        if installed.is_none() {
+            owner_pack_clash(&checked)?;
+        }
+        let module = checked.module.as_ref().map(|m| &m.manifest);
+        if installed.is_none() {
+            let unmet = bundle::resolve(
+                f,
+                module.map(|m| m.id.as_str()),
+                module.map(|m| m.api.as_str()),
+                &zone_view(zone, &p, &records),
+                "arena",
+            );
+            if !unmet.is_empty() {
+                let mut e = OpError::new(
+                    "unmet",
+                    STAGE,
+                    "The bundle does not resolve against the zone.",
+                );
+                e.detail.unmet = unmet;
+                return Err(e);
+            }
+        }
+        let given: BTreeMap<String, Option<String>> = req
+            .settings
+            .iter()
+            .map(|(k, v)| (k.clone(), Some(v.clone())))
+            .collect();
+        let problems = owner_problems(zone, module, &owner, &req.arena, &given, &req.settings);
+        if !problems.is_empty() {
+            return Err(bad_settings(problems));
+        }
+        if let Some(m) = &checked.module {
+            let extra = zone
+                .res
+                .get::<super::LoadCheckSource>()
+                .map(|s| s.0.clone());
+            let sha = hex(&checked.archive_sha256);
+            let a = &req.arena;
+            let failed = match extra.as_ref().and_then(|c| c.check(zone, &sha, a)) {
+                Some(why) => Err(why),
+                None => sandbox::throwaway(m, a, &req.settings, sandbox::arena_regions(zone, a)),
+            };
+            if let Err(why) = failed {
+                let mut e = OpError::new(
+                    "load_failed",
+                    STAGE,
+                    format!("The module failed in a throwaway host for arena {a}: {why}"),
+                );
+                e.detail.arena = Some(a.clone());
+                return Err(e);
+            }
+        }
+        if !still(zone) {
+            return Err(moved_on());
+        }
+        Ok((records, installed, checked))
+    })();
+    let (mut records, installed, checked) = match result {
+        Ok(v) => v,
+        Err(e) => {
+            return refuse(
+                zone,
+                &p,
+                &who,
+                op,
+                &req.id,
+                from.as_deref(),
+                Some(&req.version),
+                Some(&req.bundle.sha256),
+                e,
+                done,
+            );
+        }
+    };
+    let old = records.clone();
+    let arena = req.arena.clone();
+    let next = 1 + records
+        .values()
+        .filter_map(|r| r.owner_order.get(&arena))
+        .max()
+        .copied()
+        .unwrap_or(0);
+    let (record, plan) = match &installed {
+        None => {
+            let c = Checked {
+                bundle: checked,
+                settings: BTreeMap::from([(arena.clone(), req.settings.clone())]),
+            };
+            let mut r = new_record(&c, &Scope::Arenas(vec![arena.clone()]), false);
+            r.owner_arenas = vec![arena.clone()];
+            r.owner_order = BTreeMap::from([(arena.clone(), next)]);
+            records.insert(r.id.clone(), r.clone());
+            let plan = plan_for(&p, &c.bundle, &r, &old, records, Vec::new());
+            (r, plan)
+        }
+        Some(installed) => {
+            let mut r = installed.clone();
+            r.arenas.push(arena.clone());
+            r.owner_arenas.push(arena.clone());
+            r.owner_order.insert(arena.clone(), next);
+            r.settings.insert(arena.clone(), req.settings.clone());
+            records.insert(r.id.clone(), r.clone());
+            let plan = Plan {
+                records,
+                unpack: None,
+                archive: None,
+                live: Vec::new(),
+                module: r.module.clone(),
+                remove_after: Vec::new(),
+                old_live: BTreeMap::new(),
+            };
+            (r, plan)
+        }
+    };
+    let tx = Tx {
+        op,
+        who,
+        id: record.id.clone(),
+        from: installed.map(|r| r.version),
+        to: Some(record.version.clone()),
+        sha256: Some(record.sha256.clone()),
+    };
+    let r2 = record.clone();
+    apply(
+        zone,
+        p,
+        tx,
+        plan,
+        Box::new(move |z, r| done(z, r.map(|()| r2))),
+    );
+}
+
+/// `set_arena_feature_settings`: the arena's own settings for one of its
+/// owner features, as `configure_feature` sets them, checked as an owner's.
+pub fn owner_set(
+    zone: &mut Zone,
+    who: Who,
+    req: OwnerSet,
+    still: StillOpen,
+    done: Done<(Vec<Change>, Record)>,
+) {
+    let p = paths(zone);
+    let op = "set_arena_feature_settings";
+    let mut known: Option<(String, String)> = None;
+    let result = (|| {
+        let records = records(&p, None)?;
+        let installed = owner_feature(&records, &req.id, &req.arena)?;
+        known = Some((installed.version.clone(), installed.sha256.clone()));
+        let before = installed
+            .settings
+            .get(&req.arena)
+            .cloned()
+            .unwrap_or_default();
+        let mut after = before.clone();
+        apply_changes(&mut after, &req.settings);
+        let mut keys: BTreeSet<&String> = before.keys().collect();
+        keys.extend(after.keys());
+        let changes: Vec<Change> = keys
+            .into_iter()
+            .filter(|k| before.get(*k) != after.get(*k))
+            .map(|k| Change {
+                key: k.clone(),
+                old: before.get(k).cloned(),
+                new: after.get(k).cloned(),
+            })
+            .collect();
+        let b = installed_bundle(&p, &installed, Some("checking"))?;
+        // a version without [owner] lets the owner only remove it
+        let owner = b.feature.owner.clone().unwrap_or_default();
+        let problems = owner_problems(
+            zone,
+            b.module.as_ref().map(|m| &m.manifest),
+            &owner,
+            &req.arena,
+            &req.settings,
+            &after,
+        );
+        if !problems.is_empty() {
+            return Err(bad_settings(problems));
+        }
+        if !still(zone) {
+            return Err(moved_on());
+        }
+        let mut record = installed;
+        record.settings.insert(req.arena.clone(), after);
+        Ok((records, changes, record))
+    })();
+    let (mut records, changes, record) = match result {
+        Ok(v) => v,
+        Err(e) => {
+            let (v, sha) = known.unzip();
+            return refuse(
+                zone,
+                &p,
+                &who,
+                op,
+                &req.id,
+                v.as_deref(),
+                v.as_deref(),
+                sha.as_deref(),
+                e,
+                done,
+            );
+        }
+    };
+    records.insert(record.id.clone(), record.clone());
+    let plan = Plan {
+        records,
+        unpack: None,
+        archive: None,
+        live: Vec::new(),
+        module: record.module.clone(),
+        remove_after: Vec::new(),
+        old_live: BTreeMap::new(),
+    };
+    let tx = Tx {
+        op,
+        who,
+        id: record.id.clone(),
+        from: Some(record.version.clone()),
+        to: Some(record.version.clone()),
+        sha256: Some(record.sha256.clone()),
+    };
+    apply(
+        zone,
+        p,
+        tx,
+        plan,
+        Box::new(move |z, r| done(z, r.map(|()| (changes, record)))),
+    );
+}
+
+/// `remove_arena_feature`: the arena loses one of its owner features; with
+/// the last arena the feature goes, as `remove_feature` without
+/// `delete_data`, its saved data kept.
+pub fn owner_remove(zone: &mut Zone, who: Who, req: OwnerRemove, still: StillOpen, done: Done<()>) {
+    let p = paths(zone);
+    let op = "remove_arena_feature";
+    let result = (|| {
+        let records = records(&p, None)?;
+        let installed = owner_feature(&records, &req.id, &req.arena)?;
+        let last = installed.arenas.len() == 1;
+        if last {
+            in_use(&records, &req.id)?;
+        }
+        if !still(zone) {
+            let mut e = moved_on();
+            e.stage = None;
+            return Err(e);
+        }
+        Ok((records, installed, last))
+    })();
+    let (mut records, installed, last) = match result {
+        Ok(v) => v,
+        Err(e) => return refuse(zone, &p, &who, op, &req.id, None, None, None, e, done),
+    };
+    let old = records.clone();
+    let plan = if last {
+        records.remove(&installed.id);
+        let live: Vec<(String, Option<PathBuf>)> =
+            installed.module.iter().map(|m| (m.clone(), None)).collect();
+        Plan {
+            old_live: old_live(&p, &old, &live),
+            records,
+            unpack: None,
+            archive: None,
+            live,
+            module: None,
+            remove_after: vec![p.unpacked(&installed.id, &installed.version)],
+        }
+    } else {
+        let mut r = installed.clone();
+        r.arenas.retain(|a| a != &req.arena);
+        r.owner_arenas.retain(|a| a != &req.arena);
+        r.owner_order.remove(&req.arena);
+        r.settings.remove(&req.arena);
+        records.insert(r.id.clone(), r);
+        Plan {
+            records,
+            unpack: None,
+            archive: None,
+            live: Vec::new(),
+            module: None,
+            remove_after: Vec::new(),
+            old_live: BTreeMap::new(),
+        }
+    };
+    let tx = Tx {
+        op,
+        who,
+        id: installed.id.clone(),
+        from: Some(installed.version.clone()),
+        to: None,
+        sha256: Some(installed.sha256.clone()),
+    };
+    apply(zone, p, tx, plan, done);
+}
+
+/// What an owner sees of their arena's owner features (zone-link, owner
+/// feature entries), by id.
+/// The arena's owner features, in the order they were first installed in
+/// it, each with its state there.
+pub fn owner_entries(zone: &Zone, arena: &str) -> Vec<(Record, ArenaState)> {
+    let Ok(l) = list(zone) else {
+        return Vec::new();
+    };
+    let mut features = l.features;
+    features.sort_by_key(|(r, _)| r.owner_order.get(arena).copied().unwrap_or(u64::MAX));
+    features
+        .into_iter()
+        .filter(|(r, _)| r.owner_arenas.iter().any(|a| a == arena))
+        .map(|(r, states)| {
+            let st = states
+                .into_iter()
+                .find(|s| s.arena == arena)
+                .unwrap_or(ArenaState {
+                    arena: arena.to_string(),
+                    state: "stopped",
+                    error: None,
+                });
+            (r, st)
+        })
+        .collect()
+}
+
 // ---- listing ---------------------------------------------------------------
 
 /// One arena's state for a feature.
@@ -1489,6 +2253,26 @@ fn plan_for(
     }
 }
 
+/// Writes the config files the store manages as the installed records
+/// say, and reloads: for tests and the conformance vectors, which set
+/// records up by hand.
+#[doc(hidden)]
+pub fn render_records(zone: &mut Zone) -> std::io::Result<()> {
+    let p = paths(zone);
+    let records = store::read_records(&p)?;
+    for (path, bytes) in render(zone, &p, &records)? {
+        match bytes {
+            Some(b) => store::write_durably(&path, &b)?,
+            None => match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            },
+        }
+    }
+    arenaman::reload_config(zone);
+    Ok(())
+}
+
 /// The config files the store manages, with their new bytes (`None`:
 /// remove the file), for those that change; and the records file.
 fn render(
@@ -1533,8 +2317,11 @@ fn render(
         .into_iter()
         .chain(conf::pack_ids(&gget("Optional")))
         .collect();
+    // a pack that only owner arenas list is offered as theirs, never in the
+    // zone's list (zone-link 0.5.0, arena-only packs)
     let packs: Vec<(String, String)> = records
         .values()
+        .filter(|r| !r.arena_only_pack())
         .filter_map(pack_of)
         .map(|(i, v, _)| (i, v))
         .collect();
@@ -1594,9 +2381,12 @@ fn render(
             .chain(conf::pack_ids(&get("Packs", "Optional")))
             .collect();
         for (key, required) in [("Required", true), ("Optional", false)] {
+            // an owner arena lists a feature's pack Optional, always
             let list: Vec<(String, String)> = reached
                 .iter()
-                .filter_map(|r| pack_of(r))
+                .filter_map(|r| {
+                    pack_of(r).map(|(i, v, req)| (i, v, req && !r.owner_arenas.contains(&n)))
+                })
                 .filter(|(_, _, req)| *req == required)
                 .map(|(i, v, _)| (i, v))
                 .filter(|(i, _)| !taken.contains(i))
@@ -1914,7 +2704,12 @@ fn succeed(zone: &mut Zone, p: &Paths, tx: &Tx, remove_after: &[PathBuf], finish
     // only now, past the point it could be rolled back (a journal left on
     // disk would be at the next start), are players in the zone told of a
     // pack it added (zone-link, Applying)
-    if gone.is_ok() && matches!(tx.op, "install_feature" | "update_feature") {
+    if gone.is_ok()
+        && matches!(
+            tx.op,
+            "install_feature" | "update_feature" | "install_arena_feature"
+        )
+    {
         crate::modules::extension::announce_catalogue(zone);
     }
 }

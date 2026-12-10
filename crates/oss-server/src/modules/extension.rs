@@ -314,6 +314,10 @@ struct Catalog {
     pack_wait: u64,
     /// Packs in the order they joined, with whether any list requires them.
     packs: Vec<(Arc<ZonePack>, bool)>,
+    /// Arena-only packs (zone-link 0.5.0): listed by owner arenas only, never
+    /// by global `[Packs]`. Offered only to players entering or in an arena
+    /// that lists them, always optional.
+    arena_only: Vec<Arc<ZonePack>>,
     /// Listed packs that failed their checks: id, version and why.
     failed: Vec<(String, String, String)>,
 }
@@ -324,8 +328,10 @@ fn catalog_pack(zone: &Zone, r: &PackRef) -> Option<Arc<ZonePack>> {
     zone.res.get::<Catalog>().and_then(|c| {
         c.packs
             .iter()
-            .find(|(p, _)| p.pack_id == r.pack_id && p.version == version)
-            .map(|(p, _)| p.clone())
+            .map(|(p, _)| p)
+            .chain(c.arena_only.iter())
+            .find(|p| p.pack_id == r.pack_id && p.version == version)
+            .cloned()
     })
 }
 
@@ -334,6 +340,16 @@ fn catalog_pack(zone: &Zone, r: &PackRef) -> Option<Arc<ZonePack>> {
 /// A required pack that fails is an error in the log, an optional one a
 /// warning. `[Packs]` parsing already refused a pack id listed twice.
 fn load_pack(zone: &mut Zone, r: &PackRef, required: bool) -> Option<Arc<ZonePack>> {
+    load_pack_as(zone, r, required, false)
+}
+
+/// [`load_pack`], into the arena-only packs when `arena_only`.
+fn load_pack_as(
+    zone: &mut Zone,
+    r: &PackRef,
+    required: bool,
+    arena_only: bool,
+) -> Option<Arc<ZonePack>> {
     let version = parse_version(&r.version)?;
     let dir = zone.res.get_or_default::<Catalog>().dir.clone();
     let path = dir.join(format!("{}-{}.zip", r.pack_id, r.version));
@@ -393,11 +409,13 @@ fn load_pack(zone: &mut Zone, r: &PackRef, required: bool) -> Option<Arc<ZonePac
         cosmetic,
         blob,
     });
-    tracing::info!(target: "extension", pack = %r.pack_id, version = %r.version, "pack loaded");
-    zone.res
-        .get_or_default::<Catalog>()
-        .packs
-        .push((pack.clone(), required));
+    tracing::info!(target: "extension", pack = %r.pack_id, version = %r.version, arena_only, "pack loaded");
+    let c = zone.res.get_or_default::<Catalog>();
+    if arena_only {
+        c.arena_only.push(pack.clone());
+    } else {
+        c.packs.push((pack.clone(), required));
+    }
     Some(pack)
 }
 
@@ -419,6 +437,19 @@ fn refresh_catalog(zone: &mut Zone) {
         .map(|r| (r, true))
         .chain(setting.optional.iter().map(|r| (r, false)));
     for (r, required) in listed {
+        // an arena-only pack global [Packs] now lists is offered as any pack is
+        let version = parse_version(&r.version);
+        if let Some(c) = zone.res.get_mut::<Catalog>()
+            && let Some(i) = c
+                .arena_only
+                .iter()
+                .position(|p| p.pack_id == r.pack_id && Some(p.version) == version)
+        {
+            let p = c.arena_only.remove(i);
+            let required = required && !p.cosmetic;
+            c.packs.push((p, required));
+            continue;
+        }
         if catalog_pack(zone, r).is_none() && failed_pack(zone, r).is_none() {
             load_pack(zone, r, required);
         }
@@ -466,6 +497,8 @@ struct ArenaPacks {
     /// `[Packs]` was invalid or a required pack couldn't be loaded: nobody
     /// can satisfy this arena.
     broken: bool,
+    /// Its arena-only packs, offered to players entering or in it.
+    only: Vec<Arc<ZonePack>>,
 }
 
 /// Marks a player whose `CAPS_ACK` granted `positions_ext`: from then on it
@@ -724,6 +757,8 @@ impl ArenaEntryGate for Gate {
 /// `arenaperm`'s refusal: tell the player and send them to the first running
 /// arena they can enter.
 fn on_pre_enter(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
+    // its arena-only packs, before the player enters (zone-link 0.5.0)
+    offer_arena_only(zone, player, arena);
     // the hold is over, whether it ends in entry or refusal: a later request
     // for this arena starts a fresh wait
     if let Some(s) = zone
@@ -772,8 +807,29 @@ fn on_arena(zone: &mut Zone, arena: ArenaId, kind: ArenaActionKind) {
                 return;
             };
             let mut needs = ArenaPacks::default();
+            let owned = zone
+                .arenas
+                .get(arena)
+                .is_some_and(|a| super::arenaown::has_record(zone, &a.basename));
             match read_setting(&cfg) {
                 Ok(setting) => {
+                    // an owner arena's packs that global [Packs] doesn't list
+                    // are arena-only
+                    if owned {
+                        for r in &setting.optional {
+                            let p = match catalog_pack(zone, r) {
+                                Some(p) => Some(p),
+                                None if failed_pack(zone, r).is_none() => {
+                                    load_pack_as(zone, r, false, true)
+                                }
+                                None => None,
+                            };
+                            // arena-only whenever global [Packs] doesn't
+                            // list it now, wherever the catalog keeps it
+                            let only = p.filter(|p| !listed_now(zone, p));
+                            needs.only.extend(only);
+                        }
+                    }
                     for r in &setting.required {
                         match catalog_pack(zone, r) {
                             Some(p) if p.cosmetic => {
@@ -817,6 +873,11 @@ fn on_arena(zone: &mut Zone, arena: ArenaId, kind: ArenaActionKind) {
             if let Some(a) = zone.arenas.get_mut(arena) {
                 a.ext.insert(needs);
             }
+            // a pack added to an arena a player is in reaches them now
+            let here: Vec<PlayerId> = zone.players.in_arena(arena).map(|p| p.id).collect();
+            for p in here {
+                offer_arena_only(zone, p, arena);
+            }
         }
         ArenaActionKind::Destroy => {
             if let Some(a) = zone.arenas.get_mut(arena) {
@@ -849,6 +910,9 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         .get::<Catalog>()
         .map(|c| c.packs.clone())
         .unwrap_or_default();
+    // only what global [Packs] lists now: an owner arena's pack that global
+    // [Packs] once listed is arena-only again once it doesn't
+    packs.retain(|(p, _)| listed_now(zone, p));
     // required first, so they survive if the list has to be cut to fit
     packs.sort_by_key(|(_, required)| !required);
     // positions_ext, position_rate, max_datagram and compress are implemented here;
@@ -1045,21 +1109,68 @@ pub fn announce_catalogue(zone: &mut Zone) -> usize {
         if !s.pack_list {
             continue;
         }
-        let mut new: Vec<(Arc<ZonePack>, bool)> = catalog
+        let new: Vec<(Arc<ZonePack>, bool)> = catalog
             .iter()
             .filter(|(p, _)| !s.offers(&p.sha256))
             .cloned()
             .collect();
-        if new.is_empty() {
-            continue;
+        if add_to_list(zone, player, new) {
+            told += 1;
         }
+    }
+    told
+}
+
+/// Sends the arena's arena-only packs that the player's `pack_list`
+/// session lacks, in `PACK_LIST_ADD` frames.
+fn offer_arena_only(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
+    let Some(only) = zone
+        .arenas
+        .get(arena)
+        .and_then(|a| a.ext.get::<ArenaPacks>())
+        .map(|n| n.only.clone())
+    else {
+        return;
+    };
+    let Some(s) = zone
+        .players
+        .get(player)
+        .and_then(|p| p.ext.get::<Session>())
+    else {
+        return;
+    };
+    if !s.pack_list {
+        return;
+    }
+    let new: Vec<(Arc<ZonePack>, bool)> = only
+        .into_iter()
+        .filter(|p| !s.offers(&p.sha256))
+        .map(|p| (p, false))
+        .collect();
+    add_to_list(zone, player, new);
+}
+
+/// Adds `new` to a `pack_list` session's list in `PACK_LIST_ADD` frames,
+/// each at the next `pack_idx`. Gives whether it sent any.
+fn add_to_list(zone: &mut Zone, player: PlayerId, mut new: Vec<(Arc<ZonePack>, bool)>) -> bool {
+    if new.is_empty() {
+        return false;
+    }
+    let Some(s) = zone
+        .players
+        .get(player)
+        .and_then(|p| p.ext.get::<Session>())
+    else {
+        return false;
+    };
+    {
         new.sort_by_key(|(_, required)| !required);
         // pack_idx is a u16 below 0xFFFF
         let first = s.offered.len();
         new.truncate(usize::from(ext::CONTROL).saturating_sub(first));
         if new.is_empty() {
             tracing::warn!(target: "extension", pid = player.0, "no pack_idx left in this session; new packs not announced");
-            continue;
+            return false;
         }
         let entries: Vec<AckPack> = new
             .iter()
@@ -1075,7 +1186,7 @@ pub fn announce_catalogue(zone: &mut Zone) -> usize {
             Ok(f) => f,
             Err(e) => {
                 tracing::warn!(target: "extension", pid = player.0, "can't split the pack list update: {e}");
-                continue;
+                return false;
             }
         };
         // assigned before the frames go out, so nothing sent later can name
@@ -1097,9 +1208,8 @@ pub fn announce_catalogue(zone: &mut Zone) -> usize {
             }
         }
         tracing::info!(target: "extension", pid = player.0, packs = entries.len(), "pack list update sent");
-        told += 1;
     }
-    told
+    true
 }
 
 fn on_pack_want(zone: &mut Zone, player: PlayerId, sha256: [u8; 32]) {
@@ -1526,6 +1636,7 @@ impl Module for ExtensionModule {
             ))
             .0,
             packs: Vec::new(),
+            arena_only: Vec::new(),
             failed: Vec::new(),
         });
         match read_setting(&global) {

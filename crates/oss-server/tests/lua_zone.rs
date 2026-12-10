@@ -1683,7 +1683,7 @@ fn a_bad_manifest_stops_the_module() {
             "not the module's name",
         ),
         (
-            MODE_TOML.replace("\"0.4.0\"", "\"0.9.0\""),
+            MODE_TOML.replace("\"0.4.0\"", "\"0.10.0\""),
             "newer than this server's",
         ),
     ] {
@@ -1847,7 +1847,7 @@ fn a_refused_reload_keeps_the_old_settings() {
     let mut h = H::new(&dir);
     let a = h.join("alpha-tester", false);
     assert!(h.texts(a).contains(&"90 false hill 3 40".to_owned()));
-    manifest(&dir, "mode", &MODE_TOML.replace("\"0.4.0\"", "\"0.9.0\""));
+    manifest(&dir, "mode", &MODE_TOML.replace("\"0.4.0\"", "\"0.10.0\""));
     h.chat(a, "?luareload");
     let st = status(&mut h, a);
     assert!(

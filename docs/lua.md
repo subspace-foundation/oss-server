@@ -198,9 +198,15 @@ runs, and the module gets them, typed, in `settings`:
   load, and `?luastatus` says which setting.
 - A manifest is refused, and the module doesn't load, when it is not valid
   TOML, breaks a rule of the spec, has an `id` other than the module's
-  folder name, or needs a newer API than the server's (0.8).
+  folder name, or needs a newer API than the server's (0.9).
 - The manifest's `pack` is the module's pack when `[Lua] Modules` names
   none.
+
+Since API 0.9.0 a zone may also give a module regions of its own: an arena
+owner's rectangle settings (`rect:x1,y1,x2,y2`, in tiles, from an owner
+feature, see [Owner features](arenaown.md#owner-features)) are regions named
+`<module id>:<key>`, which `map.region` and the other `map` calls know in
+that arena beside the map's own.
 
 `config.get` and `config.int` keep working, with or without a manifest. See
 [`examples/lua/flag-announcer/module.toml`](../examples/lua/flag-announcer/module.toml)

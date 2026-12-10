@@ -69,6 +69,7 @@ struct Spec<'a> {
     /// More `[uses]` lines.
     uses: &'a str,
     pack: bool,
+    pack_id: &'a str,
 }
 
 impl Default for Spec<'_> {
@@ -81,6 +82,7 @@ impl Default for Spec<'_> {
             requires_server: "",
             uses: "",
             pack: false,
+            pack_id: PACK,
         }
     }
 }
@@ -91,10 +93,13 @@ fn pack_zip(version: &str) -> Vec<u8> {
 
 /// A signed bundle.
 fn bundle(s: &Spec<'_>) -> Bundle {
-    let pack = s.pack.then(|| pack_zip(s.version));
+    let pack = s
+        .pack
+        .then(|| pack_archive::build_archive(s.pack_id, s.version, "", &[]));
     let pack_line = pack.as_ref().map_or(String::new(), |z| {
         format!(
-            "pack = {{ id = \"{PACK}\", version = \"{}\", sha256 = \"{}\" }}\n",
+            "pack = {{ id = \"{}\", version = \"{}\", sha256 = \"{}\" }}\n",
+            s.pack_id,
             s.version,
             pack_archive::hex(&pack_archive::sha256(z))
         )
@@ -110,7 +115,7 @@ fn bundle(s: &Spec<'_>) -> Bundle {
         "id = \"{MODULE}\"\nname = \"Beacon run\"\nversion = \"{}\"\napi = \"0.4.0\"\nsummary = \"Carry the beacon.\"\n\n{}",
         s.version, s.settings
     );
-    let pack_path = format!("pack/{PACK}-{}.zip", s.version);
+    let pack_path = format!("pack/{}-{}.zip", s.pack_id, s.version);
     let mut files: Vec<(&str, &[u8])> = vec![
         ("feature.toml", feature.as_bytes()),
         ("server/module.toml", module.as_bytes()),
@@ -1872,4 +1877,106 @@ fn the_reload_timer_announces_only_when_no_feature_op_could_roll_back() {
 #[test]
 fn reloadconf_announces_only_when_no_feature_op_could_roll_back() {
     reload_announces_only_when_no_op_could_roll_back(Reload::Command);
+}
+
+/// zone-link 0.5.0: in an owner arena a feature's pack is always Optional,
+/// even where another arena requires it, and an update keeps it so.
+#[test]
+fn a_pack_required_elsewhere_stays_optional_in_an_owner_arena_after_an_update() {
+    let dir = temp_zone();
+    std::fs::create_dir_all(dir.0.join("arenas/duel")).expect("mkdir");
+    std::fs::write(dir.0.join("arenas/duel/arena.conf"), ARENA_CONF).expect("duel");
+    let mut h = H::new(&dir);
+    let mut req = install_req(
+        bundle(&Spec {
+            pack: true,
+            ..Spec::default()
+        }),
+        "0.1.0",
+    );
+    req.pack_required = true;
+    h.install(req).expect("0.1");
+    // the owner of duel installs it there too (as install_arena_feature does)
+    let p = paths(&dir);
+    let mut records = store::read_records(&p).expect("records");
+    let r = records.get_mut(ID).expect("record");
+    r.arenas.push("duel".into());
+    r.owner_arenas.push("duel".into());
+    let duel = r.settings["turf"].clone();
+    r.settings.insert("duel".into(), duel);
+    std::fs::write(p.records(), store::records_bytes(&records).expect("bytes")).expect("write");
+    ops::render_records(&mut h.zone).expect("render");
+    h.update(update_req("0.2.0")).expect("0.2");
+
+    let record = &store::read_records(&p).expect("records")[ID];
+    assert_eq!(record.owner_arenas, ["duel"], "kept by the update");
+    assert!(record.pack.as_ref().is_some_and(|k| k.required));
+    let turf = read(&dir, "arenas/turf/arena.conf");
+    let duel = read(&dir, "arenas/duel/arena.conf");
+    let want = format!("{PACK} 0.2.0");
+    let line = |text: &str, key: &str| {
+        text.lines()
+            .find(|l| l.starts_with(&format!("Packs:{key} =")) && l.contains(PACK))
+            .map(str::to_owned)
+    };
+    assert!(
+        line(&turf, "Required").is_some_and(|l| l.contains(&want)),
+        "{turf}"
+    );
+    assert!(line(&duel, "Required").is_none(), "{duel}");
+    assert!(
+        line(&duel, "Optional").is_some_and(|l| l.contains(&want)),
+        "{duel}"
+    );
+}
+
+/// A feature whose pack id starts with `owner.`, which owner packs keep,
+/// is refused (`pack_conflict`, zone-link 0.8.0) at `checking`, before
+/// `unmet`, and changes nothing.
+#[test]
+fn a_feature_never_takes_an_owner_pack_id() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let before = tree(&dir.0);
+    let spec = Spec {
+        pack: true,
+        pack_id: "owner.turf.hud",
+        // unmet too: pack_conflict comes first
+        requires_server: "server = [\"ledger>=99\"]",
+        ..Spec::default()
+    };
+    let e = h
+        .install(install_req(bundle(&spec), "0.1.0"))
+        .expect_err("refused");
+    assert_eq!((e.code, e.stage), ("pack_conflict", Some("checking")));
+    assert_eq!(tree(&dir.0), before);
+}
+
+/// `arena_content` lists an arena's owner features in the order they were
+/// first installed in it, not by id.
+#[test]
+fn an_arenas_owner_features_come_in_the_order_first_installed() {
+    let dir = temp_zone();
+    let h = H::new(&dir);
+    let record = |id: &str, order: u64| {
+        format!(
+            r#""{id}": {{"id": "{id}", "version": "1.0.0", "sha256": "00", "name": "{id}", "module": null, "pack": null,
+            "scope": "arena", "arenas": ["turf"], "requires_features": [],
+            "uses": {{"ledger": null, "store": "none", "scope": []}}, "settings": {{"turf": {{}}}},
+            "owner_arenas": ["turf"], "owner_order": {{"turf": {order}}}}}"#
+        )
+    };
+    let text = format!(
+        "{{{}, {}}}",
+        record("example.alpha", 2),
+        record("example.zeta", 1)
+    );
+    let p = paths(&dir);
+    std::fs::create_dir_all(p.records().parent().expect("parent")).expect("mkdir");
+    std::fs::write(p.records(), text).expect("records");
+    let ids: Vec<String> = ops::owner_entries(&h.zone, "turf")
+        .into_iter()
+        .map(|(r, _)| r.id)
+        .collect();
+    assert_eq!(ids, ["example.zeta", "example.alpha"]);
 }

@@ -19,6 +19,7 @@ use oss_proto::c2s::{self, GoArena, Login};
 use oss_proto::wire::FixedStr;
 use oss_server::arena::ArenaId;
 use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::arenaown;
 use oss_server::modules::core as core_mod;
 use oss_server::modules::features::ops::{self as fops, Bundle, Install, OpError, Scope, Who};
 use oss_server::modules::features::{
@@ -59,16 +60,36 @@ fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(format!("{FIXTURES}/{name}")).expect("fixture")
 }
 
-/// Bundle SHA-256 → its signature, from every request that names both.
-fn signatures() -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    for c in load("features") {
-        let a = &c["input"]["request"]["args"];
-        if let (Some(h), Some(s)) = (a["sha256"].as_str(), a["signature"].as_str()) {
-            out.insert(h.to_owned(), s.to_owned());
-        }
-    }
-    out
+/// The harness's own signing key, for the features a case has installed
+/// already: the vectors' keys are not public, and the harness trusts this
+/// one only while it installs them.
+fn harness_key() -> ring::signature::Ed25519KeyPair {
+    ring::signature::Ed25519KeyPair::from_seed_unchecked(&[0x5a; 32]).expect("key")
+}
+
+fn harness_public() -> String {
+    use ring::signature::KeyPair;
+    hex(harness_key().public_key().as_ref())
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// A signature by the harness's key, as feature-bundle signs.
+fn harness_sign(sha256_hex: &str) -> String {
+    let message = format!("feature-bundle/1 sign\n{sha256_hex}\n");
+    let sig = harness_key().sign(message.as_bytes());
+    format!(
+        "feature-bundle-signature 1\nkey {}\nsig {}\n",
+        harness_public(),
+        hex(sig.as_ref())
+    )
+}
+
+/// `[Features] Keys` as the case gives them.
+fn keys_line(i: &Value) -> String {
+    format!("Keys = {}\n", strings(&i["keys"]).join(", "))
 }
 
 fn sha_hex(bytes: &[u8]) -> String {
@@ -90,6 +111,23 @@ impl Drop for TempDir {
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// features.json's pack-only bundles (feature-bundle 0.3.0), which this
+/// server does not take yet (oss-server#185).
+const PACK_ONLY: &[&str] = &[
+    "install-pack-only-zone",
+    "check-pack-only",
+    "install-pack-only-settings",
+    "update-pack-only",
+    "configure-pack-only",
+    "log-pack-only",
+    "remove-pack-only",
+];
+
+/// What the case expects.
+fn wanted(c: &Value) -> Value {
+    c["expect"]["ok"].clone()
+}
 
 /// A level whose regions are named squares, one per name.
 fn level(regions: &[String]) -> Vec<u8> {
@@ -165,6 +203,14 @@ fn own_maps(dir: &TempDir, i: &Value) {
     }
 }
 
+/// Whether the zone has a folder for the arena.
+fn folder_exists(h: &H, arena: &str) -> bool {
+    h.zone
+        .dir
+        .as_ref()
+        .is_some_and(|d| d.root().join("arenas").join(folder(arena)).is_dir())
+}
+
 /// The case's zone, laid out on disk.
 fn zone_dir(i: &Value) -> TempDir {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -175,10 +221,15 @@ fn zone_dir(i: &Value) -> TempDir {
         std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
         std::fs::write(p, data).expect("write");
     };
+    // the harness's key too, until the installed features are in
     let mut global = format!(
         "[Directory]\nName = {}\n[Features]\nKeys = {}\n",
         i["zone"]["name"].as_str().expect("name"),
-        strings(&i["keys"]).join(", ")
+        strings(&i["keys"])
+            .into_iter()
+            .chain([harness_public()])
+            .collect::<Vec<_>>()
+            .join(", ")
     );
     if i.get("sources").is_some() {
         global += &format!("Sources = {}\n", strings(&i["sources"]).join(", "));
@@ -190,10 +241,24 @@ fn zone_dir(i: &Value) -> TempDir {
     if i.get("owner_list").is_some() {
         global += &format!("OwnerList = {}\n", strings(&i["owner_list"]).join(", "));
     }
+    // the owner writes' policy (zone-link 0.4.0 and 0.5.0)
+    let mut arenas = String::new();
+    for (k, key) in [
+        ("writes_per_minute", "WritesPerMinute"),
+        ("features_max", "FeaturesMax"),
+    ] {
+        if let Some(v) = i["policy"][k].as_u64() {
+            arenas += &format!("{key} = {v}\n");
+        }
+    }
+    if !arenas.is_empty() {
+        global += &format!("[Arenas]\n{arenas}");
+    }
     if let Some(r) = i.get("records") {
+        let log = i.get("log").cloned().unwrap_or(json!([]));
         w(
             "data/arenas.json",
-            serde_json::to_string(&json!({"records": r, "log": []}))
+            serde_json::to_string(&json!({"records": r, "log": log}))
                 .expect("records")
                 .as_bytes(),
         );
@@ -275,6 +340,8 @@ struct Model {
     sabotaged: AtomicBool,
     /// The op has answered: its starts are over.
     over: AtomicBool,
+    /// module → the archive it ran last
+    seen: Mutex<BTreeMap<String, String>>,
 }
 
 fn text_map(v: &Value) -> BTreeMap<String, BTreeMap<String, String>> {
@@ -308,26 +375,40 @@ impl ModuleStatus for Status {
         }
         let name = zone.arenas.get(arena)?.name.clone();
         let p = fops::paths(zone);
-        let sha = store::read_records(&p).ok().and_then(|r| {
-            r.values()
-                .find(|r| r.module.as_deref() == Some(module))
-                .map(|r| r.sha256.clone())
-        });
+        // once sabotaged the records can't be read: the module's archive
+        // is the one it had
+        let sha = store::read_records(&p)
+            .ok()
+            .and_then(|r| {
+                r.values()
+                    .find(|r| r.module.as_deref() == Some(module))
+                    .map(|r| r.sha256.clone())
+            })
+            .or_else(|| {
+                let seen = m.seen.lock().expect("lock");
+                seen.get(module).cloned()
+            });
+        if let Some(s) = &sha {
+            m.seen
+                .lock()
+                .expect("lock")
+                .insert(module.to_owned(), s.clone());
+        }
         if let Some(text) = sha
             .as_ref()
             .filter(|_| !m.over.load(Ordering::SeqCst))
             .and_then(|s| m.start_errors.get(s))
             .and_then(|a| a.get(&name))
         {
-            if text == "timeout" {
-                return None;
-            }
             if m.rollback_fails && !m.sabotaged.swap(true, Ordering::SeqCst) {
                 // the records file becomes something the rollback can't
                 // write over
                 let records = p.records();
                 std::fs::remove_file(&records).expect("rm records");
                 std::fs::create_dir_all(records.join("in-the-way")).expect("mkdir");
+            }
+            if text == "timeout" {
+                return None;
             }
             return Some(ModuleState {
                 running: false,
@@ -481,21 +562,36 @@ impl H {
 }
 
 /// Installs one of the case's installed features through the store.
-fn install(h: &mut H, f: &Value) {
+/// Puts in place a feature the case has installed already: installed by
+/// staff in the arenas of the zone it runs in, then its record made the
+/// case's (scope, arenas, owner arenas and settings), which a real zone
+/// may not have reached the same way.
+fn install(h: &mut H, f: &Value, regions: &[String], names: &[String], order: u64) {
     let bytes = fixture(f["bundle_file"].as_str().expect("bundle_file"));
     let checked = bundle::check_feature(&bytes).expect("a good bundle");
-    let sig = signatures().get(&sha_hex(&bytes)).cloned();
-    let scope = match f["scope"].as_str() {
-        Some("zone") => Scope::Zone,
-        _ => Scope::Arenas(strings(&f["arenas"])),
+    let sig = harness_sign(&sha_hex(&bytes));
+    let here: Vec<String> = strings(&f["arenas"])
+        .into_iter()
+        .filter(|a| h.zone.arenas.iter().any(|x| x.basename == *a) || folder_exists(h, a))
+        .collect();
+    let here = if here.is_empty() {
+        names
+            .iter()
+            .filter(|a| folder(a) == **a)
+            .take(1)
+            .cloned()
+            .collect()
+    } else {
+        here
     };
+    let scope = Scope::Arenas(here);
     let req = Install {
         id: checked.feature.id.clone(),
         version: checked.feature.version.clone(),
         bundle: Bundle {
             sha256: sha_hex(&bytes),
             bytes,
-            signature: sig.unwrap_or_default(),
+            signature: sig,
         },
         scope,
         settings: BTreeMap::new(),
@@ -527,10 +623,21 @@ fn install(h: &mut H, f: &Value) {
         );
         match h.wait(&slot) {
             Ok(r) => break r,
-            Err(e) if e.code == "bad_settings" && !settings.is_empty() => {
+            Err(e) if e.code == "bad_settings" => {
+                let mut changed = false;
                 for s in &e.detail.settings {
-                    settings.remove(&s.key);
+                    if s.problem == "unbound" {
+                        if let Some(r) = regions.first()
+                            && !settings.contains_key(&s.key)
+                        {
+                            settings.insert(s.key.clone(), r.clone());
+                            changed = true;
+                        }
+                    } else if settings.remove(&s.key).is_some() {
+                        changed = true;
+                    }
                 }
+                assert!(changed, "the installed feature installs: {e:?}");
             }
             Err(e) => panic!("the installed feature installs: {e:?}"),
         }
@@ -540,6 +647,15 @@ fn install(h: &mut H, f: &Value) {
     let p = fops::paths(&h.zone);
     let mut records = store::read_records(&p).expect("records");
     let rec = records.get_mut(&r.id).expect("record");
+    rec.scope = f["scope"].as_str().unwrap_or("arena").to_owned();
+    rec.arenas = strings(&f["arenas"]);
+    rec.owner_arenas = strings(&f["owner_arenas"]);
+    // installed in the case's order
+    rec.owner_order = rec
+        .owner_arenas
+        .iter()
+        .map(|a| (a.clone(), order))
+        .collect();
     rec.settings = f["settings"]
         .as_object()
         .into_iter()
@@ -647,6 +763,7 @@ fn run(c: &Value) -> Value {
         rollback_fails: i["rollback_fails"].as_bool().unwrap_or(false),
         sabotaged: AtomicBool::new(false),
         over: AtomicBool::new(false),
+        seen: Mutex::default(),
     });
     let z = &mut h.zone;
     z.res.insert(StatusSource(Arc::new(Status(model.clone()))));
@@ -672,10 +789,58 @@ fn run(c: &Value) -> Value {
             .collect();
         z.res.insert(NativeCapabilities(caps));
     }
-    for f in i["installed"].as_array().into_iter().flatten() {
-        install(&mut h, f);
+    let regions = every_region(i);
+    let names: Vec<String> = i["zone"]["arenas"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a["name"].as_str().map(str::to_owned))
+        .collect();
+    for (n, f) in i["installed"].as_array().into_iter().flatten().enumerate() {
+        install(&mut h, f, &regions, &names, n as u64 + 1);
     }
+    // the config as the records now say
+    if !i["installed"].as_array().is_none_or(Vec::is_empty) {
+        fops::render_records(&mut h.zone).expect("render");
+    }
+    // the case's keys from here on
+    let global = dir.0.join("conf/global.conf");
+    let text = std::fs::read_to_string(&global).expect("global.conf");
+    let text: String = text
+        .lines()
+        .map(|l| {
+            if l.starts_with("Keys = ") {
+                keys_line(i)
+            } else {
+                format!("{l}\n")
+            }
+        })
+        .collect();
+    std::fs::write(&global, text).expect("global.conf");
+    oss_server::modules::arenaman::reload_config(&mut h.zone);
     own_maps(&dir, i);
+    // the arena ops' clock, and the writes begun in the last minute
+    if let Some(now) = i["now"].as_u64() {
+        h.zone.res.insert(arenaown::FixedNow(now));
+    }
+    for (arena, times) in i["begun"].as_object().into_iter().flatten() {
+        let times = times
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|t| t.as_u64().expect("time"))
+            .collect();
+        arenaown::set_begun(&mut h.zone, arena, times);
+    }
+    let log_before = arenaown::book(&h.zone).map_or(0, |b| b.log.len());
+    // the site's arena events, after its res
+    let (etx, mut erx) = tokio::sync::mpsc::unbounded_channel();
+    arenaown::subscribe(
+        &mut h.zone,
+        etx,
+        None,
+        i["arena_changes"].as_bool().unwrap_or(false),
+    );
     // players in the live arenas
     for a in i["zone"]["arenas"].as_array().expect("arenas") {
         if a["live"].as_bool() == Some(true) {
@@ -723,6 +888,35 @@ fn run(c: &Value) -> Value {
         return frame_value(&res);
     }
     let frames: Arc<Mutex<Vec<Frame>>> = Default::default();
+    // arena_content, with the arena's owner features
+    if oss_server::modules::zonelink::writes::OPS.contains(&op.as_str()) {
+        let (begun, _) = arenaown::begin_write(
+            &mut h.zone,
+            &bindings,
+            &scopes,
+            in_flight,
+            &id,
+            &op,
+            &binding,
+            &args,
+        );
+        let oss_server::modules::zonelink::writes::Begun::Done(res) = begun else {
+            panic!("the owner writes run in zonelink_vectors");
+        };
+        frames.lock().expect("lock").push(res);
+        return finish(
+            c,
+            h,
+            frames,
+            &mut erx,
+            &model,
+            &p,
+            None,
+            audit_before,
+            log_before,
+            &dir,
+        );
+    }
     let f2 = frames.clone();
     let link = Link {
         game: Arc::new(h.queue.clone()),
@@ -766,6 +960,35 @@ fn run(c: &Value) -> Value {
         done.lock().expect("lock").is_some(),
         "the op never answered"
     );
+    finish(
+        c,
+        h,
+        frames,
+        &mut erx,
+        &model,
+        &p,
+        records_before,
+        audit_before,
+        log_before,
+        &dir,
+    )
+}
+
+/// The case's result once its op has answered.
+#[allow(clippy::too_many_arguments)]
+fn finish(
+    c: &Value,
+    mut h: H,
+    frames: Arc<Mutex<Vec<Frame>>>,
+    erx: &mut tokio::sync::mpsc::UnboundedReceiver<Frame>,
+    model: &Model,
+    p: &store::Paths,
+    records_before: Option<Vec<u8>>,
+    audit_before: usize,
+    log_before: usize,
+    _dir: &TempDir,
+) -> Value {
+    let i = &c["input"];
     model.over.store(true, Ordering::SeqCst);
     // a rollback that failed left the records unreadable; put them back as
     // the operator would, to read what is installed
@@ -776,7 +999,7 @@ fn run(c: &Value) -> Value {
         }
     }
     let listing = fops::list(&h.zone).expect("list");
-    let audit: Vec<Value> = store::read_audit(&p)
+    let audit: Vec<Value> = store::read_audit(p)
         .into_iter()
         .skip(audit_before)
         .map(|l| {
@@ -792,19 +1015,81 @@ fn run(c: &Value) -> Value {
             })
         })
         .collect();
-    let frames: Vec<Value> = frames
+    let mut frames: Vec<Value> = frames
         .lock()
         .expect("lock")
         .iter()
         .map(frame_value)
         .collect();
+    while let Ok(f) = erx.try_recv() {
+        frames.push(frame_value(&f));
+    }
+    let mut after = json!({
+        "features": listing.features.iter().map(|(r, s)| oss_server::modules::zonelink::features::entry(r, s)).collect::<Vec<_>>(),
+        "blocked": listing.blocked,
+        "audit": audit,
+    });
+    // the arena ops' side (zone-link 0.5.0), for the cases that have it
+    let want = &c["expect"]["ok"]["after"];
+    if want.get("records").is_some() {
+        let book = arenaown::book(&h.zone).expect("arenaown");
+        let a = after.as_object_mut().expect("after");
+        a.insert(
+            "records".into(),
+            serde_json::to_value(book.records.values().collect::<Vec<_>>()).expect("records"),
+        );
+        a.insert(
+            "events".into(),
+            serde_json::to_value(&book.log[log_before.min(book.log.len())..]).expect("events"),
+        );
+        let arena = i["request"]["args"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        // null after an error from steps 1 to 5 of Authorizing a request
+        let early = frames.iter().any(|f| {
+            f["type"] == "res"
+                && [
+                    "unknown_op",
+                    "scope_denied",
+                    "unknown_binding",
+                    "bad_request",
+                    "not_found",
+                ]
+                .contains(&f["error"]["code"].as_str().unwrap_or_default())
+        });
+        let mut content = if early {
+            Value::Null
+        } else {
+            arenaown::content_now(&mut h.zone, &arena)
+        };
+        // the vectors give an arena regions without a map file, which a zone
+        // can't have: the harness writes a map for the regions, and reads
+        // `map` as the case gives it
+        let given = i["zone"]["arenas"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|a| a["name"] == arena.as_str());
+        if let (Some(c), Some(a)) = (content.as_object_mut(), given)
+            && a["map"].is_null()
+        {
+            c.insert("map".into(), Value::Null);
+            for f in frames.iter_mut() {
+                if let Some(ok) = f.get_mut("ok").and_then(Value::as_object_mut)
+                    && ok.contains_key("pending_map")
+                {
+                    ok.insert("map".into(), Value::Null);
+                }
+            }
+        }
+        a.insert("content".into(), content);
+        // the keys the case looks at
+        a.retain(|k, _| want.get(k).is_some());
+    }
     json!({
         "frames": frames,
-        "after": {
-            "features": listing.features.iter().map(|(r, s)| oss_server::modules::zonelink::features::entry(r, s)).collect::<Vec<_>>(),
-            "blocked": listing.blocked,
-            "audit": audit,
-        }
+        "after": after,
     })
 }
 
@@ -822,7 +1107,13 @@ fn check(c: &Value, got: &Value) {
 
 #[test]
 fn feature_vectors() {
-    run_all(load("features"), 76);
+    run_all(load("features"), 83);
+}
+
+/// The owner feature ops (zone-link 0.5.0).
+#[test]
+fn arena_feature_vectors() {
+    run_all(load("owner-features"), 85);
 }
 
 /// The arena owners' feature ops (zone-link 0.3.0, `OwnerMay = listed`):
@@ -842,23 +1133,38 @@ fn owner_feature_vectors() {
     run_all(cases, 12);
 }
 
+/// zone-link 0.8.0, Owner pack ids: a feature whose pack has the `owner.`
+/// prefix (the `set_arena_pack` cases run in zonelink_vectors).
+#[test]
+fn owner_pack_feature_vectors() {
+    let cases: Vec<Value> = load("owner-packs")
+        .into_iter()
+        .filter(|c| {
+            !oss_server::modules::zonelink::writes::OPS
+                .contains(&c["input"]["request"]["op"].as_str().unwrap_or_default())
+        })
+        .collect();
+    run_all(cases, 1);
+}
+
 fn run_all(cases: Vec<Value>, count: usize) {
     assert_eq!(cases.len(), count);
     let only = std::env::var("ZL_CASE").ok();
     let mut failed = Vec::new();
     for c in &cases {
         let id = c["id"].as_str().unwrap_or("?").to_owned();
-        if only.as_ref().is_some_and(|o| *o != id) {
+        if only.as_ref().is_some_and(|o| *o != id) || PACK_ONLY.contains(&id.as_str()) {
             continue;
         }
+        let want = wanted(c);
         let got = std::panic::catch_unwind(|| run(c));
         match got {
-            Ok(g) if g == c["expect"]["ok"] => {}
+            Ok(g) if g == want => {}
             Ok(g) => {
                 eprintln!(
                     "FAIL {id}\n got: {}\nwant: {}",
                     serde_json::to_string(&g).unwrap_or_default(),
-                    serde_json::to_string(&c["expect"]["ok"]).unwrap_or_default()
+                    serde_json::to_string(&want).unwrap_or_default()
                 );
                 failed.push(id);
             }

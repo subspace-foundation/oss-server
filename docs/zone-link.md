@@ -2,7 +2,7 @@
 
 The `zonelink` module links a zone to a creator site: a website where owners
 look at, and change, their arenas without logging in to the server. It
-implements the `zone-link` 0.4.0 spec of
+implements the `zone-link` 0.5.0 spec of
 [subspace-extensions](https://github.com/subspace-foundation/subspace-extensions)
 (`spec/zone-link.md`).
 
@@ -79,14 +79,15 @@ key is ignored, with a warning in the log.
 
 By default (`[Features] OwnerMay = none`) only `zonelink_features` lets a
 player change features. With `OwnerMay = listed`, the owner of an active
-[owned arena](arenaown.md) may also check, install, configure, update and
-remove the features whose ids are on `[Features] OwnerList`
-(comma-separated), and read their logs, in that one arena only: an install
-names exactly that arena, and the other ops work only on a feature installed
-in exactly that arena. Everything else is checked as for a sysop. List only
-features you would accept in any owner's arena. `any` is reserved for a
-later version and, like any value the zone doesn't know, means `none`, with a
-warning in the log.
+[owned arena](arenaown.md) may also install, configure and remove the
+features whose ids are on `[Features] OwnerList` (comma-separated) and whose
+manifests have an `[owner]` table, in that one arena, through the arena ops
+`install_arena_feature`, `set_arena_feature_settings` and
+`remove_arena_feature` ([Owner features](arenaown.md#owner-features)). Since
+zone-link 0.5.0 an owner's use of the scope-`features` ops is refused with
+`owner_route_removed`; staff use is unchanged. List only features you would
+accept in any owner's arena. `any` is reserved for a later version and, like
+any value the zone doesn't know, means `none`, with a warning in the log.
 
 ## Players
 

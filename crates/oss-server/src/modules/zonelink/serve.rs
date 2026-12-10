@@ -7,18 +7,22 @@
 //! [`Fetch`], and both are given.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 
+use super::arenas::Event;
 use super::features::{self as lf, Arrival, Fetching, InstallArgs, Request};
 use super::fetch::{Fetch, FetchError, Https};
 use super::live::LiveZone;
 use super::proto::{ErrorObj, Frame};
+use super::writes::FeatureBegun;
+use crate::modules::arenaown;
 use crate::modules::features::ops::{
-    self as fops, Bundle, Configure, Install, OpError, Remove, Update, Who,
+    self as fops, Bundle, Configure, Install, OpError, OwnerInstall, OwnerRemove, OwnerSet, Remove,
+    Update, Who,
 };
 use crate::zone::Zone;
 
@@ -134,7 +138,21 @@ enum First {
     Done(Answer),
     Later(oneshot::Receiver<Answer>),
     Fetch(Box<ToFetch>),
+    /// An owner install, fetching first or not (zone-link 0.5.0).
+    Owner(Box<OwnerGo>),
 }
+
+/// An `install_arena_feature` that passed its checks before any fetch.
+struct OwnerGo {
+    who: Who,
+    begun: FeatureBegun,
+    features_max: u32,
+    /// The fetch's sources and fetcher; `None` for a shared install.
+    fetch: Option<(Vec<String>, Arc<dyn Fetch>)>,
+}
+
+/// The `changed` events an owner feature op appended, sent after its `res`.
+type Events = Arc<Mutex<Vec<Event>>>;
 
 struct ToFetch {
     who: Who,
@@ -239,7 +257,8 @@ pub async fn serve(link: Link, req: Req, emit: Emit) {
         in_flight,
     } = req;
     let started = std::time::Instant::now();
-    let (answer, name) = answer(&link, &id, &op, &binding, &args, in_flight, &emit).await;
+    let events: Events = Arc::default();
+    let (answer, name) = answer(&link, &id, &op, &binding, &args, in_flight, &emit, &events).await;
     let outcome = match &answer {
         Ok(_) => "ok".to_owned(),
         Err(e) => e.code.clone(),
@@ -250,8 +269,14 @@ pub async fn serve(link: Link, req: Req, emit: Emit) {
         Err(e) => (None, Some(e)),
     };
     emit(Frame::Res { id, ok, error });
+    // the res, then its events (spec: ordering)
+    let events = std::mem::take(&mut *events.lock().unwrap_or_else(|p| p.into_inner()));
+    if !events.is_empty() {
+        on_game(&*link.game, move |z| arenaown::publish(z, &events)).await;
+    }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn answer(
     link: &Link,
     id: &str,
@@ -260,6 +285,7 @@ async fn answer(
     args: &Map<String, Value>,
     in_flight: usize,
     emit: &Emit,
+    events: &Events,
 ) -> (Answer, Option<String>) {
     let name = link.bindings.get(binding).cloned();
     let first = {
@@ -269,7 +295,13 @@ async fn answer(
             link.changing.clone(),
         );
         let (op, binding, args) = (op.to_owned(), binding.to_owned(), args.clone());
+        let events = events.clone();
         on_game(&*link.game, move |z| {
+            if super::writes::FEATURE_OPS.contains(&op.as_str()) {
+                return owner_first(
+                    z, &bindings, &scopes, &changing, in_flight, &op, &binding, &args, events,
+                );
+            }
             first(
                 z, &bindings, &scopes, &changing, in_flight, &op, &binding, &args,
             )
@@ -285,6 +317,7 @@ async fn answer(
         First::Done(a) => a,
         First::Later(rx) => rx.await.unwrap_or_else(|_| Err(gone())),
         First::Fetch(f) => fetch_then(link, id, op, args, *f, emit).await,
+        First::Owner(g) => owner_install(link, id, op, args, *g, emit, events).await,
     };
     drop(guard);
     (answer, name)
@@ -436,6 +469,303 @@ fn first(
         changing.store(false, Ordering::SeqCst);
     }
     (next, held)
+}
+
+/// An owner feature entry for the arena's owner feature `id`, its status
+/// now.
+fn owner_entry_of(z: &Zone, arena: &str, id: &str) -> Value {
+    fops::owner_entries(z, arena)
+        .iter()
+        .find(|(r, _)| r.id == id)
+        .map_or(Value::Null, |(r, st)| lf::owner_entry(r, arena, st))
+}
+
+/// The owner feature ops' checks before any fetch, and the ops that need
+/// none, on the game thread: as [`first`].
+#[allow(clippy::too_many_arguments)]
+fn owner_first(
+    z: &mut Zone,
+    bindings: &BTreeMap<String, String>,
+    scopes: &[String],
+    changing: &AtomicBool,
+    in_flight: usize,
+    op: &str,
+    binding: &str,
+    args: &Map<String, Value>,
+    events: Events,
+) -> (First, bool) {
+    let begun = arenaown::begin_feature(
+        z,
+        bindings,
+        scopes,
+        (in_flight, changing.load(Ordering::SeqCst)),
+        op,
+        binding,
+        args,
+    );
+    let begun = match begun {
+        Ok(b) => b,
+        Err(e) => return (First::Done(Err(e)), false),
+    };
+    changing.store(true, Ordering::SeqCst);
+    let who = Who {
+        binding: Some(binding.to_owned()),
+        player: bindings.get(binding).cloned(),
+    };
+    let err = |e: &OpError| lf::error(op, args, e);
+    // 3. the zone is not blocked, then 4. the op's own checks
+    if let Err(e) = fops::admit_owner(z, op, &begun.id, &begun.arena) {
+        changing.store(false, Ordering::SeqCst);
+        return (First::Done(Err(err(&e))), false);
+    }
+    let still = {
+        let (op, arena) = (op.to_owned(), begun.arena.clone());
+        Box::new(move |z: &Zone| arenaown::feature_open(z, &op, &arena)) as fops::StillOpen
+    };
+    let (tx, rx) = oneshot::channel();
+    let (op_s, args_c) = (op.to_owned(), args.clone());
+    let next = match op {
+        "install_arena_feature" => {
+            let features_max = arenaown::owner_policy(z).0.features_max;
+            let probe = owner_install_req(&begun, Vec::new());
+            match fops::admit_owner_install(z, &probe, features_max) {
+                Err(e) => First::Done(Err(err(&e))),
+                Ok(installed) => {
+                    let fetch = (!installed).then(|| {
+                        let t = to_fetch(
+                            z,
+                            who.clone(),
+                            Request::List,
+                            Fetching {
+                                url: String::new(),
+                                sha256: String::new(),
+                                signature: String::new(),
+                            },
+                            None,
+                        );
+                        (t.sources, t.fetcher)
+                    });
+                    First::Owner(Box::new(OwnerGo {
+                        who,
+                        begun,
+                        features_max,
+                        fetch,
+                    }))
+                }
+            }
+        }
+        "set_arena_feature_settings" => {
+            let (arena, fid, player) =
+                (begun.arena.clone(), begun.id.clone(), begun.player.clone());
+            let given: Map<String, Value> = begun
+                .settings
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone().map_or(Value::Null, Value::String)))
+                .collect();
+            fops::owner_set(
+                z,
+                who,
+                OwnerSet {
+                    arena: begun.arena,
+                    id: begun.id,
+                    settings: begun.settings,
+                },
+                still,
+                Box::new(move |z, r| {
+                    let a = match r {
+                        Ok((changes, _)) => {
+                            let change =
+                                json!({"what": "feature_settings", "id": fid, "settings": given});
+                            push(
+                                &events,
+                                arenaown::feature_changed(z, &arena, &player, change),
+                            );
+                            Ok(obj(json!({
+                                "arena": arena,
+                                "changes": lf::changes_json(&changes),
+                                "feature": owner_entry_of(z, &arena, &fid),
+                            })))
+                        }
+                        Err(e) => Err(lf::error(&op_s, &args_c, &e)),
+                    };
+                    let _ = tx.send(a);
+                }),
+            );
+            First::Later(rx)
+        }
+        _ => {
+            let (arena, fid, player) =
+                (begun.arena.clone(), begun.id.clone(), begun.player.clone());
+            fops::owner_remove(
+                z,
+                who,
+                OwnerRemove {
+                    arena: begun.arena,
+                    id: begun.id,
+                },
+                still,
+                Box::new(move |z, r| {
+                    let a = match r {
+                        Ok(()) => {
+                            let change = json!({"what": "feature_removed", "id": fid});
+                            push(
+                                &events,
+                                arenaown::feature_changed(z, &arena, &player, change),
+                            );
+                            Ok(obj(json!({"arena": arena, "removed": fid})))
+                        }
+                        Err(e) => Err(lf::error(&op_s, &args_c, &e)),
+                    };
+                    let _ = tx.send(a);
+                }),
+            );
+            First::Later(rx)
+        }
+    };
+    let held = !matches!(next, First::Done(_));
+    if !held {
+        changing.store(false, Ordering::SeqCst);
+    }
+    (next, held)
+}
+
+fn push(events: &Events, more: Vec<Event>) {
+    events
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .extend(more);
+}
+
+fn owner_install_req(b: &FeatureBegun, bytes: Vec<u8>) -> OwnerInstall {
+    let f = b
+        .fetch
+        .clone()
+        .unwrap_or_else(|| super::writes::FeatureFetch {
+            version: String::new(),
+            url: String::new(),
+            sha256: String::new(),
+            signature: String::new(),
+        });
+    OwnerInstall {
+        arena: b.arena.clone(),
+        id: b.id.clone(),
+        version: f.version,
+        bundle: Bundle {
+            bytes,
+            sha256: f.sha256,
+            signature: f.signature,
+        },
+        settings: b
+            .settings
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone().unwrap_or_default()))
+            .collect(),
+    }
+}
+
+/// `install_arena_feature` from `fetching` on: the fetch (none for a shared
+/// install), then the stages in its turn.
+async fn owner_install(
+    link: &Link,
+    id: &str,
+    op: &str,
+    args: &Map<String, Value>,
+    g: OwnerGo,
+    emit: &Emit,
+    events: &Events,
+) -> Answer {
+    emit(Frame::Progress {
+        id: id.to_owned(),
+        stage: "fetching".into(),
+    });
+    let OwnerGo {
+        who,
+        begun,
+        features_max,
+        fetch,
+    } = g;
+    let url = begun
+        .fetch
+        .as_ref()
+        .map(|f| f.url.clone())
+        .unwrap_or_default();
+    let bytes = match fetch {
+        None => Vec::new(),
+        Some((sources, fetcher)) => match fetcher.fetch(url, sources).await {
+            Ok(b) => b,
+            Err(FetchError { code, message }) => {
+                let mut e = lf::refusal(op, args, code, &message);
+                e.extra.insert("stage".into(), "fetching".into());
+                let req = owner_install_req(&begun, Vec::new());
+                let op2 = op.to_owned();
+                on_game(&*link.game, move |z| {
+                    fops::audit_fetch_failure(
+                        z,
+                        &who,
+                        &op2,
+                        &req.id,
+                        None,
+                        &req.version,
+                        &req.bundle.sha256,
+                        code,
+                    );
+                })
+                .await;
+                return Err(e);
+            }
+        },
+    };
+    let (tx, rx) = oneshot::channel::<Answer>();
+    let hook: fops::StageHook = {
+        let (emit, id) = (emit.clone(), id.to_owned());
+        Arc::new(move |stage| {
+            emit(Frame::Progress {
+                id: id.clone(),
+                stage: stage.into(),
+            });
+        })
+    };
+    let (op, args, events) = (op.to_owned(), args.clone(), events.clone());
+    let ran = link.game.run(Box::new(move |z| {
+        let req = owner_install_req(&begun, bytes);
+        let (arena, fid, player) = (begun.arena.clone(), begun.id.clone(), begun.player.clone());
+        let version = req.version.clone();
+        let still = {
+            let (op, arena) = (op.clone(), arena.clone());
+            Box::new(move |z: &Zone| arenaown::feature_open(z, &op, &arena)) as fops::StillOpen
+        };
+        fops::set_stage_hook(z, Some(hook));
+        fops::owner_install(
+            z,
+            who,
+            req,
+            features_max,
+            still,
+            Box::new(move |z, r| {
+                fops::set_stage_hook(z, None);
+                let a = match r {
+                    Ok(_) => {
+                        let change =
+                            json!({"what": "feature_installed", "id": fid, "version": version});
+                        push(
+                            &events,
+                            arenaown::feature_changed(z, &arena, &player, change),
+                        );
+                        Ok(obj(json!({
+                            "arena": arena,
+                            "feature": owner_entry_of(z, &arena, &fid),
+                        })))
+                    }
+                    Err(e) => Err(lf::error(&op, &args, &e)),
+                };
+                let _ = tx.send(a);
+            }),
+        );
+    }));
+    if !ran {
+        return Err(gone());
+    }
+    rx.await.unwrap_or_else(|_| Err(gone()))
 }
 
 fn to_fetch(z: &Zone, who: Who, req: Request, fetching: Fetching, from: Option<String>) -> ToFetch {

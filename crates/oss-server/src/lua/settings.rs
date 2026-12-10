@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use oss_sandbox::Value;
 
 /// The `lua-server-api` version this host implements.
-pub const API: (u64, u64, u64) = (0, 8, 0);
+pub const API: (u64, u64, u64) = (0, 9, 0);
 /// The most settings a manifest declares.
 pub const MAX_SETTINGS: usize = 64;
 
