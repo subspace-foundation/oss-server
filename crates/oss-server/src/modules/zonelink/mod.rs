@@ -19,6 +19,7 @@
 //! Scopes = read, features             ; default: read
 //!
 //! [Features]
+//! Keys = acdb59af…0d80aad             ; default: the Foundation's key (features::ops::FOUNDATION_KEY)
 //! Sources = https://subspacefoundation.com   ; default; comma-separated origins
 //! OwnerMay = none                     ; arena owners may change nothing
 //! Claim = 7KQ2-M9XD                   ; optional, links without a sysop in game
