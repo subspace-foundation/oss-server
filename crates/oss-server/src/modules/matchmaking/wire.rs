@@ -15,11 +15,17 @@
 //!
 //! Changes are gathered and sent at most every [`FLUSH_TICKS`], so a burst
 //! of them (a match filling, a ready check) sends each holder one message.
+//! A player is sent at most [`PER_SECOND`] `QUEUES` and as many
+//! `GROUP_STATE` in each whole second of server time, `STATUS_REQ` replies
+//! included; one held back is sent, with the latest view, when the next is
+//! allowed. `QUEUES` goes to the holders in a queue's arena and to those
+//! whose own state changed (searching or no longer, matched, grouped, or
+//! held after a match).
 //!
 //! Requests (`JOIN`, `LEAVE`, `SUB_ACCEPT`, `READY`, `GROUP`) go through the
 //! same handling as the commands (`?next`, `?cancel`, `?sub`, `?ready`,
-//! `?group`), so they are refused for the same reasons, and `RESULT` carries
-//! the line the command would have printed. A player may make
+//! `?group`), permissions included, so they are refused for the same
+//! reasons, and `RESULT` carries the line the command would have printed. A player may make
 //! [`BURST`] requests within [`WINDOW_TICKS`]; past that they are answered
 //! `busy`, and past twice that dropped. Messages meant for clients are
 //! dropped when a client sends them.
@@ -37,6 +43,8 @@ use oss_proto::ext::matchmaking::{
     self as page, MatchmakingMessage as Msg, MmResult, Queue, Queues, Slot, SubOffer,
 };
 
+use super::super::cmdman;
+use super::super::core::{Action as PlayerEvent, PlayerAction};
 use super::super::extension::{self, ExtensionData};
 use super::group::{self, GroupOp};
 use super::lifecycle::{self, Phase};
@@ -44,7 +52,7 @@ use super::queue::{self, QueueState};
 use super::{Events, MatchEnd, MatchId, Outcome, Status};
 use crate::player::PlayerId;
 use crate::registry::{Owner, Scope};
-use crate::time::Ticks;
+use crate::time::{TICKS_PER_SECOND, Ticks};
 use crate::zone::Zone;
 
 /// The pack served when `Matchmaking:Pack` is not set: the spec's reference
@@ -56,13 +64,31 @@ pub const FLUSH_TICKS: u64 = 25;
 pub const BURST: u32 = 8;
 /// The window [`BURST`] is counted over, in ticks.
 pub const WINDOW_TICKS: u64 = 100;
+/// `QUEUES`, and separately `GROUP_STATE`, a player may be sent in one whole
+/// second of server time (the page's limit).
+pub const PER_SECOND: u8 = 2;
+
+/// The two messages [`PER_SECOND`] limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Kind {
+    Queues,
+    Group,
+}
 
 #[derive(Default)]
 struct Wire {
     pack: String,
+    /// A queue changed: every holder in a queue's arena, and every one
+    /// searching (or searching at the last change), is sent `QUEUES`.
     queues_dirty: bool,
+    /// Who was searching when `QUEUES` last went out for a change.
+    searchers: BTreeSet<PlayerId>,
     matches_dirty: BTreeSet<MatchId>,
-    groups_dirty: BTreeSet<PlayerId>,
+    /// Players owed a message: their own state changed, or one was held
+    /// back by [`PER_SECOND`].
+    owed: BTreeSet<(PlayerId, Kind)>,
+    /// What each player was sent of each [`Kind`]: the second, how many.
+    sent: HashMap<(PlayerId, Kind), (u64, u8)>,
     /// Each player's request window: when it started, requests in it.
     rate: HashMap<PlayerId, (Ticks, u32)>,
 }
@@ -96,6 +122,51 @@ fn send(zone: &mut Zone, p: PlayerId, m: &Msg) {
 fn holders(zone: &mut Zone) -> Vec<PlayerId> {
     let ids = zone.players.ids();
     ids.into_iter().filter(|&p| holds(zone, p)).collect()
+}
+
+/// Whether `p` is in the arena of one of the queues.
+fn in_queue_arena(zone: &mut Zone, p: PlayerId) -> bool {
+    let Some(name) = zone
+        .players
+        .get(p)
+        .and_then(|x| x.arena)
+        .and_then(|a| zone.arenas.get(a))
+        .map(|a| a.name.clone())
+    else {
+        return false;
+    };
+    queue::st(zone)
+        .queues
+        .iter()
+        .any(|q| q.arena.eq_ignore_ascii_case(&name))
+}
+
+/// Sends `p` the latest `QUEUES` or `GROUP_STATE` if [`PER_SECOND`] allows
+/// it now; otherwise it is owed, and sent at a later flush.
+fn offer(zone: &mut Zone, p: PlayerId, kind: Kind) {
+    let second = zone.now().0 / TICKS_PER_SECOND;
+    let w = w(zone);
+    let e = w.sent.entry((p, kind)).or_insert((second, 0));
+    if e.0 != second {
+        *e = (second, 0);
+    }
+    if e.1 >= PER_SECOND {
+        w.owed.insert((p, kind));
+        return;
+    }
+    e.1 += 1;
+    w.owed.remove(&(p, kind));
+    let m = match kind {
+        Kind::Queues => queues_msg(zone, p),
+        Kind::Group => group_msg(zone, p),
+    };
+    send(zone, p, &m);
+}
+
+/// Marks a message of `kind` owed to `players`, sent at the next flush.
+fn owe(zone: &mut Zone, players: &[PlayerId], kind: Kind) {
+    let w = w(zone);
+    w.owed.extend(players.iter().map(|&p| (p, kind)));
 }
 
 // ---- what is sent -----------------------------------------------------------
@@ -226,18 +297,33 @@ fn end_msg(end: &MatchEnd) -> Msg {
 
 /// Sends what changed since the last flush.
 fn flush(zone: &mut Zone) {
-    let (queues, matches, groups) = {
+    let (queues, matches) = {
         let w = w(zone);
         (
             std::mem::take(&mut w.queues_dirty),
             std::mem::take(&mut w.matches_dirty),
-            std::mem::take(&mut w.groups_dirty),
         )
     };
     if queues {
+        let now: BTreeSet<PlayerId> = queue::st(zone)
+            .waiting
+            .iter()
+            .flatten()
+            .flat_map(|e| e.players.iter().copied())
+            .collect();
+        let before = std::mem::replace(&mut w(zone).searchers, now.clone());
         for p in holders(zone) {
-            let m = queues_msg(zone, p);
-            send(zone, p, &m);
+            if in_queue_arena(zone, p) || now.contains(&p) || before.contains(&p) {
+                w(zone).owed.insert((p, Kind::Queues));
+            }
+        }
+    }
+    let owed: Vec<(PlayerId, Kind)> = w(zone).owed.iter().copied().collect();
+    for (p, kind) in owed {
+        if holds(zone, p) {
+            offer(zone, p, kind);
+        } else {
+            w(zone).owed.remove(&(p, kind));
         }
     }
     for id in matches {
@@ -253,12 +339,6 @@ fn flush(zone: &mut Zone) {
             }
         }
     }
-    for p in groups {
-        if holds(zone, p) {
-            let m = group_msg(zone, p);
-            send(zone, p, &m);
-        }
-    }
 }
 
 // ---- events from the module -------------------------------------------------
@@ -271,10 +351,12 @@ impl Events for Listener {
     }
 
     fn match_changed(&self, zone: &mut Zone, id: MatchId) {
-        let w = w(zone);
-        w.matches_dirty.insert(id);
-        // a match found or ended changes its players' queue states too
-        w.queues_dirty = true;
+        w(zone).matches_dirty.insert(id);
+        // a match found changes its players' queue states too
+        let players = lifecycle::view(zone, id)
+            .map(|v| v.players)
+            .unwrap_or_default();
+        owe(zone, &players, Kind::Queues);
     }
 
     fn match_ended(&self, zone: &mut Zone, end: &MatchEnd) {
@@ -285,6 +367,8 @@ impl Events for Listener {
                 send(zone, p, &m);
             }
         }
+        // their queue states, and holds a leaver earned
+        owe(zone, &end.players, Kind::Queues);
         w(zone).queues_dirty = true;
     }
 
@@ -333,9 +417,8 @@ impl Events for Listener {
     }
 
     fn group_changed(&self, zone: &mut Zone, players: &[PlayerId]) {
-        let w = w(zone);
-        w.groups_dirty.extend(players.iter().copied());
-        w.queues_dirty = true;
+        owe(zone, players, Kind::Group);
+        owe(zone, players, Kind::Queues);
     }
 
     fn quiet(&self, zone: &mut Zone, player: PlayerId) -> bool {
@@ -409,6 +492,18 @@ fn on_data(zone: &mut Zone, ev: &ExtensionData) {
         result(zone, p, req, action, page::status::BUSY, text);
         return;
     }
+    let cmd = match action {
+        page::Action::Join => "next",
+        page::Action::Leave => "cancel",
+        page::Action::Sub => "sub",
+        page::Action::Ready => "ready",
+        page::Action::Group => "group",
+    };
+    if !cmdman::allowed(zone, p, cmd, "cmd", None) {
+        let text = format!("You aren't allowed to use ?{cmd}.");
+        result(zone, p, req, action, page::status::NOT_ALLOWED, &text);
+        return;
+    }
     let o: Outcome = match msg {
         Msg::Join { queue, .. } => queue::join(zone, p, &queue),
         Msg::Leave { queue, .. } => {
@@ -436,12 +531,11 @@ fn on_data(zone: &mut Zone, ev: &ExtensionData) {
     result(zone, p, req, action, code, &o.message);
 }
 
-/// `STATUS_REQ`: the player's queues, group and match, now.
+/// `STATUS_REQ`: the player's queues, group and match, now (or, for
+/// `QUEUES` and `GROUP_STATE` past [`PER_SECOND`], when next allowed).
 fn status(zone: &mut Zone, p: PlayerId) {
-    let m = queues_msg(zone, p);
-    send(zone, p, &m);
-    let m = group_msg(zone, p);
-    send(zone, p, &m);
+    offer(zone, p, Kind::Queues);
+    offer(zone, p, Kind::Group);
     if let Some(m) = lifecycle::match_of(zone, p).and_then(|id| match_msg(zone, id)) {
         send(zone, p, &m);
     }
@@ -461,6 +555,15 @@ pub(crate) fn install(zone: &mut Zone, me: Owner) {
     });
     super::add_events(zone, Arc::new(Listener));
     zone.on::<ExtensionData>(me, Scope::Global, on_data);
+    zone.on::<PlayerAction>(me, Scope::Global, |z, ev| {
+        if ev.action == PlayerEvent::Disconnect {
+            let w = w(z);
+            w.rate.remove(&ev.player);
+            w.sent.retain(|&(p, _), _| p != ev.player);
+            w.owed.retain(|&(p, _)| p != ev.player);
+            w.searchers.remove(&ev.player);
+        }
+    });
     zone.set_timer(me, FLUSH_TICKS, FLUSH_TICKS, |z| {
         flush(z);
         true

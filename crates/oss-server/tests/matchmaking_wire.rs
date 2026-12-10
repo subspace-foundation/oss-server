@@ -2,6 +2,7 @@
 //! messages, sent to and from clients that hold the pack, decoded here with
 //! oss-proto's codec.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -58,7 +59,7 @@ fn pack_zip(pack: &str) -> Vec<u8> {
     pack_archive::build_archive(pack, "1.0.0", "", &[("assets/readme.txt", b"test pack")])
 }
 
-fn temp_zone(pack: &str) -> TempDir {
+fn temp_zone(pack: &str, groupdef: &str) -> TempDir {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -75,7 +76,7 @@ fn temp_zone(pack: &str) -> TempDir {
             "conf/passwd.conf",
             b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n",
         ),
-        ("conf/groupdef.conf", GROUPDEF.as_bytes()),
+        ("conf/groupdef.conf", groupdef.as_bytes()),
         ("conf/staff.conf", b""),
         ("arenas/(default)/arena.conf", b"[Misc]\nA = 1\n"),
         (&zip_path, &zip),
@@ -141,7 +142,11 @@ impl H {
     }
 
     fn with_pack(pack: &str) -> Self {
-        let dir = temp_zone(pack);
+        Self::with(pack, GROUPDEF)
+    }
+
+    fn with(pack: &str, groupdef: &str) -> Self {
+        let dir = temp_zone(pack, groupdef);
         let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
         modules.extend(["extension", "matchmaking"]);
         let zone = ServerBuilder::new(&dir.0)
@@ -714,4 +719,173 @@ fn hostile_input_is_dropped_and_floods_answered_busy() {
     assert_eq!(results.len(), 16, "{results:?}");
     assert!(results[..8].iter().all(|&s| s == status::NOT_QUEUED));
     assert!(results[8..].iter().all(|&s| s == status::BUSY));
+}
+
+#[test]
+fn queues_and_group_states_go_out_at_most_twice_a_second() {
+    let mut h = H::new();
+    let a = h.join("ace-pilot", true, "duel");
+    let b = h.join("bolt-pilot", false, "duel");
+    // start on a whole second
+    h.tick(100 - h.t % 100);
+    h.take(a);
+    // each second's QUEUES and GROUP_STATE, by second of server time
+    let mut per: BTreeMap<u64, (usize, usize)> = BTreeMap::new();
+    let mut last = None;
+    let mut count = |h: &mut H, per: &mut BTreeMap<u64, (usize, usize)>| {
+        let second = h.t / 100;
+        for m in h.take(a).mm {
+            let e = per.entry(second).or_default();
+            match m {
+                M::Queues(q) => {
+                    e.0 += 1;
+                    last = Some(q);
+                }
+                M::GroupState(_) => e.1 += 1,
+                _ => {}
+            }
+        }
+    };
+    for i in 0..300 {
+        // b searches and stops every tenth of a second; a asks twice a second
+        if i % 10 == 0 {
+            let line = if (i / 10) % 2 == 0 {
+                "?next duel"
+            } else {
+                "?cancel"
+            };
+            h.say(b, line);
+        }
+        if i % 50 == 0 {
+            for _ in 0..3 {
+                h.data(a, &M::StatusReq);
+            }
+        }
+        count(&mut h, &mut per);
+        h.tick(1);
+        count(&mut h, &mut per);
+    }
+    h.seconds(1);
+    count(&mut h, &mut per);
+    assert!(
+        per.values().all(|&(q, g)| q <= 2 && g <= 2),
+        "per second: {per:?}"
+    );
+    assert!(
+        per.values().filter(|&&(q, g)| q == 2 && g == 2).count() >= 3,
+        "the asks are answered up to the limit: {per:?}"
+    );
+    // the one held back went out last, with the latest view: b stopped
+    let duel = last
+        .expect("QUEUES")
+        .queues
+        .into_iter()
+        .find(|q| q.name == "duel")
+        .expect("duel");
+    assert_eq!(duel.queued, 0);
+}
+
+#[test]
+fn queues_go_to_holders_in_a_queue_arena_or_searching() {
+    let mut h = H::new();
+    let near = h.join("ace-pilot", true, "duel");
+    let far = h.join("bolt-pilot", true, "lobby");
+    let seeker = h.join("comet-pilot", true, "lobby");
+    let c = h.join("dawn-pilot", false, "duel");
+    h.join_queue(seeker, "2v2");
+    h.tick(30);
+    for p in [near, far, seeker] {
+        h.take(p);
+    }
+    h.say(c, "?next duel");
+    h.tick(30);
+    let got = |h: &mut H, p| h.take(p).mm.iter().any(|m| matches!(m, M::Queues(_)));
+    assert!(got(&mut h, near), "in the queue's arena");
+    assert!(got(&mut h, seeker), "searching, from elsewhere");
+    assert!(!got(&mut h, far), "neither");
+    // one who stops searching from elsewhere is told once more
+    let req = h.next_req();
+    h.data(
+        seeker,
+        &M::Leave {
+            req,
+            queue: String::new(),
+        },
+    );
+    h.tick(30);
+    let last = h.take(seeker).mm.into_iter().rev().find_map(|m| match m {
+        M::Queues(q) => Some(q),
+        _ => None,
+    });
+    let twos = last
+        .expect("QUEUES")
+        .queues
+        .into_iter()
+        .find(|q| q.name == "2v2");
+    assert_eq!(twos.map(|q| q.state), Some(QueueState::None));
+}
+
+#[test]
+fn pack_requests_need_the_commands_permissions() {
+    let groupdef = GROUPDEF.replace("cmd_ready = 1\n", "");
+    assert_ne!(groupdef, GROUPDEF);
+    let mut h = H::with(PACK, &groupdef);
+    let a = h.join("ace-pilot", true, "duel");
+    let b = h.join("bolt-pilot", true, "duel");
+    let ja = h.join_queue(a, "duel");
+    h.join_queue(b, "duel");
+    h.seconds(1);
+    assert_eq!(h.take(a).result(ja).status, status::OK, "?next is allowed");
+    assert!(lifecycle::match_of(&mut h.zone, a).is_some());
+    let req = h.ready(a);
+    let got = h.take(a);
+    let r = got.result(req);
+    assert_eq!(r.status, status::NOT_ALLOWED, "?ready is not");
+    assert!(r.message.contains("?ready"), "{}", r.message);
+}
+
+#[test]
+fn a_second_waiting_invite_reaches_chat() {
+    let mut h = H::new();
+    let a = h.join("ace-pilot", true, "twos");
+    let b = h.join("bolt-pilot", true, "twos");
+    let c = h.join("comet-pilot", true, "twos");
+    let invite = |h: &mut H, from| {
+        let req = h.next_req();
+        h.data(
+            from,
+            &M::Group {
+                req,
+                op: GroupOp::Invite,
+                name: "comet-pilot".into(),
+            },
+        );
+        h.tick(30);
+    };
+    invite(&mut h, a);
+    assert!(
+        !h.take(c).heard("invites you"),
+        "one invite: the page shows it"
+    );
+    invite(&mut h, b);
+    let got = h.take(c);
+    assert!(got.heard("ace-pilot invites you"), "{:?}", got.chat);
+    assert!(got.heard("bolt-pilot invites you"), "{:?}", got.chat);
+    assert!(got.mm.iter().any(|m| matches!(m, M::GroupState(g)
+        if g.invite_from.as_deref() == Some("bolt-pilot"))));
+}
+
+#[test]
+fn a_new_player_does_not_inherit_a_request_window() {
+    let mut h = H::new();
+    let a = h.join("ace-pilot", true, "duel");
+    for _ in 0..20 {
+        h.data(a, &M::StatusReq);
+    }
+    core_mod::kick(&mut h.zone, a);
+    h.tick(30);
+    let b = h.join("bolt-pilot", true, "duel");
+    assert_eq!(b, a, "the id is reused");
+    let req = h.join_queue(b, "duel");
+    assert_eq!(h.take(b).result(req).status, status::OK);
 }
