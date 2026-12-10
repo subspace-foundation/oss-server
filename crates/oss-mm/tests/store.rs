@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use oss_mm::rating::Rating;
 use oss_mm::store::{
     Hold, Limits, MatchPlayer, MatchRecord, MemoryStore, PlayerRating, ReadError, Refused,
-    SCHEMA_VERSION, SqliteStore, Store, StoreError, Write, Writer,
+    SCHEMA_VERSION, Snapshot, SqliteStore, Store, StoreError, Write, Writer,
 };
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -151,6 +151,102 @@ fn keeps_records(s: &mut dyn Store) {
         [400, 1_500, 1_500],
         "running holds end now; old ones stay as they were"
     );
+}
+
+/// Batches are all or none, and the snapshot holds the latest of each.
+fn batches_and_snapshots(s: &mut dyn Store) {
+    let mut late = a_match(2);
+    late.end = u64::MAX;
+    let bad = [
+        Write::Rating(rating("ace", "s0", 27.0, 3)),
+        Write::Hold(Hold {
+            player: "ace".into(),
+            at: 50,
+            until: 230,
+            reason: "not_ready".into(),
+        }),
+        Write::Match(late),
+    ];
+    assert!(s.apply_batch(&bad).is_err());
+    assert_eq!(s.rating("ace", "2v2").expect("read"), None, "rolled back");
+    assert!(
+        s.holds_since("ace", 0).expect("read").is_empty(),
+        "rolled back"
+    );
+    let good = [
+        Write::Match(a_match(4)),
+        Write::Rating(rating("ace", "s0", 27.0, 3)),
+        Write::Rating(rating("ace", "s1", 28.0, 1)),
+        Write::Rating(rating("moth", "s0", 22.0, 9)),
+        Write::Batch(vec![Write::ManualSeason("2v2".into(), 1)]),
+        Write::Hold(Hold {
+            player: "moth".into(),
+            at: 50,
+            until: 230,
+            reason: "left".into(),
+        }),
+    ];
+    s.apply_batch(&good).expect("batch");
+    assert!(s.get_match(4).expect("read").is_some());
+    let snap = s.snapshot(40).expect("snapshot");
+    assert_eq!(
+        snap.ratings,
+        [rating("ace", "s1", 28.0, 1), rating("moth", "s0", 22.0, 9)],
+        "the latest season of each"
+    );
+    assert_eq!(snap.holds.len(), 1);
+    assert!(s.snapshot(51).expect("snapshot").holds.is_empty());
+    assert_eq!(snap.manual_seasons, [("2v2".to_string(), 1)]);
+    assert_eq!(snap.next_match_id, 5);
+}
+
+#[test]
+fn batches_are_all_or_none_in_memory() {
+    batches_and_snapshots(&mut MemoryStore::new());
+}
+
+#[test]
+fn batches_are_all_or_none_in_sqlite() {
+    batches_and_snapshots(&mut SqliteStore::open_in_memory().expect("open"));
+}
+
+#[test]
+fn a_batch_is_retried_whole() {
+    // the batch's second write fails, then the first write of its retry
+    let mut store = MemoryStore::new();
+    store.fail_after(1, 2, true);
+    let (w, reports) = writer(Box::new(store));
+    w.write(Write::Batch(vec![
+        Write::Match(a_match(6)),
+        Write::Rating(rating("ace", "s0", 26.0, 1)),
+    ]))
+    .expect("queued");
+    let (m, r) = w
+        .read(WAIT, |s| {
+            (
+                s.get_match(6).expect("read").is_some(),
+                s.rating("ace", "2v2").expect("read").is_some(),
+            )
+        })
+        .expect("answer");
+    assert!(m && r, "stored whole on the third try");
+    let what = "match 6 and 1 more".to_string();
+    assert_eq!(
+        *reports.lock().expect("lock"),
+        [(what.clone(), 1, false), (what, 2, false)]
+    );
+}
+
+#[test]
+fn a_batch_a_store_cant_keep_is_handed_back() {
+    let (w, _) = writer(Box::new(MemoryStore::new()));
+    let mut late = a_match(1);
+    late.end = u64::MAX;
+    let batch = Write::Batch(vec![
+        Write::Rating(rating("ace", "s0", 26.0, 1)),
+        Write::Match(late),
+    ]);
+    assert!(matches!(w.write(batch), Err(Refused::Invalid(..))));
 }
 
 #[test]
@@ -443,6 +539,12 @@ impl Store for Gate {
     }
     fn clear_holds(&mut self, p: &str, now: u64) -> oss_mm::store::Result<()> {
         self.inner.clear_holds(p, now)
+    }
+    fn snapshot(&mut self, since: u64) -> oss_mm::store::Result<Snapshot> {
+        self.inner.snapshot(since)
+    }
+    fn as_dyn(&mut self) -> &mut dyn Store {
+        self
     }
 }
 
