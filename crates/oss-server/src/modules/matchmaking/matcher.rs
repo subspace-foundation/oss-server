@@ -15,7 +15,10 @@
 //! The store is read once at start; after that the game loop works from
 //! memory and hands every write to the store's own thread, a match and its
 //! players' ratings as one batch (one transaction). A write that finds the
-//! store's queue full is kept and handed over again each second.
+//! store's queue full is kept and handed over again each second; at most
+//! [`MAX_PENDING`] are kept, and past that the oldest is dropped, with a
+//! warning at most once a minute. Loading the module again hands the old
+//! load's writes to the store before reading it.
 //!
 //! - **Displayed rating:** 500-based, at least 100, shown once a player has
 //!   played [`PLACEMENT_MATCHES`] matches in the season. A player with none
@@ -64,15 +67,27 @@ use crate::zone::Zone;
 /// How many recent waits the estimate averages.
 pub const RECENT_WAITS: usize = 10;
 
-/// A team split is searched for at most this many steps; past that, the
-/// best found so far is used.
+/// [`split`] searches at most this many steps; past that, the best found
+/// so far is used.
 const SEARCH_STEPS: usize = 100_000;
+
+/// The steps [`RatingMatcher`] may search in one tick, across every pick
+/// of every queue: about a millisecond. A pick that finds the budget spent
+/// makes no match this tick and is tried again on the next.
+pub const TICK_STEPS: usize = 20_000;
 
 /// The rating a player with none to show counts as.
 const UNRATED: f64 = rating::DISPLAY_BASE;
 
 /// A player who played less than this share of a match keeps their rating.
 pub const MIN_SHARE: f64 = 0.01;
+
+/// Writes kept while the store's queue is full, at most; past that the
+/// oldest is dropped, with a warning.
+pub const MAX_PENDING: usize = 100_000;
+
+/// Seconds between warnings that the store is behind.
+const WARN_EVERY: u64 = 60;
 
 /// Seconds of holds read at start: the window leaving holds escalate in.
 pub(crate) const HOLD_WINDOW: u64 = 24 * 3600;
@@ -88,6 +103,8 @@ pub struct RatingMatcher {
     /// How much the allowed gap widens each second the oldest entry waits.
     pub gap_per_second: f64,
     waits: Mutex<HashMap<String, VecDeque<u32>>>,
+    /// The tick, and the search steps used in it so far.
+    used: Mutex<(Ticks, usize)>,
 }
 
 impl RatingMatcher {
@@ -97,7 +114,14 @@ impl RatingMatcher {
             gap,
             gap_per_second,
             waits: Mutex::default(),
+            used: Mutex::new((Ticks(u64::MAX), 0)),
         }
+    }
+
+    /// Search steps used in tick `now` so far.
+    pub fn steps_used(&self, now: Ticks) -> usize {
+        let used = self.used.lock().unwrap_or_else(|e| e.into_inner());
+        if used.0 == now { used.1 } else { 0 }
     }
 }
 
@@ -138,31 +162,50 @@ impl Matcher for RatingMatcher {
                 .sum();
             (waiting[i].players.len(), sum)
         };
-        // the longest-waiting entries that fill every team exactly
-        let mut cands: Vec<usize> = Vec::new();
-        let mut total = 0;
-        for i in order {
-            let n = waiting[i].players.len();
-            if n == 0 || n > size || total + n > need {
-                continue;
-            }
-            cands.push(i);
-            total += n;
-            if total == need {
-                let es: Vec<(usize, f64)> = cands.iter().map(|&i| entry(i)).collect();
-                if split(&es, teams, size).is_some() {
-                    break;
+        // this tick's search budget, shared by every pick in it
+        let mut used = self.used.lock().unwrap_or_else(|e| e.into_inner());
+        if used.0 != now {
+            *used = (now, 0);
+        }
+        let mut budget = TICK_STEPS.saturating_sub(used.1);
+        let start = budget;
+        let result = (|| {
+            // the longest-waiting entries that fill every team exactly
+            let mut cands: Vec<usize> = Vec::new();
+            let mut first = None;
+            let mut total = 0;
+            for &i in &order {
+                let n = waiting[i].players.len();
+                if n == 0 || n > size || total + n > need {
+                    continue;
                 }
-                // these sizes can't fill the teams: try the next entry instead
-                cands.pop();
-                total -= n;
+                cands.push(i);
+                total += n;
+                if total == need {
+                    let es: Vec<(usize, f64)> = cands.iter().map(|&i| entry(i)).collect();
+                    let found = search(&es, teams, size, &mut budget, true, None);
+                    if found.best.is_some() {
+                        first = found.best;
+                        break;
+                    }
+                    if found.exhausted {
+                        // out of steps this tick: try again on the next
+                        return None;
+                    }
+                    // these sizes can't fill the teams: try the next entry
+                    cands.pop();
+                    total -= n;
+                }
             }
-        }
-        if total != need {
-            return None;
-        }
-        let es: Vec<(usize, f64)> = cands.iter().map(|&i| entry(i)).collect();
-        let (assign, gap) = split(&es, teams, size)?;
+            let first = first?;
+            let es: Vec<(usize, f64)> = cands.iter().map(|&i| entry(i)).collect();
+            // the first split found seeds the search for the best one
+            let best = search(&es, teams, size, &mut budget, false, Some(first)).best?;
+            Some((cands, best))
+        })();
+        used.1 += start - budget;
+        drop(used);
+        let (cands, (assign, gap)) = result?;
         let oldest = cands.iter().map(|&i| waiting[i].since).min()?;
         let allowed = self.gap + self.gap_per_second * wait_secs(now, oldest) as f64;
         if gap > allowed + 1e-9 {
@@ -206,8 +249,32 @@ impl Matcher for RatingMatcher {
 /// team, and the gap between the highest and lowest team average. `None`
 /// when the sizes can't fill the teams.
 pub fn split(entries: &[(usize, f64)], teams: usize, size: usize) -> Option<(Vec<usize>, f64)> {
+    let mut budget = SEARCH_STEPS;
+    search(entries, teams, size, &mut budget, false, None).best
+}
+
+/// What a [`search`] found.
+struct Found {
+    best: Option<(Vec<usize>, f64)>,
+    /// Whether it stopped for want of steps.
+    exhausted: bool,
+}
+
+/// Searches splits, spending `budget` steps: for the first one only
+/// (`first_only`), or for the best, starting from `seed`.
+fn search(
+    entries: &[(usize, f64)],
+    teams: usize,
+    size: usize,
+    budget: &mut usize,
+    first_only: bool,
+    seed: Option<(Vec<usize>, f64)>,
+) -> Found {
     if teams == 0 || entries.iter().map(|e| e.0).sum::<usize>() != teams * size {
-        return None;
+        return Found {
+            best: None,
+            exhausted: false,
+        };
     }
     // largest entries first: they constrain the most
     let mut order: Vec<usize> = (0..entries.len()).collect();
@@ -224,11 +291,17 @@ pub fn split(entries: &[(usize, f64)], teams: usize, size: usize) -> Option<(Vec
         fill: vec![0; teams],
         sums: vec![0.0; teams],
         assign: vec![0; entries.len()],
-        best: None,
-        steps: 0,
+        best: seed,
+        budget: *budget,
+        first_only,
+        exhausted: false,
     };
     s.go(0);
-    s.best
+    *budget = s.budget;
+    Found {
+        best: s.best,
+        exhausted: s.exhausted,
+    }
 }
 
 struct Search<'a> {
@@ -239,15 +312,27 @@ struct Search<'a> {
     sums: Vec<f64>,
     assign: Vec<usize>,
     best: Option<(Vec<usize>, f64)>,
-    steps: usize,
+    budget: usize,
+    first_only: bool,
+    exhausted: bool,
 }
 
 impl Search<'_> {
+    /// Whether to stop: out of steps, or done.
+    fn done(&self) -> bool {
+        self.exhausted
+            || self
+                .best
+                .as_ref()
+                .is_some_and(|(_, g)| self.first_only || *g == 0.0)
+    }
+
     fn go(&mut self, k: usize) {
-        if self.steps >= SEARCH_STEPS {
+        if self.budget == 0 {
+            self.exhausted = true;
             return;
         }
-        self.steps += 1;
+        self.budget -= 1;
         if k == self.order.len() {
             let hi = self.sums.iter().copied().fold(f64::MIN, f64::max);
             let lo = self.sums.iter().copied().fold(f64::MAX, f64::min);
@@ -280,7 +365,7 @@ impl Search<'_> {
             self.go(k + 1);
             self.fill[t] -= n;
             self.sums[t] -= sum;
-            if self.best.as_ref().is_some_and(|(_, g)| *g == 0.0) {
+            if self.done() {
                 return;
             }
         }
@@ -330,6 +415,10 @@ pub(crate) struct Book {
     writer: Option<Writer>,
     /// Writes the store's queue had no room for, oldest first.
     pending: VecDeque<Write>,
+    /// Writes dropped because `pending` was full, since the last warning.
+    dropped: u64,
+    /// When the last warning about the store being behind was given.
+    warned: Option<u64>,
     /// Ratings by (lower-case name, group), each in the season it was
     /// last played in.
     ratings: HashMap<(String, String), PlayerRating>,
@@ -348,6 +437,8 @@ impl Default for Book {
         Self {
             writer: None,
             pending: VecDeque::new(),
+            dropped: 0,
+            warned: None,
             ratings: HashMap::new(),
             holds: HashMap::new(),
             manual: HashMap::new(),
@@ -434,13 +525,23 @@ pub fn set_clock(zone: &mut Zone, unix_now: u64) {
 
 /// Hands a write to the store, after any still waiting for room.
 pub(crate) fn submit(zone: &mut Zone, w: Write) {
-    book(zone).pending.push_back(w);
-    flush(zone);
+    let now = unix(zone);
+    let b = book(zone);
+    if b.pending.len() >= MAX_PENDING {
+        b.pending.pop_front();
+        b.dropped += 1;
+    }
+    b.pending.push_back(w);
+    flush_book(b, now);
 }
 
 /// Hands waiting writes to the store while its queue has room.
 fn flush(zone: &mut Zone) {
-    let b = book(zone);
+    let now = unix(zone);
+    flush_book(book(zone), now);
+}
+
+fn flush_book(b: &mut Book, now: u64) {
     let Some(writer) = b.writer.as_ref() else {
         return;
     };
@@ -449,17 +550,23 @@ fn flush(zone: &mut Zone) {
             Ok(()) => {}
             Err(Refused::Full(w)) => {
                 b.pending.push_front(*w);
-                tracing::warn!(
-                    target: "matchmaking",
-                    waiting = b.pending.len(),
-                    "the matchmaking store is behind; writes wait"
-                );
-                return;
+                break;
             }
             Err(Refused::Invalid(w, e)) => {
                 tracing::error!(target: "matchmaking", what = w.what(), error = %e, "write not stored");
             }
         }
+    }
+    let behind = !b.pending.is_empty() || b.dropped > 0;
+    if behind && b.warned.is_none_or(|t| now >= t + WARN_EVERY) {
+        b.warned = Some(now);
+        tracing::warn!(
+            target: "matchmaking",
+            waiting = b.pending.len(),
+            dropped = b.dropped,
+            "the matchmaking store is behind: writes wait (the oldest are dropped past {MAX_PENDING})"
+        );
+        b.dropped = 0;
     }
 }
 
@@ -500,8 +607,9 @@ fn report(f: &Failure<'_>) {
     }
 }
 
-/// Opens the store and reads what the game loop needs from it.
-fn open(zone: &Zone, now: u64) -> (Box<dyn Store>, Snapshot) {
+/// Opens the store, applies `leftover` (writes an earlier load of the
+/// module never handed over), and reads what the game loop needs.
+fn open(zone: &Zone, now: u64, leftover: Vec<Write>) -> (Box<dyn Store>, Snapshot) {
     let since = now.saturating_sub(HOLD_WINDOW);
     let mut store: Box<dyn Store> = match zone.dir.as_ref() {
         Some(d) => {
@@ -523,6 +631,11 @@ fn open(zone: &Zone, now: u64) -> (Box<dyn Store>, Snapshot) {
         }
         None => Box::new(MemoryStore::new()),
     };
+    for w in leftover {
+        if let Err(e) = w.apply(store.as_mut()) {
+            tracing::error!(target: "matchmaking", what = w.what(), error = %e, "write not stored");
+        }
+    }
     match store.snapshot(since) {
         Ok(snap) => (store, snap),
         Err(e) => {
@@ -750,7 +863,13 @@ fn mm_rating(zone: &mut Zone, sender: PlayerId, args: &str) {
         return;
     };
     let groups = match words.next() {
-        Some(g) => vec![g.to_owned()],
+        // a queue's group, however it is typed
+        Some(g) => vec![
+            rating_groups(zone)
+                .into_iter()
+                .find(|q| q.eq_ignore_ascii_case(g))
+                .unwrap_or_else(|| g.to_owned()),
+        ],
         None => rating_groups(zone),
     };
     if groups.is_empty() {
@@ -834,8 +953,22 @@ pub(crate) fn install(zone: &mut Zone, me: Owner) {
         zone,
         Arc::new(RatingMatcher::new(f64::from(gap), f64::from(per_second))),
     );
+    // an earlier load's book: hand over what it can, let its writer store
+    // its queue (dropping it waits for that), and keep what's left, so the
+    // snapshot below sees every write
+    let leftover: Vec<Write> = match zone.res.remove::<Book>() {
+        Some(mut old) => {
+            let now = zone.now();
+            let at = old.clock.0 + now.0.saturating_sub(old.clock.1.0) / TICKS_PER_SECOND;
+            flush_book(&mut old, at);
+            let left = std::mem::take(&mut old.pending);
+            drop(old);
+            left.into()
+        }
+        None => Vec::new(),
+    };
     let now_unix = wall_unix();
-    let (store, snap) = open(zone, now_unix);
+    let (store, snap) = open(zone, now_unix, leftover);
     let mut book = Book {
         monthly,
         next_match: snap.next_match_id.max(1),
@@ -850,7 +983,6 @@ pub(crate) fn install(zone: &mut Zone, me: Owner) {
     }
     book.manual = snap.manual_seasons.into_iter().collect();
     book.writer = Some(Writer::spawn(store, Box::new(report)));
-    // an earlier book (the module loaded again) stores what it had queued
     zone.res.insert(book);
     super::set_ratings(zone, Arc::new(StoredRatings));
     super::register_mm_command(zone, "rating", "<name> [group]", Arc::new(mm_rating));

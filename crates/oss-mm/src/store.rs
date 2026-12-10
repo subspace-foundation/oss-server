@@ -261,6 +261,13 @@ impl SqliteStore {
         Ok(Self { db, seq })
     }
 
+    /// How long a write waits for the file while another connection holds
+    /// it (5 seconds unless set) before failing with a busy error, which
+    /// the [`Writer`] retries.
+    pub fn set_busy_timeout(&mut self, t: Duration) -> Result<()> {
+        Ok(self.db.busy_timeout(t)?)
+    }
+
     /// The file's schema version.
     pub fn schema_version(&self) -> Result<i64> {
         Ok(self.db.query_row("PRAGMA user_version", [], |r| r.get(0))?)
@@ -501,20 +508,31 @@ impl Store for SqliteStore {
     /// In one SQLite transaction (a savepoint), so a batch is one commit
     /// to disk.
     fn apply_batch(&mut self, writes: &[Write]) -> Result<()> {
+        // the outermost batch is its own transaction; one inside another
+        // (a batch in a batch) is a savepoint of it
+        let outer = self.db.is_autocommit();
         self.db.execute_batch("SAVEPOINT batch")?;
         let seq = self.seq;
-        let done = writes.iter().try_for_each(|w| w.apply(self));
-        match done {
-            Ok(()) => {
-                self.db.execute_batch("RELEASE batch")?;
-                Ok(())
+        let done = writes
+            .iter()
+            .try_for_each(|w| w.apply(self))
+            // releasing the outermost savepoint commits, which can fail
+            // (the file busy): then the batch is undone like any other
+            .and_then(|()| Ok(self.db.execute_batch("RELEASE batch")?));
+        if let Err(e) = done {
+            self.seq = seq;
+            let undo = if outer {
+                "ROLLBACK"
+            } else {
+                "ROLLBACK TO batch; RELEASE batch"
+            };
+            if self.db.execute_batch(undo).is_err() || (outer && !self.db.is_autocommit()) {
+                // never leave a transaction open for later writes to nest in
+                let _ = self.db.execute_batch("ROLLBACK");
             }
-            Err(e) => {
-                self.seq = seq;
-                let _ = self.db.execute_batch("ROLLBACK TO batch; RELEASE batch");
-                Err(e)
-            }
+            return Err(e);
         }
+        Ok(())
     }
 
     fn snapshot(&mut self, holds_since: u64) -> Result<Snapshot> {
@@ -714,8 +732,14 @@ impl Store for MemoryStore {
     }
 
     /// All or none: on an error the store is put back as it was (the
-    /// calls count and any failures still told stay as they are).
+    /// calls count and any failures still told stay as they are). Only a
+    /// store told to fail can fail part-way, so only then is it copied
+    /// first.
     fn apply_batch(&mut self, writes: &[Write]) -> Result<()> {
+        writes.iter().try_for_each(Write::check)?;
+        if self.failing == 0 {
+            return writes.iter().try_for_each(|w| w.apply(self));
+        }
         let before = self.clone();
         let done = writes.iter().try_for_each(|w| w.apply(self));
         if done.is_err() {

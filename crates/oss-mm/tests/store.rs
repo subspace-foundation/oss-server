@@ -211,6 +211,65 @@ fn batches_are_all_or_none_in_sqlite() {
 }
 
 #[test]
+fn a_batch_whose_commit_fails_is_undone_and_leaves_no_transaction_open() {
+    let dir = temp_dir();
+    let path = dir.0.join("busy.db");
+    let mut s = SqliteStore::open(&path).expect("open");
+    s.set_busy_timeout(Duration::from_millis(50))
+        .expect("timeout");
+    // a reader in a transaction keeps the commit from taking the file
+    let reader = rusqlite::Connection::open(&path).expect("open");
+    reader
+        .execute_batch("BEGIN; SELECT COUNT(*) FROM rating;")
+        .expect("read");
+    let err = s
+        .apply_batch(&[
+            Write::Rating(rating("ace", "s0", 27.0, 3)),
+            Write::Match(a_match(3)),
+        ])
+        .expect_err("the commit is busy");
+    assert!(err.transient, "{err}");
+    reader.execute_batch("COMMIT").expect("end");
+    // the next batch commits on its own: it isn't nested in the failed one
+    s.apply_batch(&[Write::Rating(rating("moth", "s0", 22.0, 1))])
+        .expect("batch");
+    let other = rusqlite::Connection::open(&path).expect("open");
+    let players: Vec<String> = {
+        let mut st = other
+            .prepare("SELECT player FROM rating ORDER BY player")
+            .expect("prepare");
+        st.query_map([], |r| r.get(0))
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows")
+    };
+    assert_eq!(players, ["moth"], "the failed batch left nothing");
+    let matches: i64 = other
+        .query_row("SELECT COUNT(*) FROM match", [], |r| r.get(0))
+        .expect("count");
+    assert_eq!(matches, 0);
+    // and the writer retries a busy batch until it commits
+    let reader = rusqlite::Connection::open(&path).expect("open");
+    reader
+        .execute_batch("BEGIN; SELECT COUNT(*) FROM rating;")
+        .expect("read");
+    let (w, reports) = writer(Box::new(s));
+    w.write(Write::Batch(vec![Write::Match(a_match(4))]))
+        .expect("queued");
+    std::thread::sleep(Duration::from_millis(200));
+    reader.execute_batch("COMMIT").expect("end");
+    w.flush(WAIT).expect("flushed");
+    assert!(
+        !reports.lock().expect("lock").is_empty(),
+        "the busy tries are reported"
+    );
+    let n: i64 = other
+        .query_row("SELECT COUNT(*) FROM match", [], |r| r.get(0))
+        .expect("count");
+    assert_eq!(n, 1);
+}
+
+#[test]
 fn a_batch_is_retried_whole() {
     // the batch's second write fails, then the first write of its retry
     let mut store = MemoryStore::new();

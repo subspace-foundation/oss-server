@@ -26,7 +26,8 @@ use oss_server::modules::core as core_mod;
 use oss_server::modules::matchmaking::holds::{self, LEAVE_SECS, NOT_READY_SECS, StoredHolds};
 use oss_server::modules::matchmaking::lifecycle::{self, Phase};
 use oss_server::modules::matchmaking::matcher::{
-    self, MIN_SHARE, RECENT_WAITS, RatingMatcher, StoredRatings, split, update,
+    self, MAX_PENDING, MIN_SHARE, RECENT_WAITS, RatingMatcher, StoredRatings, TICK_STEPS, split,
+    update,
 };
 use oss_server::modules::matchmaking::queue;
 use oss_server::modules::matchmaking::{
@@ -47,7 +48,7 @@ CountdownSeconds = 2\nReturnSeconds = 5\nSubPrioritySeconds = 0\nRatingGap = 500
 
 const GROUPDEF: &str = "[default]\ncmd_go = 1\ncmd_next = 1\ncmd_cancel = 1\ncmd_group = 1\n\
 cmd_ready = 1\ncmd_return = 1\ncmd_sub = 1\ncmd_requestsub = 1\ncmd_mm = 1\n\
-matchmaking_admin = 1\n";
+cmd_insmod = 1\ncmd_rmmod = 1\nmatchmaking_admin = 1\n";
 
 /// 2026-12-01 00:00 UTC.
 const DEC_1: u64 = 1_796_083_200;
@@ -588,6 +589,53 @@ fn the_estimate_is_a_moving_average_of_recent_waits() {
     assert_eq!(m.estimate(Ticks(0), "duel", 2, 1, &[]), Some(0));
 }
 
+#[test]
+fn the_search_spends_at_most_its_budget_a_tick_across_queues() {
+    // four teams of four solos, spread so no split is even: each pick
+    // searches until it runs out of steps
+    let m = RatingMatcher::new(0.0, 0.0);
+    let waiting: Vec<Waiting> = (0..16).map(|i| entry(1, i)).collect();
+    let ratings: Vec<Vec<Option<u16>>> = (0..16u16).map(|i| vec![Some(137 + i * i * 13)]).collect();
+    let now = Ticks(5000);
+    let start = std::time::Instant::now();
+    // the module's most: 8 queues, 8 picks each, in one tick
+    for q in 0..8 {
+        for _ in 0..8 {
+            assert_eq!(
+                m.pick(now, &format!("q{q}"), 4, 4, &waiting, &ratings),
+                None
+            );
+        }
+    }
+    let used = m.steps_used(now);
+    assert!(used > 0 && used <= TICK_STEPS, "{used}");
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+    // a duel in the same tick finds the budget spent, and matches on the next
+    let duel = [entry(1, 0), entry(1, 0)];
+    let even = vec![vec![Some(500)]; 2];
+    let open = RatingMatcher::new(1000.0, 0.0);
+    assert!(
+        open.pick(now, "duel", 2, 1, &duel, &even).is_some(),
+        "its own budget"
+    );
+    for _ in 0..64 {
+        let _ = m.pick(now, "q0", 4, 4, &waiting, &ratings);
+    }
+    assert_eq!(m.steps_used(now), TICK_STEPS);
+    let wide = RatingMatcher::new(1e9, 0.0);
+    for _ in 0..8 {
+        let _ = wide.pick(now, "big", 4, 4, &waiting, &ratings);
+    }
+    assert!(wide.steps_used(now) <= TICK_STEPS);
+    assert!(m.steps_used(Ticks(5001)) == 0, "a new tick, a new budget");
+    let pick = m.pick(Ticks(5001), "duel", 2, 1, &duel, &even);
+    assert!(pick.is_some());
+}
+
 // ---- substitutes' weighting -------------------------------------------------
 
 #[test]
@@ -966,9 +1014,9 @@ fn holds_are_stored_and_staff_clear_them() {
 
 // ---- a store that falls behind -----------------------------------------------
 
-/// A store whose writes each wait for a go-ahead.
+/// A store whose holds and manual seasons each wait for a go-ahead.
 struct Gate {
-    inner: MemoryStore,
+    inner: Box<dyn Store>,
     go: mpsc::Receiver<()>,
 }
 
@@ -1111,7 +1159,7 @@ fn writes_a_full_store_queue_refuses_wait_and_are_handed_over_later() {
     matcher::use_store(
         &mut h.zone,
         Box::new(Gate {
-            inner: MemoryStore::new(),
+            inner: Box::new(MemoryStore::new()),
             go: rx,
         }),
         1,
@@ -1151,4 +1199,100 @@ fn writes_a_full_store_queue_refuses_wait_and_are_handed_over_later() {
     })
     .expect("answer");
     assert_eq!(n, 5, "every hold stored, none dropped");
+}
+
+#[test]
+fn reloading_the_module_hands_over_every_write_first() {
+    let mut h = H::new();
+    let t0 = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("time")
+        .as_secs();
+    h.clock(t0);
+    let a = h.join("ace-pilot", "duel");
+    let b = h.join("bolt-pilot", "duel");
+    h.duel(a, b);
+    // the store, behind a gate, falls behind with holds queued and waiting
+    let path = h.dir.0.join("data/matchmaking.db");
+    let (go, rx) = mpsc::channel();
+    matcher::use_store(
+        &mut h.zone,
+        Box::new(Gate {
+            inner: Box::new(oss_mm::store::SqliteStore::open(&path).expect("open")),
+            go: rx,
+        }),
+        1,
+    );
+    for i in 0..5 {
+        StoredHolds.record(&mut h.zone, &format!("pilot-{i}"), HoldKind::NotReady);
+    }
+    assert!(matcher::pending_writes(&mut h.zone) >= 2);
+    // the gate opens while the old writer finishes
+    let opener = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        for _ in 0..5 {
+            let _ = go.send(());
+        }
+    });
+    h.say(a, "?rmmod matchmaking");
+    h.say(a, "?insmod matchmaking");
+    opener.join().expect("opener");
+    let stub = Arc::new(Stub(h.log.clone()));
+    assert!(mm::register_mode(&mut h.zone, "stub", stub.clone()));
+    mm::add_events(&mut h.zone, stub);
+    h.clock(t0);
+    for i in 0..5 {
+        assert!(
+            StoredHolds.hold_left(&mut h.zone, &format!("pilot-{i}")) > 0,
+            "pilot-{i} is still held"
+        );
+    }
+    // the next match gets a new id: the first is kept
+    let end = h.duel(a, b);
+    assert_eq!(end.changes.len(), 2);
+    let kept: Vec<bool> = matcher::with_store(&mut h.zone, WAIT, |s| {
+        let one = s.get_match(1).expect("read");
+        let two = s.get_match(2).expect("read");
+        vec![one.is_some_and(|m| m.reason == "decided"), two.is_some()]
+    })
+    .expect("answer");
+    assert_eq!(kept, [true, true]);
+    let held: usize = matcher::with_store(&mut h.zone, WAIT, |s| {
+        (0..5)
+            .filter(|i| {
+                !s.holds_since(&format!("pilot-{i}"), 0)
+                    .expect("read")
+                    .is_empty()
+            })
+            .count()
+    })
+    .expect("answer");
+    assert_eq!(held, 5);
+}
+
+#[test]
+fn waiting_writes_are_capped_and_the_oldest_dropped() {
+    let mut h = H::new();
+    let (go, rx) = mpsc::channel();
+    matcher::use_store(
+        &mut h.zone,
+        Box::new(Gate {
+            inner: Box::new(MemoryStore::new()),
+            go: rx,
+        }),
+        1,
+    );
+    for i in 0..MAX_PENDING + 10 {
+        StoredHolds.record(&mut h.zone, &format!("p{i}"), HoldKind::NotReady);
+    }
+    assert_eq!(matcher::pending_writes(&mut h.zone), MAX_PENDING);
+    drop(go);
+}
+
+#[test]
+fn the_rating_command_takes_a_group_in_any_case() {
+    let mut h = H::new();
+    let a = h.join("ace-pilot", "twos");
+    h.say(a, "?mm rating ace-pilot TEAMS");
+    h.heard_has(a, "ace-pilot in teams (season s0)");
 }
