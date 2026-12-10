@@ -100,6 +100,8 @@ local function mark(t)
   hud.marker(t - 1, { kind = 'object', x = x or home[t].x, y = y or home[t].y, freq = S.freq[t], state = state })
 end
 
+-- `freq` is the team a banner is about: a round's winner, so a HUD pack can
+-- tell a win from a loss. Other banners, a capture's included, have none.
 local function tell(text, style, freq)
   server.arena_message(text)
   hud.banner(text, { style = style or 'info', freq = freq })
@@ -141,7 +143,7 @@ local function end_round(winner, why, now)
   end
   if winner then
     tell(S.name[winner] .. ' wins round ' .. G.round .. ' (' .. why .. '), '
-      .. G.caps[winner] .. ' to ' .. G.caps[other(winner)] .. '.', 'win', nil)
+      .. G.caps[winner] .. ' to ' .. G.caps[other(winner)] .. '.', 'win', S.freq[winner])
   else
     tell('Round ' .. G.round .. ' is a draw (' .. why .. '), ' .. G.caps[1] .. ' to ' .. G.caps[2] .. '.')
   end

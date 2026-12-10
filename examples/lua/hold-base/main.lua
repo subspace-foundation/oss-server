@@ -23,9 +23,14 @@ local S = {
 local STEP_MS = 1000
 local MAX_SCORES = 8 -- what hud.state shows
 
-if not map.region(S.base) then
+local BOX = map.region(S.base)
+if not BOX then
   error('hold-base: the map has no region ' .. S.base)
 end
+-- The base's marker: a zone at the centre of the base's bounding box, as wide
+-- as its larger side.
+local CENTRE = { x = (BOX.left + BOX.right) // 2, y = (BOX.top + BOX.bottom) // 2 }
+local RADIUS = math.max(BOX.right - BOX.left, BOX.bottom - BOX.top) // 2
 
 local G = {
   round = 0,
@@ -71,9 +76,23 @@ local function show(now)
   })
 end
 
-local function tell(text, style)
+-- `freq` is the team a banner is about: a round's winner, so a HUD pack can
+-- tell a win from a loss. A draw has none.
+local function tell(text, style, freq)
   server.arena_message(text)
-  hud.banner(text, { style = style or 'info' })
+  hud.banner(text, { style = style or 'info', freq = freq })
+end
+
+-- Marker 0 is the base, for HUD packs: held ('moving', with the holder's
+-- freq), contested, or empty ('idle', no freq).
+local function mark()
+  local t = { kind = 'zone', x = CENTRE.x, y = CENTRE.y, radius = RADIUS, state = 'idle' }
+  if G.holder then
+    t.freq, t.state = G.holder, 'moving'
+  elseif G.holder == false then
+    t.state = 'contested'
+  end
+  hud.marker(0, t)
 end
 
 local function new_round(now)
@@ -82,6 +101,7 @@ local function new_round(now)
   G.ends = now + S.round_ms
   G.held = {}
   G.holder = nil
+  mark()
   tell('Round ' .. G.round .. ': hold the base for ' .. S.to_win .. ' seconds to win.')
   show(now)
 end
@@ -90,7 +110,7 @@ local function end_round(winner, why, now)
   G.phase = 'over'
   G.ends = now + S.over_ms
   if winner then
-    tell('Freq ' .. winner .. ' wins round ' .. G.round .. ' (' .. why .. ').', 'win')
+    tell('Freq ' .. winner .. ' wins round ' .. G.round .. ' (' .. why .. ').', 'win', winner)
   else
     tell('Round ' .. G.round .. ' is a draw (' .. why .. ').')
   end
@@ -131,6 +151,7 @@ local function step()
       tell('The base is contested.', 'alert')
     end
     G.holder = who
+    mark()
   end
   if who then
     G.held[who] = secs(who) + 1

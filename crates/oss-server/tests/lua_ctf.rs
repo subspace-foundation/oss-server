@@ -11,12 +11,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use oss_proto::Packet;
 use oss_proto::c2s::{self, GoArena, Login, SetShip};
 use oss_proto::common::chat_type;
+use oss_proto::ext::{self, Capabilities, Caps, Frame, Message, PackEntry, Via};
 use oss_proto::s2c::{self, ChatBody, S2CChat};
 use oss_proto::wire::FixedStr;
+use oss_server::lua::hud::{self, Message as Hud, Style};
 use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::core as core_mod;
 use oss_server::modules::flagcore::{self, FlagState};
 use oss_server::modules::game;
+use oss_server::modules::pack_archive;
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId};
 use oss_server::runtime::ServerBuilder;
@@ -37,6 +40,13 @@ const BLUE_HOME: (i32, i32) = (205, 205);
 /// The owner rectangle's region: tiles 300–309 square.
 const OWNED: (u16, u16) = (305, 305);
 const OWNED_HOME: (i32, i32) = (305, 305);
+
+/// The arena's HUD pack, with an invented archive.
+const HUD_PACK: &str = "example.test-hud";
+
+fn hud_archive() -> Vec<u8> {
+    pack_archive::build_archive(HUD_PACK, "1.0.0", "", &[])
+}
 
 struct TempDir(PathBuf);
 
@@ -85,12 +95,13 @@ fn zone(section: &str) -> TempDir {
     std::fs::create_dir(&dir).expect("a directory of this name already exists");
     let owned = TempDir(dir);
     let arena = format!(
-        "[General]\nMap = ctf-test.lvl\n[Misc]\nRegionCheckInterval = 10\n[Lua]\nModules = ctf\n[ctf]\n{section}"
+        "[General]\nMap = ctf-test.lvl\n[Misc]\nRegionCheckInterval = 10\n[Lua]\nModules = ctf\nHudPack = {HUD_PACK}\n[ctf]\n{section}"
     );
     let files: Vec<(String, Vec<u8>)> = vec![
         (
             "conf/global.conf".into(),
-            b"[Chat]\nMessageReliable = 1\n".to_vec(),
+            format!("[Chat]\nMessageReliable = 1\n[Packs]\nOptional = {HUD_PACK} 1.0.0\n")
+                .into_bytes(),
         ),
         (
             "conf/passwd.conf".into(),
@@ -101,6 +112,7 @@ fn zone(section: &str) -> TempDir {
             b"[default]\ncmd_luareload = 1\ncmd_luastatus = 1\ncmd_ctf = 1\n".to_vec(),
         ),
         ("conf/staff.conf".into(), Vec::new()),
+        (format!("packs/{HUD_PACK}-1.0.0.zip"), hud_archive()),
         ("arenas/(default)/arena.conf".into(), arena.into_bytes()),
         ("lua/ctf/main.lua".into(), MAIN.as_bytes().to_vec()),
         ("lua/ctf/module.toml".into(), MANIFEST.as_bytes().to_vec()),
@@ -157,6 +169,31 @@ impl H {
     }
 
     fn join(&mut self, name: &str) -> PlayerId {
+        self.join_with(name, false)
+    }
+
+    /// A spectator holding the arena's HUD pack, so it gets the game HUD.
+    fn eye(&mut self, name: &str) -> PlayerId {
+        self.join_with(name, true)
+    }
+
+    /// The game HUD messages `p` was sent since the last call; other
+    /// packets are dropped.
+    fn hud(&mut self, p: PlayerId) -> Vec<Hud> {
+        self.lo
+            .take(p)
+            .into_iter()
+            .filter(|(d, _)| d.first() == Some(&ext::TYPE))
+            .filter_map(
+                |(d, _)| match Frame::decode(&d, Via::DATAGRAM).ok()?.message {
+                    Message::Data(payload) => hud::decode(&payload).ok(),
+                    _ => None,
+                },
+            )
+            .collect()
+    }
+
+    fn join_with(&mut self, name: &str, holds_pack: bool) -> PlayerId {
         let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
         let mut buf = Vec::new();
         Login {
@@ -182,6 +219,23 @@ impl H {
         .encode(&mut buf);
         self.zone.handle_packet(p, &buf);
         self.tick(10);
+        if holds_pack {
+            use sha2::Digest;
+            let archive = hud_archive();
+            let caps = Frame::control(Message::Caps(Caps {
+                ext_protocol: 1,
+                api_version: 1,
+                caps: Capabilities::default(),
+                packs: vec![PackEntry {
+                    id: HUD_PACK.into(),
+                    version: [1, 0, 0],
+                    sha256: sha2::Sha256::digest(&archive).into(),
+                }],
+            }));
+            self.zone
+                .handle_packet(p, &caps.encode(Via::DATAGRAM).expect("encode"));
+            self.tick(2);
+        }
         let mut buf = Vec::new();
         GoArena {
             ship: 8,
@@ -572,5 +626,64 @@ fn a_carrier_killed_by_the_flag_s_own_team_sends_it_home() {
             .iter()
             .any(|t| t == "blue-pilot returned Blue's flag."),
         "{texts:?}"
+    );
+}
+
+/// The banners in `hud`: style, freq and text.
+fn banners(hud: &[Hud]) -> Vec<(Style, Option<u16>, String)> {
+    hud.iter()
+        .filter_map(|m| match m {
+            Hud::Banner {
+                style, freq, text, ..
+            } => Some((*style, *freq, String::from_utf8_lossy(text).into_owned())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_round_win_banner_names_the_winner_and_captures_and_draws_none() {
+    let dir = zone(RULES);
+    let mut h = H::new(&dir);
+    let eye = h.eye("eye-pilot");
+    let red = h.player("red-pilot", 0);
+    let _blue = h.player("blue-pilot", 1);
+    h.hud(eye);
+    for _ in 0..2 {
+        h.at(red, FIELD);
+        h.touch(red, 1);
+        h.at(red, RED);
+    }
+    let b = banners(&h.hud(eye));
+    assert!(
+        b.contains(&(
+            Style::Win,
+            None,
+            "red-pilot captured Blue's flag: Red 1, Blue 0.".into()
+        )),
+        "a capture is no result: {b:?}"
+    );
+    assert!(
+        b.contains(&(
+            Style::Win,
+            Some(0),
+            "Red wins round 1 (red-pilot made the winning capture), 2 to 0.".into()
+        )),
+        "{b:?}"
+    );
+
+    let dir = zone(&RULES.replace("RoundSecs = 60", "RoundSecs = 10"));
+    let mut h = H::new(&dir);
+    let eye = h.eye("eye-pilot");
+    h.hud(eye);
+    h.tick(1100);
+    let b = banners(&h.hud(eye));
+    assert!(
+        b.contains(&(
+            Style::Info,
+            None,
+            "Round 1 is a draw (time is up), 0 to 0.".into()
+        )),
+        "{b:?}"
     );
 }
