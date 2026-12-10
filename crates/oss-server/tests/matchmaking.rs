@@ -1001,7 +1001,15 @@ fn modules_add_mm_subcommands() {
     h.say(a, "?mm ping hello there");
     assert!(h.heard_has(a, "pong hello there"));
     h.say(a, "?mm nothing");
-    assert!(h.heard_has(a, "Usage: ?mm [queues | cancel <match> | ping <word>]"));
+    // other modules add their own subcommands too; the core ones stay
+    let lines = h.heard(a);
+    let usage = lines
+        .iter()
+        .find(|l| l.starts_with("Usage: ?mm ["))
+        .unwrap_or_else(|| panic!("no usage line in {lines:?}"));
+    for part in ["queues", "cancel <match>", "ping <word>"] {
+        assert!(usage.contains(part), "{part:?} not in {usage:?}");
+    }
 }
 
 #[test]

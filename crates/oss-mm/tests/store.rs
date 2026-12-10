@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use oss_mm::rating::Rating;
 use oss_mm::store::{
     Hold, Limits, MatchPlayer, MatchRecord, MemoryStore, PlayerRating, ReadError, Refused,
-    SCHEMA_VERSION, SqliteStore, Store, StoreError, Write, Writer,
+    SCHEMA_VERSION, Snapshot, SqliteStore, Store, StoreError, Write, Writer,
 };
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -151,6 +151,166 @@ fn keeps_records(s: &mut dyn Store) {
         [400, 1_500, 1_500],
         "running holds end now; old ones stay as they were"
     );
+}
+
+/// Batches are all or none, and the snapshot holds the latest of each.
+fn batches_and_snapshots(s: &mut dyn Store) {
+    let mut late = a_match(2);
+    late.end = u64::MAX;
+    let bad = [
+        Write::Rating(rating("ace", "s0", 27.0, 3)),
+        Write::Hold(Hold {
+            player: "ace".into(),
+            at: 50,
+            until: 230,
+            reason: "not_ready".into(),
+        }),
+        Write::Match(late),
+    ];
+    assert!(s.apply_batch(&bad).is_err());
+    assert_eq!(s.rating("ace", "2v2").expect("read"), None, "rolled back");
+    assert!(
+        s.holds_since("ace", 0).expect("read").is_empty(),
+        "rolled back"
+    );
+    let good = [
+        Write::Match(a_match(4)),
+        Write::Rating(rating("ace", "s0", 27.0, 3)),
+        Write::Rating(rating("ace", "s1", 28.0, 1)),
+        Write::Rating(rating("moth", "s0", 22.0, 9)),
+        Write::Batch(vec![Write::ManualSeason("2v2".into(), 1)]),
+        Write::Hold(Hold {
+            player: "moth".into(),
+            at: 50,
+            until: 230,
+            reason: "left".into(),
+        }),
+    ];
+    s.apply_batch(&good).expect("batch");
+    assert!(s.get_match(4).expect("read").is_some());
+    let snap = s.snapshot(40).expect("snapshot");
+    assert_eq!(
+        snap.ratings,
+        [rating("ace", "s1", 28.0, 1), rating("moth", "s0", 22.0, 9)],
+        "the latest season of each"
+    );
+    assert_eq!(snap.holds.len(), 1);
+    assert!(s.snapshot(51).expect("snapshot").holds.is_empty());
+    assert_eq!(snap.manual_seasons, [("2v2".to_string(), 1)]);
+    assert_eq!(snap.next_match_id, 5);
+}
+
+#[test]
+fn batches_are_all_or_none_in_memory() {
+    batches_and_snapshots(&mut MemoryStore::new());
+}
+
+#[test]
+fn batches_are_all_or_none_in_sqlite() {
+    batches_and_snapshots(&mut SqliteStore::open_in_memory().expect("open"));
+}
+
+#[test]
+fn a_batch_whose_commit_fails_is_undone_and_leaves_no_transaction_open() {
+    let dir = temp_dir();
+    let path = dir.0.join("busy.db");
+    let mut s = SqliteStore::open(&path).expect("open");
+    s.set_busy_timeout(Duration::from_millis(50))
+        .expect("timeout");
+    // a reader in a transaction keeps the commit from taking the file
+    let reader = rusqlite::Connection::open(&path).expect("open");
+    reader
+        .execute_batch("BEGIN; SELECT COUNT(*) FROM rating;")
+        .expect("read");
+    let err = s
+        .apply_batch(&[
+            Write::Rating(rating("ace", "s0", 27.0, 3)),
+            Write::Match(a_match(3)),
+        ])
+        .expect_err("the commit is busy");
+    assert!(err.transient, "{err}");
+    reader.execute_batch("COMMIT").expect("end");
+    // the next batch commits on its own: it isn't nested in the failed one
+    s.apply_batch(&[Write::Rating(rating("moth", "s0", 22.0, 1))])
+        .expect("batch");
+    let other = rusqlite::Connection::open(&path).expect("open");
+    let players: Vec<String> = {
+        let mut st = other
+            .prepare("SELECT player FROM rating ORDER BY player")
+            .expect("prepare");
+        st.query_map([], |r| r.get(0))
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows")
+    };
+    assert_eq!(players, ["moth"], "the failed batch left nothing");
+    let matches: i64 = other
+        .query_row("SELECT COUNT(*) FROM match", [], |r| r.get(0))
+        .expect("count");
+    assert_eq!(matches, 0);
+    // and the writer retries a busy batch until it commits
+    let reader = rusqlite::Connection::open(&path).expect("open");
+    reader
+        .execute_batch("BEGIN; SELECT COUNT(*) FROM rating;")
+        .expect("read");
+    let (w, reports) = writer(Box::new(s));
+    w.write(Write::Batch(vec![Write::Match(a_match(4))]))
+        .expect("queued");
+    // hold the file until the writer has found it busy at least once
+    let start = Instant::now();
+    while reports.lock().expect("lock").is_empty() {
+        assert!(start.elapsed() < WAIT, "the busy tries are reported");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    reader.execute_batch("COMMIT").expect("end");
+    w.flush(WAIT).expect("flushed");
+    assert!(
+        reports.lock().expect("lock").iter().all(|r| !r.2),
+        "retried, not dropped"
+    );
+    let n: i64 = other
+        .query_row("SELECT COUNT(*) FROM match", [], |r| r.get(0))
+        .expect("count");
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn a_batch_is_retried_whole() {
+    // the batch's second write fails, then the first write of its retry
+    let mut store = MemoryStore::new();
+    store.fail_after(1, 2, true);
+    let (w, reports) = writer(Box::new(store));
+    w.write(Write::Batch(vec![
+        Write::Match(a_match(6)),
+        Write::Rating(rating("ace", "s0", 26.0, 1)),
+    ]))
+    .expect("queued");
+    let (m, r) = w
+        .read(WAIT, |s| {
+            (
+                s.get_match(6).expect("read").is_some(),
+                s.rating("ace", "2v2").expect("read").is_some(),
+            )
+        })
+        .expect("answer");
+    assert!(m && r, "stored whole on the third try");
+    let what = "match 6 and 1 more".to_string();
+    assert_eq!(
+        *reports.lock().expect("lock"),
+        [(what.clone(), 1, false), (what, 2, false)]
+    );
+}
+
+#[test]
+fn a_batch_a_store_cant_keep_is_handed_back() {
+    let (w, _) = writer(Box::new(MemoryStore::new()));
+    let mut late = a_match(1);
+    late.end = u64::MAX;
+    let batch = Write::Batch(vec![
+        Write::Rating(rating("ace", "s0", 26.0, 1)),
+        Write::Match(late),
+    ]);
+    assert!(matches!(w.write(batch), Err(Refused::Invalid(..))));
 }
 
 #[test]
@@ -444,6 +604,12 @@ impl Store for Gate {
     fn clear_holds(&mut self, p: &str, now: u64) -> oss_mm::store::Result<()> {
         self.inner.clear_holds(p, now)
     }
+    fn snapshot(&mut self, since: u64) -> oss_mm::store::Result<Snapshot> {
+        self.inner.snapshot(since)
+    }
+    fn as_dyn(&mut self) -> &mut dyn Store {
+        self
+    }
 }
 
 #[test]
@@ -471,7 +637,11 @@ fn a_full_queue_hands_writes_back_and_reads_time_out() {
         panic!("the queue should be full");
     };
     assert_eq!(*back, Write::Hold(hold("d")), "handed back whole");
-    assert_eq!(w.read(WAIT, |_| ()), Err(ReadError::Full));
+    // a read waits for room, within its timeout
+    assert_eq!(
+        w.read(Duration::from_millis(50), |_| ()),
+        Err(ReadError::Full)
+    );
     // let "a" through: the thread takes "b" and waits again, leaving room
     // for a read, which times out behind it
     go.send(()).expect("go");

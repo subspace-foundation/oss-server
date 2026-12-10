@@ -176,6 +176,34 @@ pub trait Store: Send {
     /// Ends every hold the player has that is still running at `now`, so
     /// they can queue; the holds stay on record.
     fn clear_holds(&mut self, player: &str, now: u64) -> Result<()>;
+    /// Applies `writes` together: all of them, or (on an error) none. The
+    /// default applies them one by one, which a store whose writes can't
+    /// fail part-way may keep.
+    fn apply_batch(&mut self, writes: &[Write]) -> Result<()> {
+        for w in writes {
+            w.apply(self.as_dyn())?;
+        }
+        Ok(())
+    }
+    /// What a server needs at start: every player's rating in its latest
+    /// season, the holds given at or after `holds_since`, the manual season
+    /// counts and the next match id.
+    fn snapshot(&mut self, holds_since: u64) -> Result<Snapshot>;
+    /// `self` as a trait object (for the default [`Store::apply_batch`]).
+    fn as_dyn(&mut self) -> &mut dyn Store;
+}
+
+/// What [`Store::snapshot`] returns.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Snapshot {
+    /// Each player's rating in each group, in its latest season.
+    pub ratings: Vec<PlayerRating>,
+    /// The holds asked for, oldest first.
+    pub holds: Vec<Hold>,
+    /// Each group's manual season count, where staff have started one.
+    pub manual_seasons: Vec<(String, u32)>,
+    /// [`Store::next_match_id`].
+    pub next_match_id: u64,
 }
 
 // ---- SQLite ---------------------------------------------------------------
@@ -231,6 +259,13 @@ impl SqliteStore {
             r.get(0)
         })?;
         Ok(Self { db, seq })
+    }
+
+    /// How long a write waits for the file while another connection holds
+    /// it (5 seconds unless set) before failing with a busy error, which
+    /// the [`Writer`] retries.
+    pub fn set_busy_timeout(&mut self, t: Duration) -> Result<()> {
+        Ok(self.db.busy_timeout(t)?)
     }
 
     /// The file's schema version.
@@ -352,7 +387,8 @@ impl Store for SqliteStore {
 
     fn save_match(&mut self, m: &MatchRecord) -> Result<()> {
         check_match(m)?;
-        let tx = self.db.unchecked_transaction()?;
+        // a savepoint, so a match can be saved inside a batch
+        let tx = self.db.savepoint()?;
         let id = to_i64(m.id)?;
         tx.execute("DELETE FROM match WHERE id = ?1", [id])?;
         tx.execute(
@@ -468,6 +504,92 @@ impl Store for SqliteStore {
         )?;
         Ok(())
     }
+
+    /// In one SQLite transaction (a savepoint), so a batch is one commit
+    /// to disk.
+    fn apply_batch(&mut self, writes: &[Write]) -> Result<()> {
+        // the outermost batch is its own transaction; one inside another
+        // (a batch in a batch) is a savepoint of it
+        let outer = self.db.is_autocommit();
+        self.db.execute_batch("SAVEPOINT batch")?;
+        let seq = self.seq;
+        let done = writes
+            .iter()
+            .try_for_each(|w| w.apply(self))
+            // releasing the outermost savepoint commits, which can fail
+            // (the file busy): then the batch is undone like any other
+            .and_then(|()| Ok(self.db.execute_batch("RELEASE batch")?));
+        if let Err(e) = done {
+            self.seq = seq;
+            let undo = if outer {
+                "ROLLBACK"
+            } else {
+                "ROLLBACK TO batch; RELEASE batch"
+            };
+            if self.db.execute_batch(undo).is_err() || (outer && !self.db.is_autocommit()) {
+                // never leave a transaction open for later writes to nest in
+                let _ = self.db.execute_batch("ROLLBACK");
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    fn snapshot(&mut self, holds_since: u64) -> Result<Snapshot> {
+        let mut st = self.db.prepare_cached(
+            "SELECT player, rating_group, season, mu, sigma, games, last_played FROM rating r
+             WHERE updated = (SELECT MAX(updated) FROM rating
+                              WHERE player = r.player AND rating_group = r.rating_group)
+             ORDER BY player, rating_group",
+        )?;
+        let ratings = st
+            .query_map([], |r| {
+                Ok(PlayerRating {
+                    player: r.get(0)?,
+                    group: r.get(1)?,
+                    season: r.get(2)?,
+                    rating: Rating {
+                        mu: r.get(3)?,
+                        sigma: r.get(4)?,
+                    },
+                    games: r.get(5)?,
+                    last_played: r.get::<_, i64>(6)? as u64,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(st);
+        let mut st = self.db.prepare_cached(
+            "SELECT player, at, until, reason FROM hold WHERE at >= ?1 ORDER BY at, id",
+        )?;
+        let holds = st
+            .query_map([to_i64(holds_since)?], |r| {
+                Ok(Hold {
+                    player: r.get(0)?,
+                    at: r.get::<_, i64>(1)? as u64,
+                    until: r.get::<_, i64>(2)? as u64,
+                    reason: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(st);
+        let mut st = self
+            .db
+            .prepare_cached("SELECT rating_group, manual FROM season ORDER BY rating_group")?;
+        let manual_seasons = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(st);
+        Ok(Snapshot {
+            ratings,
+            holds,
+            manual_seasons,
+            next_match_id: self.next_match_id()?,
+        })
+    }
+
+    fn as_dyn(&mut self) -> &mut dyn Store {
+        self
+    }
 }
 
 // ---- in memory ------------------------------------------------------------
@@ -475,7 +597,7 @@ impl Store for SqliteStore {
 /// Everything in memory, for tests. [`MemoryStore::fail_next`] makes the
 /// next calls fail, to test what happens when the disk does. It checks
 /// writes as [`SqliteStore`] does.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct MemoryStore {
     /// Ratings by player, group and season, with the order written.
     ratings: BTreeMap<(String, String, String), (u64, PlayerRating)>,
@@ -485,6 +607,8 @@ pub struct MemoryStore {
     holds: Vec<Hold>,
     failing: u32,
     failing_transient: bool,
+    /// Calls to let through before `failing` starts.
+    passing: u32,
     /// Calls made, failed ones included.
     pub calls: u32,
 }
@@ -498,12 +622,22 @@ impl MemoryStore {
     /// Makes the next `n` calls fail, with errors that can pass
     /// (`transient`) or can't.
     pub fn fail_next(&mut self, n: u32, transient: bool) {
+        self.fail_after(0, n, transient);
+    }
+
+    /// Lets `pass` calls through, then makes the `n` after them fail.
+    pub fn fail_after(&mut self, pass: u32, n: u32, transient: bool) {
+        self.passing = pass;
         self.failing = n;
         self.failing_transient = transient;
     }
 
     fn call(&mut self) -> Result<()> {
         self.calls += 1;
+        if self.passing > 0 {
+            self.passing -= 1;
+            return Ok(());
+        }
         if self.failing > 0 {
             self.failing -= 1;
             return Err(StoreError {
@@ -596,6 +730,55 @@ impl Store for MemoryStore {
         }
         Ok(())
     }
+
+    /// All or none: on an error the store is put back as it was (the
+    /// calls count and any failures still told stay as they are). Only a
+    /// store told to fail can fail part-way, so only then is it copied
+    /// first.
+    fn apply_batch(&mut self, writes: &[Write]) -> Result<()> {
+        writes.iter().try_for_each(Write::check)?;
+        if self.failing == 0 {
+            return writes.iter().try_for_each(|w| w.apply(self));
+        }
+        let before = self.clone();
+        let done = writes.iter().try_for_each(|w| w.apply(self));
+        if done.is_err() {
+            let (calls, failing, passing) = (self.calls, self.failing, self.passing);
+            *self = before;
+            self.calls = calls;
+            self.failing = failing;
+            self.passing = passing;
+        }
+        done
+    }
+
+    fn snapshot(&mut self, holds_since: u64) -> Result<Snapshot> {
+        self.call()?;
+        let mut latest: BTreeMap<(String, String), (u64, PlayerRating)> = BTreeMap::new();
+        for ((p, g, _), (seq, r)) in &self.ratings {
+            let k = (p.clone(), g.clone());
+            if latest.get(&k).is_none_or(|(s, _)| s < seq) {
+                latest.insert(k, (*seq, r.clone()));
+            }
+        }
+        let mut holds: Vec<Hold> = self
+            .holds
+            .iter()
+            .filter(|h| h.at >= holds_since)
+            .cloned()
+            .collect();
+        holds.sort_by_key(|h| h.at);
+        Ok(Snapshot {
+            ratings: latest.into_values().map(|(_, r)| r).collect(),
+            holds,
+            manual_seasons: self.seasons.iter().map(|(g, n)| (g.clone(), *n)).collect(),
+            next_match_id: self.matches.keys().next_back().map_or(1, |m| m + 1),
+        })
+    }
+
+    fn as_dyn(&mut self) -> &mut dyn Store {
+        self
+    }
 }
 
 // ---- checks ---------------------------------------------------------------
@@ -639,6 +822,9 @@ pub enum Write {
     ClearHolds(String, u64),
     /// [`Store::set_manual_season`]: group, count.
     ManualSeason(String, u32),
+    /// [`Store::apply_batch`]: these writes together, in one transaction
+    /// (one commit to disk), such as a match and its players' ratings.
+    Batch(Vec<Write>),
 }
 
 impl Write {
@@ -650,16 +836,19 @@ impl Write {
             Self::Hold(h) => check_hold(h),
             Self::ClearHolds(_, now) => to_i64(*now).map(drop),
             Self::ManualSeason(..) => Ok(()),
+            Self::Batch(ws) => ws.iter().try_for_each(Write::check),
         }
     }
 
-    fn apply(&self, s: &mut dyn Store) -> Result<()> {
+    /// Applies it to `s`.
+    pub fn apply(&self, s: &mut dyn Store) -> Result<()> {
         match self {
             Self::Rating(r) => s.put_rating(r),
             Self::Match(m) => s.save_match(m),
             Self::Hold(h) => s.put_hold(h),
             Self::ClearHolds(p, now) => s.clear_holds(p, *now),
             Self::ManualSeason(g, n) => s.set_manual_season(g, *n),
+            Self::Batch(ws) => s.apply_batch(ws),
         }
     }
 
@@ -671,6 +860,11 @@ impl Write {
             Self::Hold(h) => format!("a hold on {}", h.player),
             Self::ClearHolds(p, _) => format!("clearing the holds on {p}"),
             Self::ManualSeason(g, _) => format!("the season of {g}"),
+            Self::Batch(ws) => match ws.first() {
+                Some(w) if ws.len() > 1 => format!("{} and {} more", w.what(), ws.len() - 1),
+                Some(w) => w.what(),
+                None => "an empty batch".into(),
+            },
         }
     }
 }
@@ -690,7 +884,7 @@ pub enum Refused {
 /// Why [`Writer::read`] has no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadError {
-    /// The queue is full.
+    /// The queue stayed full for the whole timeout.
     Full,
     /// No answer within the time given: the store is behind or stuck. The
     /// read still runs in its turn; its answer is thrown away.
@@ -814,7 +1008,8 @@ impl Writer {
     }
 
     /// Runs `f` on the store once every write queued before it is stored,
-    /// and waits up to `timeout` for its answer. For start-up and staff
+    /// and waits up to `timeout`, for room in the queue and then for its
+    /// answer. For start-up and staff
     /// commands, not for every tick.
     pub fn read<T: Send + 'static>(
         &self,
@@ -826,10 +1021,22 @@ impl Writer {
             let _ = tx.send(f(s));
         }));
         let queue = self.tx.as_ref().expect("the writer is running");
-        if queue.try_send(job).is_err() {
-            return Err(ReadError::Full);
+        // a full queue empties as the writer works: wait for room within
+        // the timeout too
+        let deadline = Instant::now() + timeout;
+        let mut job = job;
+        loop {
+            match queue.try_send(job) {
+                Ok(()) => break,
+                Err(mpsc::TrySendError::Full(back)) if Instant::now() < deadline => {
+                    job = back;
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(_) => return Err(ReadError::Full),
+            }
         }
-        rx.recv_timeout(timeout).map_err(|_| ReadError::Timeout)
+        let left = deadline.saturating_duration_since(Instant::now());
+        rx.recv_timeout(left).map_err(|_| ReadError::Timeout)
     }
 
     /// Waits up to `timeout` until every write queued so far is stored.

@@ -1,12 +1,391 @@
-//! How teams are picked from a queue's waiting entries.
+//! How teams are picked, and the ratings they are picked by.
 //!
-//! The default, [`FirstCome`], takes the longest-waiting entries that fill
-//! every team, keeping each group on one team, and ignores ratings.
+//! [`RatingMatcher`], installed when the module loads, takes the
+//! longest-waiting entries (solo players and groups) that fill every team,
+//! then splits them into teams so the gap between the strongest and weakest
+//! team's average rating is as small as it can be, keeping each group on
+//! one team. It makes the match only if that gap is within the allowed gap,
+//! which widens with the oldest entry's wait. Its estimate of the wait is
+//! the average of the last [`RECENT_WAITS`] waits in the queue, and none
+//! until there is one. [`FirstCome`] ignores ratings.
+//!
+//! [`StoredRatings`], installed with it, are OpenSkill ratings
+//! (`oss_mm::rating`), updated when a rated match ends and kept in the
+//! matchmaking store (`oss_mm::store`, normally `data/matchmaking.db`).
+//! The store is read once at start; after that the game loop works from
+//! memory and hands every write to the store's own thread, a match and its
+//! players' ratings as one batch (one transaction). A write that finds the
+//! store's queue full is kept and handed over again each second; at most
+//! [`MAX_PENDING`] are kept, and past that the oldest is dropped, with a
+//! warning at most once a minute. Loading the module again hands the old
+//! load's writes to the store before reading it.
+//!
+//! - **Displayed rating:** 500-based, at least 100, shown once a player has
+//!   played [`PLACEMENT_MATCHES`] matches in the season. A player with none
+//!   to show counts as 500 when teams are balanced.
+//! - **Decay:** a player's uncertainty grows with the time since their last
+//!   rated match, which lowers the displayed rating; the mean stays.
+//! - **Seasons:** off unless a rating group is listed in `MonthlySeasons`,
+//!   which starts a new season each month (UTC). Staff start one by hand
+//!   with `?mm season new <group>`. A new season keeps each player's mean,
+//!   raises their uncertainty and restarts their placement.
+//! - **Substitutes:** each slot counts once in its team's strength, as the
+//!   time-weighted mix of the players who held it: a player who played a
+//!   share `s` of the match counts as `s` of their mean and `s` of their
+//!   variance, so their change is scaled by `s` ([`update`]). A player who
+//!   played under 1% of it keeps their rating.
+//!
+//! Settings, in `[Matchmaking]`:
+//!
+//! | Key | Default | Meaning |
+//! |---|---|---|
+//! | `Database` | `data/matchmaking.db` | The store, relative to the zone. |
+//! | `RatingGap` | `100` | The largest gap in average displayed rating between teams, at first. |
+//! | `RatingGapPerSecond` | `2` | How much the allowed gap widens for each second the oldest entry has waited. |
+//! | `MonthlySeasons` | (none) | Rating groups that start a new season each month. |
+//!
+//! Staff commands (with the `matchmaking_admin` capability):
+//! `?mm rating <name> [group]` shows a player's rating; `?mm season new
+//! <group>` starts a new season.
 
-use super::{Matcher, Waiting};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+
+use oss_mm::rating::{self, Model, PLACEMENT_MATCHES, Rating, Seasons};
+use oss_mm::store::{
+    Failure, Hold, MatchPlayer, MatchRecord, MemoryStore, PlayerRating, Refused, Snapshot,
+    SqliteStore, Store, Write, Writer,
+};
+
+use super::queue::{say, st};
+use super::{EndReason, MatchResult, Matcher, RatingChange, Ratings, Waiting};
+use crate::player::PlayerId;
 use crate::registry::Owner;
-use crate::time::Ticks;
+use crate::time::{TICKS_PER_SECOND, Ticks};
 use crate::zone::Zone;
+
+/// How many recent waits the estimate averages.
+pub const RECENT_WAITS: usize = 10;
+
+/// [`split`] searches at most this many steps; past that, the best found
+/// so far is used.
+const SEARCH_STEPS: usize = 100_000;
+
+/// The steps [`RatingMatcher`] may search in one tick, across every pick
+/// of every queue: about a millisecond.
+pub const TICK_STEPS: usize = 20_000;
+
+/// Each queue's share of [`TICK_STEPS`], whatever order the queues are
+/// picked in, so a queue that never matches can't keep the rest from
+/// matching. A pick that finds its queue's share spent makes no match this
+/// tick and is tried again on the next.
+pub const QUEUE_STEPS: usize = TICK_STEPS / super::queue::MAX_QUEUES;
+
+/// The rating a player with none to show counts as.
+const UNRATED: f64 = rating::DISPLAY_BASE;
+
+/// A player who played less than this share of a match keeps their rating.
+pub const MIN_SHARE: f64 = 0.01;
+
+/// Writes kept while the store's queue is full, at most; past that the
+/// oldest is dropped, with a warning.
+pub const MAX_PENDING: usize = 100_000;
+
+/// Seconds between warnings that the store is behind.
+const WARN_EVERY: u64 = 60;
+
+/// Seconds of holds read at start: the window leaving holds escalate in.
+pub(crate) const HOLD_WINDOW: u64 = 24 * 3600;
+
+// ---- the matchers ----------------------------------------------------------
+
+/// Picks the longest-waiting entries that fill every team, split to
+/// minimise the rating gap, within a gap that widens with waiting.
+pub struct RatingMatcher {
+    /// The largest gap in average displayed rating between the strongest
+    /// and weakest team, before anyone has waited.
+    pub gap: f64,
+    /// How much the allowed gap widens each second the oldest entry waits.
+    pub gap_per_second: f64,
+    waits: Mutex<HashMap<String, VecDeque<u32>>>,
+    /// The tick, and the search steps each queue (lowercase) used in it.
+    used: Mutex<(Ticks, HashMap<String, usize>)>,
+}
+
+impl RatingMatcher {
+    /// A matcher with these gaps.
+    pub fn new(gap: f64, gap_per_second: f64) -> Self {
+        Self {
+            gap,
+            gap_per_second,
+            waits: Mutex::default(),
+            used: Mutex::new((Ticks(u64::MAX), HashMap::new())),
+        }
+    }
+
+    /// Search steps used in tick `now` so far, by every queue.
+    pub fn steps_used(&self, now: Ticks) -> usize {
+        let used = self.used.lock().unwrap_or_else(|e| e.into_inner());
+        if used.0 == now {
+            used.1.values().sum()
+        } else {
+            0
+        }
+    }
+}
+
+impl Default for RatingMatcher {
+    fn default() -> Self {
+        Self::new(100.0, 2.0)
+    }
+}
+
+fn wait_secs(now: Ticks, since: Ticks) -> u64 {
+    now.0.saturating_sub(since.0) / TICKS_PER_SECOND
+}
+
+impl Matcher for RatingMatcher {
+    fn pick(
+        &self,
+        now: Ticks,
+        queue: &str,
+        teams: usize,
+        size: usize,
+        waiting: &[Waiting],
+        ratings: &[Vec<Option<u16>>],
+    ) -> Option<Vec<Vec<usize>>> {
+        if teams == 0 || size == 0 {
+            return None;
+        }
+        let need = teams * size;
+        let mut order: Vec<usize> = (0..waiting.len()).collect();
+        order.sort_by_key(|&i| waiting[i].since);
+        let entry = |i: usize| {
+            let sum: f64 = (0..waiting[i].players.len())
+                .map(|k| {
+                    ratings
+                        .get(i)
+                        .and_then(|r| r.get(k).copied().flatten())
+                        .map_or(UNRATED, f64::from)
+                })
+                .sum();
+            (waiting[i].players.len(), sum)
+        };
+        // this queue's share of this tick's search budget, shared by its
+        // picks in it, and never past the whole budget
+        let mut used = self.used.lock().unwrap_or_else(|e| e.into_inner());
+        if used.0 != now {
+            *used = (now, HashMap::new());
+        }
+        let total: usize = used.1.values().sum();
+        let key = queue.to_ascii_lowercase();
+        let mine = used.1.get(&key).copied().unwrap_or(0);
+        let mut budget = QUEUE_STEPS
+            .saturating_sub(mine)
+            .min(TICK_STEPS.saturating_sub(total));
+        let start = budget;
+        let result = (|| {
+            // the longest-waiting entries that fill every team exactly
+            let mut cands: Vec<usize> = Vec::new();
+            let mut first = None;
+            let mut total = 0;
+            for &i in &order {
+                let n = waiting[i].players.len();
+                if n == 0 || n > size || total + n > need {
+                    continue;
+                }
+                cands.push(i);
+                total += n;
+                if total == need {
+                    let es: Vec<(usize, f64)> = cands.iter().map(|&i| entry(i)).collect();
+                    let found = search(&es, teams, size, &mut budget, true, None);
+                    if found.best.is_some() {
+                        first = found.best;
+                        break;
+                    }
+                    if found.exhausted {
+                        // out of steps this tick: try again on the next
+                        return None;
+                    }
+                    // these sizes can't fill the teams: try the next entry
+                    cands.pop();
+                    total -= n;
+                }
+            }
+            let first = first?;
+            let es: Vec<(usize, f64)> = cands.iter().map(|&i| entry(i)).collect();
+            // the first split found seeds the search for the best one
+            let best = search(&es, teams, size, &mut budget, false, Some(first)).best?;
+            Some((cands, best))
+        })();
+        *used.1.entry(key).or_default() += start - budget;
+        drop(used);
+        let (cands, (assign, gap)) = result?;
+        let oldest = cands.iter().map(|&i| waiting[i].since).min()?;
+        let allowed = self.gap + self.gap_per_second * wait_secs(now, oldest) as f64;
+        if gap > allowed + 1e-9 {
+            return None;
+        }
+        let mut waits = self.waits.lock().unwrap_or_else(|e| e.into_inner());
+        let recent = waits.entry(queue.to_ascii_lowercase()).or_default();
+        for &i in &cands {
+            recent.push_back(wait_secs(now, waiting[i].since).min(u64::from(u32::MAX)) as u32);
+            while recent.len() > RECENT_WAITS {
+                recent.pop_front();
+            }
+        }
+        let mut out = vec![Vec::new(); teams];
+        for (k, &t) in assign.iter().enumerate() {
+            out[t].push(cands[k]);
+        }
+        Some(out)
+    }
+
+    fn estimate(
+        &self,
+        _now: Ticks,
+        queue: &str,
+        _teams: usize,
+        _size: usize,
+        _waiting: &[Waiting],
+    ) -> Option<u32> {
+        let waits = self.waits.lock().unwrap_or_else(|e| e.into_inner());
+        let recent = waits.get(&queue.to_ascii_lowercase())?;
+        if recent.is_empty() {
+            return None;
+        }
+        let sum: u64 = recent.iter().map(|&w| u64::from(w)).sum();
+        Some((sum as f64 / recent.len() as f64).round() as u32)
+    }
+}
+
+/// The best split of `entries` (each a size and a rating sum) into `teams`
+/// teams of exactly `size` players, keeping each entry whole: each entry's
+/// team, and the gap between the highest and lowest team average. `None`
+/// when the sizes can't fill the teams.
+pub fn split(entries: &[(usize, f64)], teams: usize, size: usize) -> Option<(Vec<usize>, f64)> {
+    let mut budget = SEARCH_STEPS;
+    search(entries, teams, size, &mut budget, false, None).best
+}
+
+/// What a [`search`] found.
+struct Found {
+    best: Option<(Vec<usize>, f64)>,
+    /// Whether it stopped for want of steps.
+    exhausted: bool,
+}
+
+/// Searches splits, spending `budget` steps: for the first one only
+/// (`first_only`), or for the best, starting from `seed`.
+fn search(
+    entries: &[(usize, f64)],
+    teams: usize,
+    size: usize,
+    budget: &mut usize,
+    first_only: bool,
+    seed: Option<(Vec<usize>, f64)>,
+) -> Found {
+    if teams == 0 || entries.iter().map(|e| e.0).sum::<usize>() != teams * size {
+        return Found {
+            best: None,
+            exhausted: false,
+        };
+    }
+    // largest entries first: they constrain the most
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    order.sort_by(|&a, &b| {
+        entries[b]
+            .0
+            .cmp(&entries[a].0)
+            .then(entries[b].1.total_cmp(&entries[a].1))
+    });
+    let mut s = Search {
+        entries,
+        order,
+        size,
+        fill: vec![0; teams],
+        sums: vec![0.0; teams],
+        assign: vec![0; entries.len()],
+        best: seed,
+        budget: *budget,
+        first_only,
+        exhausted: false,
+    };
+    s.go(0);
+    *budget = s.budget;
+    Found {
+        best: s.best,
+        exhausted: s.exhausted,
+    }
+}
+
+struct Search<'a> {
+    entries: &'a [(usize, f64)],
+    order: Vec<usize>,
+    size: usize,
+    fill: Vec<usize>,
+    sums: Vec<f64>,
+    assign: Vec<usize>,
+    best: Option<(Vec<usize>, f64)>,
+    budget: usize,
+    first_only: bool,
+    exhausted: bool,
+}
+
+impl Search<'_> {
+    /// Whether to stop: out of steps, or done.
+    fn done(&self) -> bool {
+        self.exhausted
+            || self
+                .best
+                .as_ref()
+                .is_some_and(|(_, g)| self.first_only || *g == 0.0)
+    }
+
+    fn go(&mut self, k: usize) {
+        if self.budget == 0 {
+            self.exhausted = true;
+            return;
+        }
+        self.budget -= 1;
+        if k == self.order.len() {
+            let hi = self.sums.iter().copied().fold(f64::MIN, f64::max);
+            let lo = self.sums.iter().copied().fold(f64::MAX, f64::min);
+            let gap = (hi - lo) / self.size as f64;
+            if self.best.as_ref().is_none_or(|(_, g)| gap < *g) {
+                self.best = Some((self.assign.clone(), gap));
+            }
+            return;
+        }
+        let e = self.order[k];
+        let (n, sum) = self.entries[e];
+        // teams with the lowest sum first, so a good split comes early
+        let mut ts: Vec<usize> = (0..self.fill.len()).collect();
+        ts.sort_by(|&a, &b| self.sums[a].total_cmp(&self.sums[b]));
+        let mut tried_empty = false;
+        for t in ts {
+            if self.fill[t] + n > self.size {
+                continue;
+            }
+            if self.fill[t] == 0 {
+                // empty teams are alike: try one
+                if tried_empty {
+                    continue;
+                }
+                tried_empty = true;
+            }
+            self.fill[t] += n;
+            self.sums[t] += sum;
+            self.assign[e] = t;
+            self.go(k + 1);
+            self.fill[t] -= n;
+            self.sums[t] -= sum;
+            if self.done() {
+                return;
+            }
+        }
+    }
+}
 
 /// First come, first served: entries in the order they started searching,
 /// each on the first team it fits, skipping one that fits nowhere.
@@ -43,5 +422,597 @@ impl Matcher for FirstCome {
     }
 }
 
-/// Installs the default matcher (the module starts with it already).
-pub(crate) fn install(_zone: &mut Zone, _me: Owner) {}
+// ---- the ratings and the store ---------------------------------------------
+
+/// What matchmaking keeps, in memory, with the store's writer: a zone
+/// resource.
+pub(crate) struct Book {
+    writer: Option<Writer>,
+    /// Writes the store's queue had no room for, oldest first.
+    pending: VecDeque<Write>,
+    /// Writes dropped because `pending` was full, since the last warning.
+    dropped: u64,
+    /// When the last warning about the store being behind was given.
+    warned: Option<u64>,
+    /// Ratings by (lower-case name, group), each in the season it was
+    /// last played in.
+    ratings: HashMap<(String, String), PlayerRating>,
+    /// Holds by lower-case name, from the last [`HOLD_WINDOW`] seconds.
+    pub(crate) holds: HashMap<String, Vec<Hold>>,
+    manual: HashMap<String, u32>,
+    monthly: Vec<String>,
+    next_match: u64,
+    model: Model,
+    /// The Unix time at a tick, so times follow the zone's clock.
+    clock: (u64, Ticks),
+}
+
+impl Default for Book {
+    fn default() -> Self {
+        Self {
+            writer: None,
+            pending: VecDeque::new(),
+            dropped: 0,
+            warned: None,
+            ratings: HashMap::new(),
+            holds: HashMap::new(),
+            manual: HashMap::new(),
+            monthly: Vec::new(),
+            next_match: 1,
+            model: Model::default(),
+            clock: (wall_unix(), Ticks(0)),
+        }
+    }
+}
+
+impl Book {
+    fn seasons(&self, group: &str) -> Seasons {
+        if self.monthly.iter().any(|g| g.eq_ignore_ascii_case(group)) {
+            Seasons::Monthly
+        } else {
+            Seasons::None
+        }
+    }
+
+    fn season(&self, group: &str, now: u64) -> String {
+        let manual = self.manual.get(group).copied().unwrap_or(0);
+        self.seasons(group).season_at(now, manual)
+    }
+
+    /// The player's rating row for this season: carried over from an
+    /// earlier season (mean kept, uncertainty raised, placement again), or
+    /// new.
+    fn current(&self, key: &str, group: &str, now: u64) -> PlayerRating {
+        let season = self.season(group, now);
+        match self.ratings.get(&(key.to_owned(), group.to_owned())) {
+            Some(r) if r.season == season => r.clone(),
+            Some(r) => PlayerRating {
+                season,
+                rating: self.model.new_season(r.rating),
+                games: 0,
+                ..r.clone()
+            },
+            None => PlayerRating {
+                player: key.to_owned(),
+                group: group.to_owned(),
+                season,
+                rating: self.model.rating(),
+                games: 0,
+                last_played: 0,
+            },
+        }
+    }
+
+    /// The rating with decay since the last rated match.
+    fn decayed(&self, r: &PlayerRating, now: u64) -> Rating {
+        if r.last_played == 0 {
+            r.rating
+        } else {
+            self.model
+                .decay(r.rating, now.saturating_sub(r.last_played))
+        }
+    }
+}
+
+fn wall_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+pub(crate) fn book(zone: &mut Zone) -> &mut Book {
+    zone.res.get_or_default::<Book>()
+}
+
+/// The Unix time now, by the zone's clock.
+pub(crate) fn unix(zone: &mut Zone) -> u64 {
+    let now = zone.now();
+    let (base, at) = book(zone).clock;
+    base + now.0.saturating_sub(at.0) / TICKS_PER_SECOND
+}
+
+/// Sets the Unix time now, for tests and tools: seasons, decay and holds
+/// follow it, and the zone's ticks carry it on.
+pub fn set_clock(zone: &mut Zone, unix_now: u64) {
+    let now = zone.now();
+    book(zone).clock = (unix_now, now);
+}
+
+/// Hands a write to the store, after any still waiting for room.
+pub(crate) fn submit(zone: &mut Zone, w: Write) {
+    let now = unix(zone);
+    let b = book(zone);
+    if b.pending.len() >= MAX_PENDING {
+        b.pending.pop_front();
+        b.dropped += 1;
+    }
+    b.pending.push_back(w);
+    flush_book(b, now);
+}
+
+/// Hands waiting writes to the store while its queue has room.
+fn flush(zone: &mut Zone) {
+    let now = unix(zone);
+    flush_book(book(zone), now);
+}
+
+fn flush_book(b: &mut Book, now: u64) {
+    let Some(writer) = b.writer.as_ref() else {
+        return;
+    };
+    while let Some(w) = b.pending.pop_front() {
+        match writer.write(w) {
+            Ok(()) => {}
+            Err(Refused::Full(w)) => {
+                b.pending.push_front(*w);
+                break;
+            }
+            Err(Refused::Invalid(w, e)) => {
+                tracing::error!(target: "matchmaking", what = w.what(), error = %e, "write not stored");
+            }
+        }
+    }
+    let behind = !b.pending.is_empty() || b.dropped > 0;
+    if behind && b.warned.is_none_or(|t| now >= t + WARN_EVERY) {
+        b.warned = Some(now);
+        tracing::warn!(
+            target: "matchmaking",
+            waiting = b.pending.len(),
+            dropped = b.dropped,
+            "the matchmaking store is behind: writes wait (the oldest are dropped past {MAX_PENDING})"
+        );
+        b.dropped = 0;
+    }
+}
+
+/// Writes waiting for room in the store's queue.
+pub fn pending_writes(zone: &mut Zone) -> usize {
+    book(zone).pending.len()
+}
+
+/// Hands waiting writes to the store, then (waiting up to `timeout` for
+/// everything before it to be stored) runs `f` on it: for tests and tools.
+pub fn with_store<T: Send + 'static>(
+    zone: &mut Zone,
+    timeout: std::time::Duration,
+    f: impl FnOnce(&mut dyn Store) -> T + Send + 'static,
+) -> Option<T> {
+    flush(zone);
+    book(zone).writer.as_ref()?.read(timeout, f).ok()
+}
+
+/// Uses `store` from now on, with `capacity` writes of room: for tests.
+/// What the old one had queued is stored first.
+pub fn use_store(zone: &mut Zone, store: Box<dyn Store>, capacity: usize) {
+    let limits = oss_mm::store::Limits {
+        capacity,
+        ..Default::default()
+    };
+    let w = Writer::spawn_with(store, Box::new(report), limits);
+    book(zone).writer = Some(w);
+}
+
+fn report(f: &Failure<'_>) {
+    if f.dropped {
+        tracing::error!(target: "matchmaking", what = f.what, error = %f.error, attempt = f.attempt,
+            "matchmaking store: write dropped");
+    } else {
+        tracing::warn!(target: "matchmaking", what = f.what, error = %f.error, attempt = f.attempt,
+            "matchmaking store: write failed; retrying");
+    }
+}
+
+/// Opens the store, applies `leftover` (writes an earlier load of the
+/// module never handed over), and reads what the game loop needs.
+fn open(zone: &Zone, now: u64, leftover: Vec<Write>) -> (Box<dyn Store>, Snapshot) {
+    let since = now.saturating_sub(HOLD_WINDOW);
+    let mut store: Box<dyn Store> = match zone.dir.as_ref() {
+        Some(d) => {
+            let rel = zone
+                .cfg
+                .global()
+                .get("Matchmaking", "Database")
+                .unwrap_or("data/matchmaking.db")
+                .to_owned();
+            let path = d.root().join(rel);
+            match SqliteStore::open(&path) {
+                Ok(s) => Box::new(s),
+                Err(e) => {
+                    tracing::error!(target: "matchmaking", path = %path.display(), error = %e,
+                        "can't open the matchmaking store; ratings and holds are kept in memory only");
+                    return (Box::new(MemoryStore::new()), Snapshot::default());
+                }
+            }
+        }
+        None => Box::new(MemoryStore::new()),
+    };
+    for w in leftover {
+        if let Err(e) = w.apply(store.as_mut()) {
+            tracing::error!(target: "matchmaking", what = w.what(), error = %e, "write not stored");
+        }
+    }
+    match store.snapshot(since) {
+        Ok(snap) => (store, snap),
+        Err(e) => {
+            // writing to a store whose ratings weren't read would replace them
+            tracing::error!(target: "matchmaking", error = %e,
+                "can't read the matchmaking store; ratings and holds are kept in memory only");
+            (Box::new(MemoryStore::new()), Snapshot::default())
+        }
+    }
+}
+
+/// Ratings from `oss_mm`, kept in the matchmaking store.
+pub struct StoredRatings;
+
+impl Ratings for StoredRatings {
+    fn rating(&self, zone: &mut Zone, name: &str, group: &str) -> Option<u16> {
+        let now = unix(zone);
+        let b = book(zone);
+        let r = b.current(&name.to_ascii_lowercase(), group, now);
+        rating::display(b.decayed(&r, now), r.games)
+    }
+
+    fn record(&self, zone: &mut Zone, result: &MatchResult) -> Vec<RatingChange> {
+        let now = unix(zone);
+        let kind = st(zone)
+            .queues
+            .iter()
+            .find(|q| q.name.eq_ignore_ascii_case(&result.queue))
+            .map_or_else(
+                || "?".to_owned(),
+                |q| vec![q.size.to_string(); q.teams].join("v"),
+            );
+        let b = book(zone);
+        let id = b.next_match;
+        b.next_match += 1;
+        let group = &result.rating_group;
+        let total = result.ticks;
+        // each player: key, row, rating now (decayed), share of the match
+        let teams: Vec<Vec<(String, PlayerRating, Rating, f64)>> = result
+            .teams
+            .iter()
+            .map(|(_, ps)| {
+                ps.iter()
+                    .map(|p| {
+                        let key = p.name.to_ascii_lowercase();
+                        let row = b.current(&key, group, now);
+                        let r = b.decayed(&row, now);
+                        let share = if total == 0 {
+                            1.0
+                        } else {
+                            (p.ticks as f64 / total as f64).clamp(0.0, 1.0)
+                        };
+                        (key, row, r, share)
+                    })
+                    .collect()
+            })
+            .collect();
+        let ranks: Vec<f64> = match result
+            .winner
+            .filter(|w| result.teams.iter().any(|(f, _)| f == w))
+        {
+            Some(w) => result
+                .teams
+                .iter()
+                .map(|(f, _)| if *f == w { 0.0 } else { 1.0 })
+                .collect(),
+            None => vec![0.0; result.teams.len()],
+        };
+        let after = if result.rated {
+            let input: Vec<Vec<(f64, Rating)>> = teams
+                .iter()
+                .map(|t| t.iter().map(|(_, _, r, s)| (*s, *r)).collect())
+                .collect();
+            update(&b.model, &input, &ranks)
+        } else {
+            None
+        };
+        if result.rated && after.is_none() {
+            tracing::warn!(target: "matchmaking", queue = result.queue,
+                "match not rated: a team had nobody who played");
+        }
+        let mut changes = Vec::new();
+        let mut writes = Vec::new();
+        let mut players = Vec::new();
+        for (t, team) in teams.iter().enumerate() {
+            let (freq, played) = &result.teams[t];
+            for (k, (key, row, before, share)) in team.iter().enumerate() {
+                let new = after
+                    .as_ref()
+                    .map(|a| a[t][k])
+                    .filter(|_| *share >= MIN_SHARE);
+                if let Some(new) = new {
+                    let games = row.games + 1;
+                    let next = PlayerRating {
+                        rating: new,
+                        games,
+                        last_played: now,
+                        ..row.clone()
+                    };
+                    let change = match rating::display(new, games) {
+                        Some(shown) => i32::from(shown) - i32::from(rating::shown(*before)),
+                        None => 0,
+                    };
+                    changes.push((
+                        played[k].name.clone(),
+                        *freq,
+                        change.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+                    ));
+                    writes.push(Write::Rating(next.clone()));
+                    b.ratings.insert((key.clone(), group.clone()), next);
+                }
+                players.push(MatchPlayer {
+                    player: key.clone(),
+                    team: t.min(255) as u8,
+                    seconds: (played[k].ticks / TICKS_PER_SECOND).min(u64::from(u32::MAX)) as u32,
+                    before: *before,
+                    after: new.unwrap_or(*before),
+                });
+            }
+        }
+        let winner = result
+            .winner
+            .and_then(|w| result.teams.iter().position(|(f, _)| *f == w))
+            .map(|t| t.min(255) as u8);
+        let record = MatchRecord {
+            id,
+            queue: result.queue.clone(),
+            kind,
+            start: now.saturating_sub(total / TICKS_PER_SECOND),
+            end: now,
+            winner,
+            reason: reason_name(result.reason, result.rated).to_owned(),
+            players,
+        };
+        writes.insert(0, Write::Match(record));
+        submit(zone, Write::Batch(writes));
+        changes
+    }
+}
+
+fn reason_name(r: EndReason, rated: bool) -> &'static str {
+    match (r, rated) {
+        (EndReason::Decided, _) => "decided",
+        (EndReason::TimeLimit, true) => "time_limit",
+        (EndReason::TimeLimit, false) => "time_limit_unrated",
+        (EndReason::Forfeit, _) => "forfeit",
+        (EndReason::Cancelled, _) => "cancelled",
+    }
+}
+
+/// Each player's rating after a match: teams of (share of the match,
+/// rating now), ranks as for `Model::rate`.
+///
+/// Each slot counts once in its team: a player counts as `share` of their
+/// mean and of their variance, so a slot two players shared counts as the
+/// time-weighted mix of them, and each one's change is scaled by their
+/// share. Tau is added to each player first, as `Model::rate` does. A
+/// player under [`MIN_SHARE`] keeps their rating. `None` when a team has
+/// nobody over it, or the ratings can't be rated.
+pub fn update(
+    model: &Model,
+    teams: &[Vec<(f64, Rating)>],
+    ranks: &[f64],
+) -> Option<Vec<Vec<Rating>>> {
+    let no_tau = Model { tau: 0.0, ..*model };
+    let grow = |r: Rating| Rating {
+        mu: r.mu,
+        sigma: (r.sigma * r.sigma + model.tau * model.tau).sqrt(),
+    };
+    let mut synth = Vec::new();
+    let mut index = Vec::new();
+    for team in teams {
+        let (mut s, mut idx) = (Vec::new(), Vec::new());
+        for (j, &(share, r)) in team.iter().enumerate() {
+            if share >= MIN_SHARE {
+                let g = grow(r);
+                s.push(Rating {
+                    mu: share * g.mu,
+                    sigma: share.sqrt() * g.sigma,
+                });
+                idx.push(j);
+            }
+        }
+        if s.is_empty() {
+            return None;
+        }
+        synth.push(s);
+        index.push(idx);
+    }
+    let out = no_tau.rate(&synth, ranks).ok()?;
+    let mut result: Vec<Vec<Rating>> = teams
+        .iter()
+        .map(|t| t.iter().map(|&(_, r)| r).collect())
+        .collect();
+    for (t, idx) in index.iter().enumerate() {
+        for (k, &j) in idx.iter().enumerate() {
+            let (share, r) = teams[t][j];
+            let g = grow(r);
+            let o = out[t][k];
+            result[t][j] = Rating {
+                mu: g.mu + (o.mu - share * g.mu),
+                sigma: g.sigma * (o.sigma / (share.sqrt() * g.sigma)),
+            };
+        }
+    }
+    Some(result)
+}
+
+// ---- staff commands --------------------------------------------------------
+
+fn rating_groups(zone: &mut Zone) -> Vec<String> {
+    let mut gs: Vec<String> = Vec::new();
+    for q in &st(zone).queues {
+        if !gs.iter().any(|g| g.eq_ignore_ascii_case(&q.rating_group)) {
+            gs.push(q.rating_group.clone());
+        }
+    }
+    gs
+}
+
+fn mm_rating(zone: &mut Zone, sender: PlayerId, args: &str) {
+    let mut words = args.split_whitespace();
+    let Some(name) = words.next() else {
+        say(zone, sender, "Usage: ?mm rating <name> [group]");
+        return;
+    };
+    let groups = match words.next() {
+        // a queue's group, however it is typed
+        Some(g) => vec![
+            rating_groups(zone)
+                .into_iter()
+                .find(|q| q.eq_ignore_ascii_case(g))
+                .unwrap_or_else(|| g.to_owned()),
+        ],
+        None => rating_groups(zone),
+    };
+    if groups.is_empty() {
+        say(zone, sender, "This zone has no rating groups.");
+        return;
+    }
+    let now = unix(zone);
+    let key = name.to_ascii_lowercase();
+    let lines: Vec<String> = {
+        let b = book(zone);
+        groups
+            .iter()
+            .map(|g| {
+                let row = b.current(&key, g, now);
+                let r = b.decayed(&row, now);
+                let shown = match rating::display(r, row.games) {
+                    Some(d) => d.to_string(),
+                    None => format!("placement, {} of {PLACEMENT_MATCHES}", row.games),
+                };
+                format!(
+                    "{name} in {g} (season {}): {shown}; mu {:.2}, sigma {:.2}, {} game(s)",
+                    row.season, r.mu, r.sigma, row.games
+                )
+            })
+            .collect()
+    };
+    for l in lines {
+        say(zone, sender, &l);
+    }
+}
+
+fn mm_season(zone: &mut Zone, sender: PlayerId, args: &str) {
+    let mut words = args.split_whitespace();
+    let (Some(verb), Some(group)) = (words.next(), words.next()) else {
+        say(zone, sender, "Usage: ?mm season new <group>");
+        return;
+    };
+    if !verb.eq_ignore_ascii_case("new") {
+        say(zone, sender, "Usage: ?mm season new <group>");
+        return;
+    }
+    let Some(group) = rating_groups(zone)
+        .into_iter()
+        .find(|g| g.eq_ignore_ascii_case(group))
+    else {
+        say(
+            zone,
+            sender,
+            &format!("No queue uses the rating group {group}."),
+        );
+        return;
+    };
+    let now = unix(zone);
+    let (n, season) = {
+        let b = book(zone);
+        let n = b.manual.get(&group).copied().unwrap_or(0) + 1;
+        b.manual.insert(group.clone(), n);
+        (n, b.season(&group, now))
+    };
+    submit(zone, Write::ManualSeason(group.clone(), n));
+    say(
+        zone,
+        sender,
+        &format!("{group} is now in season {season}. Ratings carry their mean into it."),
+    );
+}
+
+/// Installs the rating matcher, the stored ratings and their commands.
+pub(crate) fn install(zone: &mut Zone, me: Owner) {
+    let g = zone.cfg.global();
+    let gap = g.get_int("Matchmaking", "RatingGap", 100).max(0);
+    let per_second = g.get_int("Matchmaking", "RatingGapPerSecond", 2).max(0);
+    let monthly: Vec<String> = g
+        .get("Matchmaking", "MonthlySeasons")
+        .unwrap_or("")
+        .split([',', ' ', '\t'])
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    super::set_matcher(
+        zone,
+        Arc::new(RatingMatcher::new(f64::from(gap), f64::from(per_second))),
+    );
+    // an earlier load's book: hand over what it can, let its writer store
+    // its queue (dropping it waits for that), and keep what's left, so the
+    // snapshot below sees every write
+    let leftover: Vec<Write> = match zone.res.remove::<Book>() {
+        Some(mut old) => {
+            let now = zone.now();
+            let at = old.clock.0 + now.0.saturating_sub(old.clock.1.0) / TICKS_PER_SECOND;
+            flush_book(&mut old, at);
+            let left = std::mem::take(&mut old.pending);
+            drop(old);
+            left.into()
+        }
+        None => Vec::new(),
+    };
+    let now_unix = wall_unix();
+    let (store, snap) = open(zone, now_unix, leftover);
+    let mut book = Book {
+        monthly,
+        next_match: snap.next_match_id.max(1),
+        clock: (now_unix, zone.now()),
+        ..Book::default()
+    };
+    for r in snap.ratings {
+        book.ratings.insert((r.player.clone(), r.group.clone()), r);
+    }
+    for h in snap.holds {
+        book.holds.entry(h.player.clone()).or_default().push(h);
+    }
+    book.manual = snap.manual_seasons.into_iter().collect();
+    book.writer = Some(Writer::spawn(store, Box::new(report)));
+    zone.res.insert(book);
+    super::set_ratings(zone, Arc::new(StoredRatings));
+    super::register_mm_command(zone, "rating", "<name> [group]", Arc::new(mm_rating));
+    super::register_mm_command(zone, "season", "new <group>", Arc::new(mm_season));
+    let now = zone.now();
+    zone.timers.add(
+        me,
+        now,
+        TICKS_PER_SECOND,
+        TICKS_PER_SECOND,
+        Arc::new(|z: &mut Zone| {
+            if z.res.get::<Book>().is_some() {
+                flush(z);
+            }
+            true
+        }),
+    );
+}

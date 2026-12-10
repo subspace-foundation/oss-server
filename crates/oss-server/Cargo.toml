@@ -13,6 +13,8 @@ oss-net.workspace = true
 oss-formats.workspace = true
 oss-sim.workspace = true
 oss-sandbox.workspace = true
+# matchmaking ratings and their store
+oss-mm = { path = "../oss-mm" }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
