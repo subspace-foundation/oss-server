@@ -1050,6 +1050,7 @@ dependencies = [
  "oss-proto",
  "oss-sandbox",
  "oss-sim",
+ "ring",
  "rusqlite",
  "rustls",
  "serde",

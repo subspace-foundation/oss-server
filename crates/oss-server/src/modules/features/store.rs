@@ -1,0 +1,432 @@
+//! The features store on disk: where everything lives, the installed
+//! records, the journal, the `blocked` flag and the audit log.
+//!
+//! Under the zone's root:
+//!
+//! - `features/<id>/<version>/`: each installed bundle, unpacked. This is
+//!   the source of truth for a feature's files.
+//! - `<[Lua] Directory>/<module id>/`: the live copy of the bundle's
+//!   `server/` folder, which the Lua host loads. It is derived from the
+//!   unpacked bundle, and the journal covers it.
+//! - `<[Packs] Directory>/<pack id>-<version>.zip`: the bundle's pack.
+//! - `data/features/installed.json`: the installed features (their
+//!   records), written in the same transaction as the config.
+//! - `data/features/journal.json`: the journal of an op in progress.
+//! - `data/features/blocked`: present while the zone is blocked; only the
+//!   operator removes it (`?features unblock`).
+//! - `data/features.log`: the audit log, one JSON line per op.
+
+use std::collections::BTreeMap;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// The zone's store paths.
+#[derive(Debug, Clone)]
+pub struct Paths {
+    pub root: PathBuf,
+    /// `[Lua] Directory`, absolute.
+    pub lua_dir: PathBuf,
+    /// `[Packs] Directory`, absolute.
+    pub pack_dir: PathBuf,
+}
+
+impl Paths {
+    pub fn features(&self) -> PathBuf {
+        self.root.join("features")
+    }
+    /// `features/<id>/<version>/`.
+    pub fn unpacked(&self, id: &str, version: &str) -> PathBuf {
+        self.features().join(id).join(version)
+    }
+    fn state(&self) -> PathBuf {
+        self.root.join("data/features")
+    }
+    pub fn records(&self) -> PathBuf {
+        self.state().join("installed.json")
+    }
+    pub fn journal(&self) -> PathBuf {
+        self.state().join("journal.json")
+    }
+    pub fn journal_tmp(&self) -> PathBuf {
+        self.state().join("journal.json.tmp")
+    }
+    pub fn blocked(&self) -> PathBuf {
+        self.state().join("blocked")
+    }
+    pub fn audit(&self) -> PathBuf {
+        self.root.join("data/features.log")
+    }
+    /// The live copy of a module.
+    pub fn live(&self, module: &str) -> PathBuf {
+        self.lua_dir.join(module)
+    }
+    pub fn pack_archive(&self, id: &str, version: &str) -> PathBuf {
+        self.pack_dir.join(format!("{id}-{version}.zip"))
+    }
+}
+
+/// The bundle's pack, as installed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackRecord {
+    pub id: String,
+    pub version: String,
+    pub sha256: String,
+    pub required: bool,
+}
+
+/// An installed feature.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Record {
+    pub id: String,
+    pub version: String,
+    /// The bundle archive's SHA-256, hex.
+    pub sha256: String,
+    pub name: String,
+    /// The module's id, if the bundle has one.
+    pub module: Option<String>,
+    pub pack: Option<PackRecord>,
+    /// `zone` or `arena`.
+    pub scope: String,
+    /// The arenas, for scope `arena`; empty for `zone`.
+    pub arenas: Vec<String>,
+    /// `[requires] features`, as written: what this feature needs installed.
+    pub requires_features: Vec<String>,
+    /// `[uses]`, as the bundle wrote it, for the zone to enforce.
+    pub uses: Uses,
+    /// Target (`zone` or an arena) → key → value.
+    pub settings: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// `[uses]` in a record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Uses {
+    pub ledger: Option<LedgerUses>,
+    pub store: String,
+    pub scope: Vec<String>,
+}
+
+/// `[uses] ledger` in a record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LedgerUses {
+    pub earn_per_player_hour: u32,
+    pub spend_per_player_hour: u32,
+    pub items: Vec<String>,
+    pub items_per_player_hour: u32,
+}
+
+impl From<&super::bundle::Uses> for Uses {
+    fn from(u: &super::bundle::Uses) -> Self {
+        Self {
+            ledger: u.ledger.as_ref().map(|l| LedgerUses {
+                earn_per_player_hour: l.earn_per_player_hour,
+                spend_per_player_hour: l.spend_per_player_hour,
+                items: l.items.clone(),
+                items_per_player_hour: l.items_per_player_hour,
+            }),
+            store: u.store.clone(),
+            scope: u.scope.clone(),
+        }
+    }
+}
+
+/// The installed features, by id.
+pub type Records = BTreeMap<String, Record>;
+
+/// The installed features. A missing file is none; a file that can't be
+/// read is an error, so nothing is written over it.
+pub fn read_records(p: &Paths) -> std::io::Result<Records> {
+    match std::fs::read(p.records()) {
+        Ok(b) => serde_json::from_slice(&b)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Records::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The bytes of the records file holding `r`, or `None` for no features
+/// (the file is then removed, so a zone with none has no file).
+pub fn records_bytes(r: &Records) -> Option<Vec<u8>> {
+    if r.is_empty() {
+        return None;
+    }
+    let mut b = serde_json::to_vec_pretty(r).unwrap_or_default();
+    b.push(b'\n');
+    Some(b)
+}
+
+// ---- the journal -------------------------------------------------------------
+
+/// A file as it was before an op.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Saved {
+    pub path: PathBuf,
+    /// Its bytes, hex; `None` when it did not exist.
+    pub old: Option<String>,
+}
+
+/// A module's live copy as it was before an op.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedLive {
+    pub module: String,
+    /// The unpacked `server/` folder it was copied from, or `None` when the
+    /// module had no live copy.
+    pub from: Option<PathBuf>,
+}
+
+/// The journal of one op: enough to put the zone back as it was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Journal {
+    pub op: String,
+    pub id: String,
+    /// Every file the op will write (config files, the records), as it was.
+    pub snapshot: Vec<Saved>,
+    /// Live module copies the op will change.
+    pub live: Vec<SavedLive>,
+    /// Folders the op adds (the unpacked bundle).
+    pub added_dirs: Vec<PathBuf>,
+    /// The pack archive the op adds, if it was not there.
+    pub added_archive: Option<PathBuf>,
+    /// The Lua modules the op touches: held stopped if its rollback fails.
+    #[serde(default)]
+    pub modules: Vec<String>,
+}
+
+/// Writes `bytes` to `path` durably: a temporary file, flushed, renamed into
+/// place, and the directory flushed.
+pub fn write_durably(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = dir.join(format!(".{name}.features-tmp"));
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)?;
+    sync_dir(dir)
+}
+
+/// Flushes a directory's entries to disk (where the platform allows it).
+pub fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+    }
+    Ok(())
+}
+
+/// Removes a file durably; a file that is not there is fine.
+pub fn remove_durably(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => sync_dir(path.parent().unwrap_or(Path::new("."))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Removes a folder and what is in it; a folder that is not there is fine.
+pub fn remove_dir(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Writes the journal: to a temporary file, flushed, renamed into place,
+/// and the directory flushed, all before the op changes anything.
+pub fn write_journal(p: &Paths, j: &Journal) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec(j).map_err(std::io::Error::other)?;
+    let dir = p
+        .journal()
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    std::fs::create_dir_all(&dir)?;
+    {
+        let mut f = std::fs::File::create(p.journal_tmp())?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(p.journal_tmp(), p.journal())?;
+    sync_dir(&dir)
+}
+
+/// What [`read_journal`] found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Found {
+    None,
+    /// A journal that could not be read in full: nothing was changed.
+    Partial,
+    Whole(Journal),
+}
+
+pub fn read_journal(p: &Paths) -> Found {
+    let tmp = p.journal_tmp().exists();
+    match std::fs::read(p.journal()) {
+        Ok(b) => match serde_json::from_slice(&b) {
+            Ok(j) => Found::Whole(j),
+            Err(_) => Found::Partial,
+        },
+        Err(_) if tmp => Found::Partial,
+        Err(_) => Found::None,
+    }
+}
+
+/// Deletes the journal and any temporary journal file.
+pub fn delete_journal(p: &Paths) -> std::io::Result<()> {
+    remove_durably(&p.journal_tmp())?;
+    remove_durably(&p.journal())
+}
+
+// ---- blocked -----------------------------------------------------------------
+
+pub fn is_blocked(p: &Paths) -> bool {
+    p.blocked().exists()
+}
+
+/// Sets `blocked`, with why, for the operator.
+pub fn set_blocked(p: &Paths, why: &str) -> std::io::Result<()> {
+    write_durably(&p.blocked(), format!("{why}\n").as_bytes())
+}
+
+/// Clears `blocked`: the operator's command only.
+pub fn clear_blocked(p: &Paths) -> std::io::Result<()> {
+    remove_durably(&p.blocked())
+}
+
+// ---- the audit log -----------------------------------------------------------
+
+/// One audit line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditLine {
+    /// Seconds since the Unix epoch.
+    pub time: u64,
+    /// The zone-link binding, or `None` for an op from the zone itself.
+    pub binding: Option<String>,
+    /// The player's name, or `None`.
+    pub player: Option<String>,
+    pub op: String,
+    pub id: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub sha256: Option<String>,
+    /// `done` or the error code.
+    pub result: String,
+}
+
+/// Appends a line to the audit log and flushes it.
+pub fn audit(p: &Paths, line: &AuditLine) -> std::io::Result<()> {
+    let path = p.audit();
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)?;
+    let mut text = serde_json::to_vec(line).map_err(std::io::Error::other)?;
+    text.push(b'\n');
+    f.write_all(&text)?;
+    f.sync_all()
+}
+
+/// Reads the audit log, oldest first; lines that don't parse are skipped.
+pub fn read_audit(p: &Paths) -> Vec<AuditLine> {
+    std::fs::read_to_string(p.audit())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+// ---- folders -----------------------------------------------------------------
+
+/// Writes `files` (relative path → bytes) under `dir`, which must not exist.
+pub fn write_tree(dir: &Path, files: &BTreeMap<String, Vec<u8>>) -> std::io::Result<()> {
+    if dir.exists() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("{} already exists", dir.display()),
+        ));
+    }
+    for (rel, data) in files {
+        let path = dir.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut f = std::fs::File::create(&path)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+    }
+    std::fs::create_dir_all(dir)?;
+    sync_dir(dir.parent().unwrap_or(Path::new(".")))
+}
+
+/// Every file under `dir`, by path relative to it with `/`.
+pub fn read_tree(dir: &Path) -> std::io::Result<BTreeMap<String, Vec<u8>>> {
+    fn walk(base: &Path, rel: &str, out: &mut BTreeMap<String, Vec<u8>>) -> std::io::Result<()> {
+        for e in std::fs::read_dir(base.join(rel))? {
+            let e = e?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            let path = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
+            let t = e.file_type()?;
+            if t.is_dir() {
+                walk(base, &path, out)?;
+            } else if t.is_file() {
+                out.insert(path.clone(), std::fs::read(base.join(&path))?);
+            }
+        }
+        Ok(())
+    }
+    let mut out = BTreeMap::new();
+    walk(dir, "", &mut out)?;
+    Ok(out)
+}
+
+/// Replaces the live copy at `live` with the files of `server` (an unpacked
+/// bundle's `server/` folder), or removes it for `None`. The new copy is
+/// built beside the old one and swapped in.
+pub fn set_live(live: &Path, server: Option<&Path>) -> std::io::Result<()> {
+    let parent = live.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let name = live
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let next = parent.join(format!(".{name}.features-next"));
+    let old = parent.join(format!(".{name}.features-old"));
+    remove_dir(&next)?;
+    remove_dir(&old)?;
+    if let Some(src) = server {
+        write_tree(&next, &read_tree(src)?)?;
+    }
+    if live.exists() {
+        std::fs::rename(live, &old)?;
+    }
+    if server.is_some() {
+        std::fs::rename(&next, live)?;
+    }
+    sync_dir(parent)?;
+    remove_dir(&old)
+}

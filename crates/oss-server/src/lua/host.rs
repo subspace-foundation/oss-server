@@ -26,6 +26,7 @@
 //! a table of the game thread, keyed by zone and arena; every handler and
 //! timer of a zone runs on its game thread.
 
+use crate::modules::features::NativeCapabilities;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -1424,8 +1425,56 @@ fn fire_drop(zone: &mut Zone, arena: ArenaId, carrier: PlayerId, fid: usize, rea
     });
 }
 
+/// The native capability the Lua host's ledger calls (`wallet`, `items`)
+/// offer to feature bundles, and its version.
+pub const LEDGER_CAPABILITY: &str = "ledger";
+/// See [`LEDGER_CAPABILITY`].
+pub const LEDGER_VERSION: u32 = 1;
+
+/// Modules held stopped by [`hold_module`], by name.
+#[derive(Default)]
+struct Held(std::collections::BTreeSet<String>);
+
+/// Stops module `name` in every arena and keeps it from starting again,
+/// whatever the arenas' configuration says, until [`release_module`]. The
+/// features store holds a module whose rollback failed, as zone-link
+/// requires; the hold is not stored, so the store holds it again at start
+/// while the zone is blocked.
+pub fn hold_module(zone: &mut Zone, name: &str) {
+    zone.res.get_or_default::<Held>().0.insert(name.to_owned());
+    tracing::warn!(target: "lua", module = name, "held stopped");
+    for arena in zone.arenas.ids() {
+        if running_names(zone, arena).iter().any(|n| n == name) {
+            stop(zone, arena, name);
+        }
+    }
+}
+
+/// The modules [`hold_module`] holds now, by name.
+pub fn held_modules(zone: &Zone) -> Vec<String> {
+    zone.res
+        .get::<Held>()
+        .map(|h| h.0.iter().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// Ends [`hold_module`] for `name`: it starts again in each arena whose
+/// configuration lists it.
+pub fn release_module(zone: &mut Zone, name: &str) {
+    let held = zone.res.get_mut::<Held>().is_some_and(|h| h.0.remove(name));
+    if held {
+        for arena in zone.arenas.ids() {
+            sync(zone, arena, false);
+        }
+    }
+}
+
 /// Starts or reloads `name` in `arena` from disk.
 fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
+    if zone.res.get::<Held>().is_some_and(|h| h.0.contains(name)) {
+        tracing::warn!(target: "lua", module = name, "not started: held stopped");
+        return;
+    }
     let Some(k) = key(zone) else { return };
     let Some(arena_name) = zone.arenas.get(arena).map(|a| a.name.clone()) else {
         return;
@@ -2165,6 +2214,11 @@ impl Module for LuaModule {
             Some("Lists this arena's Lua modules, their state and last error"),
             cmd_status,
         );
+        // the wallet and items calls: what a bundle's `ledger>=1` needs
+        zone.res
+            .get_or_default::<NativeCapabilities>()
+            .0
+            .insert(LEDGER_CAPABILITY.into(), LEDGER_VERSION);
         for arena in zone.arenas.ids() {
             sync(zone, arena, false);
         }
@@ -2179,5 +2233,8 @@ impl Module for LuaModule {
             ZONES.with(|z| z.borrow_mut().remove(&k));
         }
         zone.res.remove::<LuaKey>();
+        if let Some(c) = zone.res.get_mut::<NativeCapabilities>() {
+            c.0.remove(LEDGER_CAPABILITY);
+        }
     }
 }

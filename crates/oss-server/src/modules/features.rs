@@ -1,0 +1,227 @@
+//! The features store (zone-link spec, Feature operations): installs,
+//! updates, configures and removes feature bundles, keeping the zone's
+//! config, the unpacked bundles and the live module copies in step, with a
+//! journal so a crash or a failed start leaves the zone as it was.
+//!
+//! The store works without the zone link: [`ops`] takes a bundle already
+//! fetched, from the link, a test, or the zone itself. In game, `?features`
+//! lists what is installed and where it runs, for players whose global
+//! group has `zonelink_features`. After a failed rollback the zone is
+//! blocked, the feature's module is held stopped, and the journal is kept;
+//! `?features unblock` (`features_unblock`) rolls it back again and, if
+//! that works, clears the block and starts the module again.
+//!
+//! - `features/<id>/<version>/` is each feature's source of truth; the live
+//!   copy of its module in `<[Lua] Directory>/<module id>/` is derived from
+//!   it, and the journal covers that copy too.
+//! - Config lines go in one block at the end of each file ([`conf`]), built
+//!   afresh from the installed records on every change.
+//! - List the module before `lua` in `modules.conf`, so an interrupted op
+//!   is rolled back before any Lua module loads.
+//!
+//! `starting` asks a [`ModuleStatus`] whether the module runs in each
+//! target arena: [`HostStatus`], the Lua host's
+//! [`module_state`](crate::lua::host::module_state), unless a test put
+//! another in. A zone without one refuses, at `starting`, an op that would
+//! start a module in a running arena, and rolls it back.
+
+pub mod bundle;
+pub mod conf;
+pub mod ops;
+pub mod sandbox;
+pub mod store;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use crate::arena::ArenaId;
+use crate::commands::Invocation;
+use crate::module::{Module, ModuleError};
+use crate::registry::Owner;
+use crate::zone::Zone;
+
+/// Who may use `?features`: the capability, in the player's global group.
+pub const CAP_FEATURES: &str = "zonelink_features";
+/// The global-group capability `?features unblock` needs, apart from
+/// listing: it changes the zone.
+pub const CAP_UNBLOCK: &str = "features_unblock";
+
+/// Whether a Lua module runs in an arena, as `?luastatus` shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleState {
+    pub running: bool,
+    pub last_error: Option<String>,
+}
+
+/// Tells `starting` and `?features` whether a module runs in an arena.
+/// `None`: the arena has no such module (yet).
+pub trait ModuleStatus: Send + Sync {
+    fn state(&self, zone: &Zone, arena: ArenaId, module: &str) -> Option<ModuleState>;
+}
+
+/// The zone's [`ModuleStatus`], as a zone resource.
+pub struct StatusSource(pub Arc<dyn ModuleStatus>);
+
+/// The Lua host's module state, as `?luastatus` shows it. It borrows the
+/// host's per-zone table, so it is asked from timers and commands, never
+/// from inside a Lua dispatch.
+pub struct HostStatus;
+
+impl ModuleStatus for HostStatus {
+    fn state(&self, zone: &Zone, arena: ArenaId, module: &str) -> Option<ModuleState> {
+        crate::lua::host::module_state(zone, arena, module).map(|s| ModuleState {
+            running: s.running,
+            last_error: s.last_error,
+        })
+    }
+}
+
+/// The zone's native capabilities (name → version), for resolving
+/// `[requires] server`. Modules that implement one add it here at load
+/// and take it out at unload; the Lua host adds `ledger` 1.
+#[derive(Debug, Clone, Default)]
+pub struct NativeCapabilities(pub BTreeMap<String, u32>);
+
+/// The store's own state in the zone.
+pub(crate) struct Store {
+    owner: Owner,
+    /// The op in `starting`, if any: one op applies at a time.
+    pending: Option<ops::Pending>,
+    /// Modules given ledger access by their installed feature, as the Lua
+    /// host was last told.
+    granted: std::collections::BTreeSet<String>,
+    /// Modules held stopped after a failed rollback.
+    held: std::collections::BTreeSet<String>,
+}
+
+/// The `features` module.
+pub struct FeaturesModule;
+
+impl Module for FeaturesModule {
+    fn load(&self, zone: &mut Zone, me: Owner) -> Result<(), ModuleError> {
+        zone.res.insert(Store {
+            owner: me,
+            pending: None,
+            granted: Default::default(),
+            held: Default::default(),
+        });
+        if zone.res.get::<StatusSource>().is_none() {
+            zone.res.insert(StatusSource(Arc::new(HostStatus)));
+        }
+        ops::recover(zone);
+        // the host keeps grants in memory only: tell it each one at start
+        match store::read_records(&ops::paths(zone)) {
+            Ok(records) => ops::sync_grants(zone, &records),
+            Err(e) => tracing::error!(target: "features", "can't read the installed features: {e}"),
+        }
+        let p = ops::paths(zone);
+        if store::is_blocked(&p) {
+            tracing::error!(target: "features", file = %p.blocked().display(), "the zone is blocked after a failed rollback: repair it, then ?features unblock");
+        }
+        zone.add_command(
+            me,
+            "features",
+            None,
+            Some("Lists the installed features and where they run: ?features; after repairing a failed rollback: ?features unblock"),
+            cmd_features,
+        );
+        Ok(())
+    }
+
+    fn unload(&self, zone: &mut Zone, _me: Owner) {
+        zone.res.remove::<Store>();
+    }
+}
+
+fn tell(zone: &mut Zone, to: crate::player::PlayerId, text: &str) {
+    super::chat::message(zone, to, text);
+}
+
+fn cmd_features(zone: &mut Zone, inv: &Invocation<'_>) {
+    let Some(name) = zone.players.get(inv.sender).map(|p| p.name.clone()) else {
+        return;
+    };
+    let allowed = zone
+        .iface::<dyn super::capman::Capabilities>()
+        .is_some_and(|cm| cm.has_capability_by_name(zone, &name, CAP_FEATURES));
+    if !allowed {
+        tell(
+            zone,
+            inv.sender,
+            "?features needs zonelink_features in your global group.",
+        );
+        return;
+    }
+    match inv.params.trim() {
+        "unblock" => {
+            let may = zone
+                .iface::<dyn super::capman::Capabilities>()
+                .is_some_and(|cm| cm.has_capability_by_name(zone, &name, CAP_UNBLOCK));
+            if !may {
+                tell(
+                    zone,
+                    inv.sender,
+                    "?features unblock needs features_unblock in your global group.",
+                );
+                return;
+            }
+            let who = ops::Who {
+                player: Some(name.clone()),
+                ..ops::Who::default()
+            };
+            let text = match ops::unblock(zone, &who) {
+                Ok(t) => {
+                    tracing::warn!(target: "features", by = %name, "{t}");
+                    t
+                }
+                Err(e) => {
+                    tracing::error!(target: "features", by = %name, "{}", e.message);
+                    e.message
+                }
+            };
+            tell(zone, inv.sender, &text);
+        }
+        "" => {
+            let lines = match ops::list(zone) {
+                Ok(l) => listing_lines(&l),
+                Err(e) => vec![format!(
+                    "Could not read the installed features: {}",
+                    e.message
+                )],
+            };
+            for l in lines {
+                tell(zone, inv.sender, &l);
+            }
+        }
+        _ => tell(zone, inv.sender, "Usage: ?features, or ?features unblock"),
+    }
+}
+
+/// `?features`' lines.
+pub fn listing_lines(l: &ops::Listing) -> Vec<String> {
+    let mut out = Vec::new();
+    if l.blocked {
+        out.push(
+            "BLOCKED after a failed rollback: repair the zone, then ?features unblock.".into(),
+        );
+    }
+    if l.features.is_empty() {
+        out.push("No features installed.".into());
+    }
+    for (r, states) in &l.features {
+        let place = if r.scope == "zone" {
+            "zone-wide".to_string()
+        } else {
+            r.arenas.join(", ")
+        };
+        out.push(format!("{} {} ({}): {place}", r.id, r.version, r.name));
+        for s in states {
+            let mut line = format!("  {}: {}", s.arena, s.state);
+            if let Some(e) = &s.error {
+                line.push_str(&format!(" ({e})"));
+            }
+            out.push(line);
+        }
+    }
+    out
+}

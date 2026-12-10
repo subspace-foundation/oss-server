@@ -52,3 +52,10 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `c4d3b049aea543111720f60592854e628aa49319`, game-hud 0.2.0): `decode` and `encode`, which
   `oss_server::lua::hud` implements; `tests/gamehud_vectors.rs` runs them
   and checks the case counts.
+- `feature-bundle/archive.json`, `manifest.json`, `signature.json`,
+  `resolve.json` and `migrate.json`, with the bundles they name in
+  `fixtures/feature-bundle/` (copied at commit
+  `9575911ad65f5a0408fd8f5ecf9a8d13322b4bda`, feature-bundle 0.2.0):
+  `check_feature`, `parse_feature`, `verify_signature`, `resolve` and
+  `migrate`, which `oss_server::modules::features::bundle` implements;
+  `tests/features_vectors.rs` runs them and checks the case counts.

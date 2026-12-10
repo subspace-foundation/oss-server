@@ -128,14 +128,14 @@ pub fn content_hash(files: &BTreeMap<String, Vec<u8>>) -> [u8; 32] {
 
 // ---- paths, ids and versions ----
 
-fn is_pack_id(s: &str) -> bool {
+pub(crate) fn is_pack_id(s: &str) -> bool {
     (1..=64).contains(&s.len())
         && s.bytes().all(|b| {
             b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
         })
 }
 
-fn is_version(s: &str) -> bool {
+pub(crate) fn is_version(s: &str) -> bool {
     let parts: Vec<&str> = s.split('.').collect();
     parts.len() == 3
         && parts.iter().all(|p| {
@@ -502,20 +502,21 @@ pub fn check_manifest(text: &str, api: u8, ext: u8) -> Result<Manifest, PackErro
 
 // ---- zip ----
 
-/// One central directory entry.
-struct ZipEntry {
-    name: String,
-    flags: u16,
-    method: u16,
-    crc32: u32,
-    compressed: u64,
-    size: u64,
-    external: u32,
-    local_offset: u64,
+/// One central directory entry. Shared with the feature bundle checks
+/// (`modules::features::bundle`), which follow the same zip rules.
+pub(crate) struct ZipEntry {
+    pub(crate) name: String,
+    pub(crate) flags: u16,
+    pub(crate) method: u16,
+    pub(crate) crc32: u32,
+    pub(crate) compressed: u64,
+    pub(crate) size: u64,
+    pub(crate) external: u32,
+    pub(crate) local_offset: u64,
 }
 
 impl ZipEntry {
-    fn is_dir(&self) -> bool {
+    pub(crate) fn is_dir(&self) -> bool {
         self.name.ends_with('/')
     }
 }
@@ -534,7 +535,7 @@ fn u32_at(b: &[u8], at: usize) -> Option<u32> {
 
 /// The central directory, or `None` when `b` is not a zip this reader can
 /// follow (no end record, a directory outside the file, or Zip64).
-fn central_directory(b: &[u8]) -> Option<Vec<ZipEntry>> {
+pub(crate) fn central_directory(b: &[u8]) -> Option<Vec<ZipEntry>> {
     const EOCD: u32 = 0x0605_4b50;
     const CENTRAL: u32 = 0x0201_4b50;
     let lowest = b.len().saturating_sub(22 + 0xFFFF);
@@ -582,7 +583,7 @@ fn corrupt(name: &str) -> PackError {
 
 /// An entry's contents, checked against its local header, declared size and
 /// CRC-32. Inflating stops one byte past the declared size.
-fn read_entry(b: &[u8], e: &ZipEntry) -> Result<Vec<u8>, PackError> {
+pub(crate) fn read_entry(b: &[u8], e: &ZipEntry) -> Result<Vec<u8>, PackError> {
     const LOCAL: u32 = 0x0403_4b50;
     let bad = || corrupt(&e.name);
     let at = usize::try_from(e.local_offset).map_err(|_| bad())?;
@@ -872,8 +873,9 @@ pub fn build_archive(
     stored_zip(&all)
 }
 
-/// A zip of `files`, every entry stored.
-fn stored_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+/// A zip of `files`, every entry stored (also how tests build feature
+/// bundles).
+pub fn stored_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
     for (name, data) in files {

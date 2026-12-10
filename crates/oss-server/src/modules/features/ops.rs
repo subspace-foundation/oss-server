@@ -1,0 +1,2094 @@
+//! The feature ops (zone-link Feature operations, without the link): check,
+//! install, update, configure and remove a bundle, list what is installed,
+//! and roll back an interrupted op at start.
+//!
+//! The bundle arrives already fetched: the zone link's `fetching` (sources,
+//! the download) is the link's; the hash and the signature are checked
+//! here. Each op runs the spec's stages in order and stops at the first
+//! problem; an op that changes features writes one audit line, whatever its
+//! result.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use crate::arena::{ArenaId, ArenaStatus};
+use crate::config::ConfigFile;
+use crate::lua::host::{self, parse_modules};
+use crate::lua::ledger::Access;
+use crate::lua::settings;
+use crate::modules::arenaman;
+use crate::modules::pack_archive::{self, hex, sha256};
+use crate::zone::Zone;
+
+use super::bundle::{self, CheckedBundle, Problem, Unmet, ZoneView};
+use super::conf::{self, Stripped};
+use super::sandbox::{self, SettingProblem};
+use super::store::{self, AuditLine, Journal, Paths, Record, Records, Saved, SavedLive};
+use super::{ModuleState, NativeCapabilities, StatusSource, Store};
+
+/// How long `starting` waits for a module to report running: 10 seconds.
+pub const START_WAIT_TICKS: u64 = 1000;
+/// How often `starting` asks.
+const POLL_TICKS: u64 = 10;
+/// Most settings keys in a request.
+const MAX_SETTINGS: usize = 128;
+/// Longest settings value.
+const MAX_VALUE: usize = 1024;
+
+/// Who asked for an op: the zone-link binding and its player, or neither
+/// for an op the zone ran itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Who {
+    pub binding: Option<String>,
+    pub player: Option<String>,
+}
+
+/// Where a feature runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scope {
+    /// Every arena.
+    Zone,
+    /// These arenas.
+    Arenas(Vec<String>),
+}
+
+/// A fetched bundle, with what the request said about it.
+#[derive(Debug, Clone)]
+pub struct Bundle {
+    pub bytes: Vec<u8>,
+    /// The request's SHA-256, hex.
+    pub sha256: String,
+    /// The signature file's text.
+    pub signature: String,
+}
+
+/// `install_feature`.
+#[derive(Debug, Clone)]
+pub struct Install {
+    pub id: String,
+    pub version: String,
+    pub bundle: Bundle,
+    pub scope: Scope,
+    pub settings: BTreeMap<String, String>,
+    pub pack_required: bool,
+}
+
+/// `update_feature`. A `None` setting removes the key.
+#[derive(Debug, Clone)]
+pub struct Update {
+    pub id: String,
+    pub version: String,
+    pub bundle: Bundle,
+    pub settings: BTreeMap<String, Option<String>>,
+}
+
+/// `configure_feature`.
+#[derive(Debug, Clone)]
+pub struct Configure {
+    pub id: String,
+    /// `zone` or an arena name.
+    pub target: String,
+    pub settings: BTreeMap<String, Option<String>>,
+    pub preview: bool,
+}
+
+/// `remove_feature`.
+#[derive(Debug, Clone)]
+pub struct Remove {
+    pub id: String,
+    pub delete_data: bool,
+    pub confirm: Option<String>,
+}
+
+/// A failed op: the spec's error object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpError {
+    pub code: &'static str,
+    pub message: String,
+    /// The stage that failed, or `None` before the stages.
+    pub stage: Option<&'static str>,
+    /// Whether changes were made and rolled back.
+    pub rolled_back: bool,
+    /// The members only some errors have.
+    pub detail: Box<Detail>,
+}
+
+/// An error object's members that only some errors have.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Detail {
+    pub arena: Option<String>,
+    pub check: Option<Problem>,
+    pub unmet: Vec<Unmet>,
+    pub settings: Vec<SettingProblem>,
+    pub by: Vec<String>,
+}
+
+impl OpError {
+    fn new(code: &'static str, stage: Option<&'static str>, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            stage,
+            rolled_back: false,
+            detail: Box::default(),
+        }
+    }
+
+    fn bad(message: impl Into<String>) -> Self {
+        Self::new("bad_request", None, message)
+    }
+
+    fn internal(stage: Option<&'static str>, e: impl std::fmt::Display) -> Self {
+        Self::new("internal", stage, format!("The zone failed: {e}"))
+    }
+}
+
+impl std::fmt::Display for OpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+/// What a settings change did to one key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub key: String,
+    pub old: Option<String>,
+    pub new: Option<String>,
+}
+
+/// The answer to an op, when it is done.
+pub type Done<T> = Box<dyn FnOnce(&mut Zone, Result<T, OpError>) + Send>;
+
+// ---- the zone ----------------------------------------------------------------
+
+/// The store's paths in this zone.
+pub fn paths(zone: &Zone) -> Paths {
+    let root = zone
+        .dir
+        .as_ref()
+        .map(|d| d.root().to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let g = zone.cfg.global();
+    let dir = |section: &str, default: &str| {
+        let v = g
+            .get(section, "Directory")
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or(default);
+        root.join(v)
+    };
+    Paths {
+        lua_dir: dir("Lua", "lua"),
+        pack_dir: dir("Packs", crate::modules::extension::DEFAULT_PACK_DIR),
+        root,
+    }
+}
+
+/// The trusted publisher keys, `[Features] Keys`. Entries that are not 64
+/// hex digits are skipped (and logged).
+pub fn trusted_keys(zone: &Zone) -> Vec<[u8; 32]> {
+    let list = zone.cfg.global().get("Features", "Keys").unwrap_or("");
+    list.split(',')
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .filter_map(|k| {
+            let key = bundle::parse_key(k);
+            if key.is_none() {
+                tracing::warn!(target: "features", entry = k, "[Features] Keys: not a key; ignored");
+            }
+            key
+        })
+        .collect()
+}
+
+fn valid_arena(name: &str) -> bool {
+    (1..=32).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// An arena that has its own config: `arenas/<name>/arena.conf`.
+fn arena_conf(p: &Paths, name: &str) -> PathBuf {
+    p.root.join("arenas").join(name).join("arena.conf")
+}
+
+/// The arena folders with an `arena.conf`, `(default)` included, by name.
+fn conf_arenas(p: &Paths) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(p.root.join("arenas"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| arena_conf(p, n).is_file())
+        .collect();
+    out.sort();
+    out
+}
+
+fn is_public(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The running arenas whose `[Lua] Modules` names `module`.
+fn running_with(zone: &Zone, module: &str) -> Vec<(ArenaId, String)> {
+    let mut out: Vec<(ArenaId, String)> = zone
+        .arenas
+        .iter()
+        .filter(|a| a.status == ArenaStatus::Running)
+        .filter(|a| parse_modules(a.cfg.get("Lua", "Modules").unwrap_or("")).contains_key(module))
+        .map(|a| (a.id, a.name.clone()))
+        .collect();
+    out.sort_by(|a, b| a.1.cmp(&b.1));
+    out
+}
+
+/// The arenas a feature runs in, for checking: its arenas, or for scope
+/// zone every arena with its own config and every running arena (or
+/// `(default)` when there are none).
+fn arenas_of(zone: &Zone, p: &Paths, scope: &Scope) -> Vec<String> {
+    match scope {
+        Scope::Arenas(a) => {
+            let mut a = a.clone();
+            a.sort();
+            a
+        }
+        Scope::Zone => {
+            let mut set: BTreeSet<String> = conf_arenas(p)
+                .into_iter()
+                .filter(|n| n != "(default)")
+                .collect();
+            set.extend(
+                zone.arenas
+                    .iter()
+                    .filter(|a| a.status == ArenaStatus::Running)
+                    .map(|a| a.name.clone()),
+            );
+            if set.is_empty() {
+                set.insert("(default)".into());
+            }
+            set.into_iter().collect()
+        }
+    }
+}
+
+/// The zone as resolving sees it.
+fn zone_view(zone: &Zone, p: &Paths, records: &Records) -> ZoneView {
+    let (a, b, c) = settings::API;
+    let owner = |m: &str| {
+        records
+            .values()
+            .find(|r| r.module.as_deref() == Some(m))
+            .map(|r| r.id.clone())
+    };
+    let mut modules: BTreeSet<String> = BTreeSet::new();
+    let src = zone.cfg.source();
+    for n in conf_arenas(p) {
+        if let Some(f) = ConfigFile::load(src, Some(&n), "arena.conf") {
+            modules.extend(parse_modules(f.get("Lua", "Modules").unwrap_or("")).into_keys());
+        }
+    }
+    for a in zone.arenas.iter() {
+        modules.extend(parse_modules(a.cfg.get("Lua", "Modules").unwrap_or("")).into_keys());
+    }
+    for e in std::fs::read_dir(&p.lua_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !name.starts_with('.') && e.path().is_dir() {
+            modules.insert(name);
+        }
+    }
+    ZoneView {
+        server_api: [a as u32, b as u32, c as u32],
+        capabilities: zone
+            .res
+            .get::<NativeCapabilities>()
+            .map(|c| c.0.clone())
+            .unwrap_or_default(),
+        features: records
+            .values()
+            .map(|r| (r.id.clone(), r.version.clone()))
+            .collect(),
+        modules: modules
+            .into_iter()
+            .map(|m| (m.clone(), owner(&m)))
+            .collect(),
+    }
+}
+
+/// `settings` with `over` on top, keys matched without regard to case.
+fn merged(
+    base: Option<&BTreeMap<String, String>>,
+    over: Option<&BTreeMap<String, String>>,
+) -> BTreeMap<String, String> {
+    let mut out = base.cloned().unwrap_or_default();
+    for (k, v) in over.into_iter().flatten() {
+        out.retain(|o, _| !o.eq_ignore_ascii_case(k));
+        out.insert(k.clone(), v.clone());
+    }
+    out
+}
+
+/// Applies `changes` to `settings`: `None` removes the key.
+fn apply_changes(
+    settings: &mut BTreeMap<String, String>,
+    changes: &BTreeMap<String, Option<String>>,
+) {
+    for (k, v) in changes {
+        settings.retain(|o, _| !o.eq_ignore_ascii_case(k));
+        if let Some(v) = v {
+            settings.insert(k.clone(), v.clone());
+        }
+    }
+}
+
+fn check_setting_args<'a>(
+    keys: impl Iterator<Item = (&'a String, Option<&'a String>)>,
+) -> Result<(), OpError> {
+    let mut seen = BTreeSet::new();
+    let mut n = 0;
+    for (k, v) in keys {
+        n += 1;
+        if !seen.insert(k.to_ascii_lowercase()) {
+            return Err(OpError::bad(format!(
+                "settings has \"{k}\" twice, in different case."
+            )));
+        }
+        if let Some(v) = v {
+            let fits = v.chars().count() <= MAX_VALUE
+                && !v.chars().any(|c| c.is_control() || u32::from(c) > 0xFF);
+            if !fits || !crate::config::reads_back(k, "x", v) || !valid_key(k) {
+                return Err(OpError::bad(format!(
+                    "settings value for \"{k}\" cannot be written to the zone's config."
+                )));
+            }
+        }
+    }
+    if n > MAX_SETTINGS {
+        return Err(OpError::bad("settings has more than 128 keys."));
+    }
+    Ok(())
+}
+
+fn valid_key(k: &str) -> bool {
+    (1..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn check_version(v: &str) -> Result<(), OpError> {
+    if pack_archive::is_version(v) {
+        Ok(())
+    } else {
+        Err(OpError::bad(format!(
+            "version \"{v}\" is not a version like \"1.0.0\"."
+        )))
+    }
+}
+
+fn check_id(id: &str) -> Result<(), OpError> {
+    if pack_archive::is_pack_id(id) {
+        Ok(())
+    } else {
+        Err(OpError::bad(format!("id \"{id}\" is not a feature id.")))
+    }
+}
+
+/// Refuses every op that changes features while the zone is blocked or
+/// another op is applying.
+fn may_change(zone: &Zone, p: &Paths) -> Result<(), OpError> {
+    if store::is_blocked(p) {
+        return Err(OpError::new(
+            "blocked",
+            None,
+            "The zone is blocked after a failed rollback; its operator must repair it and clear the state on the server.",
+        ));
+    }
+    match zone.res.get::<Store>() {
+        None => return Err(OpError::internal(None, "the features module is not loaded")),
+        Some(s) if s.pending.is_some() => {
+            return Err(OpError::new(
+                "busy",
+                None,
+                "Another feature op is still applying.",
+            ));
+        }
+        Some(_) => {}
+    }
+    // a journal without an op applying is one a rollback could not finish:
+    // a new op would write over it
+    if p.journal().exists() {
+        return Err(OpError::new(
+            "blocked",
+            None,
+            "An earlier op was not rolled back in full; its operator must resolve it (?features unblock).",
+        ));
+    }
+    Ok(())
+}
+
+fn records(p: &Paths, stage: Option<&'static str>) -> Result<Records, OpError> {
+    store::read_records(p)
+        .map_err(|e| OpError::internal(stage, format!("can't read the installed features: {e}")))
+}
+
+// ---- fetching and checking ---------------------------------------------------
+
+fn check_bundle_args(id: &str, version: &str, b: &Bundle) -> Result<(), OpError> {
+    check_id(id)?;
+    check_version(version)?;
+    if !(b.sha256.len() == 64
+        && b.sha256
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
+    {
+        return Err(OpError::bad("sha256 must be 64 lower-case hex digits."));
+    }
+    if b.signature.len() > bundle::MAX_SIGNATURE {
+        return Err(OpError::bad("signature is longer than 512 characters."));
+    }
+    Ok(())
+}
+
+/// `fetching`'s checks on bytes already fetched: the hash, then the
+/// signature against `[Features] Keys`.
+fn fetched(zone: &Zone, b: &Bundle) -> Result<[u8; 32], OpError> {
+    const STAGE: Option<&str> = Some("fetching");
+    let hash = sha256(&b.bytes);
+    if hex(&hash) != b.sha256 {
+        return Err(OpError::new(
+            "hash_mismatch",
+            STAGE,
+            "The fetched archive's SHA-256 is not the request's.",
+        ));
+    }
+    bundle::verify_signature(&hash, &b.signature, &trusted_keys(zone)).map_err(|p| {
+        let mut e = OpError::new("signature_rejected", STAGE, p.message.clone());
+        e.detail.check = Some(p);
+        e
+    })?;
+    Ok(hash)
+}
+
+/// What `checking` found good.
+struct Checked {
+    bundle: CheckedBundle,
+    /// The settings each target will have.
+    settings: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// Settings by target (`zone` or an arena), key → value.
+type Targets = BTreeMap<String, BTreeMap<String, String>>;
+
+/// `checking`, steps 1–5. `targets` gives the settings each target will
+/// have from the checked bundle (for an update, after migrating).
+#[allow(clippy::too_many_arguments)]
+fn checking(
+    zone: &Zone,
+    p: &Paths,
+    b: &Bundle,
+    id: &str,
+    version: &str,
+    scope: &Scope,
+    records: &Records,
+    requested: &BTreeSet<String>,
+    targets: &dyn Fn(&CheckedBundle) -> Targets,
+) -> Result<Checked, OpError> {
+    const STAGE: Option<&str> = Some("checking");
+    let checked = bundle::check_feature(&b.bytes).map_err(|p| {
+        let mut e = OpError::new("invalid_bundle", STAGE, p.message.clone());
+        e.detail.check = Some(p);
+        e
+    })?;
+    let f = &checked.feature;
+    if f.id != id || f.version != version {
+        return Err(OpError::new(
+            "bundle_mismatch",
+            STAGE,
+            format!("The bundle is {} {}, not {id} {version}.", f.id, f.version),
+        ));
+    }
+    let scope_name = match scope {
+        Scope::Zone => "zone",
+        Scope::Arenas(_) => "arena",
+    };
+    let module = checked.module.as_ref().map(|m| &m.manifest);
+    let unmet = bundle::resolve(
+        f,
+        module.map(|m| m.id.as_str()),
+        module.map(|m| m.api.as_str()),
+        &zone_view(zone, p, records),
+        scope_name,
+    );
+    if !unmet.is_empty() {
+        let mut e = OpError::new(
+            "unmet",
+            STAGE,
+            "The bundle does not resolve against the zone.",
+        );
+        e.detail.unmet = unmet;
+        return Err(e);
+    }
+    let settings = targets(&checked);
+    let arenas = arenas_of(zone, p, scope);
+    let values = |a: &str| merged(settings.get("zone"), settings.get(a));
+    let per_arena: BTreeMap<String, (BTreeMap<String, String>, BTreeSet<String>)> = arenas
+        .iter()
+        .map(|a| {
+            let regions = sandbox::arena_regions(zone, a).into_keys().collect();
+            (a.clone(), (values(a), regions))
+        })
+        .collect();
+    let problems = sandbox::check_settings(module, requested, &per_arena);
+    if !problems.is_empty() {
+        let mut e = OpError::new(
+            "bad_settings",
+            STAGE,
+            "The settings do not fit the module's schema.",
+        );
+        e.detail.settings = problems;
+        return Err(e);
+    }
+    if let Some(m) = &checked.module {
+        for a in &arenas {
+            if let Err(why) = sandbox::throwaway(m, a, &values(a), sandbox::arena_regions(zone, a))
+            {
+                let mut e = OpError::new(
+                    "load_failed",
+                    STAGE,
+                    format!("The module failed in a throwaway host for arena {a}: {why}"),
+                );
+                e.detail.arena = Some(a.clone());
+                return Err(e);
+            }
+        }
+    }
+    Ok(Checked {
+        bundle: checked,
+        settings,
+    })
+}
+
+fn install_targets(
+    scope: &Scope,
+    settings: &BTreeMap<String, String>,
+) -> BTreeMap<String, BTreeMap<String, String>> {
+    if settings.is_empty() {
+        return BTreeMap::new();
+    }
+    match scope {
+        Scope::Zone => BTreeMap::from([("zone".to_string(), settings.clone())]),
+        Scope::Arenas(a) => a.iter().map(|n| (n.clone(), settings.clone())).collect(),
+    }
+}
+
+fn check_install_args(
+    zone: &Zone,
+    p: &Paths,
+    req: &Install,
+    records: &Records,
+) -> Result<(), OpError> {
+    check_bundle_args(&req.id, &req.version, &req.bundle)?;
+    check_setting_args(req.settings.iter().map(|(k, v)| (k, Some(v))))?;
+    if records.contains_key(&req.id) {
+        return Err(OpError::new(
+            "already_installed",
+            None,
+            format!("{} is already installed; use update_feature.", req.id),
+        ));
+    }
+    match &req.scope {
+        Scope::Zone if req.pack_required => {
+            Err(OpError::bad("pack_required is only for scope \"arena\"."))
+        }
+        Scope::Zone => Ok(()),
+        Scope::Arenas(list) => {
+            let unique: BTreeSet<&String> = list.iter().collect();
+            if list.is_empty()
+                || list.len() > 64
+                || unique.len() != list.len()
+                || !list.iter().all(|a| valid_arena(a))
+            {
+                return Err(OpError::bad(
+                    "arenas must be 1 to 64 arena names, none repeated.",
+                ));
+            }
+            if let Some(a) = list
+                .iter()
+                .find(|a| !arena_conf(p, a).is_file() && zone.arenas.find(a).is_none())
+            {
+                return Err(OpError::new(
+                    "not_found",
+                    None,
+                    format!("There is no arena {a}."),
+                ));
+            }
+            if let Some(a) = list.iter().find(|a| !arena_conf(p, a).is_file()) {
+                return Err(OpError::bad(format!(
+                    "Arena {a} has no config of its own (arenas/{a}/arena.conf) for the feature's lines."
+                )));
+            }
+            if req.pack_required && list.iter().any(|a| is_public(a)) {
+                return Err(OpError::bad("A public arena never requires a pack."));
+            }
+            Ok(())
+        }
+    }
+}
+
+/// `check_feature`: the `fetching` and `checking` stages of an install,
+/// changing nothing.
+pub fn check(zone: &Zone, req: &Install) -> Result<(), OpError> {
+    let p = paths(zone);
+    let records = records(&p, None)?;
+    check_install_args(zone, &p, req, &records)?;
+    fetched(zone, &req.bundle)?;
+    let requested = req.settings.keys().cloned().collect();
+    checking(
+        zone,
+        &p,
+        &req.bundle,
+        &req.id,
+        &req.version,
+        &req.scope,
+        &records,
+        &requested,
+        &|_| install_targets(&req.scope, &req.settings),
+    )?;
+    Ok(())
+}
+
+fn new_record(c: &Checked, scope: &Scope, pack_required: bool) -> Record {
+    let f = &c.bundle.feature;
+    Record {
+        id: f.id.clone(),
+        version: f.version.clone(),
+        sha256: hex(&c.bundle.archive_sha256),
+        name: f.name.clone(),
+        module: c.bundle.module.as_ref().map(|m| m.manifest.id.clone()),
+        pack: f.pack.as_ref().map(|p| store::PackRecord {
+            id: p.id.clone(),
+            version: p.version.clone(),
+            sha256: p.sha256.clone(),
+            required: pack_required,
+        }),
+        scope: match scope {
+            Scope::Zone => "zone".into(),
+            Scope::Arenas(_) => "arena".into(),
+        },
+        arenas: match scope {
+            Scope::Zone => Vec::new(),
+            Scope::Arenas(a) => {
+                let mut a = a.clone();
+                a.sort();
+                a
+            }
+        },
+        requires_features: f.requires.features.clone(),
+        uses: (&f.uses).into(),
+        settings: c.settings.clone(),
+    }
+}
+
+fn scope_of(r: &Record) -> Scope {
+    if r.scope == "zone" {
+        Scope::Zone
+    } else {
+        Scope::Arenas(r.arenas.clone())
+    }
+}
+
+// ---- ops -------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn audit(
+    p: &Paths,
+    who: &Who,
+    op: &str,
+    id: &str,
+    from: Option<&str>,
+    to: Option<&str>,
+    sha: Option<&str>,
+    result: &str,
+) {
+    let line = AuditLine {
+        time: store::now_secs(),
+        binding: who.binding.clone(),
+        player: who.player.clone(),
+        op: op.into(),
+        id: id.into(),
+        from: from.map(str::to_string),
+        to: to.map(str::to_string),
+        sha256: sha.map(str::to_string),
+        result: result.into(),
+    };
+    if let Err(e) = store::audit(p, &line) {
+        tracing::error!(target: "features", "can't write the audit log: {e}");
+    }
+}
+
+/// Audits a failure before the transaction and answers it.
+#[allow(clippy::too_many_arguments)]
+fn refuse<T>(
+    zone: &mut Zone,
+    p: &Paths,
+    who: &Who,
+    op: &str,
+    id: &str,
+    from: Option<&str>,
+    to: Option<&str>,
+    sha: Option<&str>,
+    e: OpError,
+    done: Done<T>,
+) {
+    audit(p, who, op, id, from, to, sha, e.code);
+    done(zone, Err(e));
+}
+
+/// `install_feature`.
+pub fn install(zone: &mut Zone, who: Who, req: Install, done: Done<Record>) {
+    let p = paths(zone);
+    let sha = Some(req.bundle.sha256.as_str());
+    let result = (|| {
+        may_change(zone, &p)?;
+        let records = records(&p, None)?;
+        check_install_args(zone, &p, &req, &records)?;
+        fetched(zone, &req.bundle)?;
+        let requested = req.settings.keys().cloned().collect();
+        let c = checking(
+            zone,
+            &p,
+            &req.bundle,
+            &req.id,
+            &req.version,
+            &req.scope,
+            &records,
+            &requested,
+            &|_| install_targets(&req.scope, &req.settings),
+        )?;
+        Ok((records, c))
+    })();
+    let (mut records, c) = match result {
+        Ok(v) => v,
+        Err(e) => {
+            return refuse(
+                zone,
+                &p,
+                &who,
+                "install_feature",
+                &req.id,
+                None,
+                Some(&req.version),
+                sha,
+                e,
+                done,
+            );
+        }
+    };
+    let record = new_record(&c, &req.scope, req.pack_required);
+    let old = records.clone();
+    records.insert(record.id.clone(), record.clone());
+    let plan = plan_for(&p, &c.bundle, &record, &old, records, Vec::new());
+    let tx = Tx {
+        op: "install_feature",
+        who,
+        id: record.id.clone(),
+        from: None,
+        to: Some(record.version.clone()),
+        sha256: Some(record.sha256.clone()),
+    };
+    let r2 = record.clone();
+    apply(
+        zone,
+        p,
+        tx,
+        plan,
+        Box::new(move |z, r| done(z, r.map(|()| r2))),
+    );
+}
+
+/// `update_feature`. The result has the new record and, per target, what
+/// migrating did.
+pub fn update(
+    zone: &mut Zone,
+    who: Who,
+    req: Update,
+    done: Done<(Record, BTreeMap<String, bundle::Migrated>)>,
+) {
+    let p = paths(zone);
+    let sha = Some(req.bundle.sha256.as_str());
+    let mut from = None;
+    let result = (|| {
+        may_change(zone, &p)?;
+        let records = records(&p, None)?;
+        check_bundle_args(&req.id, &req.version, &req.bundle)?;
+        check_setting_args(req.settings.iter().map(|(k, v)| (k, v.as_ref())))?;
+        let Some(installed) = records.get(&req.id).cloned() else {
+            return Err(OpError::new(
+                "not_installed",
+                None,
+                format!("{} is not installed.", req.id),
+            ));
+        };
+        from = Some(installed.version.clone());
+        let newer = bundle::version_parts(&req.version) > bundle::version_parts(&installed.version);
+        if !newer {
+            return Err(OpError::new(
+                "not_newer",
+                None,
+                format!(
+                    "{} is not newer than the installed {}.",
+                    req.version, installed.version
+                ),
+            ));
+        }
+        fetched(zone, &req.bundle)?;
+        let scope = scope_of(&installed);
+        let mut requested: BTreeSet<String> = req.settings.keys().cloned().collect();
+        let migrated = std::cell::RefCell::new(BTreeMap::new());
+        let c = checking(
+            zone,
+            &p,
+            &req.bundle,
+            &req.id,
+            &req.version,
+            &scope,
+            &records,
+            &BTreeSet::new(),
+            &|b| {
+                let mut out = BTreeMap::new();
+                let mut targets: BTreeSet<String> = installed.settings.keys().cloned().collect();
+                if !req.settings.is_empty() {
+                    match &scope {
+                        Scope::Zone => {
+                            targets.insert("zone".into());
+                        }
+                        Scope::Arenas(a) => targets.extend(a.iter().cloned()),
+                    }
+                }
+                for t in targets {
+                    let before = installed.settings.get(&t).cloned().unwrap_or_default();
+                    let m = bundle::migrate(&b.feature, &installed.version, &before);
+                    let mut s = m.settings.clone();
+                    apply_changes(&mut s, &req.settings);
+                    migrated.borrow_mut().insert(t.clone(), m);
+                    if !s.is_empty() {
+                        out.insert(t, s);
+                    }
+                }
+                out
+            },
+        )?;
+        // unknown keys: the request's and what migrating kept
+        requested.extend(c.settings.values().flat_map(|s| s.keys().cloned()));
+        let declared: BTreeSet<String> = c
+            .bundle
+            .module
+            .as_ref()
+            .map(|m| {
+                m.manifest
+                    .settings
+                    .iter()
+                    .map(|s| s.key.to_ascii_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let unknown: Vec<SettingProblem> = requested
+            .iter()
+            .filter(|k| !declared.contains(&k.to_ascii_lowercase()))
+            .map(|k| SettingProblem {
+                arena: None,
+                key: k.clone(),
+                problem: "unknown",
+            })
+            .collect();
+        if !unknown.is_empty() {
+            let mut e = OpError::new(
+                "bad_settings",
+                Some("checking"),
+                "The settings do not fit the module's schema.",
+            );
+            e.detail.settings = unknown;
+            return Err(e);
+        }
+        Ok((records, installed, c, migrated.into_inner()))
+    })();
+    let (mut records, installed, c, migrated) = match result {
+        Ok(v) => v,
+        Err(e) => {
+            return refuse(
+                zone,
+                &p,
+                &who,
+                "update_feature",
+                &req.id,
+                from.as_deref(),
+                Some(&req.version),
+                sha,
+                e,
+                done,
+            );
+        }
+    };
+    let record = new_record(
+        &c,
+        &scope_of(&installed),
+        installed.pack.as_ref().is_some_and(|p| p.required),
+    );
+    let old = records.clone();
+    records.insert(record.id.clone(), record.clone());
+    // the old version's folder goes only once the new one runs
+    let keep = vec![p.unpacked(&installed.id, &installed.version)];
+    let plan = plan_for(&p, &c.bundle, &record, &old, records, keep);
+    let tx = Tx {
+        op: "update_feature",
+        who,
+        id: record.id.clone(),
+        from: Some(installed.version.clone()),
+        to: Some(record.version.clone()),
+        sha256: Some(record.sha256.clone()),
+    };
+    let r2 = record.clone();
+    apply(
+        zone,
+        p,
+        tx,
+        plan,
+        Box::new(move |z, r| done(z, r.map(|()| (r2, migrated)))),
+    );
+}
+
+/// `configure_feature`: the changes, and with `preview` nothing else.
+pub fn configure(zone: &mut Zone, who: Who, req: Configure, done: Done<(Vec<Change>, Record)>) {
+    let p = paths(zone);
+    let result = (|| {
+        if !req.preview {
+            may_change(zone, &p)?;
+        }
+        let records = records(&p, None)?;
+        check_setting_args(req.settings.iter().map(|(k, v)| (k, v.as_ref())))?;
+        let Some(installed) = records.get(&req.id).cloned() else {
+            return Err(OpError::new(
+                "not_installed",
+                None,
+                format!("{} is not installed.", req.id),
+            ));
+        };
+        let placed = match installed.scope.as_str() {
+            "zone" => {
+                req.target == "zone" || arenas_of(zone, &p, &Scope::Zone).contains(&req.target)
+            }
+            _ => installed.arenas.contains(&req.target),
+        };
+        if !placed {
+            return Err(OpError::new(
+                "not_placed",
+                None,
+                format!("{} does not run in {}.", req.id, req.target),
+            ));
+        }
+        let before = installed
+            .settings
+            .get(&req.target)
+            .cloned()
+            .unwrap_or_default();
+        let mut after = before.clone();
+        apply_changes(&mut after, &req.settings);
+        let mut keys: BTreeSet<&String> = before.keys().collect();
+        keys.extend(after.keys());
+        let changes: Vec<Change> = keys
+            .into_iter()
+            .filter(|k| before.get(*k) != after.get(*k))
+            .map(|k| Change {
+                key: k.clone(),
+                old: before.get(k).cloned(),
+                new: after.get(k).cloned(),
+            })
+            .collect();
+        let mut record = installed.clone();
+        if after.is_empty() {
+            record.settings.remove(&req.target);
+        } else {
+            record.settings.insert(req.target.clone(), after);
+        }
+        // the module's schema, from the unpacked bundle
+        let manifest = installed.module.as_ref().and_then(|_| {
+            std::fs::read_to_string(
+                p.unpacked(&installed.id, &installed.version)
+                    .join("server/module.toml"),
+            )
+            .ok()
+            .and_then(|t| settings::parse_manifest(&t).ok())
+        });
+        let covered = if req.target == "zone" {
+            arenas_of(zone, &p, &Scope::Zone)
+        } else {
+            vec![req.target.clone()]
+        };
+        let per_arena = covered
+            .iter()
+            .map(|a| {
+                let v = merged(record.settings.get("zone"), record.settings.get(a));
+                (
+                    a.clone(),
+                    (v, sandbox::arena_regions(zone, a).into_keys().collect()),
+                )
+            })
+            .collect();
+        let requested = req.settings.keys().cloned().collect();
+        let problems = sandbox::check_settings(manifest.as_ref(), &requested, &per_arena);
+        if !problems.is_empty() {
+            let mut e = OpError::new(
+                "bad_settings",
+                Some("checking"),
+                "The settings do not fit the module's schema.",
+            );
+            e.detail.settings = problems;
+            return Err(e);
+        }
+        Ok((records, changes, record))
+    })();
+    let (mut records, changes, record) = match result {
+        Ok(v) => v,
+        Err(e) if req.preview => return done(zone, Err(e)),
+        Err(e) => {
+            return refuse(
+                zone,
+                &p,
+                &who,
+                "configure_feature",
+                &req.id,
+                None,
+                None,
+                None,
+                e,
+                done,
+            );
+        }
+    };
+    if req.preview {
+        return done(zone, Ok((changes, record)));
+    }
+    records.insert(record.id.clone(), record.clone());
+    let plan = Plan {
+        records,
+        unpack: None,
+        archive: None,
+        live: Vec::new(),
+        module: record.module.clone(),
+        remove_after: Vec::new(),
+        old_live: BTreeMap::new(),
+    };
+    let tx = Tx {
+        op: "configure_feature",
+        who,
+        id: record.id.clone(),
+        from: Some(record.version.clone()),
+        to: Some(record.version.clone()),
+        sha256: Some(record.sha256.clone()),
+    };
+    apply(
+        zone,
+        p,
+        tx,
+        plan,
+        Box::new(move |z, r| done(z, r.map(|()| (changes, record)))),
+    );
+}
+
+/// `remove_feature`: the module stops everywhere, its settings, pack
+/// listing and record go, and its folder is deleted. The pack archive stays
+/// until restart, and saved data stays unless `delete_data` (with `confirm`
+/// equal to the id). The answer is whether saved data was deleted.
+pub fn remove(zone: &mut Zone, who: Who, req: Remove, done: Done<bool>) {
+    let p = paths(zone);
+    let result = (|| {
+        may_change(zone, &p)?;
+        if req.delete_data && req.confirm.as_deref() != Some(req.id.as_str()) {
+            return Err(OpError::bad(
+                "delete_data needs confirm equal to the feature's id.",
+            ));
+        }
+        let records = records(&p, None)?;
+        let Some(installed) = records.get(&req.id).cloned() else {
+            return Err(OpError::new(
+                "not_installed",
+                None,
+                format!("{} is not installed.", req.id),
+            ));
+        };
+        let by: Vec<String> = records
+            .values()
+            .filter(|r| {
+                r.requires_features
+                    .iter()
+                    .filter_map(|e| bundle::feature_requirement(e))
+                    .any(|(id, _)| id == req.id)
+            })
+            .map(|r| r.id.clone())
+            .collect();
+        if !by.is_empty() {
+            let mut e = OpError::new(
+                "in_use",
+                None,
+                format!("Other installed features require {}.", req.id),
+            );
+            e.detail.by = by;
+            return Err(e);
+        }
+        Ok((records, installed))
+    })();
+    let (mut records, installed) = match result {
+        Ok(v) => v,
+        Err(e) => {
+            return refuse(
+                zone,
+                &p,
+                &who,
+                "remove_feature",
+                &req.id,
+                None,
+                None,
+                None,
+                e,
+                done,
+            );
+        }
+    };
+    let old = records.clone();
+    records.remove(&installed.id);
+    let mut plan = Plan {
+        records,
+        unpack: None,
+        archive: None,
+        live: installed.module.iter().map(|m| (m.clone(), None)).collect(),
+        module: None,
+        remove_after: vec![p.unpacked(&installed.id, &installed.version)],
+        old_live: BTreeMap::new(),
+    };
+    plan.old_live = old_live(&p, &old, &plan.live);
+    let tx = Tx {
+        op: "remove_feature",
+        who,
+        id: installed.id.clone(),
+        from: Some(installed.version.clone()),
+        to: None,
+        sha256: Some(installed.sha256.clone()),
+    };
+    let module = installed.module.clone();
+    let delete = req.delete_data;
+    apply(
+        zone,
+        p.clone(),
+        tx,
+        plan,
+        Box::new(move |z, r| {
+            let r = r.map(|()| {
+                if delete && let Some(m) = &module {
+                    delete_saved_data(z, m);
+                }
+                delete
+            });
+            done(z, r)
+        }),
+    );
+}
+
+/// Deletes a module's saved data in every arena (`[Lua] StoreDirectory`).
+fn delete_saved_data(zone: &Zone, module: &str) {
+    let root = paths(zone).root;
+    let dir = root.join(
+        zone.cfg
+            .global()
+            .get("Lua", "StoreDirectory")
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or("data/lua"),
+    );
+    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let f = e.path().join(format!("{module}.json"));
+        if let Err(e) = store::remove_durably(&f) {
+            tracing::error!(target: "features", file = %f.display(), "can't delete saved data: {e}");
+        }
+    }
+}
+
+// ---- listing ---------------------------------------------------------------
+
+/// One arena's state for a feature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArenaState {
+    pub arena: String,
+    /// `running`, `stopped` (the arena is not running), `failed`, or
+    /// `unknown` when the server cannot tell.
+    pub state: &'static str,
+    pub error: Option<String>,
+}
+
+/// What `?features` and `list_features` show.
+pub struct Listing {
+    pub blocked: bool,
+    pub features: Vec<(Record, Vec<ArenaState>)>,
+}
+
+pub fn list(zone: &Zone) -> Result<Listing, OpError> {
+    let p = paths(zone);
+    let records = records(&p, None)?;
+    let status = zone.res.get::<StatusSource>().map(|s| s.0.clone());
+    let features = records
+        .into_values()
+        .map(|r| {
+            let arenas = arenas_of(zone, &p, &scope_of(&r));
+            let states = match &r.module {
+                None => Vec::new(),
+                Some(m) => arenas
+                    .into_iter()
+                    .filter(|a| a != "(default)")
+                    .map(|a| {
+                        let running = zone.arenas.find(&a).filter(|id| {
+                            zone.arenas
+                                .get(*id)
+                                .is_some_and(|x| x.status == ArenaStatus::Running)
+                        });
+                        let (state, error) = match (running, &status) {
+                            (None, _) => ("stopped", None),
+                            (Some(_), None) => ("unknown", None),
+                            (Some(id), Some(s)) => match s.state(zone, id, m) {
+                                Some(ModuleState {
+                                    running: true,
+                                    last_error,
+                                }) => ("running", last_error),
+                                Some(ModuleState {
+                                    running: false,
+                                    last_error,
+                                }) => ("failed", last_error),
+                                None => ("failed", None),
+                            },
+                        };
+                        ArenaState {
+                            arena: a,
+                            state,
+                            error,
+                        }
+                    })
+                    .collect(),
+            };
+            (r, states)
+        })
+        .collect();
+    Ok(Listing {
+        blocked: store::is_blocked(&p),
+        features,
+    })
+}
+
+// ---- the transaction ---------------------------------------------------------
+
+/// Who and what an op is, for the audit line.
+struct Tx {
+    op: &'static str,
+    who: Who,
+    id: String,
+    from: Option<String>,
+    to: Option<String>,
+    sha256: Option<String>,
+}
+
+/// What an op will change.
+struct Plan {
+    /// The installed features after the op.
+    records: Records,
+    /// The bundle to unpack, and where.
+    unpack: Option<(PathBuf, BTreeMap<String, Vec<u8>>)>,
+    /// The pack archive to add, and where.
+    archive: Option<(PathBuf, Vec<u8>)>,
+    /// Live copies to set: module → the unpacked `server/` folder, or
+    /// `None` to remove it.
+    live: Vec<(String, Option<PathBuf>)>,
+    /// Where each of those modules' live copy came from before the op.
+    old_live: BTreeMap<String, Option<PathBuf>>,
+    /// The module whose start `starting` waits for.
+    module: Option<String>,
+    /// Folders to delete once the op has succeeded.
+    remove_after: Vec<PathBuf>,
+}
+
+/// Where the live copies of `live`'s modules came from under `old`.
+fn old_live(
+    p: &Paths,
+    old: &Records,
+    live: &[(String, Option<PathBuf>)],
+) -> BTreeMap<String, Option<PathBuf>> {
+    live.iter()
+        .map(|(m, _)| {
+            let from = old
+                .values()
+                .find(|r| r.module.as_deref() == Some(m.as_str()))
+                .map(|r| p.unpacked(&r.id, &r.version).join("server"))
+                .filter(|_| p.live(m).exists());
+            (m.clone(), from)
+        })
+        .collect()
+}
+
+fn plan_for(
+    p: &Paths,
+    b: &CheckedBundle,
+    record: &Record,
+    old: &Records,
+    records: Records,
+    remove_after: Vec<PathBuf>,
+) -> Plan {
+    let dir = p.unpacked(&record.id, &record.version);
+    let live: Vec<(String, Option<PathBuf>)> = record
+        .module
+        .iter()
+        .map(|m| (m.clone(), Some(dir.join("server"))))
+        .collect();
+    let archive = b.pack.as_ref().map(|pk| {
+        let m = &pk.checked.manifest;
+        (p.pack_archive(&m.pack_id, &m.version), pk.archive.clone())
+    });
+    Plan {
+        old_live: old_live(p, old, &live),
+        records,
+        unpack: Some((dir, b.files.clone())),
+        archive,
+        live,
+        module: record.module.clone(),
+        remove_after,
+    }
+}
+
+/// The config files the store manages, with their new bytes (`None`:
+/// remove the file), for those that change; and the records file.
+fn render(
+    zone: &Zone,
+    p: &Paths,
+    records: &Records,
+) -> std::io::Result<Vec<(PathBuf, Option<Vec<u8>>)>> {
+    let src = zone.cfg.source();
+    let strip = Stripped(src);
+    let mut out = Vec::new();
+    let mut push = |path: PathBuf, lines: Vec<(String, String, String)>| -> std::io::Result<()> {
+        let current = match std::fs::read(&path) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        let base = conf::strip(current.as_deref().unwrap_or_default());
+        let new = conf::with_block(&base, &lines);
+        let new = (!(new.is_empty() && current.as_ref().is_none_or(|c| conf::strip(c).is_empty())))
+            .then_some(new);
+        if new != current {
+            out.push((path, new));
+        }
+        Ok(())
+    };
+    let pack_of = |r: &Record| {
+        r.pack
+            .as_ref()
+            .map(|pk| (pk.id.clone(), pk.version.clone(), pk.required))
+    };
+    // global: every feature pack is in the catalogue
+    let global_path = zone.cfg.global().path().to_path_buf();
+    let gbase = ConfigFile::load(&strip, None, "global.conf");
+    let gget = |k: &str| {
+        gbase
+            .as_ref()
+            .and_then(|g| g.get("Packs", k))
+            .unwrap_or("")
+            .to_string()
+    };
+    let taken: Vec<String> = conf::pack_ids(&gget("Required"))
+        .into_iter()
+        .chain(conf::pack_ids(&gget("Optional")))
+        .collect();
+    let packs: Vec<(String, String)> = records
+        .values()
+        .filter_map(pack_of)
+        .map(|(i, v, _)| (i, v))
+        .collect();
+    let mut glines = Vec::new();
+    let optional = conf::add_packs(&gget("Optional"), &packs, &taken);
+    if optional != gget("Optional").trim() && !packs.iter().all(|(i, _)| taken.contains(i)) {
+        glines.push(("Packs".into(), "Optional".into(), optional));
+    }
+    push(global_path, glines)?;
+    // arenas
+    let zone_recs: Vec<&Record> = records.values().filter(|r| r.scope == "zone").collect();
+    for n in conf_arenas(p).into_iter().chain(
+        // (default) gets lines even before it has a file
+        (!arena_conf(p, "(default)").is_file() && !zone_recs.is_empty())
+            .then(|| "(default)".to_string()),
+    ) {
+        let path = arena_conf(p, &n);
+        let base = ConfigFile::load(&strip, Some(&n), "arena.conf").filter(|_| path.is_file());
+        let get = |s: &str, k: &str| {
+            base.as_ref()
+                .and_then(|b| b.get(s, k))
+                .unwrap_or("")
+                .to_string()
+        };
+        let is_default = n == "(default)";
+        let arena_recs: Vec<&Record> = records.values().filter(|r| r.arenas.contains(&n)).collect();
+        let mut lines = Vec::new();
+        let reach = |own: bool| -> Vec<&Record> {
+            if is_default {
+                zone_recs.clone()
+            } else if own || !arena_recs.is_empty() {
+                zone_recs.iter().chain(arena_recs.iter()).copied().collect()
+            } else {
+                Vec::new()
+            }
+        };
+        let runs_here = reach(conf::sets_own(&path, "Lua", "Modules"));
+        for r in &runs_here {
+            lines.push((
+                String::new(),
+                String::new(),
+                format!("feature {} {}", r.id, r.version),
+            ));
+        }
+        let mods: Vec<String> = runs_here.iter().filter_map(|r| r.module.clone()).collect();
+        if !mods.is_empty() {
+            let v = conf::add_modules(&get("Lua", "Modules"), &mods);
+            if v != get("Lua", "Modules").trim() {
+                lines.push(("Lua".into(), "Modules".into(), v));
+            }
+        }
+        let own_packs = conf::sets_own(&path, "Packs", "Required")
+            || conf::sets_own(&path, "Packs", "Optional");
+        let reached = reach(own_packs);
+        let taken: Vec<String> = conf::pack_ids(&get("Packs", "Required"))
+            .into_iter()
+            .chain(conf::pack_ids(&get("Packs", "Optional")))
+            .collect();
+        for (key, required) in [("Required", true), ("Optional", false)] {
+            let list: Vec<(String, String)> = reached
+                .iter()
+                .filter_map(|r| pack_of(r))
+                .filter(|(_, _, req)| *req == required)
+                .map(|(i, v, _)| (i, v))
+                .filter(|(i, _)| !taken.contains(i))
+                .collect();
+            if !list.is_empty() {
+                lines.push((
+                    "Packs".into(),
+                    key.into(),
+                    conf::add_packs(&get("Packs", key), &list, &taken),
+                ));
+            }
+        }
+        let target = if is_default { "zone" } else { n.as_str() };
+        for r in records.values() {
+            if let (Some(m), Some(s)) = (&r.module, r.settings.get(target)) {
+                for (k, v) in s {
+                    lines.push((m.clone(), k.clone(), v.clone()));
+                }
+            }
+        }
+        push(path, lines)?;
+    }
+    let new = store::records_bytes(records);
+    let current = std::fs::read(p.records()).ok();
+    if new != current {
+        out.push((p.records(), new));
+    }
+    Ok(out)
+}
+
+fn snapshot(writes: &[(PathBuf, Option<Vec<u8>>)]) -> std::io::Result<Vec<Saved>> {
+    writes
+        .iter()
+        .map(|(path, _)| {
+            let old = match std::fs::read(path) {
+                Ok(b) => Some(hex(&b)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            };
+            Ok(Saved {
+                path: path.clone(),
+                old,
+            })
+        })
+        .collect()
+}
+
+fn from_hex(s: &str) -> std::io::Result<Vec<u8>> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| {
+            s.get(i..i + 2)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+                .ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "bad hex in the journal")
+                })
+        })
+        .collect()
+}
+
+fn write_all(writes: &[(PathBuf, Option<Vec<u8>>)]) -> std::io::Result<()> {
+    for (path, bytes) in writes {
+        match bytes {
+            Some(b) => store::write_durably(path, b)?,
+            None => store::remove_durably(path)?,
+        }
+    }
+    Ok(())
+}
+
+/// The installing stage: journal, then every change; then `starting`.
+fn apply(zone: &mut Zone, p: Paths, tx: Tx, plan: Plan, finish: Done<()>) {
+    let before = last_errors(zone, plan.module.as_deref());
+    const STAGE: Option<&str> = Some("installing");
+    let prepared = (|| {
+        let writes = render(zone, &p, &plan.records)?;
+        let old = store::read_records(&p)?;
+        let mut modules: BTreeSet<String> = plan.live.iter().map(|(m, _)| m.clone()).collect();
+        modules.extend(plan.module.clone());
+        for r in [plan.records.get(&tx.id), old.get(&tx.id)]
+            .into_iter()
+            .flatten()
+        {
+            modules.extend(r.module.clone());
+        }
+        let journal = Journal {
+            modules: modules.into_iter().collect(),
+            op: tx.op.into(),
+            id: tx.id.clone(),
+            snapshot: snapshot(&writes)?,
+            live: plan
+                .old_live
+                .iter()
+                .map(|(m, from)| SavedLive {
+                    module: m.clone(),
+                    from: from.clone(),
+                })
+                .collect(),
+            added_dirs: plan.unpack.iter().map(|(d, _)| d.clone()).collect(),
+            added_archive: plan
+                .archive
+                .as_ref()
+                .map(|(a, _)| a.clone())
+                .filter(|a| !a.exists()),
+        };
+        Ok::<_, std::io::Error>((writes, journal))
+    })();
+    let (writes, journal) = match prepared {
+        Ok(v) => v,
+        Err(e) => return fail(zone, &p, &tx, OpError::internal(STAGE, e), finish),
+    };
+    if let Err(e) = store::write_journal(&p, &journal) {
+        return fail(
+            zone,
+            &p,
+            &tx,
+            OpError::internal(STAGE, format!("can't write the journal: {e}")),
+            finish,
+        );
+    }
+    let changed = (|| {
+        if let Some((dir, files)) = &plan.unpack {
+            store::write_tree(dir, files)?;
+        }
+        if let Some((path, bytes)) = &plan.archive
+            && journal.added_archive.is_some()
+        {
+            store::write_durably(path, bytes)?;
+        }
+        for (m, from) in &plan.live {
+            store::set_live(&p.live(m), from.as_deref())?;
+        }
+        write_all(&writes)
+    })();
+    sync_grants(zone, &plan.records);
+    arenaman::reload_config(zone);
+    if let Err(e) = changed {
+        let e = OpError::internal(STAGE, e);
+        return roll_back(zone, &p, &tx, &journal, e, finish);
+    }
+    let Some(module) = plan.module.clone() else {
+        return succeed(zone, &p, &tx, &plan.remove_after, finish);
+    };
+    let targets = running_with(zone, &module);
+    if targets.is_empty() {
+        return succeed(zone, &p, &tx, &plan.remove_after, finish);
+    }
+    let Some(owner) = zone.res.get::<Store>().map(|s| s.owner) else {
+        return roll_back(
+            zone,
+            &p,
+            &tx,
+            &journal,
+            OpError::internal(Some("starting"), "the features module is not loaded"),
+            finish,
+        );
+    };
+    let deadline = zone.now().0 + START_WAIT_TICKS;
+    if let Some(s) = zone.res.get_mut::<Store>() {
+        s.pending = Some(Pending {
+            p,
+            tx,
+            journal,
+            module,
+            targets,
+            before,
+            deadline,
+            remove_after: plan.remove_after,
+            finish,
+        });
+    }
+    // the host loads synchronously, so the first look usually answers
+    if poll(zone) {
+        zone.set_timer(owner, POLL_TICKS, POLL_TICKS, poll);
+    }
+}
+
+/// An op in `starting`.
+pub(super) struct Pending {
+    p: Paths,
+    tx: Tx,
+    journal: Journal,
+    module: String,
+    targets: Vec<(ArenaId, String)>,
+    /// Each running arena's last error for the module before the op.
+    before: BTreeMap<ArenaId, Option<String>>,
+    deadline: u64,
+    remove_after: Vec<PathBuf>,
+    finish: Done<()>,
+}
+
+/// The module's last error in each running arena that has it now.
+fn last_errors(zone: &Zone, module: Option<&str>) -> BTreeMap<ArenaId, Option<String>> {
+    let (Some(module), Some(status)) = (module, zone.res.get::<StatusSource>()) else {
+        return BTreeMap::new();
+    };
+    let status = status.0.clone();
+    running_with(zone, module)
+        .into_iter()
+        .filter_map(|(id, _)| status.state(zone, id, module).map(|s| (id, s.last_error)))
+        .collect()
+}
+
+/// One look at the starting module; `true` while it should look again.
+fn poll(zone: &mut Zone) -> bool {
+    let Some(pending) = zone.res.get_mut::<Store>().and_then(|s| s.pending.take()) else {
+        return false;
+    };
+    let status = zone.res.get::<StatusSource>().map(|s| s.0.clone());
+    let Some(status) = status else {
+        let mut e = OpError::new(
+            "start_failed",
+            Some("starting"),
+            "This zone has no way to tell whether a Lua module started (no module status), so it does not start modules in running arenas.",
+        );
+        e.detail.arena = pending.targets.first().map(|(_, n)| n.clone());
+        finish_pending(zone, pending, Err(e));
+        return false;
+    };
+    let mut waiting = None;
+    for (id, name) in &pending.targets {
+        match status.state(zone, *id, &pending.module) {
+            // the host keeps a module's last error across reloads, so an
+            // error is this start's only when it differs from before
+            Some(ModuleState {
+                running,
+                last_error,
+            }) if running && last_error == pending.before.get(id).cloned().flatten() => {}
+            Some(ModuleState { last_error, .. }) => {
+                let why = last_error.unwrap_or_else(|| "the module is not running".into());
+                let mut e = OpError::new(
+                    "start_failed",
+                    Some("starting"),
+                    format!("The module did not start in arena {name}: {why}"),
+                );
+                e.detail.arena = Some(name.clone());
+                finish_pending(zone, pending, Err(e));
+                return false;
+            }
+            _ => {
+                waiting.get_or_insert_with(|| name.clone());
+            }
+        }
+    }
+    match waiting {
+        None => {
+            finish_pending(zone, pending, Ok(()));
+            false
+        }
+        Some(name) if zone.now().0 >= pending.deadline => {
+            let mut e = OpError::new(
+                "start_failed",
+                Some("starting"),
+                format!("The module did not report running in arena {name} within 10 seconds."),
+            );
+            e.detail.arena = Some(name);
+            finish_pending(zone, pending, Err(e));
+            false
+        }
+        Some(_) => {
+            if let Some(s) = zone.res.get_mut::<Store>() {
+                s.pending = Some(pending);
+            }
+            true
+        }
+    }
+}
+
+fn finish_pending(zone: &mut Zone, pending: Pending, result: Result<(), OpError>) {
+    let Pending {
+        p,
+        tx,
+        journal,
+        remove_after,
+        finish,
+        ..
+    } = pending;
+    match result {
+        Ok(()) => succeed(zone, &p, &tx, &remove_after, finish),
+        Err(e) => roll_back(zone, &p, &tx, &journal, e, finish),
+    }
+}
+
+fn succeed(zone: &mut Zone, p: &Paths, tx: &Tx, remove_after: &[PathBuf], finish: Done<()>) {
+    // The journal goes first: until it is gone a crash rolls back, and the
+    // rollback needs the old version's folder. A folder left over by a
+    // crash after this is deleted at the next start.
+    match store::delete_journal(p) {
+        Ok(()) => {
+            for d in remove_after {
+                if let Err(e) = store::remove_dir(d) {
+                    tracing::warn!(target: "features", dir = %d.display(), "can't delete an old feature folder: {e}");
+                }
+            }
+        }
+        Err(e) => {
+            tracing::error!(target: "features", "can't delete the journal, so the old version's folders stay: {e}")
+        }
+    }
+    audit(
+        p,
+        &tx.who,
+        tx.op,
+        &tx.id,
+        tx.from.as_deref(),
+        tx.to.as_deref(),
+        tx.sha256.as_deref(),
+        "done",
+    );
+    tracing::info!(target: "features", op = tx.op, id = %tx.id, "done");
+    finish(zone, Ok(()));
+}
+
+fn fail(zone: &mut Zone, p: &Paths, tx: &Tx, e: OpError, finish: Done<()>) {
+    audit(
+        p,
+        &tx.who,
+        tx.op,
+        &tx.id,
+        tx.from.as_deref(),
+        tx.to.as_deref(),
+        tx.sha256.as_deref(),
+        e.code,
+    );
+    finish(zone, Err(e));
+}
+
+/// Puts back everything `j` names: the files, the live copies, and the
+/// added folders and archive; reloads; deletes the journal.
+pub(super) fn undo(zone: &mut Zone, p: &Paths, j: &Journal) -> std::io::Result<()> {
+    for s in &j.snapshot {
+        match &s.old {
+            Some(h) => store::write_durably(&s.path, &from_hex(h)?)?,
+            None => store::remove_durably(&s.path)?,
+        }
+    }
+    for l in &j.live {
+        store::set_live(&p.live(&l.module), l.from.as_deref())?;
+    }
+    for d in &j.added_dirs {
+        store::remove_dir(d)?;
+    }
+    if let Some(a) = &j.added_archive {
+        store::remove_durably(a)?;
+    }
+    sync_grants(zone, &store::read_records(p)?);
+    arenaman::reload_config(zone);
+    store::delete_journal(p)
+}
+
+fn roll_back(zone: &mut Zone, p: &Paths, tx: &Tx, j: &Journal, mut e: OpError, finish: Done<()>) {
+    match undo(zone, p, j) {
+        Ok(()) => {
+            e.rolled_back = true;
+            tracing::warn!(target: "features", op = tx.op, id = %tx.id, code = e.code, "rolled back: {}", e.message);
+            fail(zone, p, tx, e, finish);
+        }
+        Err(io) => {
+            let why = format!("rolling back {} {} failed: {io}", tx.op, tx.id);
+            if let Err(b) = store::set_blocked(p, &why) {
+                tracing::error!(target: "features", "can't record blocked: {b}");
+            }
+            // zone-link: the feature's module stops in every arena
+            hold(zone, &j.modules);
+            tracing::error!(target: "features", "{why}; the zone is blocked until its operator repairs it and runs ?features unblock");
+            let mut r = OpError::new(
+                "rollback_failed",
+                e.stage,
+                format!("{}; then {why}. The zone is now blocked.", e.message),
+            );
+            r.detail.arena = e.detail.arena.clone();
+            fail(zone, p, tx, r, finish);
+        }
+    }
+}
+
+// ---- start-up ----------------------------------------------------------------
+
+/// At start, before any Lua module loads: a partial journal is deleted; a
+/// whole one is rolled back, unused unpacked folders deleted, and the
+/// result audited as `rolled_back_at_start` (or `rollback_failed`, which
+/// blocks the zone).
+pub fn recover(zone: &mut Zone) {
+    let p = paths(zone);
+    if store::is_blocked(&p) {
+        // left for a sysop: ?features unblock retries the rollback
+        if let store::Found::Whole(j) = store::read_journal(&p) {
+            hold(zone, &j.modules);
+        }
+        return;
+    }
+    match store::read_journal(&p) {
+        store::Found::None => {
+            // what a crash after an op's journal went may have left
+            if let Err(e) = delete_unused(zone, &p, true) {
+                tracing::warn!(target: "features", "can't delete unused feature folders: {e}");
+            }
+        }
+        store::Found::Partial => {
+            tracing::warn!(target: "features", "deleting a journal that was not written in full; nothing was changed");
+            if let Err(e) = store::delete_journal(&p) {
+                tracing::error!(target: "features", "can't delete the journal: {e}");
+            }
+        }
+        store::Found::Whole(j) => {
+            let who = Who::default();
+            let result = undo(zone, &p, &j).and_then(|()| delete_unused(zone, &p, true));
+            match result {
+                Ok(()) => {
+                    tracing::warn!(target: "features", op = %j.op, id = %j.id, "an op was interrupted; rolled back");
+                    audit(
+                        &p,
+                        &who,
+                        &j.op,
+                        &j.id,
+                        None,
+                        None,
+                        None,
+                        "rolled_back_at_start",
+                    );
+                }
+                Err(e) => {
+                    let why = format!(
+                        "rolling back the interrupted {} {} at start failed: {e}",
+                        j.op, j.id
+                    );
+                    tracing::error!(target: "features", "{why}; the zone is blocked");
+                    if let Err(b) = store::set_blocked(&p, &why) {
+                        tracing::error!(target: "features", "can't record blocked: {b}");
+                    }
+                    audit(&p, &who, &j.op, &j.id, None, None, None, "rollback_failed");
+                }
+            }
+        }
+    }
+}
+
+/// Holds `modules` stopped in every arena (see [`host::hold_module`]).
+fn hold(zone: &mut Zone, modules: &[String]) {
+    for m in modules {
+        host::hold_module(zone, m);
+        if let Some(s) = zone.res.get_mut::<Store>() {
+            s.held.insert(m.clone());
+        }
+    }
+}
+
+/// `?features unblock`: what a sysop runs after a failed rollback. A
+/// journal the rollback kept is rolled back again; if that fails the zone
+/// stays blocked, and the sysop repairs the files by hand (the journal
+/// names every one, with its old bytes) and deletes the journal before
+/// running it again. With no journal left, the blocked state is cleared and
+/// the held modules start again. Returns what happened, for the sysop.
+pub fn unblock(zone: &mut Zone, who: &Who) -> Result<String, OpError> {
+    let p = paths(zone);
+    if zone.res.get::<Store>().is_some_and(|s| s.pending.is_some()) {
+        return Err(OpError::new(
+            "busy",
+            None,
+            "A feature op is still applying.",
+        ));
+    }
+    let what = match store::read_journal(&p) {
+        store::Found::Whole(j) => {
+            // the zone runs: pack archives stay (a player may be fetching one)
+            if let Err(e) = undo(zone, &p, &j).and_then(|()| delete_unused(zone, &p, false)) {
+                audit(
+                    &p,
+                    who,
+                    "unblock",
+                    &j.id,
+                    None,
+                    None,
+                    None,
+                    "rollback_failed",
+                );
+                return Err(OpError::new(
+                    "rollback_failed",
+                    None,
+                    format!(
+                        "Rolling back {} {} failed again: {e}. The zone stays blocked: restore the files the journal ({}) names, delete it, then ?features unblock.",
+                        j.op,
+                        j.id,
+                        p.journal().display()
+                    ),
+                ));
+            }
+            audit(&p, who, "unblock", &j.id, None, None, None, "rolled_back");
+            format!(
+                "Rolled back {} {}; the features store is no longer blocked.",
+                j.op, j.id
+            )
+        }
+        store::Found::Partial => {
+            store::delete_journal(&p).map_err(|e| OpError::internal(None, e))?;
+            audit(&p, who, "unblock", "", None, None, None, "done");
+            "The features store is no longer blocked.".into()
+        }
+        store::Found::None => {
+            audit(&p, who, "unblock", "", None, None, None, "done");
+            "The features store is no longer blocked.".into()
+        }
+    };
+    store::clear_blocked(&p)
+        .map_err(|e| OpError::internal(None, format!("can't clear blocked: {e}")))?;
+    // the host's holds too: a features module reloaded while blocked has
+    // none of its own on record (only this store holds modules)
+    let mut held = zone
+        .res
+        .get_mut::<Store>()
+        .map(|s| std::mem::take(&mut s.held))
+        .unwrap_or_default();
+    held.extend(host::held_modules(zone));
+    for m in held {
+        host::release_module(zone, &m);
+    }
+    Ok(what)
+}
+
+/// Tells the Lua host each installed module's ledger access: its bundle's
+/// `[uses] ledger`, or none at all. A module no longer installed gets its
+/// grant cleared, so the arena's own `[Ledger.<module>]` applies again.
+pub(crate) fn sync_grants(zone: &mut Zone, records: &Records) {
+    let now: BTreeMap<String, Option<Access>> = records
+        .values()
+        .filter_map(|r| {
+            let access = r.uses.ledger.as_ref().map(|l| Access {
+                earn_per_player_hour: l.earn_per_player_hour,
+                spend_per_player_hour: l.spend_per_player_hour,
+                items: l.items.iter().cloned().collect(),
+                items_per_player_hour: l.items_per_player_hour,
+            });
+            r.module.clone().map(|m| (m, access))
+        })
+        .collect();
+    let before = zone
+        .res
+        .get_mut::<Store>()
+        .map(|s| std::mem::take(&mut s.granted))
+        .unwrap_or_default();
+    for m in before.iter().filter(|m| !now.contains_key(*m)) {
+        host::clear_ledger_grant(zone, m);
+    }
+    for (m, access) in &now {
+        host::set_ledger_grant(zone, m, access.clone());
+    }
+    if let Some(s) = zone.res.get_mut::<Store>() {
+        s.granted = now.into_keys().collect();
+    }
+}
+
+/// Deletes unpacked folders under `features/` that no installed feature
+/// uses, and, with `archives` (at start only), `.zip` archives in the pack
+/// folder that no installed feature and no `[Packs]` entry (global or any
+/// arena) names.
+fn delete_unused(zone: &Zone, p: &Paths, archives: bool) -> std::io::Result<()> {
+    let records = store::read_records(p)?;
+    // pack archives no feature and no [Packs] entry names: those an update
+    // or remove left (kept while the zone ran, since a connected player may
+    // still be fetching one) or a crash left
+    let mut named: BTreeSet<String> = records
+        .values()
+        .filter_map(|r| r.pack.as_ref())
+        .map(|pk| format!("{}-{}.zip", pk.id, pk.version))
+        .collect();
+    let src = zone.cfg.source();
+    let arenas = conf_arenas(p);
+    let files = std::iter::once(ConfigFile::load(src, None, "global.conf")).chain(
+        arenas
+            .iter()
+            .map(|n| ConfigFile::load(src, Some(n), "arena.conf")),
+    );
+    for f in files.flatten() {
+        for k in ["Required", "Optional"] {
+            for e in f.get("Packs", k).unwrap_or("").split(',') {
+                let mut w = e.split_whitespace();
+                if let (Some(id), Some(v)) = (w.next(), w.next()) {
+                    named.insert(format!("{id}-{v}.zip"));
+                }
+            }
+        }
+    }
+    let pack_dir = archives.then_some(p.pack_dir.as_path());
+    for e in pack_dir
+        .map(std::fs::read_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flatten()
+    {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".zip") && e.path().is_file() && !named.contains(&name) {
+            tracing::info!(target: "features", archive = %name, "deleting a pack archive nothing names");
+            store::remove_durably(&e.path())?;
+        }
+    }
+    for id_dir in std::fs::read_dir(p.features())
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let id = id_dir.file_name().to_string_lossy().into_owned();
+        for v in std::fs::read_dir(id_dir.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let version = v.file_name().to_string_lossy().into_owned();
+            let used = records.get(&id).is_some_and(|r| r.version == version);
+            if !used {
+                store::remove_dir(&v.path())?;
+            }
+        }
+        if std::fs::read_dir(id_dir.path())
+            .map(|mut d| d.next().is_none())
+            .unwrap_or(false)
+        {
+            std::fs::remove_dir(id_dir.path())?;
+        }
+    }
+    Ok(())
+}

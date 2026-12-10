@@ -1,0 +1,295 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "feature-bundle",
+  "spec_version": "0.1.0",
+  "description": "Moving settings between versions (migrate).",
+  "cases": [
+    {
+      "id": "from-0-1-0",
+      "description": "Both entries apply, oldest first.",
+      "section": "migrate",
+      "op": "migrate",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[migrate]\n\"0.1.1\" = { rename = { MinKills = \"StreakStart\" } }\n\"0.2.0\" = { rename = { RoundTime = \"RoundSecs\", Bonus = \"GateBonus\" }, drop = [\"OldMode\"] }\n",
+        "from_version": "0.1.0",
+        "settings": {
+          "MinKills": "3",
+          "RoundTime": "300",
+          "OldMode": "1",
+          "Other": "x"
+        }
+      },
+      "expect": {
+        "ok": {
+          "settings": {
+            "Other": "x",
+            "StreakStart": "3",
+            "RoundSecs": "300"
+          },
+          "renamed": [
+            {
+              "from": "MinKills",
+              "to": "StreakStart"
+            },
+            {
+              "from": "RoundTime",
+              "to": "RoundSecs"
+            }
+          ],
+          "dropped": [
+            "OldMode"
+          ],
+          "conflicts": []
+        }
+      }
+    },
+    {
+      "id": "from-0-1-1",
+      "description": "Only the 0.2.0 entry applies.",
+      "section": "migrate",
+      "op": "migrate",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[migrate]\n\"0.1.1\" = { rename = { MinKills = \"StreakStart\" } }\n\"0.2.0\" = { rename = { RoundTime = \"RoundSecs\", Bonus = \"GateBonus\" }, drop = [\"OldMode\"] }\n",
+        "from_version": "0.1.1",
+        "settings": {
+          "MinKills": "3",
+          "RoundTime": "300"
+        }
+      },
+      "expect": {
+        "ok": {
+          "settings": {
+            "MinKills": "3",
+            "RoundSecs": "300"
+          },
+          "renamed": [
+            {
+              "from": "RoundTime",
+              "to": "RoundSecs"
+            }
+          ],
+          "dropped": [],
+          "conflicts": []
+        }
+      }
+    },
+    {
+      "id": "case-insensitive",
+      "description": "Keys match without regard to case; the renamed key takes the new spelling.",
+      "section": "migrate",
+      "op": "migrate",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[migrate]\n\"0.1.1\" = { rename = { MinKills = \"StreakStart\" } }\n\"0.2.0\" = { rename = { RoundTime = \"RoundSecs\", Bonus = \"GateBonus\" }, drop = [\"OldMode\"] }\n",
+        "from_version": "0.1.0",
+        "settings": {
+          "roundtime": "300",
+          "OLDMODE": "2"
+        }
+      },
+      "expect": {
+        "ok": {
+          "settings": {
+            "RoundSecs": "300"
+          },
+          "renamed": [
+            {
+              "from": "roundtime",
+              "to": "RoundSecs"
+            }
+          ],
+          "dropped": [
+            "OLDMODE"
+          ],
+          "conflicts": []
+        }
+      }
+    },
+    {
+      "id": "rename-conflict",
+      "description": "The new key is already there: it is kept and the old one dropped.",
+      "section": "migrate",
+      "op": "migrate",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[migrate]\n\"0.1.1\" = { rename = { MinKills = \"StreakStart\" } }\n\"0.2.0\" = { rename = { RoundTime = \"RoundSecs\", Bonus = \"GateBonus\" }, drop = [\"OldMode\"] }\n",
+        "from_version": "0.1.5",
+        "settings": {
+          "RoundTime": "300",
+          "roundsecs": "240"
+        }
+      },
+      "expect": {
+        "ok": {
+          "settings": {
+            "roundsecs": "240"
+          },
+          "renamed": [],
+          "dropped": [],
+          "conflicts": [
+            "RoundTime"
+          ]
+        }
+      }
+    },
+    {
+      "id": "rename-order",
+      "description": "Renames run in byte order of the old key.",
+      "section": "migrate",
+      "op": "migrate",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[migrate]\n\"0.1.1\" = { rename = { MinKills = \"StreakStart\" } }\n\"0.2.0\" = { rename = { RoundTime = \"RoundSecs\", Bonus = \"GateBonus\" }, drop = [\"OldMode\"] }\n",
+        "from_version": "0.1.5",
+        "settings": {
+          "RoundTime": "300",
+          "Bonus": "5"
+        }
+      },
+      "expect": {
+        "ok": {
+          "settings": {
+            "GateBonus": "5",
+            "RoundSecs": "300"
+          },
+          "renamed": [
+            {
+              "from": "Bonus",
+              "to": "GateBonus"
+            },
+            {
+              "from": "RoundTime",
+              "to": "RoundSecs"
+            }
+          ],
+          "dropped": [],
+          "conflicts": []
+        }
+      }
+    },
+    {
+      "id": "two-spellings",
+      "description": "A section spells the old key two ways: the first in byte order is renamed, the other is a conflict.",
+      "section": "migrate",
+      "op": "migrate",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[migrate]\n\"0.1.1\" = { rename = { MinKills = \"StreakStart\" } }\n\"0.2.0\" = { rename = { RoundTime = \"RoundSecs\", Bonus = \"GateBonus\" }, drop = [\"OldMode\"] }\n",
+        "from_version": "0.1.5",
+        "settings": {
+          "roundtime": "240",
+          "RoundTime": "300"
+        }
+      },
+      "expect": {
+        "ok": {
+          "settings": {
+            "RoundSecs": "300"
+          },
+          "renamed": [
+            {
+              "from": "RoundTime",
+              "to": "RoundSecs"
+            }
+          ],
+          "dropped": [],
+          "conflicts": [
+            "roundtime"
+          ]
+        }
+      }
+    },
+    {
+      "id": "drop-two-spellings",
+      "description": "Every spelling of a dropped key is removed.",
+      "section": "migrate",
+      "op": "migrate",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[migrate]\n\"0.1.1\" = { rename = { MinKills = \"StreakStart\" } }\n\"0.2.0\" = { rename = { RoundTime = \"RoundSecs\", Bonus = \"GateBonus\" }, drop = [\"OldMode\"] }\n",
+        "from_version": "0.1.5",
+        "settings": {
+          "OldMode": "1",
+          "oldmode": "2"
+        }
+      },
+      "expect": {
+        "ok": {
+          "settings": {},
+          "renamed": [],
+          "dropped": [
+            "OldMode",
+            "oldmode"
+          ],
+          "conflicts": []
+        }
+      }
+    },
+    {
+      "id": "absent-keys",
+      "description": "Keys not in the section are skipped.",
+      "section": "migrate",
+      "op": "migrate",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[migrate]\n\"0.1.1\" = { rename = { MinKills = \"StreakStart\" } }\n\"0.2.0\" = { rename = { RoundTime = \"RoundSecs\", Bonus = \"GateBonus\" }, drop = [\"OldMode\"] }\n",
+        "from_version": "0.1.0",
+        "settings": {
+          "Other": "x"
+        }
+      },
+      "expect": {
+        "ok": {
+          "settings": {
+            "Other": "x"
+          },
+          "renamed": [],
+          "dropped": [],
+          "conflicts": []
+        }
+      }
+    },
+    {
+      "id": "already-current",
+      "description": "Updating from the bundle's own version changes nothing.",
+      "section": "migrate",
+      "op": "migrate",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[migrate]\n\"0.1.1\" = { rename = { MinKills = \"StreakStart\" } }\n\"0.2.0\" = { rename = { RoundTime = \"RoundSecs\", Bonus = \"GateBonus\" }, drop = [\"OldMode\"] }\n",
+        "from_version": "0.2.0",
+        "settings": {
+          "RoundTime": "300",
+          "OldMode": "1"
+        }
+      },
+      "expect": {
+        "ok": {
+          "settings": {
+            "RoundTime": "300",
+            "OldMode": "1"
+          },
+          "renamed": [],
+          "dropped": [],
+          "conflicts": []
+        }
+      }
+    },
+    {
+      "id": "newer-installed",
+      "description": "An installed version above the bundle's changes nothing.",
+      "section": "migrate",
+      "op": "migrate",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.4\"\n\n[migrate]\n\"0.1.1\" = { rename = { MinKills = \"StreakStart\" } }\n\"0.2.0\" = { rename = { RoundTime = \"RoundSecs\", Bonus = \"GateBonus\" }, drop = [\"OldMode\"] }\n",
+        "from_version": "0.3.0",
+        "settings": {
+          "RoundTime": "300"
+        }
+      },
+      "expect": {
+        "ok": {
+          "settings": {
+            "RoundTime": "300"
+          },
+          "renamed": [],
+          "dropped": [],
+          "conflicts": []
+        }
+      }
+    }
+  ]
+}

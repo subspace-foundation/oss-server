@@ -1,0 +1,961 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "feature-bundle",
+  "spec_version": "0.1.0",
+  "description": "Checking bundle archives (check_feature).",
+  "cases": [
+    {
+      "id": "full",
+      "description": "A bundle with a module, a pack, a README, a changelog and a picture.",
+      "section": "archive-layout",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/full.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "2611b31bf9d70f7e0a83df8db9299fcd29e5ff0e0300982e137ed71af97c82f4",
+          "feature": {
+            "id": "example.beacon-run",
+            "version": "0.2.0",
+            "name": "Beacon run",
+            "summary": "Carry the beacon through every gate before time runs out.",
+            "license": "MIT",
+            "authors": [
+              "Zone Team"
+            ],
+            "homepage": null,
+            "module": "server/",
+            "pack": {
+              "id": "example.beacon-hud",
+              "version": "0.2.0",
+              "sha256": "801c3ea94fffd384baf3e109f7fb5d4c1dff2deb78f2558a84fe05bd5105c2d3",
+              "cosmetic": false
+            },
+            "requires": {
+              "server_api": ">=0.4",
+              "client_api": ">=0.14",
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "module",
+              "scope": [
+                "arena"
+              ]
+            },
+            "migrate": {}
+          },
+          "module": {
+            "id": "beacon_run",
+            "version": "0.2.0",
+            "api": "0.4.0"
+          },
+          "pack": {
+            "path": "pack/example.beacon-hud-0.2.0.zip",
+            "archive_sha256_hex": "801c3ea94fffd384baf3e109f7fb5d4c1dff2deb78f2558a84fe05bd5105c2d3",
+            "content_hash_hex": "654ec08703e59ea02dcbcebbe4c0f917f38a60fba27b47cb6b99f8982f826eee"
+          }
+        }
+      }
+    },
+    {
+      "id": "with-dirs",
+      "description": "Directory entries are allowed and ignored.",
+      "section": "archive-layout",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/with-dirs.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "8d110e1e9da16e8b56a2132066eeab0579a2852363ff5c3e2fdb67e09941777a",
+          "feature": {
+            "id": "example.beacon-run",
+            "version": "0.2.0",
+            "name": "Beacon run",
+            "summary": "Carry the beacon through every gate before time runs out.",
+            "license": "MIT",
+            "authors": [
+              "Zone Team"
+            ],
+            "homepage": null,
+            "module": "server/",
+            "pack": {
+              "id": "example.beacon-hud",
+              "version": "0.2.0",
+              "sha256": "801c3ea94fffd384baf3e109f7fb5d4c1dff2deb78f2558a84fe05bd5105c2d3",
+              "cosmetic": false
+            },
+            "requires": {
+              "server_api": ">=0.4",
+              "client_api": ">=0.14",
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "module",
+              "scope": [
+                "arena"
+              ]
+            },
+            "migrate": {}
+          },
+          "module": {
+            "id": "beacon_run",
+            "version": "0.2.0",
+            "api": "0.4.0"
+          },
+          "pack": {
+            "path": "pack/example.beacon-hud-0.2.0.zip",
+            "archive_sha256_hex": "801c3ea94fffd384baf3e109f7fb5d4c1dff2deb78f2558a84fe05bd5105c2d3",
+            "content_hash_hex": "654ec08703e59ea02dcbcebbe4c0f917f38a60fba27b47cb6b99f8982f826eee"
+          }
+        }
+      }
+    },
+    {
+      "id": "module-only",
+      "description": "A server-only feature: a module and no pack.",
+      "section": "archive-layout",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/module-only.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "d7bfaf840ae46bd7b4029cebb0a74915972035b69d641f21f26eb1be2ff5d899",
+          "feature": {
+            "id": "example.beacon-run",
+            "version": "0.2.0",
+            "name": "Beacon run",
+            "summary": "Carry the beacon through every gate before time runs out.",
+            "license": "MIT",
+            "authors": [
+              "Zone Team"
+            ],
+            "homepage": null,
+            "module": "server/",
+            "pack": null,
+            "requires": {
+              "server_api": ">=0.4",
+              "client_api": null,
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ]
+            },
+            "migrate": {}
+          },
+          "module": {
+            "id": "beacon_run",
+            "version": "0.2.0",
+            "api": "0.4.0"
+          },
+          "pack": null
+        }
+      }
+    },
+    {
+      "id": "pack-only",
+      "description": "A pack whose server half is a native capability.",
+      "section": "archive-layout",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/pack-only.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "9e0a7ec202c5765fd14c03d9c9b0917d2bea88bba6213f962c6112b7ce523530",
+          "feature": {
+            "id": "example.beacon-run",
+            "version": "0.2.0",
+            "name": "Beacon run",
+            "summary": "Carry the beacon through every gate before time runs out.",
+            "license": "MIT",
+            "authors": [
+              "Zone Team"
+            ],
+            "homepage": null,
+            "module": null,
+            "pack": {
+              "id": "example.beacon-hud",
+              "version": "0.2.0",
+              "sha256": "801c3ea94fffd384baf3e109f7fb5d4c1dff2deb78f2558a84fe05bd5105c2d3",
+              "cosmetic": false
+            },
+            "requires": {
+              "server_api": null,
+              "client_api": null,
+              "server": [
+                "voice>=1"
+              ],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ]
+            },
+            "migrate": {}
+          },
+          "module": null,
+          "pack": {
+            "path": "pack/example.beacon-hud-0.2.0.zip",
+            "archive_sha256_hex": "801c3ea94fffd384baf3e109f7fb5d4c1dff2deb78f2558a84fe05bd5105c2d3",
+            "content_hash_hex": "654ec08703e59ea02dcbcebbe4c0f917f38a60fba27b47cb6b99f8982f826eee"
+          }
+        }
+      }
+    },
+    {
+      "id": "too-large",
+      "description": "An archive one byte over 8 MiB, made by appending zero bytes.",
+      "section": "limits",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/full.feature.zip",
+        "append_zeros": 8386283
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "too_large",
+          "where": null,
+          "message": "The bundle is 8388609 bytes; bundles may be at most 8 MiB (8388608 bytes)."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "not-a-zip",
+      "description": "Plain text is not a bundle.",
+      "section": "archive-problems",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/not-a-zip.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "not_zip",
+          "where": null,
+          "message": "The bundle is not a readable zip archive."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "too-many-files",
+      "description": "More than 512 files.",
+      "section": "limits",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/too-many-files.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "too_many_files",
+          "where": null,
+          "message": "The bundle has 515 files; bundles may have at most 512."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "bzip2",
+      "description": "An entry compressed with a method other than stored or deflate.",
+      "section": "archive-problems",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/bzip2.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "unsupported_zip",
+          "where": "README.md",
+          "message": "README.md is encrypted or uses a compression method other than stored or deflate."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "symlink",
+      "description": "An entry marked as a symbolic link.",
+      "section": "archive-problems",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/symlink.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "symlink",
+          "where": "media/link.png",
+          "message": "media/link.png is a symbolic link; bundles may not contain links."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "unsafe-parent",
+      "description": "A path with a parent reference.",
+      "section": "paths",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/unsafe-parent.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "unsafe_path",
+          "where": "server/scripts/../escape.lua",
+          "message": "server/scripts/../escape.lua is not a valid bundle path: use relative paths with \"/\" and only lowercase letters, digits, \".\", \"_\" and \"-\"."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "unsafe-uppercase",
+      "description": "A capital letter outside README.md and CHANGELOG.md.",
+      "section": "paths",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/unsafe-uppercase.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "unsafe_path",
+          "where": "media/Shot.png",
+          "message": "media/Shot.png is not a valid bundle path: use relative paths with \"/\" and only lowercase letters, digits, \".\", \"_\" and \"-\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "duplicate",
+      "description": "The same path twice.",
+      "section": "archive-problems",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/duplicate.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "duplicate_path",
+          "where": "README.md",
+          "message": "README.md appears more than once in the bundle."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "unexpected-root",
+      "description": "A file at the root that the layout does not allow.",
+      "section": "archive-layout",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/unexpected-root.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "unexpected_path",
+          "where": "notes.txt",
+          "message": "notes.txt is outside feature.toml, server/, pack/, media/, README.md and CHANGELOG.md."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "unexpected-server",
+      "description": "A script beside main.lua instead of in scripts/.",
+      "section": "archive-layout",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/unexpected-server.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "unexpected_path",
+          "where": "server/helper.lua",
+          "message": "server/helper.lua is outside feature.toml, server/, pack/, media/, README.md and CHANGELOG.md."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "file-type-server",
+      "description": "A JSON file among the module's scripts.",
+      "section": "file-types",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/file-type-server.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "file_type",
+          "where": "server/scripts/data.json",
+          "message": "server/scripts/data.json has a file type bundles may not contain there."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "file-type-media",
+      "description": "A sound in media/.",
+      "section": "file-types",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/file-type-media.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "file_type",
+          "where": "media/clip.wav",
+          "message": "media/clip.wav has a file type bundles may not contain there."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "pack-too-large",
+      "description": "An embedded pack one byte over 4 MiB.",
+      "section": "limits",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/pack-too-large.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "file_too_large",
+          "where": "pack/example.beacon-hud-0.2.0.zip",
+          "message": "pack/example.beacon-hud-0.2.0.zip is 4194305 bytes; it may be at most 4194304 bytes."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "media-too-large",
+      "description": "A picture one byte over 1 MiB.",
+      "section": "limits",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/media-too-large.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "file_too_large",
+          "where": "media/shot.png",
+          "message": "media/shot.png is 1048577 bytes; it may be at most 1048576 bytes."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "manifest-too-large",
+      "description": "A feature.toml over 64 KiB.",
+      "section": "limits",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/manifest-too-large.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "file_too_large",
+          "where": "feature.toml",
+          "message": "feature.toml is 65917 bytes; it may be at most 65536 bytes."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "script-too-large",
+      "description": "A module script one byte over 256 KiB.",
+      "section": "limits",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/script-too-large.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "script_too_large",
+          "where": "server/scripts/big.lua",
+          "message": "server/scripts/big.lua is 262145 bytes; scripts may be at most 256 KiB (262144 bytes)."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "readme-too-large",
+      "description": "A README one byte over 64 KiB.",
+      "section": "limits",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/readme-too-large.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "file_too_large",
+          "where": "README.md",
+          "message": "README.md is 65537 bytes; it may be at most 65536 bytes."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "media-too-many",
+      "description": "Seventeen pictures in media/.",
+      "section": "limits",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/media-too-many.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "too_many_files",
+          "where": "media/",
+          "message": "The bundle has 17 files in media/; bundles may have at most 16 there."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "unpacks-too-large",
+      "description": "Declared sizes adding up to more than 16 MiB.",
+      "section": "limits",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/unpacks-too-large.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "too_large_unpacked",
+          "where": null,
+          "message": "The bundle unpacks to 16778555 bytes; bundles may unpack to at most 16 MiB (16777216 bytes)."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "no-manifest",
+      "description": "No feature.toml.",
+      "section": "archive-problems",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/no-manifest.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "missing_manifest",
+          "where": null,
+          "message": "The bundle has no feature.toml at its root."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-crc",
+      "description": "Contents that do not match the zip directory's CRC-32.",
+      "section": "archive-problems",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/bad-crc.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "corrupt",
+          "where": "server/main.lua",
+          "message": "server/main.lua is damaged: its contents do not match the zip directory."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "bad-toml",
+      "description": "feature.toml that is not TOML.",
+      "section": "manifest-problems",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/bad-toml.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "toml_syntax",
+          "where": "feature.toml",
+          "message": "feature.toml is not valid TOML."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "module-missing",
+      "description": "module is set but there is no server/ folder.",
+      "section": "layout-problems",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/module-missing.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "module_missing",
+          "where": "module",
+          "message": "feature.toml names a module, but the bundle has no server/ folder."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "module-undeclared",
+      "description": "A server/ folder that feature.toml does not declare.",
+      "section": "layout-problems",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/module-undeclared.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "module_undeclared",
+          "where": "module",
+          "message": "The bundle has a server/ folder, but feature.toml does not set module = \"server/\"."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "pack-missing",
+      "description": "pack is named but its archive is not in pack/.",
+      "section": "layout-problems",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/pack-missing.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "pack_missing",
+          "where": "pack/example.beacon-hud-0.2.0.zip",
+          "message": "feature.toml names the pack example.beacon-hud 0.2.0, but the bundle has no pack/example.beacon-hud-0.2.0.zip."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "pack-undeclared",
+      "description": "A second pack in pack/.",
+      "section": "layout-problems",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/pack-undeclared.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "pack_undeclared",
+          "where": "pack/example.other-0.1.0.zip",
+          "message": "pack/example.other-0.1.0.zip is in pack/, but feature.toml does not name it as the bundle's pack."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "no-server-half",
+      "description": "No module and no native capability.",
+      "section": "layout-problems",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/no-server-half.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "no_server_half",
+          "where": "requires.server",
+          "message": "The bundle has no module, so [requires] server must name the capability that is its server half."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "missing-module-manifest",
+      "description": "No server/module.toml.",
+      "section": "layout-problems",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/missing-module-manifest.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "missing_module_manifest",
+          "where": "server/module.toml",
+          "message": "The bundle has no server/module.toml."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "missing-main",
+      "description": "No server/main.lua.",
+      "section": "layout-problems",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/missing-main.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "missing_main",
+          "where": "server/main.lua",
+          "message": "The bundle has no server/main.lua."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "module-invalid",
+      "description": "server/module.toml without api.",
+      "section": "layout-problems",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/module-invalid.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "module_invalid",
+          "where": "server/module.toml",
+          "message": "server/module.toml is not a valid module manifest (bad_manifest).",
+          "inner": "bad_manifest"
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "version-mismatch",
+      "description": "The module's version is not the bundle's.",
+      "section": "layout-problems",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/version-mismatch.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "version_mismatch",
+          "where": "server/module.toml",
+          "message": "server/module.toml has version \"0.1.9\", but the bundle is version \"0.2.0\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "api-mismatch",
+      "description": "The module is written for an API the range does not admit.",
+      "section": "layout-problems",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/api-mismatch.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "api_mismatch",
+          "where": "server/module.toml",
+          "message": "server/module.toml is written for server API 0.3.0, which [requires] server_api \">=0.4\" does not admit."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "module-pack-mismatch",
+      "description": "The module sends its data as another pack.",
+      "section": "layout-problems",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/module-pack-mismatch.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "module_pack_mismatch",
+          "where": "server/module.toml",
+          "message": "server/module.toml sends its data as pack \"example.other-hud\", but the bundle's pack is \"example.beacon-hud\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "pack-hash",
+      "description": "The embedded pack does not match pack.sha256.",
+      "section": "layout-problems",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/pack-hash.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "pack_hash",
+          "where": "pack/example.beacon-hud-0.2.0.zip",
+          "message": "pack/example.beacon-hud-0.2.0.zip does not match pack.sha256 in feature.toml."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "pack-invalid",
+      "description": "The embedded pack has no [files] table.",
+      "section": "layout-problems",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/pack-invalid.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "pack_invalid",
+          "where": "pack/example.beacon-hud-0.2.0.zip",
+          "message": "pack/example.beacon-hud-0.2.0.zip is not a valid pack: manifest.toml has no [files] table; run the pack tool to fill it.",
+          "inner": "missing_files_table"
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "pack-mismatch",
+      "description": "The embedded pack says cosmetic, feature.toml does not.",
+      "section": "layout-problems",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/pack-mismatch.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "pack_mismatch",
+          "where": "pack/example.beacon-hud-0.2.0.zip",
+          "message": "pack/example.beacon-hud-0.2.0.zip has cosmetic \"true\", but feature.toml says \"false\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}
