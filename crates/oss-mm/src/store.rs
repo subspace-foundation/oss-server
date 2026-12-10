@@ -282,12 +282,33 @@ pub struct SqliteStore {
 }
 
 impl SqliteStore {
-    /// Opens (creating it if need be) and migrates the file at `path`.
+    /// Opens (creating it if need be) and migrates the file at `path`, in
+    /// write-ahead-log mode.
+    ///
+    /// A commit appends to `<file>-wal` rather than creating and deleting a
+    /// rollback journal beside the file each time. On Windows that delete
+    /// fails while another process (a virus scanner, the search indexer)
+    /// still has the new journal open, and the [`Writer`] then retries the
+    /// write with growing waits, so writes fell seconds behind. The file
+    /// keeps `-wal` and `-shm` files beside it while it is open; moving or
+    /// copying the store means all three, with the zone stopped.
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(|e| StoreError::transient(e.to_string()))?;
         }
-        Self::from_connection(rusqlite::Connection::open(path)?)
+        let db = rusqlite::Connection::open(path)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        // a file system without the shared memory WAL needs keeps the old
+        // mode, which still works ([`journal_mode`](Self::journal_mode) says)
+        let _mode: String = db.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+        Self::from_connection(db)
+    }
+
+    /// The file's journal mode: `wal` for a store [`open`](Self::open)ed
+    /// from a file where the file system allows it, `memory` for one in
+    /// memory.
+    pub fn journal_mode(&self) -> Result<String> {
+        Ok(self.db.query_row("PRAGMA journal_mode", [], |r| r.get(0))?)
     }
 
     /// An in-memory SQLite database (for tests).
