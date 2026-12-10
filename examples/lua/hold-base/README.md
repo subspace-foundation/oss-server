@@ -18,6 +18,10 @@ and a team scores for each second its ships alone are in it.
   The module announces each new holder and each time the base becomes contested, as an arena
   message and a banner for players with a HUD pack; `hud.state` carries the round, the clock and
   the seconds of up to 8 teams, the longest holders first.
+- **For HUD packs.** Marker 0 is the base: a `zone` marker at the centre of `Base`'s bounding box,
+  its radius half the box's larger side, set at each round's start and on each change: held is
+  `moving` with the holder's freq, contested is `contested`, and empty is `idle` with no freq. A
+  round's win banner carries the winner's freq; a draw's has none.
 
 A reload (`?luareload`) starts the game afresh at round 1.
 
