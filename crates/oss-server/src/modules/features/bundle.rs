@@ -716,7 +716,8 @@ fn kind_name(k: &settings::Kind) -> &'static str {
 
 /// `[owner] settings` against the module's schema (`owner_mismatch`): each
 /// entry in byte order of its key, each in the order of the spec's Owner
-/// section. A bundle without a module has no settings.
+/// section. A bundle without a module has no settings. Since 0.6.0 a
+/// `staged_regions` setting may be one, its `min` and `max` counting stages.
 pub fn check_owner(owner: &Owner, schema: Option<&[settings::Setting]>) -> Result<(), Problem> {
     use settings::Kind;
     for (key, lim) in &owner.settings {
@@ -735,9 +736,10 @@ pub fn check_owner(owner: &Owner, schema: Option<&[settings::Setting]>) -> Resul
             Kind::Int { min, max } => Some((*min as f64, *max as f64)),
             Kind::Number { min, max } => Some((*min, *max)),
             Kind::Text { max } => Some((0.0, *max as f64)),
-            Kind::Regions { min, max } | Kind::Path { min, max } | Kind::Stops { min, max, .. } => {
-                Some((*min as f64, *max as f64))
-            }
+            Kind::Regions { min, max }
+            | Kind::Staged { min, max }
+            | Kind::Path { min, max }
+            | Kind::Stops { min, max, .. } => Some((*min as f64, *max as f64)),
             _ => None,
         };
         let float_ok = matches!(set.kind, Kind::Number { .. });
@@ -746,6 +748,7 @@ pub fn check_owner(owner: &Owner, schema: Option<&[settings::Setting]>) -> Resul
             Kind::Int { .. }
                 | Kind::Number { .. }
                 | Kind::Regions { .. }
+                | Kind::Staged { .. }
                 | Kind::Path { .. }
                 | Kind::Stops { .. }
         );
@@ -783,12 +786,6 @@ pub fn check_owner(owner: &Owner, schema: Option<&[settings::Setting]>) -> Resul
             if a > b {
                 return Err(owner_mismatch(key, "min is greater than max."));
             }
-        }
-        if matches!(set.kind, Kind::Staged { .. }) {
-            return Err(owner_mismatch(
-                key,
-                "a staged_regions setting cannot be an owner setting.",
-            ));
         }
     }
     Ok(())

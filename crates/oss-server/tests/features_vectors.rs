@@ -179,7 +179,7 @@ fn archive_vectors() {
 
 #[test]
 fn owner_vectors() {
-    run_bundle_cases("owner.json", 24);
+    run_bundle_cases("owner.json", 25);
 }
 
 #[test]
