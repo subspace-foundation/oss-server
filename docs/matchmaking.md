@@ -48,7 +48,7 @@ Pack = example.matchmaking ; the matchmaking pack the module serves
 RatingGap = 100          ; the widest gap between teams' average ratings, at first
 RatingGapPerSecond = 2   ; how much that widens per second the oldest has waited
 MonthlySeasons = 2v2     ; rating groups that start a new season each month (none by default)
-Database = data/matchmaking.db ; ratings, matches and holds, relative to the zone
+Database = data/matchmaking.db ; ratings, matches and holds, relative to the zone (with -wal and -shm files beside it)
 
 [Queue.2v2]
 Description = Two on two.   ; up to 32 bytes
