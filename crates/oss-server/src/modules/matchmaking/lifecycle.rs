@@ -52,6 +52,9 @@ pub(crate) struct Slot {
     /// While arriving: the player went to spectator after being placed, so
     /// they count as not arrived until they take a ship again.
     parked: bool,
+    /// While it waits for a substitute: who left it, whose place the
+    /// substitute takes (the mode's `subbed` is told).
+    vacated: String,
 }
 
 #[derive(Debug, Clone)]
@@ -229,6 +232,7 @@ pub(crate) fn create(zone: &mut Zone, qi: usize, teams: Vec<Vec<Waiting>>) -> bo
                 played: 0,
                 opened_at: None,
                 parked: false,
+                vacated: String::new(),
             });
         }
         team_states.push(TeamState {
@@ -563,7 +567,7 @@ fn vacate(zone: &mut Zone, id: MatchId, t: usize, i: usize, hold: bool) -> Optio
     ));
     let s = &mut mm.teams[t].slots[i];
     let pid = s.pid.take();
-    s.name.clear();
+    s.vacated = std::mem::take(&mut s.name);
     s.lagged_until = None;
     s.sub_wanted = true;
     s.ready = false;
@@ -709,6 +713,12 @@ pub fn request_sub(zone: &mut Zone, player: PlayerId) -> Outcome {
             "Your slot is already offered to a substitute.",
         );
     }
+    if slot.lives == Some(0) {
+        return Outcome::new(
+            Status::Refused,
+            "You're out of lives: your slot can't go to a substitute.",
+        );
+    }
     if let Some(m) = st(zone).matches.get_mut(&id) {
         let s = &mut m.teams[t].slots[i];
         s.sub_wanted = true;
@@ -830,14 +840,8 @@ pub fn sub(zone: &mut Zone, player: PlayerId, only: Option<MatchId>) -> Outcome 
         let Some(m) = st(zone).matches.get_mut(&id) else {
             return Outcome::new(Status::NoSlot, "No open slot to take.");
         };
-        let replaced = m
-            .former
-            .iter()
-            .rev()
-            .find(|(f, _)| *f == freq)
-            .map(|(_, p)| p.name.clone())
-            .unwrap_or_default();
         let s = &mut m.teams[t].slots[i];
+        let replaced = std::mem::take(&mut s.vacated);
         s.name = name.clone();
         s.pid = Some(player);
         s.sub_wanted = false;
@@ -882,7 +886,9 @@ pub fn set_score(zone: &mut Zone, id: MatchId, freq: u16, score: u16) {
     }
 }
 
-/// Sets a player's lives left; `None` for no limit.
+/// Sets a player's lives left; `None` for no limit. A player at `Some(0)`
+/// is out: the mode puts them in spectator, and leaving play is then no
+/// lag-out.
 pub fn set_lives(zone: &mut Zone, id: MatchId, player: PlayerId, lives: Option<u8>) {
     let changed = st(zone).matches.get_mut(&id).is_some_and(|m| {
         m.find(player).is_some_and(|(t, i)| {
@@ -1129,7 +1135,20 @@ fn on_gone(zone: &mut Zone, player: PlayerId, how: Gone) {
     }) else {
         return;
     };
+    // A player the mode put out of the match (no lives left) has left play,
+    // not the match: going to spectator or another arena is no lag-out, and
+    // their slot isn't offered to a substitute.
+    let out = st(zone)
+        .matches
+        .get(&id)
+        .is_some_and(|m| m.teams[t].slots[i].lives == Some(0));
     match (phase, how) {
+        (Phase::Playing, Gone::Zone) if out => {
+            if let Some(m) = st(zone).matches.get_mut(&id) {
+                m.teams[t].slots[i].pid = None;
+            }
+        }
+        (Phase::Playing, _) if out => {}
         (Phase::Playing, _) => lag_out(zone, id, t, i, how != Gone::Ship),
         (Phase::Arriving, Gone::Zone) => fall_through(zone, id, &[name], "left the zone"),
         // on the way to the match's arena: they are placed when they get there
