@@ -1,0 +1,36 @@
+id = "lives-duel"
+name = "Lives duel"
+version = "0.1.0"
+# A spawn an arena's owner draws (API 0.9.0) reaches the module as a region named
+# "lives-duel:SpawnA" or "lives-duel:SpawnB", which it reads like any other region.
+api = "0.9.0"
+summary = "A matchmade 1v1: each player has a few lives, and the last one alive wins."
+uses = ["matchmaking"]
+
+# ---- Rules ----
+
+[[setting]]
+key = "Lives"
+type = "int"
+label = "Lives"
+help = "Each player's lives. Every death in the match costs one; the player left with lives wins."
+group = "Rules"
+min = 1
+max = 9
+default = 3
+
+# ---- Map ----
+
+[[setting]]
+key = "SpawnA"
+type = "region"
+label = "First player's spawn"
+help = "Where the match's first team's player starts and comes back after each death."
+group = "Map"
+
+[[setting]]
+key = "SpawnB"
+type = "region"
+label = "Second player's spawn"
+help = "Where the match's second team's player starts and comes back after each death."
+group = "Map"
