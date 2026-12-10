@@ -77,6 +77,10 @@ pub trait ZoneView {
     fn zone_name(&mut self) -> String;
     /// Players connected.
     fn players(&mut self) -> usize;
+    /// `[ZoneLink] PlayUrl` (zone-link 0.7.0), only when it is valid.
+    fn play_url(&mut self) -> Option<String> {
+        None
+    }
     /// The player name of a binding.
     fn binding(&mut self, id: &str) -> Option<String>;
     /// Every arena that exists, any order.
@@ -208,6 +212,10 @@ pub fn answer(
                 "scopes": scopes,
                 "players": view.players(),
             });
+            // since 0.7.0, in any scope
+            if let Some(u) = view.play_url() {
+                info["play_url"] = u.into();
+            }
             // since 0.2.1: what a site resolves feature bundles against
             if scopes.iter().any(|s| s == super::features::SCOPE)
                 && let Some(f) = view.facts()

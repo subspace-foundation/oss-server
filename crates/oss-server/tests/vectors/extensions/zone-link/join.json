@@ -1,0 +1,782 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "zone-link",
+  "spec_version": "0.7.0",
+  "description": "join_link: the link a site builds into an arena from zone_info's play_url, and the play_urls it must ignore.",
+  "cases": [
+    {
+      "id": "valid",
+      "description": "A plain https play_url: the arena is added as ?arena=.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": "https://play.example.org/zone"
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": "https://play.example.org/zone?arena=duel-pit"
+        }
+      }
+    },
+    {
+      "id": "valid-root",
+      "description": "A host alone is enough.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": "https://play.example.org"
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": "https://play.example.org?arena=duel-pit"
+        }
+      }
+    },
+    {
+      "id": "valid-port",
+      "description": "A port is kept.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": "https://play.example.org:8443/play"
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": "https://play.example.org:8443/play?arena=duel-pit"
+        }
+      }
+    },
+    {
+      "id": "valid-query",
+      "description": "play_url already has a query: the arena is added with &.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": "https://play.example.org/play?zone=vega"
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": "https://play.example.org/play?zone=vega&arena=duel-pit"
+        }
+      }
+    },
+    {
+      "id": "valid-encoded-name",
+      "description": "Every byte of the name but A-Z a-z 0-9 - . _ ~ is percent-encoded, in upper-case hex.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": "https://play.example.org/zone"
+        },
+        "arena": "Duel Pit/2 é+&"
+      },
+      "expect": {
+        "ok": {
+          "url": "https://play.example.org/zone?arena=Duel%20Pit%2F2%20%C3%A9%2B%26"
+        }
+      }
+    },
+    {
+      "id": "valid-512",
+      "description": "512 bytes is the longest allowed.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": "https://play.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": "https://play.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?arena=duel-pit"
+        }
+      }
+    },
+    {
+      "id": "missing",
+      "description": "No play_url: no link.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": null
+        }
+      }
+    },
+    {
+      "id": "null",
+      "description": "play_url null: no link.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": null
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": null
+        }
+      }
+    },
+    {
+      "id": "not-string",
+      "description": "play_url not a string: ignored.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": 443
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": null
+        }
+      }
+    },
+    {
+      "id": "empty",
+      "description": "An empty play_url: ignored.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": ""
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": null
+        }
+      }
+    },
+    {
+      "id": "http",
+      "description": "http is not https: ignored.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": "http://play.example.org/zone"
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": null
+        }
+      }
+    },
+    {
+      "id": "scheme-case",
+      "description": "The scheme must be https in lower case.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": "HTTPS://play.example.org/zone"
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": null
+        }
+      }
+    },
+    {
+      "id": "other-scheme",
+      "description": "Any other scheme is ignored.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": "javascript:alert(1)//https://x"
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": null
+        }
+      }
+    },
+    {
+      "id": "credentials",
+      "description": "Credentials in the authority: ignored.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": "https://user:pass@play.example.org/zone"
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": null
+        }
+      }
+    },
+    {
+      "id": "at-sign",
+      "description": "An @ in the authority at all: ignored.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": "https://play.example.org@evil.example/zone"
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": null
+        }
+      }
+    },
+    {
+      "id": "fragment",
+      "description": "A fragment: ignored.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": "https://play.example.org/zone#top"
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": null
+        }
+      }
+    },
+    {
+      "id": "too-long",
+      "description": "513 bytes: ignored.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": "https://play.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": null
+        }
+      }
+    },
+    {
+      "id": "space",
+      "description": "A space is not printable ASCII here: ignored.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": "https://play.example.org/my zone"
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": null
+        }
+      }
+    },
+    {
+      "id": "non-ascii",
+      "description": "A byte past 0x7E: ignored (a play_url is sent percent-encoded).",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": "https://play.example.org/zoné"
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": null
+        }
+      }
+    },
+    {
+      "id": "no-host",
+      "description": "No host: ignored.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": "https:///zone"
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": null
+        }
+      }
+    },
+    {
+      "id": "bad-host",
+      "description": "A host with a character outside a-z A-Z 0-9 . -: ignored.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": "https://play_example.org/zone"
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": null
+        }
+      }
+    },
+    {
+      "id": "port-zero",
+      "description": "Port 0: ignored.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": "https://play.example.org:0/zone"
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": null
+        }
+      }
+    },
+    {
+      "id": "port-too-big",
+      "description": "Port 65536: ignored.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": "https://play.example.org:65536/zone"
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": null
+        }
+      }
+    },
+    {
+      "id": "port-leading-zero",
+      "description": "A port with a leading zero: ignored.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": "https://play.example.org:0443/zone"
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": null
+        }
+      }
+    },
+    {
+      "id": "empty-port",
+      "description": "A colon with no port: ignored.",
+      "section": "zone_info",
+      "op": "join_link",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "arenas"
+          ],
+          "players": 4,
+          "play_url": "https://play.example.org:/zone"
+        },
+        "arena": "duel-pit"
+      },
+      "expect": {
+        "ok": {
+          "url": null
+        }
+      }
+    }
+  ]
+}
