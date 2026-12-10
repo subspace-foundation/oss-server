@@ -301,9 +301,10 @@ pub fn check_map(b: &[u8]) -> bool {
         0
     };
     let tiles = &b[start..];
-    tiles.len() % 4 == 0
-        && tiles.chunks_exact(4).all(|t| {
-            let v = u32::from_le_bytes([t[0], t[1], t[2], t[3]]);
+    let (whole, rest) = tiles.as_chunks::<4>();
+    rest.is_empty()
+        && whole.iter().all(|t| {
+            let v = u32::from_le_bytes(*t);
             (v & 0xFFF) <= 1023 && ((v >> 12) & 0xFFF) <= 1023 && (v >> 24) != 0
         })
 }
@@ -545,6 +546,7 @@ fn err(code: &str, msg: &str) -> ErrorObj {
 }
 
 /// What [`begin`] decided.
+#[allow(clippy::large_enum_variant)] // short-lived, and a Done is the common case
 pub enum Begun {
     /// Answered at once (an error, or `arena_content`).
     Done(Frame),
@@ -1169,7 +1171,7 @@ pub fn finish(
                 return fail(err("internal", "The pack was not checked."));
             };
             // 5. no clash with the arena's other packs or what the zone serves
-            if content.packs.iter().any(|o| *o == p.id)
+            if content.packs.contains(&p.id)
                 || world
                     .served_pack(&p.archive())
                     .is_some_and(|s| s != p.sha256)

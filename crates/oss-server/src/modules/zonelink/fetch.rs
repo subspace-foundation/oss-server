@@ -221,6 +221,7 @@ fn resolve(base: &str, location: &str) -> Option<String> {
     None
 }
 
+#[derive(Debug)]
 enum Reply {
     Body(Vec<u8>),
     Redirect(String),
@@ -442,7 +443,7 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nab\r\n0\r\n\r\n",
         )
         .await;
-        let e = r.err().expect("refused");
+        let e = r.expect_err("refused");
         assert_eq!(e.code, "fetch_failed");
         assert!(e.message.contains("8 MiB"), "{}", e.message);
     }
@@ -613,7 +614,7 @@ mod tests {
             to_local(addr, d.clone()),
         )
         .await;
-        let e = r.err().expect("refused");
+        let e = r.expect_err("refused");
         assert_eq!(e.code, "fetch_failed");
         assert!(e.message.contains("1000 bytes"), "{}", e.message);
         assert!(
@@ -675,7 +676,7 @@ mod tests {
             to_local(addr, d),
         )
         .await;
-        let e = r.err().expect("refused");
+        let e = r.expect_err("refused");
         assert_eq!(e.code, "fetch_failed");
         assert!(e.message.contains("over 1 seconds"), "{}", e.message);
         assert!(start.elapsed() < Duration::from_secs(3));
