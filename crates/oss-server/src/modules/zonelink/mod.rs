@@ -138,6 +138,18 @@ impl ZoneLink {
     }
 }
 
+/// `[ZoneLink] PlayUrl` as the zone reads it (zone-link 0.7.0): `None` when
+/// unset or empty, or why it is left out.
+pub fn play_url(v: Option<&str>) -> Result<Option<String>, String> {
+    match v.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(u) if proto::is_play_url(u) => Ok(Some(u.to_owned())),
+        Some(_) => Err(
+            "[ZoneLink] PlayUrl is not a valid play URL (https://host[:port][/path][?query], printable ASCII, no space, no #, at most 512 bytes): left out of zone_info".into(),
+        ),
+    }
+}
+
 fn config(zone: &Zone) -> Result<LinkConfig, String> {
     let g = zone.cfg.global();
     let site = g
@@ -163,6 +175,9 @@ fn config(zone: &Zone) -> Result<LinkConfig, String> {
         tracing::warn!(target: "zonelink", "{w}");
     }
     for w in arenas::owner_list(g.get("Features", "OwnerList")).1 {
+        tracing::warn!(target: "zonelink", "{w}");
+    }
+    if let Err(w) = play_url(g.get("ZoneLink", "PlayUrl")) {
         tracing::warn!(target: "zonelink", "{w}");
     }
     let claim = match g.get("ZoneLink", "Claim").map(str::trim) {
