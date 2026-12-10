@@ -37,7 +37,7 @@ fn check(c: &Value, got: Result<Value, &str>) {
 #[test]
 fn parse_frame_vectors() {
     let cases = load("frames");
-    assert_eq!(cases.len(), 40);
+    assert_eq!(cases.len(), 45);
     for c in &cases {
         let i = &c["input"];
         let max = i["max_bytes"]
@@ -178,8 +178,9 @@ impl ZoneView for Model<'_> {
 #[test]
 fn answer_vectors() {
     let cases = load("answer");
-    assert_eq!(cases.len(), 27);
-    for c in &cases {
+    assert_eq!(cases.len(), 29);
+    // the cases that model a features store run in zonelink_features_vectors
+    for c in cases.iter().filter(|c| c["input"].get("server").is_none()) {
         let i = &c["input"];
         let software: Software =
             serde_json::from_value(i["zone"]["software"].clone()).expect("software");

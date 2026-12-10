@@ -1,4 +1,4 @@
-//! Zone-link frames, codes and the proof (spec `zone-link` 0.1.0): pure
+//! Zone-link frames, codes and the proof (spec `zone-link` 0.2.1): pure
 //! functions, run by the conformance vectors.
 
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,9 @@ pub const PROTOCOL: u32 = 1;
 pub const SUBPROTOCOL: &str = "zone-link.1";
 /// Largest frame either side accepts, in bytes of UTF-8.
 pub const MAX_FRAME: usize = 4 * 1024 * 1024;
+/// The stages of `install_feature` and `update_feature`, in order, as a
+/// `progress` frame names them.
+pub const STAGES: [&str; 4] = ["fetching", "checking", "installing", "starting"];
 /// The code alphabet (Crockford's base 32).
 const ALPHABET: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -43,6 +46,10 @@ pub struct ErrorObj {
     /// For a person to read.
     #[serde(default)]
     pub message: String,
+    /// The members only some errors have (a feature op's `stage`,
+    /// `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`).
+    #[serde(flatten, default)]
+    pub extra: Map<String, Value>,
 }
 
 impl ErrorObj {
@@ -51,6 +58,7 @@ impl ErrorObj {
         Self {
             code: code.to_owned(),
             message: message.into(),
+            extra: Map::new(),
         }
     }
 }
@@ -73,7 +81,7 @@ pub struct Claim {
     pub name: Option<String>,
 }
 
-/// Every frame of zone-link 0.1.0.
+/// Every frame of zone-link 0.2.1.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[allow(missing_docs)]
@@ -136,6 +144,12 @@ pub enum Frame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<ErrorObj>,
     },
+    /// Since 0.2.0: the stage an `install_feature` or `update_feature` has
+    /// begun, sent before its `res`.
+    Progress {
+        id: String,
+        stage: String,
+    },
     Revoked,
     Error {
         error: ErrorObj,
@@ -155,6 +169,7 @@ const TYPES: &[&str] = &[
     "unlink",
     "req",
     "res",
+    "progress",
     "revoked",
     "error",
 ];
@@ -183,6 +198,19 @@ fn is_error(e: &ErrorObj) -> bool {
     let mut b = e.code.bytes();
     b.next().is_some_and(|c| c.is_ascii_lowercase())
         && b.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+}
+
+/// The most characters an error's `message` has (zone-link, Errors).
+pub const MAX_MESSAGE: usize = 300;
+
+/// `s` held to [`MAX_MESSAGE`] characters, with an ellipsis if cut.
+fn cut(s: &str) -> String {
+    if s.chars().count() <= MAX_MESSAGE {
+        return s.to_owned();
+    }
+    let mut t: String = s.chars().take(MAX_MESSAGE - 1).collect();
+    t.push('…');
+    t
 }
 
 fn short(s: &str) -> bool {
@@ -241,14 +269,41 @@ impl Frame {
                         _ => false,
                     }
             }
+            Frame::Progress { id, stage } => is_identifier(id) && STAGES.contains(&stage.as_str()),
             Frame::Error { error } => is_error(error),
             Frame::Unlink | Frame::Revoked => true,
         }
     }
 
-    /// The frame as JSON text.
+    /// The frame as JSON text, with every error message held to
+    /// [`MAX_MESSAGE`] characters.
     pub fn to_text(&self) -> String {
-        serde_json::to_string(self).unwrap_or_default()
+        let long = |e: &ErrorObj| {
+            e.message.chars().count() > MAX_MESSAGE
+                || e.extra
+                    .get("check")
+                    .and_then(|c| c.get("message"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|m| m.chars().count() > MAX_MESSAGE)
+        };
+        let bounded;
+        let f = match self {
+            Frame::Res { error: Some(e), .. } | Frame::Error { error: e } if long(e) => {
+                let mut f = self.clone();
+                if let Frame::Res { error: Some(e), .. } | Frame::Error { error: e } = &mut f {
+                    e.message = cut(&e.message);
+                    if let Some(Value::String(m)) =
+                        e.extra.get_mut("check").and_then(|c| c.get_mut("message"))
+                    {
+                        *m = cut(m);
+                    }
+                }
+                bounded = f;
+                &bounded
+            }
+            _ => self,
+        };
+        serde_json::to_string(f).unwrap_or_default()
     }
 }
 
@@ -320,4 +375,44 @@ pub fn unhex32(s: &str) -> Option<[u8; 32]> {
         *o = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_messages_are_held_to_300_characters_on_the_wire() {
+        let url = format!("https://bundles.example/{}", "a/".repeat(1000));
+        let mut e = ErrorObj::new(
+            "source_denied",
+            format!("{url} is not from a source this zone fetches from."),
+        );
+        e.extra.insert(
+            "check".into(),
+            serde_json::json!({"code": "x", "where": "y", "message": "é".repeat(400)}),
+        );
+        for f in [
+            Frame::Res {
+                id: "r1".into(),
+                ok: None,
+                error: Some(e.clone()),
+            },
+            Frame::Error { error: e.clone() },
+        ] {
+            let v: Value = serde_json::from_str(&f.to_text()).expect("json");
+            let m = v["error"]["message"].as_str().expect("message");
+            assert_eq!(m.chars().count(), MAX_MESSAGE, "{m}");
+            assert!(m.ends_with('…'));
+            let c = v["error"]["check"]["message"].as_str().expect("check");
+            assert_eq!(c.chars().count(), MAX_MESSAGE);
+            assert_eq!(v["error"]["code"], "source_denied");
+            assert!(parse_frame(&f.to_text(), 1 << 20).is_ok());
+        }
+        // a short one is sent as it is
+        let f = Frame::Error {
+            error: ErrorObj::new("busy", "Another op is running."),
+        };
+        assert!(f.to_text().contains("\"Another op is running.\""));
+    }
 }

@@ -103,9 +103,12 @@ pub fn check_settings(
                 Err(SettingsError::BadManifest(_)) => break BTreeSet::new(),
             }
         };
+        let given = |k: &str| values.keys().any(|v| v.eq_ignore_ascii_case(k));
         for s in &m.settings {
             let problem = if unbound.contains(&s.key) {
-                "unbound"
+                // a value that is there but names no region is invalid;
+                // unbound is a map-bound setting left with no valid value
+                if given(&s.key) { "invalid" } else { "unbound" }
             } else if invalid.contains(&s.key) {
                 "invalid"
             } else {

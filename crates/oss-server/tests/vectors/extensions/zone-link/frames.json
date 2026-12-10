@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "zone-link",
-  "spec_version": "0.1.0",
+  "spec_version": "0.2.0",
   "description": "Parsing frames as a receiver does.",
   "cases": [
     {
@@ -686,6 +686,83 @@
       },
       "expect": {
         "error": "oversize"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "progress",
+      "description": "A progress frame.",
+      "section": "progress-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"progress\",\"id\":\"r1\",\"stage\":\"checking\"}"
+      },
+      "expect": {
+        "ok": {
+          "type": "progress",
+          "id": "r1",
+          "stage": "checking"
+        }
+      }
+    },
+    {
+      "id": "progress-extra-member",
+      "description": "Members this page does not define are dropped.",
+      "section": "progress-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"progress\",\"id\":\"r1\",\"stage\":\"starting\",\"percent\":40}"
+      },
+      "expect": {
+        "ok": {
+          "type": "progress",
+          "id": "r1",
+          "stage": "starting"
+        }
+      }
+    },
+    {
+      "id": "progress-bad-stage",
+      "description": "A stage this page does not define.",
+      "section": "progress-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"progress\",\"id\":\"r1\",\"stage\":\"downloading\"}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "progress-no-id",
+      "description": "A progress frame without id.",
+      "section": "progress-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"progress\",\"stage\":\"fetching\"}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "progress-bad-id",
+      "description": "An id with a character identifiers do not allow.",
+      "section": "progress-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"progress\",\"id\":\"r 1\",\"stage\":\"fetching\"}"
+      },
+      "expect": {
+        "error": "malformed"
       },
       "tags": [
         "negative"
