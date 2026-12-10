@@ -16,7 +16,7 @@ oss-sandbox.workspace = true
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
-tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "signal", "sync", "time", "io-util"] }
 clap = { version = "4", features = ["derive"] }
 md-5 = "0.10"
 sha2 = "0.10"
@@ -36,6 +36,12 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 webpki-roots = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 hmac = "0.12"
+# zonelink: bundle source origins, IDNA (UTS #46) host names
+idna = "1"
+# zonelink: fetching bundles over HTTPS (both already in the tree through
+# tokio-tungstenite and axum)
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+httparse = "1"
 base64 = "0.22"
 # lua: module manifests (module.toml)
 toml = { version = "0.9", default-features = false, features = ["parse", "std", "serde"] }

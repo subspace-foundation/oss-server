@@ -1,0 +1,938 @@
+//! The zone-link 0.2.1 feature vectors (`features.json`, and the
+//! `answer.json` cases that model a features store), run against a real
+//! zone: each case's model zone is built on disk (configuration, groups,
+//! maps with the case's regions, players in the live arenas), its installed
+//! features installed through the features store, and the request answered
+//! by the link's own [`serve`] with the store doing the work. What a model
+//! zone states but a real one can't be made to do on demand (a module that
+//! fails to start, a throwaway load that fails, a fetch, a rollback that
+//! fails) goes through the zone's seams: [`ModuleStatus`], [`LoadCheck`],
+//! [`ModuleLogs`] and [`Fetch`].
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use oss_proto::Packet;
+use oss_proto::c2s::{self, GoArena, Login};
+use oss_proto::wire::FixedStr;
+use oss_server::arena::ArenaId;
+use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::core as core_mod;
+use oss_server::modules::features::ops::{self as fops, Bundle, Install, OpError, Scope, Who};
+use oss_server::modules::features::{
+    LoadCheck, LoadCheckSource, ModuleState, ModuleStatus, NativeCapabilities, ServerApi,
+    StatusSource, bundle, store,
+};
+use oss_server::modules::zonelink::features::allowed;
+use oss_server::modules::zonelink::fetch::{Fetch, FetchError, Fetching};
+use oss_server::modules::zonelink::live::LiveZone;
+use oss_server::modules::zonelink::ops;
+use oss_server::modules::zonelink::proto::{self, Frame, Software};
+use oss_server::modules::zonelink::serve::{
+    self, FetchWith, Game, Job, Link, LogLine, LogSource, ModuleLogs, Req,
+};
+use oss_server::net::Loopback;
+use oss_server::player::ClientKind;
+use oss_server::runtime::ServerBuilder;
+use oss_server::time::Ticks;
+use oss_server::zone::Zone;
+use serde_json::{Map, Value, json};
+
+const VECTORS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/vectors/extensions/zone-link"
+);
+const FIXTURES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/vectors/extensions/fixtures"
+);
+
+fn load(name: &str) -> Vec<Value> {
+    let text = std::fs::read_to_string(format!("{VECTORS}/{name}.json")).expect("vectors");
+    let v: Value = serde_json::from_str(&text).expect("json");
+    v["cases"].as_array().expect("cases").clone()
+}
+
+fn fixture(name: &str) -> Vec<u8> {
+    std::fs::read(format!("{FIXTURES}/{name}")).expect("fixture")
+}
+
+/// Bundle SHA-256 → its signature, from every request that names both.
+fn signatures() -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for c in load("features") {
+        let a = &c["input"]["request"]["args"];
+        if let (Some(h), Some(s)) = (a["sha256"].as_str(), a["signature"].as_str()) {
+            out.insert(h.to_owned(), s.to_owned());
+        }
+    }
+    out
+}
+
+fn sha_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+// ---- the zone on disk -----------------------------------------------------------
+
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// A level whose regions are named squares, one per name.
+fn level(regions: &[String]) -> Vec<u8> {
+    use oss_formats::{Chunk, Level, Metadata, Region, RegionBitmap};
+    let chunks = regions
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let mut tiles = RegionBitmap::new();
+            let at = 100 + 20 * i as u32;
+            for x in at..at + 10 {
+                for y in at..at + 10 {
+                    tiles.set(x, y, true);
+                }
+            }
+            Chunk::Region(Region::new(name, &tiles))
+        })
+        .collect();
+    Level {
+        metadata: Some(Metadata {
+            reserved: 0,
+            chunks,
+        }),
+        ..Level::default()
+    }
+    .to_bytes()
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .map(|s| s.as_str().expect("string").to_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Every region any arena of the case has. The installed features go in
+/// while every arena's map has all of them, so a setting bound to a region
+/// of one arena passes in all; the case's own maps follow.
+fn every_region(i: &Value) -> Vec<String> {
+    let mut all: Vec<String> = i["zone"]["arenas"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|a| strings(&a["regions"]))
+        .collect();
+    all.sort();
+    all.dedup();
+    all
+}
+
+/// The folder an arena's configuration is in: a public arena's (a number)
+/// is `(public)`.
+fn folder(arena: &str) -> String {
+    if arena.bytes().all(|b| b.is_ascii_digit()) {
+        "(public)".into()
+    } else {
+        arena.into()
+    }
+}
+
+/// Writes each arena's own map.
+fn own_maps(dir: &TempDir, i: &Value) {
+    for a in i["zone"]["arenas"].as_array().expect("arenas") {
+        let name = a["name"].as_str().expect("arena name");
+        std::fs::write(
+            dir.0.join(format!("arenas/{}/{name}.lvl", folder(name))),
+            level(&strings(&a["regions"])),
+        )
+        .expect("map");
+    }
+}
+
+/// The case's zone, laid out on disk.
+fn zone_dir(i: &Value) -> TempDir {
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("zl-features-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let w = |p: &str, data: &[u8]| {
+        let p = dir.join(p);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, data).expect("write");
+    };
+    let mut global = format!(
+        "[Directory]\nName = {}\n[Features]\nKeys = {}\n",
+        i["zone"]["name"].as_str().expect("name"),
+        strings(&i["keys"]).join(", ")
+    );
+    if i.get("sources").is_some() {
+        global += &format!("Sources = {}\n", strings(&i["sources"]).join(", "));
+    }
+    w("conf/global.conf", global.as_bytes());
+    w(
+        "conf/passwd.conf",
+        b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n",
+    );
+    // a group per player, globally and per arena
+    // players may enter arenas
+    let mut groupdef = String::from("[default]\ncmd_go\n");
+    let mut staff: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (k, (name, g)) in i["groups"].as_object().into_iter().flatten().enumerate() {
+        let global = strings(&g["global"]);
+        if !global.is_empty() {
+            groupdef += &format!("[g{k}]\n{}\n", global.join("\n"));
+            staff
+                .entry("(global)".into())
+                .or_default()
+                .push(format!("{name} = g{k}"));
+        }
+        for (arena, caps) in g["arenas"].as_object().into_iter().flatten() {
+            groupdef += &format!("[g{k}{arena}]\n{}\n", strings(caps).join("\n"));
+            staff
+                .entry(arena.clone())
+                .or_default()
+                .push(format!("{name} = g{k}{arena}"));
+        }
+    }
+    w("conf/groupdef.conf", groupdef.as_bytes());
+    let staff: String = staff
+        .iter()
+        .map(|(s, lines)| format!("[{s}]\n{}\n", lines.join("\n")))
+        .collect();
+    w("conf/staff.conf", staff.as_bytes());
+    w("arenas/(default)/arena.conf", b"[Lua]\nModules =\n");
+    for a in i["zone"]["arenas"].as_array().expect("arenas") {
+        let name = a["name"].as_str().expect("arena name");
+        let folder = folder(name);
+        w(
+            &format!("arenas/{folder}/arena.conf"),
+            format!("[General]\nMap = {name}.lvl\n[Lua]\nModules =\n").as_bytes(),
+        );
+        w(
+            &format!("arenas/{folder}/{name}.lvl"),
+            &level(&every_region(i)),
+        );
+    }
+    // modules the zone runs without a feature
+    for m in i["modules"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(m, _)| m)
+    {
+        w(
+            &format!("lua/{m}/main.lua"),
+            b"-- a module of the zone's own\n",
+        );
+    }
+    TempDir(dir)
+}
+
+// ---- the seams ------------------------------------------------------------------
+
+/// The case's word on modules: what `start_errors`, `status_errors` and
+/// `rollback_fails` say. Until `live`, every module runs (the installed
+/// features go in).
+struct Model {
+    live: AtomicBool,
+    /// bundle SHA-256 → arena → text (`timeout`: no answer)
+    start_errors: BTreeMap<String, BTreeMap<String, String>>,
+    /// module → arena → text, for the installed features
+    status_errors: BTreeMap<String, BTreeMap<String, String>>,
+    load_errors: BTreeMap<String, BTreeMap<String, String>>,
+    logs: BTreeMap<String, Vec<(String, LogLine)>>,
+    rollback_fails: bool,
+    sabotaged: AtomicBool,
+    /// The op has answered: its starts are over.
+    over: AtomicBool,
+}
+
+fn text_map(v: &Value) -> BTreeMap<String, BTreeMap<String, String>> {
+    v.as_object()
+        .into_iter()
+        .flatten()
+        .map(|(k, m)| {
+            (
+                k.clone(),
+                m.as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(a, t)| (a.clone(), t.as_str().expect("text").to_owned()))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+struct Status(Arc<Model>);
+
+impl ModuleStatus for Status {
+    fn state(&self, zone: &Zone, arena: ArenaId, module: &str) -> Option<ModuleState> {
+        let running = Some(ModuleState {
+            running: true,
+            last_error: None,
+        });
+        let m = &self.0;
+        if !m.live.load(Ordering::SeqCst) {
+            return running;
+        }
+        let name = zone.arenas.get(arena)?.name.clone();
+        let p = fops::paths(zone);
+        let sha = store::read_records(&p).ok().and_then(|r| {
+            r.values()
+                .find(|r| r.module.as_deref() == Some(module))
+                .map(|r| r.sha256.clone())
+        });
+        if let Some(text) = sha
+            .as_ref()
+            .filter(|_| !m.over.load(Ordering::SeqCst))
+            .and_then(|s| m.start_errors.get(s))
+            .and_then(|a| a.get(&name))
+        {
+            if text == "timeout" {
+                return None;
+            }
+            if m.rollback_fails && !m.sabotaged.swap(true, Ordering::SeqCst) {
+                // the records file becomes something the rollback can't
+                // write over
+                let records = p.records();
+                std::fs::remove_file(&records).expect("rm records");
+                std::fs::create_dir_all(records.join("in-the-way")).expect("mkdir");
+            }
+            return Some(ModuleState {
+                running: false,
+                last_error: Some(text.clone()),
+            });
+        }
+        if let Some(text) = m.status_errors.get(module).and_then(|a| a.get(&name)) {
+            return Some(ModuleState {
+                running: false,
+                last_error: Some(text.clone()),
+            });
+        }
+        running
+    }
+}
+
+struct Loads(Arc<Model>);
+
+impl LoadCheck for Loads {
+    fn check(&self, _zone: &Zone, sha256: &str, arena: &str) -> Option<String> {
+        self.0.load_errors.get(sha256)?.get(arena).cloned()
+    }
+}
+
+struct Logs(Arc<Model>);
+
+impl ModuleLogs for Logs {
+    fn lines(&self, _zone: &Zone, module: &str, arenas: &[String]) -> Vec<(String, LogLine)> {
+        self.0
+            .logs
+            .get(module)
+            .into_iter()
+            .flatten()
+            .filter(|(a, _)| arenas.contains(a))
+            .cloned()
+            .collect()
+    }
+}
+
+/// `fetch`: url → archive or status; a url not in it is not reachable.
+struct Net(BTreeMap<String, Value>);
+
+impl Fetch for Net {
+    fn fetch(&self, url: String, sources: Vec<String>) -> Fetching {
+        let got = if !allowed(&url, &sources) {
+            Err(FetchError {
+                code: "source_denied",
+                message: String::new(),
+            })
+        } else {
+            match self.0.get(&url) {
+                Some(v) if v.get("archive_file").is_some() => {
+                    Ok(fixture(v["archive_file"].as_str().expect("archive_file")))
+                }
+                _ => Err(FetchError {
+                    code: "fetch_failed",
+                    message: String::new(),
+                }),
+            }
+        };
+        Box::pin(async move { got })
+    }
+}
+
+/// The game thread: jobs wait until the harness runs them between ticks.
+#[derive(Clone, Default)]
+struct Queue(Arc<Mutex<Vec<Job>>>);
+
+impl Game for Queue {
+    fn run(&self, job: Job) -> bool {
+        self.0.lock().expect("lock").push(job);
+        true
+    }
+}
+
+// ---- driving the zone -------------------------------------------------------------
+
+struct H {
+    zone: Zone,
+    lo: Loopback,
+    t: u64,
+    queue: Queue,
+}
+
+impl H {
+    fn tick(&mut self) {
+        let jobs: Vec<Job> = std::mem::take(&mut *self.queue.0.lock().expect("lock"));
+        for j in jobs {
+            j(&mut self.zone);
+        }
+        self.t += 1;
+        self.zone.set_now(Ticks(self.t));
+        oss_server::timers::run_due(&mut self.zone);
+        self.lo.collect(&mut self.zone);
+    }
+
+    fn join(&mut self, name: &str, arena: &str) {
+        let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
+        let mut buf = Vec::new();
+        Login {
+            kind: c2s::kind::LOGIN,
+            flags: 0,
+            name: FixedStr::new(name.as_bytes()),
+            password: FixedStr::new(b"x"),
+            machine_id: 1,
+            connect_type: 4,
+            timezone_bias: 0,
+            unknown1: 0,
+            client_version: 134,
+            field444: 444,
+            bound_ip: 0,
+            permission_id: 1,
+            server_ip: 0,
+            bound_port: 0,
+            redirect_id: 0,
+            using_proxy: 0,
+            unused: 0,
+            cont_id: None,
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        for _ in 0..10 {
+            self.tick();
+        }
+        let mut buf = Vec::new();
+        GoArena {
+            ship: 8,
+            x_res: 1024,
+            y_res: 768,
+            arena_type: c2s::arena_type::NAMED,
+            arena: FixedStr::new(arena.as_bytes()),
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        for _ in 0..20 {
+            self.tick();
+        }
+    }
+
+    /// Ticks until `slot` is filled (at most 20 seconds of ticks).
+    fn wait<T>(&mut self, slot: &Arc<Mutex<Option<T>>>) -> T {
+        for _ in 0..2000 {
+            if let Some(v) = slot.lock().expect("lock").take() {
+                return v;
+            }
+            self.tick();
+        }
+        panic!("no answer");
+    }
+}
+
+/// Installs one of the case's installed features through the store.
+fn install(h: &mut H, f: &Value) {
+    let bytes = fixture(f["bundle_file"].as_str().expect("bundle_file"));
+    let checked = bundle::check_feature(&bytes).expect("a good bundle");
+    let sig = signatures().get(&sha_hex(&bytes)).cloned();
+    let scope = match f["scope"].as_str() {
+        Some("zone") => Scope::Zone,
+        _ => Scope::Arenas(strings(&f["arenas"])),
+    };
+    let req = Install {
+        id: checked.feature.id.clone(),
+        version: checked.feature.version.clone(),
+        bundle: Bundle {
+            sha256: sha_hex(&bytes),
+            bytes,
+            signature: sig.unwrap_or_default(),
+        },
+        scope,
+        settings: BTreeMap::new(),
+        pack_required: f["pack_required"].as_bool().unwrap_or(false),
+    };
+    let mut settings: BTreeMap<String, String> = BTreeMap::new();
+    for kv in f["settings"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(_, kv)| kv)
+    {
+        for (k, v) in kv.as_object().into_iter().flatten() {
+            settings
+                .entry(k.clone())
+                .or_insert_with(|| v.as_str().expect("value").to_owned());
+        }
+    }
+    let r = loop {
+        let mut req = req.clone();
+        req.settings = settings.clone();
+        let slot: Arc<Mutex<Option<Result<store::Record, OpError>>>> = Default::default();
+        let s2 = slot.clone();
+        fops::install(
+            &mut h.zone,
+            Who::default(),
+            req,
+            Box::new(move |_, r| *s2.lock().expect("lock") = Some(r)),
+        );
+        match h.wait(&slot) {
+            Ok(r) => break r,
+            Err(e) if e.code == "bad_settings" && !settings.is_empty() => {
+                for s in &e.detail.settings {
+                    settings.remove(&s.key);
+                }
+            }
+            Err(e) => panic!("the installed feature installs: {e:?}"),
+        }
+    };
+    // its settings as the case has them, some of which (from an older
+    // version, say) its schema would no longer take
+    let p = fops::paths(&h.zone);
+    let mut records = store::read_records(&p).expect("records");
+    let rec = records.get_mut(&r.id).expect("record");
+    rec.settings = f["settings"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(t, kv)| {
+            (
+                t.clone(),
+                kv.as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, v)| (k.clone(), v.as_str().expect("value").to_owned()))
+                    .collect(),
+            )
+        })
+        .collect();
+    store::write_durably(
+        &p.records(),
+        &store::records_bytes(&records).expect("records bytes"),
+    )
+    .expect("write records");
+}
+
+/// Blanks an error object's free text.
+fn blank(e: &mut Map<String, Value>) {
+    if e.contains_key("message") {
+        e.insert("message".into(), "".into());
+    }
+}
+
+fn frame_value(f: &Frame) -> Value {
+    let mut v = serde_json::to_value(f).expect("frame");
+    if let Some(e) = v.get_mut("error").and_then(Value::as_object_mut) {
+        blank(e);
+    }
+    if let Some(p) = v
+        .get_mut("ok")
+        .and_then(|o| o.get_mut("problem"))
+        .and_then(Value::as_object_mut)
+    {
+        blank(p);
+    }
+    v
+}
+
+/// Runs one case; gives `{"frames", "after"}`, or for a `zone_info` case
+/// the `res`.
+fn run(c: &Value) -> Value {
+    let i = &c["input"];
+    let dir = zone_dir(i);
+    let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
+    modules.extend(["extension", "features", "lua"]);
+    let zone = ServerBuilder::new(&dir.0)
+        .modules(modules)
+        .build_zone()
+        .expect("zone");
+    let mut h = H {
+        zone,
+        lo: Loopback::default(),
+        t: 0,
+        queue: Queue::default(),
+    };
+    let mut logs: BTreeMap<String, Vec<(String, LogLine)>> = BTreeMap::new();
+    let mut status_errors = BTreeMap::new();
+    for f in i["installed"].as_array().into_iter().flatten() {
+        let bytes = fixture(f["bundle_file"].as_str().expect("bundle_file"));
+        let module = bundle::check_feature(&bytes)
+            .expect("bundle")
+            .module
+            .map(|m| m.manifest.id.clone());
+        if let Some(m) = module {
+            status_errors.insert(
+                m.clone(),
+                text_map(&json!({"x": f["status_errors"]}))
+                    .remove("x")
+                    .unwrap_or_default(),
+            );
+            let lines = f["log"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|l| {
+                    let level = match l["level"].as_str() {
+                        Some("info") => "info",
+                        Some("warn") => "warn",
+                        _ => "error",
+                    };
+                    (
+                        l["arena"].as_str().expect("arena").to_owned(),
+                        LogLine {
+                            level,
+                            text: l["text"].as_str().expect("text").to_owned(),
+                        },
+                    )
+                })
+                .collect();
+            logs.insert(m, lines);
+        }
+    }
+    let model = Arc::new(Model {
+        live: AtomicBool::new(false),
+        start_errors: text_map(&i["start_errors"]),
+        status_errors,
+        load_errors: text_map(&i["load_errors"]),
+        logs,
+        rollback_fails: i["rollback_fails"].as_bool().unwrap_or(false),
+        sabotaged: AtomicBool::new(false),
+        over: AtomicBool::new(false),
+    });
+    let z = &mut h.zone;
+    z.res.insert(StatusSource(Arc::new(Status(model.clone()))));
+    z.res
+        .insert(LoadCheckSource(Arc::new(Loads(model.clone()))));
+    z.res.insert(LogSource(Arc::new(Logs(model.clone()))));
+    let net: BTreeMap<String, Value> = i["fetch"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    z.res.insert(FetchWith(Arc::new(Net(net))));
+    if let Some(s) = i.get("server") {
+        let v =
+            bundle::version_parts(s["server_api"].as_str().expect("server_api")).expect("version");
+        z.res.insert(ServerApi(v));
+        let caps = s["capabilities"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| (k.clone(), v.as_u64().expect("version") as u32))
+            .collect();
+        z.res.insert(NativeCapabilities(caps));
+    }
+    for f in i["installed"].as_array().into_iter().flatten() {
+        install(&mut h, f);
+    }
+    own_maps(&dir, i);
+    // players in the live arenas
+    for a in i["zone"]["arenas"].as_array().expect("arenas") {
+        if a["live"].as_bool() == Some(true) {
+            let name = a["name"].as_str().expect("name");
+            let n = a["players"].as_u64().unwrap_or(0).max(1);
+            for k in 0..n {
+                h.join(&format!("p{name}x{k}"), name);
+            }
+        }
+    }
+    model.live.store(true, Ordering::SeqCst);
+    let p = fops::paths(&h.zone);
+    let records_before = std::fs::read(p.records()).ok();
+    if i["blocked"].as_bool() == Some(true) {
+        store::set_blocked(&p, "a vector says so").expect("blocked");
+    }
+    let audit_before = store::read_audit(&p).len();
+    let bindings: BTreeMap<String, String> = i["bindings"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(k, v)| (k.clone(), v.as_str().expect("name").to_owned()))
+        .collect();
+    let scopes = strings(&i["scopes"]);
+    let Frame::Req {
+        id,
+        op,
+        binding,
+        args,
+    } = proto::parse_frame(&i["request"].to_string(), proto::MAX_FRAME).expect("req")
+    else {
+        panic!("not a req");
+    };
+    let in_flight = i["in_flight"].as_u64().unwrap_or(0) as usize;
+    if op == "zone_info" || op == "list_arenas" {
+        let software: Software =
+            serde_json::from_value(i["zone"]["software"].clone()).expect("software");
+        let mut view = LiveZone {
+            zone: &mut h.zone,
+            bindings: &bindings,
+        };
+        let res = ops::answer(
+            &mut view, &software, &scopes, in_flight, &id, &op, &binding, &args,
+        );
+        return frame_value(&res);
+    }
+    let frames: Arc<Mutex<Vec<Frame>>> = Default::default();
+    let f2 = frames.clone();
+    let link = Link {
+        game: Arc::new(h.queue.clone()),
+        scopes,
+        bindings,
+        changing: Arc::new(AtomicBool::new(i["changing"].as_bool().unwrap_or(false))),
+    };
+    let req = Req {
+        id,
+        op,
+        binding,
+        args,
+        in_flight,
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("rt");
+    let done = Arc::new(Mutex::new(None::<()>));
+    let d2 = done.clone();
+    let task = async move {
+        serve::serve(
+            link,
+            req,
+            Arc::new(move |f| f2.lock().expect("lock").push(f)),
+        )
+        .await;
+        *d2.lock().expect("lock") = Some(());
+    };
+    let mut task = Box::pin(task);
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
+    let _guard = rt.enter();
+    for _ in 0..3000 {
+        if task.as_mut().poll(&mut cx).is_ready() {
+            break;
+        }
+        h.tick();
+    }
+    assert!(
+        done.lock().expect("lock").is_some(),
+        "the op never answered"
+    );
+    model.over.store(true, Ordering::SeqCst);
+    // a rollback that failed left the records unreadable; put them back as
+    // the operator would, to read what is installed
+    if model.sabotaged.load(Ordering::SeqCst) {
+        let _ = std::fs::remove_dir_all(p.records());
+        if let Some(b) = &records_before {
+            std::fs::write(p.records(), b).expect("records back");
+        }
+    }
+    let listing = fops::list(&h.zone).expect("list");
+    let audit: Vec<Value> = store::read_audit(&p)
+        .into_iter()
+        .skip(audit_before)
+        .map(|l| {
+            json!({
+                "binding": l.binding,
+                "name": l.player.map(|n| n.to_lowercase()),
+                "op": l.op,
+                "id": l.id,
+                "from": l.from,
+                "to": l.to,
+                "sha256": l.sha256,
+                "result": l.result,
+            })
+        })
+        .collect();
+    let frames: Vec<Value> = frames
+        .lock()
+        .expect("lock")
+        .iter()
+        .map(frame_value)
+        .collect();
+    json!({
+        "frames": frames,
+        "after": {
+            "features": listing.features.iter().map(|(r, s)| oss_server::modules::zonelink::features::entry(r, s)).collect::<Vec<_>>(),
+            "blocked": listing.blocked,
+            "audit": audit,
+        }
+    })
+}
+
+fn check(c: &Value, got: &Value) {
+    let id = c["id"].as_str().unwrap_or("?");
+    let want = &c["expect"]["ok"];
+    if got != want {
+        panic!(
+            "zone-link case {id}\n got: {}\nwant: {}",
+            serde_json::to_string_pretty(got).unwrap_or_default(),
+            serde_json::to_string_pretty(want).unwrap_or_default()
+        );
+    }
+}
+
+#[test]
+fn feature_vectors() {
+    let cases = load("features");
+    assert_eq!(cases.len(), 76);
+    let only = std::env::var("ZL_CASE").ok();
+    let mut failed = Vec::new();
+    for c in &cases {
+        let id = c["id"].as_str().unwrap_or("?").to_owned();
+        if only.as_ref().is_some_and(|o| *o != id) {
+            continue;
+        }
+        let got = std::panic::catch_unwind(|| run(c));
+        match got {
+            Ok(g) if g == c["expect"]["ok"] => {}
+            Ok(g) => {
+                eprintln!(
+                    "FAIL {id}\n got: {}\nwant: {}",
+                    serde_json::to_string(&g).unwrap_or_default(),
+                    serde_json::to_string(&c["expect"]["ok"]).unwrap_or_default()
+                );
+                failed.push(id);
+            }
+            Err(_) => failed.push(format!("{id} (panicked)")),
+        }
+    }
+    assert!(failed.is_empty(), "{} failed: {failed:?}", failed.len());
+}
+
+/// A site's `zone_facts` (zone-link, harness operations), as site-service
+/// reads a `zone_info`: what the zone's own answer must pass.
+fn zone_facts(info: &Map<String, Value>) -> Result<Value, &'static str> {
+    let part = |p: &str| {
+        !p.is_empty()
+            && p.len() <= 5
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && !(p.len() > 1 && p.starts_with('0'))
+            && p.parse::<u32>().is_ok_and(|n| n <= 65535)
+    };
+    let name = |s: &str, max: usize, dot: bool| {
+        (1..=max).contains(&s.len())
+            && s.bytes().all(|b| {
+                b.is_ascii_lowercase()
+                    || b.is_ascii_digit()
+                    || b == b'_'
+                    || b == b'-'
+                    || (dot && b == b'.')
+            })
+    };
+    let m = ["server_api", "capabilities", "modules"].map(|k| info.get(k));
+    if m.iter().all(Option::is_none) {
+        return Ok(json!({"reported": false}));
+    }
+    let [Some(api), Some(caps), Some(mods)] = m else {
+        return Err("malformed");
+    };
+    let api = api
+        .as_str()
+        .filter(|s| {
+            let p: Vec<&str> = s.split('.').collect();
+            p.len() == 3 && p.iter().all(|x| part(x))
+        })
+        .ok_or("malformed")?;
+    for (k, v) in caps.as_object().ok_or("malformed")? {
+        if !(name(k, 32, false) && v.as_u64().is_some_and(|n| (1..=65535).contains(&n))) {
+            return Err("malformed");
+        }
+    }
+    for (k, v) in mods.as_object().ok_or("malformed")? {
+        let ok = match v {
+            Value::Null => true,
+            Value::String(f) => name(f, 64, true),
+            _ => false,
+        };
+        if !ok || !name(k, 32, false) {
+            return Err("malformed");
+        }
+    }
+    Ok(json!({"reported": true, "server_api": api, "capabilities": caps, "modules": mods}))
+}
+
+#[test]
+fn zone_facts_vectors() {
+    let cases = load("zone_facts");
+    assert_eq!(cases.len(), 21);
+    for c in &cases {
+        let id = c["id"].as_str().unwrap_or("?");
+        let got = zone_facts(c["input"]["info"].as_object().expect("info"));
+        match (&c["expect"]["ok"], &c["expect"]["error"]) {
+            (Value::Null, Value::String(e)) => assert_eq!(got.err(), Some(e.as_str()), "{id}"),
+            (ok, _) => assert_eq!(got.as_ref().ok(), Some(ok), "{id}"),
+        }
+    }
+}
+
+#[test]
+fn zone_info_with_a_features_store() {
+    let cases: Vec<Value> = load("answer")
+        .into_iter()
+        .filter(|c| c["input"].get("server").is_some())
+        .collect();
+    assert_eq!(cases.len(), 2);
+    for c in &cases {
+        let res = run(c);
+        check(c, &res);
+        // a site reads it as zone_facts does: all three, valid, or none
+        let info = res["ok"].as_object().expect("ok");
+        let facts = zone_facts(info).expect("a site can read the zone's facts");
+        let features = c["input"]["scopes"]
+            .as_array()
+            .is_some_and(|s| s.iter().any(|s| s == "features"));
+        assert_eq!(facts["reported"], features);
+    }
+}
+
+#[test]
+fn zone_info_leaves_out_names_a_site_could_not_read() {
+    // a module folder whose name is no module id, and a capability name
+    // with a capital, would make a site discard all three facts
+    let mut c = load("answer")
+        .into_iter()
+        .find(|c| c["id"] == "zone-info-features")
+        .expect("case");
+    c["input"]["modules"] = json!({"fg_wz": null, "Odd Folder": null});
+    c["input"]["server"]["capabilities"] = json!({"ledger": 1, "Voice": 1});
+    let res = run(&c);
+    let info = res["ok"].as_object().expect("ok");
+    assert!(zone_facts(info).is_ok(), "{info:?}");
+    assert_eq!(info["capabilities"], json!({"ledger": 1}));
+    assert!(info["modules"].get("Odd Folder").is_none());
+    assert_eq!(info["modules"]["fg_wz"], Value::Null);
+}

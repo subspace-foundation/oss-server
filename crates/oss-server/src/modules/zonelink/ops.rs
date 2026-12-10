@@ -16,6 +16,14 @@ pub const OPS: &[&str] = &[
     "get_map",
     "list_files",
 ];
+/// Every op this version offers: the read ops, then the feature ops.
+pub fn all_ops() -> Vec<&'static str> {
+    OPS.iter()
+        .chain(super::features::OPS.iter())
+        .copied()
+        .collect()
+}
+
 /// The scope this version defines.
 pub const SCOPE_READ: &str = "read";
 /// Most requests in progress per connection.
@@ -80,6 +88,11 @@ pub trait ZoneView {
     fn map(&mut self, arena: &str, max: u64) -> MapFile;
     /// The arena's level files in order, `None` data when missing.
     fn level_files(&mut self, arena: &str) -> Vec<(String, Option<Vec<u8>>)>;
+    /// What `zone_info` reports under the `features` scope, if the zone has
+    /// a features store.
+    fn facts(&mut self) -> Option<crate::modules::features::ops::Facts> {
+        None
+    }
 }
 
 /// Whether `player` passes the arena check for `arena`.
@@ -89,7 +102,11 @@ pub fn may_edit(view: &mut dyn ZoneView, player: &str, arena: &str) -> bool {
 
 /// An arena name argument: 1–15 ASCII letters and digits, lower-cased.
 pub fn arena_arg(args: &Map<String, Value>) -> Option<String> {
-    let s = args.get("arena")?.as_str()?;
+    arena_name(args.get("arena")?.as_str()?)
+}
+
+/// An arena name: 1–15 ASCII letters and digits, lower-cased.
+pub fn arena_name(s: &str) -> Option<String> {
     ((1..=15).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric()))
         .then(|| s.to_ascii_lowercase())
 }
@@ -153,14 +170,49 @@ pub fn answer(
         return fail("busy", "Too many requests at once; try again.");
     }
     let ok = match op {
-        "zone_info" => json!({
-            "name": view.zone_name(),
-            "software": software,
-            "protocol": super::proto::PROTOCOL,
-            "ops": OPS,
-            "scopes": scopes,
-            "players": view.players(),
-        }),
+        "zone_info" => {
+            let mut info = json!({
+                "name": view.zone_name(),
+                "software": software,
+                "protocol": super::proto::PROTOCOL,
+                "ops": all_ops(),
+                "scopes": scopes,
+                "players": view.players(),
+            });
+            // since 0.2.1: what a site resolves feature bundles against
+            if scopes.iter().any(|s| s == super::features::SCOPE)
+                && let Some(f) = view.facts()
+            {
+                // only what a site can read: one bad name would make it
+                // discard all three (zone-link, zone_info)
+                let name = |s: &str, max: usize, dot: bool| {
+                    (1..=max).contains(&s.len())
+                        && s.bytes().all(|b| {
+                            b.is_ascii_lowercase()
+                                || b.is_ascii_digit()
+                                || b == b'_'
+                                || b == b'-'
+                                || (dot && b == b'.')
+                        })
+                };
+                let caps: Map<String, Value> = f
+                    .capabilities
+                    .into_iter()
+                    .filter(|(k, v)| name(k, 32, false) && (1..=65535).contains(v))
+                    .map(|(k, v)| (k, v.into()))
+                    .collect();
+                let modules: Map<String, Value> = f
+                    .modules
+                    .into_iter()
+                    .filter(|(k, _)| name(k, 32, false))
+                    .map(|(k, v)| (k, v.filter(|f| name(f, 64, true)).into()))
+                    .collect();
+                info["server_api"] = f.server_api.into();
+                info["capabilities"] = caps.into();
+                info["modules"] = modules.into();
+            }
+            info
+        }
         "list_arenas" => {
             let mut arenas = view.arenas();
             arenas.sort_by(|a, b| a.name.cmp(&b.name));

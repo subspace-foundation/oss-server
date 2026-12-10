@@ -82,6 +82,23 @@ impl ModuleStatus for HostStatus {
 #[derive(Debug, Clone, Default)]
 pub struct NativeCapabilities(pub BTreeMap<String, u32>);
 
+/// The Lua server module API the zone reports and checks bundles against,
+/// as a zone resource; absent means the Lua host's
+/// (`lua::settings::API`). For a test zone that models another server.
+#[derive(Debug, Clone, Copy)]
+pub struct ServerApi(pub [u32; 3]);
+
+/// A check run on a module before its throwaway load in `checking`, as a
+/// zone resource: `Some(error)` fails the load for that arena. For a test
+/// zone that models a module failing to load.
+pub trait LoadCheck: Send + Sync {
+    /// Whether the module of the bundle `sha256` loads in `arena`.
+    fn check(&self, zone: &Zone, sha256: &str, arena: &str) -> Option<String>;
+}
+
+/// The zone's [`LoadCheck`], if any.
+pub struct LoadCheckSource(pub Arc<dyn LoadCheck>);
+
 /// The store's own state in the zone.
 pub(crate) struct Store {
     owner: Owner,
@@ -92,6 +109,8 @@ pub(crate) struct Store {
     granted: std::collections::BTreeSet<String>,
     /// Modules held stopped after a failed rollback.
     held: std::collections::BTreeSet<String>,
+    /// Told each stage the op applying now begins (zone-link's `progress`).
+    stage: Option<ops::StageHook>,
 }
 
 /// The `features` module.
@@ -104,6 +123,7 @@ impl Module for FeaturesModule {
             pending: None,
             granted: Default::default(),
             held: Default::default(),
+            stage: None,
         });
         if zone.res.get::<StatusSource>().is_none() {
             zone.res.insert(StatusSource(Arc::new(HostStatus)));

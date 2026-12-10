@@ -224,6 +224,10 @@ impl ZoneView for LiveZone<'_> {
         self.read_map(arena, max)
     }
 
+    fn facts(&mut self) -> Option<crate::modules::features::ops::Facts> {
+        Some(crate::modules::features::ops::facts(self.zone))
+    }
+
     fn level_files(&mut self, arena: &str) -> Vec<(String, Option<Vec<u8>>)> {
         let Some(f) = self.files(arena) else {
             return Vec::new();
