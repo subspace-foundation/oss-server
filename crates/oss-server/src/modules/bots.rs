@@ -1,25 +1,49 @@
-//! `bots`: the server side of the Bots pack (spec page `bots`, 0.1.0 draft).
+//! `bots`: the server side of the Bots pack (spec page `bots`, 0.2.0 draft).
 //!
 //! A player holding the Bots pack opens its window; the pack asks for the
-//! arena's bots (`LIST_REQ`) and, for a player who may manage them, adds
-//! (`ADD_REQ`) and removes (`REMOVE_REQ`, `REMOVE_ALL_REQ`) bots. The server
-//! alone judges each request:
+//! arena's bots (`LIST_REQ`) and, for a player who may manage them, adds bots
+//! (`ADD_REQ`), changes a bot's team and priority (`SET_REQ`), sets how many
+//! players a team fields (`MATCH_REQ`), and removes bots (`REMOVE_REQ`,
+//! `REMOVE_ALL_REQ`). The server alone judges each request, in this order:
 //!
 //! 1. **Burst.** Every request counts, whatever its answer: at most
 //!    `Bots:Burst` (default 5) in `Bots:Window` seconds (default 10). The one
 //!    beyond pauses the player's requests for `Bots:Pause` seconds (default
 //!    10), answered with `RESULT` 2 and the seconds left; later requests in
 //!    the pause are dropped.
-//! 2. **Who may.** Adding and removing need the [`CAP_MANAGE`] capability
-//!    (give it to a staff group in `groupdef.conf`), else `RESULT` 1. Every
-//!    player in the arena holding the pack may list the bots.
-//! 3. **Caps.** `Bots:Max` per arena (default 8, at most 16) and
-//!    `Bots:MaxTotal` for the zone (global, default 32), else `RESULT` 3.
-//! 4. **Names.** The spec's name rules, else `RESULT` 4; a name a player in
+//! 2. **Who may.** Everything but `LIST_REQ` needs the [`CAP_MANAGE`]
+//!    capability (give it to a staff group in `groupdef.conf`), else
+//!    `RESULT` 1. Every player in the arena holding the pack may list the
+//!    bots. A player manages bots only in the arena they are in.
+//! 3. **Not the spectators.** An `ADD_REQ`, `SET_REQ` or `MATCH_REQ` for the
+//!    arena's spectator frequency is `RESULT` 10.
+//! 4. **Limits** ([`oss_proto::ext::bots::room`]). `Bots:MaxTotal` for the
+//!    zone (global, default 32; 0 turns bots off: `RESULT` 7), `Bots:Max` per
+//!    arena (default 8, at most 16) and `Bots:PerPlayer` (global; by default
+//!    the arena's `Max` or half of `MaxTotal` rounded up, whichever is
+//!    smaller; 0 for no per-player limit), else `RESULT` 3 or 11. Every bot
+//!    counts, waiting ones included, against the player whose `ADD_REQ`
+//!    added it until it is removed.
+//! 5. **Names.** The spec's name rules, else `RESULT` 4; a name a player in
 //!    the zone, a bot, or an account in `passwd.conf` has, else `RESULT` 5.
 //!    An empty name gets the first free one of [`NAMES`].
+//! 6. **The region.** A `guard` bot's region must be one of the arena map's
+//!    regions, else `RESULT` 8. At most 8 teams have a match size, else
+//!    `RESULT` 9.
 //!
-//! **Starting a bot.** A valid `ADD_REQ` starts the bot program
+//! **Making room for pilots.** A team with a match size fields that many
+//! players. Its pilots (players who are not bots, in the arena, in a ship)
+//! come first; its bots fill the rest by priority, highest first and then
+//! the earliest added ([`oss_proto::ext::bots::who_plays`]). The arena's bots
+//! are placed again whenever a pilot enters or leaves a ship, a team or the
+//! arena, and after every add, change, removal and match size. A bot that
+//! should wait steps aside: it spectates at once (`leaving`), and 20 to 60
+//! seconds later its program stops and it leaves the arena (`waiting`). A
+//! waiting bot that should play comes back 3 to 15 seconds later, if it
+//! still should then, with a new program and a new pass; a leaving one goes
+//! back into its ship at once.
+//!
+//! **Starting a bot.** A bot that is to play starts the bot program
 //! (`Bots:Program`, global; default `oss-bot` beside the server's own
 //! executable) as a headless client of this zone (`Bots:Server`, global;
 //! default 127.0.0.1 and the first listening port). It logs in under the
@@ -29,25 +53,37 @@
 //! [`Auth`] wrapper takes once, within `Bots:PassSeconds` (default 30),
 //! and never as an authenticated login, so a bot has no staff group. While
 //! the bot exists every other login under its name is refused. Once in the
-//! arena the bot is held to the ship and team asked for. `idle` bots sit in
-//! their ship; `roam` bots fly about and fire.
+//! arena the bot is held to the ship and team asked for. The behaviour is
+//! passed on as the program's flags ([`launch_args`]): `idle` sits still,
+//! `roam` flies about, `chase`, `patrol` (a route of waypoints) and `guard`
+//! (a map region) as the spec says.
 //!
 //! **Leaving.** `REMOVE_REQ` and `REMOVE_ALL_REQ` stop the program and take
-//! the bot out. A bot also goes when its program ends, when it never logs
-//! in, and when its arena has had no player who is not a bot for
-//! `Bots:IdleLeave` seconds (default 60). After every change each player in
-//! the arena holding the pack is sent the new `LIST`.
+//! the bot out, waiting or not. A bot also goes when its program ends, when
+//! it never logs in, and when its arena has had no pilot for
+//! `Bots:IdleLeave` seconds (default 60, at most 600), counted from when its
+//! last pilot left or from the first bot added: spectators don't keep bots.
+//! An arena's match sizes stay until the arena is destroyed. After every
+//! change each player in the arena holding the pack is sent the new `LIST`.
+//!
+//! **The pack.** The module speaks bots 0.2.0, which the Bots pack speaks
+//! from version 2.0.0 (`foundation.bots`, in oss-client's `packs/bots`).
+//! Offer that version in `[Packs]`; the module warns at load when it is
+//! offered at another major version.
 //!
 //! Bots are not population: the directory listing leaves them out
 //! ([`is_bot`]). Payloads that don't decode, and `LIST` or `RESULT` sent by a
 //! client, are dropped and logged at debug level.
 //!
 //! ```ini
+//! [Packs]
+//! Optional = foundation.bots 2.0.0
 //! [Bots]
 //! Packs = foundation.bots
 //! Program = /opt/zone/bin/oss-bot
 //! Server = 127.0.0.1:5000
 //! MaxTotal = 32
+//! PerPlayer = 8
 //! PassSeconds = 30
 //! ; per arena (an arena's own [Bots] wins)
 //! Max = 8
@@ -63,18 +99,21 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use oss_proto::ext::bots::{
-    self as spec, BotEntry, BotsMessage, MAX_BOTS, State as BotState, code, kind,
+    self as spec, BotEntry, BotsMessage, Limits, MAX_BOTS, MAX_MATCHES, MatchSize, Seat,
+    State as BotState, Waypoint, code, kind,
 };
 
 pub use oss_proto::ext::bots::Behaviour;
 
 use crate::arena::ArenaId;
 use crate::module::{Module, ModuleError};
-use crate::player::{PlayerId, PlayerStatus, Ship};
+use crate::player::{PlayerId, Ship};
+use crate::prng::Prng;
 use crate::registry::{Owner, Scope};
 use crate::time::Ticks;
 use crate::zone::Zone;
 
+use super::arenaman::{ArenaAction, ArenaActionKind};
 use super::capman::Capabilities;
 use super::core::{Action, Auth, AuthData, LoginRequest, PlayerAction, auth_code, auth_done};
 use super::extension::{self, ExtensionData};
@@ -84,7 +123,10 @@ use super::game::{self, ShipFreqChange};
 pub const DEFAULT_PACKS: &str = "foundation.bots";
 /// The Bots pack.
 pub const PACK_ID: &str = "foundation.bots";
-/// The capability that lets a player add and remove bots.
+/// The pack's major version that speaks bots 0.2.0, the version this module
+/// speaks.
+pub const PACK_MAJOR: u16 = 2;
+/// The capability that lets a player manage bots.
 pub const CAP_MANAGE: &str = "managebots";
 /// Bots per arena when `Bots:Max` is not set.
 pub const DEFAULT_MAX: i32 = 8;
@@ -98,8 +140,16 @@ pub const DEFAULT_WINDOW: i32 = 10;
 pub const DEFAULT_PAUSE: i32 = 10;
 /// Seconds an unused pass stays good.
 pub const DEFAULT_PASS_SECONDS: i32 = 30;
-/// Seconds an arena keeps its bots with no other player in it.
+/// Seconds an arena keeps its bots with no pilot in it.
 pub const DEFAULT_IDLE_LEAVE: i32 = 60;
+/// The longest `Bots:IdleLeave`, in seconds (the spec's 10 minutes).
+pub const MAX_IDLE_LEAVE: i32 = 600;
+/// Seconds a leaving bot spectates before it leaves the arena, at least and
+/// at most.
+pub const LEAVE_SECONDS: (u32, u32) = (20, 60);
+/// Seconds before a waiting bot that should play comes back, at least and at
+/// most.
+pub const BACK_SECONDS: (u32, u32) = (3, 15);
 /// Names given to bots added without one, first free first.
 pub const NAMES: &[&str] = &[
     "Kestrel", "Sparrow", "Heron", "Osprey", "Merlin", "Plover", "Swift", "Wren", "Tern", "Finch",
@@ -131,6 +181,10 @@ pub struct Launch {
     pub ship: u8,
     /// What it does.
     pub behaviour: Behaviour,
+    /// For `patrol`: its waypoints, in tiles.
+    pub route: Option<Vec<Waypoint>>,
+    /// For `guard`: its map region.
+    pub region: Option<String>,
 }
 
 /// A running bot program.
@@ -189,7 +243,9 @@ impl Launcher for ProgramLauncher {
 /// The bot program's arguments. The pass is not among them (see
 /// [`PASS_ENV`]). Every value follows its flag as one separate argument,
 /// which oss-bot takes as given, so a value that starts with `-` (an arena
-/// named `-x`) is still a value and never read as a flag.
+/// named `-x`) is still a value and never read as a flag. The behaviour is
+/// `--manoeuvre stationary` (idle), `--fly` (roam), `--chase`, `--patrol
+/// x,y;x,y` (the route in tiles) or `--guard <region>`.
 pub fn launch_args(l: &Launch) -> Vec<String> {
     let mut a: Vec<String> = [
         "--server",
@@ -208,6 +264,15 @@ pub fn launch_args(l: &Launch) -> Vec<String> {
     match l.behaviour {
         Behaviour::Idle => a.extend(["--manoeuvre".into(), "stationary".into()]),
         Behaviour::Roam => a.push("--fly".into()),
+        Behaviour::Chase => a.push("--chase".into()),
+        Behaviour::Patrol => {
+            let route = l.route.as_deref().unwrap_or_default();
+            let points: Vec<String> = route.iter().map(|(x, y)| format!("{x},{y}")).collect();
+            a.extend(["--patrol".into(), points.join(";")]);
+        }
+        Behaviour::Guard => {
+            a.extend(["--guard".into(), l.region.clone().unwrap_or_default()]);
+        }
     }
     a
 }
@@ -223,6 +288,19 @@ pub fn is_bot(zone: &Zone, player: PlayerId) -> bool {
         .is_some_and(|p| p.ext.get::<BotMark>().is_some())
 }
 
+/// Where a bot is in its life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// Its program is started; not in the arena yet.
+    Joining,
+    /// In the arena, in its ship.
+    Playing,
+    /// Stepping aside: spectating until `exit`, then out of the arena.
+    Leaving { exit: Ticks },
+    /// Out of the arena, no program; comes back at `back` if it should play.
+    Waiting { back: Option<Ticks> },
+}
+
 struct Bot {
     name: String,
     arena: ArenaId,
@@ -230,6 +308,12 @@ struct Bot {
     ship: u8,
     behaviour: Behaviour,
     team: u16,
+    priority: u8,
+    route: Option<Vec<Waypoint>>,
+    region: Option<String>,
+    /// The player whose `ADD_REQ` added it, for the per-player limit.
+    by: String,
+    stage: Stage,
     pass: Option<(String, Ticks)>,
     pid: Option<PlayerId>,
     process: Option<Box<dyn BotProcess>>,
@@ -237,10 +321,11 @@ struct Bot {
 
 impl Bot {
     fn state(&self) -> BotState {
-        if self.pid.is_some() {
-            BotState::Playing
-        } else {
-            BotState::Joining
+        match self.stage {
+            Stage::Joining => BotState::Joining,
+            Stage::Playing => BotState::Playing,
+            Stage::Leaving { .. } => BotState::Leaving,
+            Stage::Waiting { .. } => BotState::Waiting,
         }
     }
 
@@ -253,9 +338,21 @@ impl Bot {
 
 #[derive(Default)]
 struct Bots {
+    /// Every bot, in the order they were added.
     list: Vec<Bot>,
-    /// When each arena last had a player who is not a bot.
+    /// When each arena with bots last had a pilot.
     seen: Vec<(ArenaId, Ticks)>,
+    /// Each arena's match sizes, in increasing order of team.
+    matches: Vec<(ArenaId, Vec<MatchSize>)>,
+}
+
+impl Bots {
+    fn matches(&self, arena: ArenaId) -> &[MatchSize] {
+        self.matches
+            .iter()
+            .find(|(a, _)| *a == arena)
+            .map_or(&[], |(_, m)| m.as_slice())
+    }
 }
 
 /// The launcher in use; `None` until the first bot (then the program one).
@@ -274,13 +371,18 @@ pub fn set_launcher(zone: &mut Zone, launcher: Box<dyn Launcher>) {
     zone.res.insert(LauncherSlot(Some(launcher)));
 }
 
-fn served(zone: &Zone, pack_id: &str) -> bool {
+fn packs(zone: &Zone) -> Vec<String> {
     zone.cfg
         .global()
         .get("Bots", "Packs")
         .unwrap_or(DEFAULT_PACKS)
         .split_whitespace()
-        .any(|p| p == pack_id)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn served(zone: &Zone, pack_id: &str) -> bool {
+    packs(zone).iter().any(|p| p == pack_id)
 }
 
 /// An arena's `[Bots]` setting, else the global one, else `d`.
@@ -300,6 +402,24 @@ fn arena_max(zone: &Zone, arena: ArenaId) -> u8 {
     arena_int(zone, arena, "Max", DEFAULT_MAX, 0, MAX_BOTS as i32) as u8
 }
 
+fn zone_max(zone: &Zone) -> u16 {
+    global_int(zone, "MaxTotal", DEFAULT_MAX_TOTAL, 0, i32::from(u16::MAX)) as u16
+}
+
+/// `Bots:PerPlayer`, else the spec's recommended value; `None` for no limit.
+fn player_max(zone: &Zone, arena: ArenaId) -> Option<u16> {
+    let total = zone_max(zone);
+    let recommended = u16::from(arena_max(zone, arena)).min(total.div_ceil(2));
+    let v = global_int(
+        zone,
+        "PerPlayer",
+        i32::from(recommended),
+        0,
+        i32::from(u16::MAX),
+    );
+    (v > 0).then_some(v as u16)
+}
+
 fn may_manage(zone: &mut Zone, player: PlayerId) -> bool {
     zone.iface::<dyn Capabilities>()
         .is_some_and(|c| c.has_capability(zone, player, CAP_MANAGE))
@@ -307,6 +427,33 @@ fn may_manage(zone: &mut Zone, player: PlayerId) -> bool {
 
 fn bots(zone: &mut Zone) -> &mut Bots {
     zone.res.get_or_default::<Bots>()
+}
+
+/// The limits for one more bot in `arena` from `player`.
+fn limits(zone: &mut Zone, arena: ArenaId, player: &str) -> Limits {
+    let arena_limit = arena_max(zone, arena);
+    let zone_limit = zone_max(zone);
+    let player_limit = player_max(zone, arena);
+    let b = bots(zone);
+    let count = |f: &dyn Fn(&Bot) -> bool| b.list.iter().filter(|x| f(x)).count() as u16;
+    Limits {
+        arena_limit,
+        zone_limit,
+        player_limit,
+        arena_bots: count(&|x| x.arena == arena),
+        zone_bots: b.list.len() as u16,
+        player_bots: count(&|x| spec::same_name(&x.by, player)),
+    }
+}
+
+/// A random whole number of seconds in `range`, in ticks, from now.
+fn after(zone: &mut Zone, range: (u32, u32)) -> Ticks {
+    let n = range.0
+        + zone
+            .res
+            .get_or_default::<Prng>()
+            .below(range.1 - range.0 + 1);
+    Ticks(zone.now().0 + u64::from(n) * 100)
 }
 
 /// What the burst limit says about one more request.
@@ -368,8 +515,9 @@ fn result(
 
 fn list_for(zone: &mut Zone, player: PlayerId, arena: ArenaId) -> BotsMessage {
     let manage = may_manage(zone, player);
-    let max = arena_max(zone, arena);
-    let entries = bots(zone)
+    let max = spec::room(limits(zone, arena, "")).max;
+    let b = bots(zone);
+    let entries = b
         .list
         .iter()
         .filter(|b| b.arena == arena)
@@ -379,6 +527,7 @@ fn list_for(zone: &mut Zone, player: PlayerId, arena: ArenaId) -> BotsMessage {
             ship: b.ship,
             behaviour: b.behaviour,
             team: b.team,
+            priority: b.priority,
             name: b.name.clone(),
         })
         .collect();
@@ -386,6 +535,7 @@ fn list_for(zone: &mut Zone, player: PlayerId, arena: ArenaId) -> BotsMessage {
         manage,
         max,
         bots: entries,
+        matches: b.matches(arena).to_vec(),
     }
 }
 
@@ -398,16 +548,6 @@ fn send_list(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
             extension::send_data(zone, player, &pack, &b);
         }
     }
-}
-
-fn packs(zone: &Zone) -> Vec<String> {
-    zone.cfg
-        .global()
-        .get("Bots", "Packs")
-        .unwrap_or(DEFAULT_PACKS)
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect()
 }
 
 /// Sends the arena's `LIST` to everyone in it holding the pack.
@@ -473,36 +613,169 @@ fn launch(zone: &mut Zone, l: &Launch) -> Result<Box<dyn BotProcess>, String> {
     slot.0.as_mut().expect("just set").start(l)
 }
 
+/// Starts the program of the bot at `i` with a new pass: it is `joining`.
+fn start(zone: &mut Zone, i: usize) -> Result<(), String> {
+    let server = server_addr(zone).ok_or("no address for bots to connect to: set Bots:Server")?;
+    let password = new_pass();
+    let l = {
+        let b = &bots(zone).list[i];
+        Launch {
+            server,
+            name: b.name.clone(),
+            password: password.clone(),
+            arena: b.arena_name.clone(),
+            ship: b.ship,
+            behaviour: b.behaviour,
+            route: b.route.clone(),
+            region: b.region.clone(),
+        }
+    };
+    let process = launch(zone, &l)?;
+    let now = zone.now();
+    let b = &mut bots(zone).list[i];
+    b.process = Some(process);
+    b.pass = Some((password, now));
+    b.pid = None;
+    b.stage = Stage::Joining;
+    Ok(())
+}
+
+/// Takes the bot at `i` out of the arena and the zone, keeping it: its
+/// program stops and its pass lapses.
+fn park(zone: &mut Zone, i: usize) {
+    let pid = {
+        let b = &mut bots(zone).list[i];
+        b.stop();
+        b.pass = None;
+        b.stage = Stage::Waiting { back: None };
+        b.pid.take()
+    };
+    if let Some(pid) = pid
+        && zone.players.get(pid).is_some()
+    {
+        super::core::kick(zone, pid);
+    }
+}
+
+/// The arena's pilots on each team: players who are not bots, in a ship.
+fn pilots(zone: &Zone, arena: ArenaId, except: Option<PlayerId>) -> Vec<(u16, u32)> {
+    let mut out: Vec<(u16, u32)> = Vec::new();
+    for p in zone.players.in_arena(arena) {
+        if Some(p.id) == except || p.ship == Ship::SPEC || p.ext.get::<BotMark>().is_some() {
+            continue;
+        }
+        match out.iter_mut().find(|(t, _)| *t == p.freq) {
+            Some(e) => e.1 += 1,
+            None => out.push((p.freq, 1)),
+        }
+    }
+    out
+}
+
+/// Whether each of `arena`'s bots (indices into the list) should play now.
+fn placement(zone: &mut Zone, arena: ArenaId, except: Option<PlayerId>) -> Vec<(usize, bool)> {
+    let pilots = pilots(zone, arena, except);
+    let b = bots(zone);
+    let idx: Vec<usize> = (0..b.list.len())
+        .filter(|&i| b.list[i].arena == arena)
+        .collect();
+    let seats: Vec<Seat> = idx
+        .iter()
+        .map(|&i| Seat {
+            team: b.list[i].team,
+            priority: b.list[i].priority,
+        })
+        .collect();
+    let matches = b.matches(arena);
+    let play = spec::who_plays(
+        &seats,
+        |t| matches.iter().find(|m| m.team == t).map(|m| m.size),
+        |t| pilots.iter().find(|p| p.0 == t).map_or(0, |p| p.1),
+    );
+    idx.into_iter().zip(play).collect()
+}
+
+/// Places `arena`'s bots again (making room for pilots), leaving out
+/// `except`, a player on their way out. Whether a bot's state changed.
+fn place(zone: &mut Zone, arena: ArenaId, except: Option<PlayerId>) -> bool {
+    let mut changed = false;
+    for (i, play) in placement(zone, arena, except) {
+        let (stage, pid, ship, team) = {
+            let b = &bots(zone).list[i];
+            (b.stage, b.pid, Ship(b.ship - 1), b.team)
+        };
+        match (stage, play) {
+            (Stage::Playing, false) => {
+                let exit = after(zone, LEAVE_SECONDS);
+                bots(zone).list[i].stage = Stage::Leaving { exit };
+                if let Some(pid) = pid {
+                    let spec_freq = zone.arenas.get(arena).map_or(0, super::arenaman::spec_freq);
+                    game::set_ship_and_freq(zone, pid, Ship::SPEC, spec_freq);
+                }
+                changed = true;
+            }
+            (Stage::Joining, false) => {
+                park(zone, i);
+                changed = true;
+            }
+            (Stage::Leaving { .. }, true) => {
+                bots(zone).list[i].stage = Stage::Playing;
+                if let Some(pid) = pid {
+                    game::set_ship_and_freq(zone, pid, ship, team);
+                }
+                changed = true;
+            }
+            (Stage::Waiting { back: None }, true) => {
+                let back = after(zone, BACK_SECONDS);
+                bots(zone).list[i].stage = Stage::Waiting { back: Some(back) };
+            }
+            (Stage::Waiting { back: Some(_) }, false) => {
+                bots(zone).list[i].stage = Stage::Waiting { back: None };
+            }
+            _ => {}
+        }
+    }
+    changed
+}
+
+/// Places `arena`'s bots again and sends the new `LIST` if a state changed.
+fn replace(zone: &mut Zone, arena: ArenaId, except: Option<PlayerId>) {
+    if place(zone, arena, except) {
+        announce(zone, arena);
+    }
+}
+
+/// The spectators' team is no bot's.
+fn spectators(zone: &Zone, arena: ArenaId, team: u16) -> bool {
+    zone.arenas
+        .get(arena)
+        .is_some_and(|a| super::arenaman::spec_freq(a) == team)
+}
+
 /// What an `ADD_REQ` asked for.
 struct Ask {
     ship: u8,
     behaviour: Behaviour,
     team: u16,
+    priority: u8,
     name: String,
+    route: Option<Vec<Waypoint>>,
+    region: Option<String>,
 }
 
 fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask: Ask) {
-    let Ask {
-        ship,
-        behaviour,
-        team,
-        name,
-    } = ask;
     let req = kind::ADD_REQ;
-    let max = usize::from(arena_max(zone, arena));
-    let total = global_int(zone, "MaxTotal", DEFAULT_MAX_TOTAL, 0, 1000) as usize;
-    let (here, all) = {
-        let b = bots(zone);
-        (
-            b.list.iter().filter(|b| b.arena == arena).count(),
-            b.list.len(),
-        )
-    };
-    if here >= max || all >= total {
-        result(zone, player, pack_id, req, code::FULL, None);
+    let by = zone
+        .players
+        .get(player)
+        .map(|p| p.name.clone())
+        .unwrap_or_default();
+    let room = spec::room(limits(zone, arena, &by));
+    if room.add != code::DONE {
+        result(zone, player, pack_id, req, room.add, None);
         return;
     }
-    let name = if name.is_empty() {
+    let name = if ask.name.is_empty() {
         let free = NAMES
             .iter()
             .copied()
@@ -516,61 +789,115 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
             }
         }
     } else {
-        if spec::check_name(&name).is_err() {
+        if spec::check_name(&ask.name).is_err() {
             result(zone, player, pack_id, req, code::BAD_NAME, None);
             return;
         }
-        if name_taken(zone, &name) {
+        if name_taken(zone, &ask.name) {
             result(zone, player, pack_id, req, code::NAME_TAKEN, None);
             return;
         }
-        name
+        ask.name
     };
-    let Some(server) = server_addr(zone) else {
-        tracing::warn!(target: "bots", "no address for bots to connect to: set Bots:Server");
-        result(zone, player, pack_id, req, code::UNAVAILABLE, None);
-        return;
-    };
+    if let Some(region) = &ask.region {
+        let known = super::mapdata::arena_map(zone, arena)
+            .is_some_and(|m| m.regions.iter().any(|r| r.name == *region));
+        if !known {
+            result(zone, player, pack_id, req, code::NO_SUCH_REGION, None);
+            return;
+        }
+    }
     let Some(arena_name) = zone.arenas.get(arena).map(|a| a.name.clone()) else {
         return;
     };
-    let password = new_pass();
-    let l = Launch {
-        server,
-        name: name.clone(),
-        password: password.clone(),
-        arena: arena_name.clone(),
-        ship,
-        behaviour,
-    };
-    let process = match launch(zone, &l) {
-        Ok(p) => p,
-        Err(e) => {
-            tracing::warn!(target: "bots", "can't start a bot: {e}");
-            result(zone, player, pack_id, req, code::UNAVAILABLE, None);
-            return;
-        }
-    };
-    let now = zone.now();
-    let by = zone
-        .players
-        .get(player)
-        .map(|p| p.name.clone())
-        .unwrap_or_default();
-    tracing::info!(target: "bots", bot = %name, arena = %arena_name, ship, team, by = %by, "bot added");
+    tracing::info!(target: "bots", bot = %name, arena = %arena_name, ship = ask.ship, team = ask.team, priority = ask.priority, by = %by, "bot added");
     bots(zone).list.push(Bot {
         name,
         arena,
         arena_name,
-        ship,
-        behaviour,
-        team,
-        pass: Some((password, now)),
+        ship: ask.ship,
+        behaviour: ask.behaviour,
+        team: ask.team,
+        priority: ask.priority,
+        route: ask.route,
+        region: ask.region,
+        by,
+        stage: Stage::Waiting { back: None },
+        pass: None,
         pid: None,
-        process: Some(process),
+        process: None,
     });
+    let i = bots(zone).list.len() - 1;
+    // A new bot that is to play starts at once; others it displaces step
+    // aside as `place` says.
+    let plays = placement(zone, arena, None)
+        .iter()
+        .any(|&(k, p)| k == i && p);
+    if plays && let Err(e) = start(zone, i) {
+        tracing::warn!(target: "bots", "can't start a bot: {e}");
+        bots(zone).list.pop();
+        result(zone, player, pack_id, req, code::UNAVAILABLE, None);
+        return;
+    }
     result(zone, player, pack_id, req, code::DONE, None);
+    place(zone, arena, None);
     announce(zone, arena);
+}
+
+/// After a change a request made: places the arena's bots again and sends
+/// everyone the new `LIST`.
+fn changed(zone: &mut Zone, arena: ArenaId) {
+    place(zone, arena, None);
+    announce(zone, arena);
+}
+
+fn on_set(zone: &mut Zone, arena: ArenaId, name: &str, team: u16, priority: u8) -> u8 {
+    let Some(i) = bots(zone)
+        .list
+        .iter()
+        .position(|b| b.arena == arena && spec::same_name(&b.name, name))
+    else {
+        return code::NO_SUCH_BOT;
+    };
+    let (playing, pid, ship) = {
+        let b = &mut bots(zone).list[i];
+        b.team = team;
+        b.priority = priority;
+        (b.stage == Stage::Playing, b.pid, Ship(b.ship - 1))
+    };
+    if playing && let Some(pid) = pid {
+        game::set_ship_and_freq(zone, pid, ship, team);
+    }
+    code::DONE
+}
+
+fn on_match(zone: &mut Zone, arena: ArenaId, team: u16, size: u8) -> u8 {
+    let b = bots(zone);
+    let pos = match b.matches.iter().position(|(a, _)| *a == arena) {
+        Some(p) => p,
+        None => {
+            b.matches.push((arena, Vec::new()));
+            b.matches.len() - 1
+        }
+    };
+    let list = &mut b.matches[pos].1;
+    let at = list.iter().position(|m| m.team == team);
+    match (at, size) {
+        (Some(k), 0) => {
+            list.remove(k);
+        }
+        (None, 0) => {}
+        (Some(k), s) => list[k].size = s,
+        (None, _) if list.len() >= MAX_MATCHES => return code::TOO_MANY_MATCHES,
+        (None, s) => {
+            let k = list.partition_point(|m| m.team < team);
+            list.insert(k, MatchSize { team, size: s });
+        }
+    }
+    if b.matches[pos].1.is_empty() {
+        b.matches.remove(pos);
+    }
+    code::DONE
 }
 
 /// Takes the bots matching `which` out, stopping their programs and, with
@@ -599,6 +926,20 @@ fn remove_where(zone: &mut Zone, kick: bool, which: impl Fn(&Bot) -> bool) -> Ve
     arenas
 }
 
+/// The `RESULT` request byte of a request.
+fn request_kind(m: &BotsMessage) -> u8 {
+    match m {
+        BotsMessage::ListReq => kind::LIST_REQ,
+        BotsMessage::AddReq { .. } => kind::ADD_REQ,
+        BotsMessage::RemoveReq { .. } => kind::REMOVE_REQ,
+        BotsMessage::RemoveAllReq => kind::REMOVE_ALL_REQ,
+        BotsMessage::SetReq { .. } => kind::SET_REQ,
+        BotsMessage::MatchReq { .. } => kind::MATCH_REQ,
+        BotsMessage::List { .. } => kind::LIST,
+        BotsMessage::Result { .. } => kind::RESULT,
+    }
+}
+
 fn on_data(zone: &mut Zone, ev: &ExtensionData) {
     if !served(zone, &ev.pack_id) {
         return;
@@ -612,6 +953,10 @@ fn on_data(zone: &mut Zone, ev: &ExtensionData) {
         Ok(m) => m,
         Err(e) => {
             tracing::debug!(target: "bots", pid = player.0, code = e.code(), "bots payload dropped: {e}");
+            // A request the server can't decode counts toward the burst too.
+            if let Some(arena) = ev.arena {
+                let _ = take_request(zone, player, arena);
+            }
             return;
         }
     };
@@ -624,12 +969,7 @@ fn on_data(zone: &mut Zone, ev: &ExtensionData) {
     if !extension::has_pack(zone, player, &ev.pack_id) || is_bot(zone, player) {
         return;
     }
-    let req = match &msg {
-        BotsMessage::ListReq => kind::LIST_REQ,
-        BotsMessage::AddReq { .. } => kind::ADD_REQ,
-        BotsMessage::RemoveReq { .. } => kind::REMOVE_REQ,
-        _ => kind::REMOVE_ALL_REQ,
-    };
+    let req = request_kind(&msg);
     match take_request(zone, player, arena) {
         Burst::Ok => {}
         Burst::PausedNow(s) => {
@@ -643,64 +983,90 @@ fn on_data(zone: &mut Zone, ev: &ExtensionData) {
         result(zone, player, &ev.pack_id, req, code::NOT_ALLOWED, None);
         return;
     }
-    match msg {
+    let team = match &msg {
+        BotsMessage::AddReq { team, .. }
+        | BotsMessage::SetReq { team, .. }
+        | BotsMessage::MatchReq { team, .. } => Some(*team),
+        _ => None,
+    };
+    if team.is_some_and(|t| spectators(zone, arena, t)) {
+        result(zone, player, &ev.pack_id, req, code::BAD_TEAM, None);
+        return;
+    }
+    let c = match msg {
         BotsMessage::ListReq => {
             let m = list_for(zone, player, arena);
             if let Ok(b) = m.encode() {
                 extension::send_data(zone, player, &ev.pack_id, &b);
             }
+            return;
         }
         BotsMessage::AddReq {
             ship,
             behaviour,
             team,
+            priority,
             name,
-        } => on_add(
-            zone,
-            player,
-            arena,
-            &ev.pack_id,
-            Ask {
+            route,
+            region,
+        } => {
+            let ask = Ask {
                 ship,
                 behaviour,
                 team,
+                priority,
                 name,
-            },
-        ),
+                route,
+                region,
+            };
+            on_add(zone, player, arena, &ev.pack_id, ask);
+            return;
+        }
         BotsMessage::RemoveReq { name } => {
             let gone = remove_where(zone, true, |b| {
                 b.arena == arena && spec::same_name(&b.name, &name)
             });
-            let c = if gone.is_empty() {
+            if gone.is_empty() {
                 code::NO_SUCH_BOT
             } else {
                 code::DONE
-            };
-            result(zone, player, &ev.pack_id, req, c, None);
-            if !gone.is_empty() {
-                announce(zone, arena);
             }
         }
         BotsMessage::RemoveAllReq => {
-            let gone = remove_where(zone, true, |b| b.arena == arena);
-            result(zone, player, &ev.pack_id, req, code::DONE, None);
-            if !gone.is_empty() {
-                announce(zone, arena);
-            }
+            let _ = remove_where(zone, true, |b| b.arena == arena);
+            code::DONE
         }
-        _ => {}
+        BotsMessage::SetReq {
+            name,
+            team,
+            priority,
+        } => on_set(zone, arena, &name, team, priority),
+        BotsMessage::MatchReq { team, size } => on_match(zone, arena, team, size),
+        BotsMessage::List { .. } | BotsMessage::Result { .. } => return,
+    };
+    result(zone, player, &ev.pack_id, req, c, None);
+    if c == code::DONE {
+        changed(zone, arena);
     }
 }
 
 fn on_action(zone: &mut Zone, ev: &PlayerAction) {
+    let arena = ev
+        .arena
+        .or_else(|| zone.players.get(ev.player).and_then(|p| p.arena));
     match ev.action {
         Action::EnterArena => {
             let Some(arena) = ev.arena else { return };
             let ours = bots(zone)
                 .list
-                .iter()
+                .iter_mut()
                 .find(|b| b.pid == Some(ev.player) && b.arena == arena)
-                .map(|b| (Ship(b.ship - 1), b.team));
+                .map(|b| {
+                    if b.stage == Stage::Joining {
+                        b.stage = Stage::Playing;
+                    }
+                    (Ship(b.ship - 1), b.team)
+                });
             if let Some((ship, team)) = ours {
                 // A bot program may ask for its ship as it enters, and the
                 // arena's frequency manager then picks its team: put it where
@@ -708,56 +1074,92 @@ fn on_action(zone: &mut Zone, ev: &PlayerAction) {
                 game::set_ship_and_freq(zone, ev.player, ship, team);
                 announce(zone, arena);
             }
+            replace(zone, arena, None);
         }
         Action::LeaveArena | Action::Disconnect => {
             let pid = ev.player;
             // Already on its way out: no kick from inside its own leave.
             let gone = remove_where(zone, false, |b| b.pid == Some(pid));
-            for a in gone {
-                announce(zone, a);
+            for a in &gone {
+                place(zone, *a, Some(pid));
+                announce(zone, *a);
+            }
+            if gone.is_empty()
+                && let Some(arena) = arena
+            {
+                replace(zone, arena, Some(pid));
             }
         }
         _ => {}
     }
 }
 
-/// Holds a bot to the ship and team it was added with.
+/// Holds a bot to the ship and team it plays with (or to spectating while it
+/// steps aside), and places the arena's bots again when a pilot changes ship
+/// or team.
 fn on_ship_freq(zone: &mut Zone, ev: &ShipFreqChange) {
-    let Some((ship, team)) = bots(zone)
+    let ours = bots(zone)
         .list
         .iter()
         .find(|b| b.pid == Some(ev.player))
-        .map(|b| (Ship(b.ship - 1), b.team))
-    else {
-        return;
-    };
-    if ev.ship != ship || ev.freq != team {
-        game::set_ship_and_freq(zone, ev.player, ship, team);
+        .map(|b| (b.stage, Ship(b.ship - 1), b.team));
+    match ours {
+        Some((Stage::Leaving { .. }, ..)) => {
+            if ev.ship != Ship::SPEC {
+                let spec_freq = zone
+                    .arenas
+                    .get(ev.arena)
+                    .map_or(0, super::arenaman::spec_freq);
+                game::set_ship_and_freq(zone, ev.player, Ship::SPEC, spec_freq);
+            }
+        }
+        Some((_, ship, team)) => {
+            if ev.ship != ship || ev.freq != team {
+                game::set_ship_and_freq(zone, ev.player, ship, team);
+            }
+        }
+        None => {
+            if ev.ship != ev.old_ship || ev.freq != ev.old_freq {
+                replace(zone, ev.arena, None);
+            }
+        }
+    }
+}
+
+/// A destroyed arena takes its match sizes with it.
+fn on_arena(zone: &mut Zone, ev: &ArenaAction) {
+    if ev.action == ArenaActionKind::Destroy {
+        bots(zone).matches.retain(|(a, _)| *a != ev.arena);
     }
 }
 
 /// Once a second: unused passes expire, ended programs and idle arenas lose
-/// their bots.
+/// their bots, leaving bots leave the arena, and waiting ones come back.
 fn sweep(zone: &mut Zone) -> bool {
     let now = zone.now();
     let pass_ticks = global_int(zone, "PassSeconds", DEFAULT_PASS_SECONDS, 1, 3600) as u64 * 100;
-    // When each arena with bots last had another player.
     let arenas: Vec<ArenaId> = {
         let mut a: Vec<ArenaId> = bots(zone).list.iter().map(|b| b.arena).collect();
+        a.sort_by_key(|a| a.0);
         a.dedup();
         a
     };
     let mut idle = Vec::new();
-    for arena in arenas {
-        let others = zone
-            .players
-            .in_arena(arena)
-            .any(|p| p.ext.get::<BotMark>().is_none() && p.status == PlayerStatus::Playing);
-        let limit = arena_int(zone, arena, "IdleLeave", DEFAULT_IDLE_LEAVE, 1, 86_400) as u64 * 100;
+    for &arena in &arenas {
+        let piloted = !pilots(zone, arena, None).is_empty();
+        let limit = arena_int(
+            zone,
+            arena,
+            "IdleLeave",
+            DEFAULT_IDLE_LEAVE,
+            1,
+            MAX_IDLE_LEAVE,
+        ) as u64
+            * 100;
         let seen = &mut bots(zone).seen;
         let since = match seen.iter_mut().find(|(a, _)| *a == arena) {
             Some(e) => {
-                if others {
+                if piloted {
                     e.1 = now;
                 }
                 e.1
@@ -767,17 +1169,18 @@ fn sweep(zone: &mut Zone) -> bool {
                 now
             }
         };
-        if !others && now.since(since) >= limit {
+        if !piloted && now.since(since) >= limit {
             idle.push(arena);
         }
     }
     let mut changed: Vec<ArenaId> = Vec::new();
     for a in remove_where(zone, true, |b| idle.contains(&b.arena)) {
-        tracing::info!(target: "bots", arena = a.0, "no players left; bots out");
+        tracing::info!(target: "bots", arena = a.0, "no pilots left; bots out");
         changed.push(a);
     }
     let gone = remove_where(zone, true, |b| {
-        b.pid.is_none()
+        b.stage == Stage::Joining
+            && b.pid.is_none()
             && b.pass
                 .as_ref()
                 .is_none_or(|(_, at)| now.since(*at) >= pass_ticks)
@@ -792,6 +1195,38 @@ fn sweep(zone: &mut Zone) -> bool {
     if !ended.is_empty() {
         tracing::info!(target: "bots", bots = ?ended, "bot programs ended");
         changed.extend(remove_where(zone, true, |b| ended.contains(&b.name)));
+    }
+    // Leaving bots whose time is up leave the arena; waiting ones whose time
+    // is up come back if they still should play.
+    let mut i = 0;
+    while i < bots(zone).list.len() {
+        let (stage, arena) = {
+            let b = &bots(zone).list[i];
+            (b.stage, b.arena)
+        };
+        match stage {
+            Stage::Leaving { exit } if now.0 >= exit.0 => {
+                park(zone, i);
+                changed.push(arena);
+                place(zone, arena, None);
+            }
+            Stage::Waiting { back: Some(back) } if now.0 >= back.0 => {
+                let plays = placement(zone, arena, None)
+                    .iter()
+                    .any(|&(k, p)| k == i && p);
+                if !plays {
+                    bots(zone).list[i].stage = Stage::Waiting { back: None };
+                } else if let Err(e) = start(zone, i) {
+                    tracing::warn!(target: "bots", "can't bring a bot back: {e}");
+                    let again = after(zone, BACK_SECONDS);
+                    bots(zone).list[i].stage = Stage::Waiting { back: Some(again) };
+                } else {
+                    changed.push(arena);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
     }
     let live: Vec<ArenaId> = bots(zone).list.iter().map(|b| b.arena).collect();
     bots(zone).seen.retain(|(a, _)| live.contains(a));
@@ -820,6 +1255,7 @@ impl Auth for BotAuth {
             .find(|b| spec::same_name(&b.name, &login.name))
             .map(|b| {
                 let ok = b.pid.is_none()
+                    && b.stage == Stage::Joining
                     && b.pass.as_ref().is_some_and(|(pw, at)| {
                         now.since(*at) < pass_ticks
                             && constant_eq(pw.as_bytes(), login.password.as_bytes())
@@ -859,6 +1295,26 @@ fn constant_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
+/// Warns about a served pack offered in `[Packs]` at a major version that
+/// doesn't speak bots 0.2.0.
+fn check_offered(zone: &Zone) {
+    let g = zone.cfg.global();
+    let Ok(setting) = extension::parse_packs_setting(
+        g.get("Packs", "Required").unwrap_or(""),
+        g.get("Packs", "Optional").unwrap_or(""),
+    ) else {
+        return;
+    };
+    let served = packs(zone);
+    for r in setting.required.iter().chain(&setting.optional) {
+        let major = extension::parse_version(&r.version).map(|v| v[0]);
+        if served.contains(&r.pack_id) && major != Some(PACK_MAJOR) {
+            tracing::warn!(target: "bots", pack = %r.pack_id, version = %r.version,
+                "the bots module speaks bots 0.2.0: offer version {PACK_MAJOR}.x of this pack");
+        }
+    }
+}
+
 /// The `bots` module. Needs `extension` to receive anything; load it after
 /// the auth module, which it wraps.
 pub struct BotsModule;
@@ -868,7 +1324,9 @@ impl Module for BotsModule {
         zone.on::<ExtensionData>(me, Scope::Global, on_data);
         zone.on::<PlayerAction>(me, Scope::Global, on_action);
         zone.on::<ShipFreqChange>(me, Scope::Global, on_ship_freq);
+        zone.on::<ArenaAction>(me, Scope::Global, on_arena);
         zone.set_timer(me, SWEEP, SWEEP, sweep);
+        check_offered(zone);
         Ok(())
     }
 

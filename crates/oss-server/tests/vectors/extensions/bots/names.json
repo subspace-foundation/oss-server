@@ -1,0 +1,229 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "bots",
+  "spec_version": "0.2.0",
+  "description": "The bot name rules.",
+  "cases": [
+    {
+      "id": "name-plain",
+      "description": "A good name: Sparrow.",
+      "section": "bot-names",
+      "op": "check_name",
+      "input": {
+        "name": "Sparrow"
+      },
+      "expect": {
+        "ok": {
+          "name": "Sparrow"
+        }
+      }
+    },
+    {
+      "id": "name-space",
+      "description": "A good name: Bot 7.",
+      "section": "bot-names",
+      "op": "check_name",
+      "input": {
+        "name": "Bot 7"
+      },
+      "expect": {
+        "ok": {
+          "name": "Bot 7"
+        }
+      }
+    },
+    {
+      "id": "name-punctuation",
+      "description": "A good name: night.owl_2-b.",
+      "section": "bot-names",
+      "op": "check_name",
+      "input": {
+        "name": "night.owl_2-b"
+      },
+      "expect": {
+        "ok": {
+          "name": "night.owl_2-b"
+        }
+      }
+    },
+    {
+      "id": "name-digit-first",
+      "description": "A good name: 7even.",
+      "section": "bot-names",
+      "op": "check_name",
+      "input": {
+        "name": "7even"
+      },
+      "expect": {
+        "ok": {
+          "name": "7even"
+        }
+      }
+    },
+    {
+      "id": "name-one",
+      "description": "A good name: A.",
+      "section": "bot-names",
+      "op": "check_name",
+      "input": {
+        "name": "A"
+      },
+      "expect": {
+        "ok": {
+          "name": "A"
+        }
+      }
+    },
+    {
+      "id": "name-twenty",
+      "description": "A good name: Twenty Chars Name 20.",
+      "section": "bot-names",
+      "op": "check_name",
+      "input": {
+        "name": "Twenty Chars Name 20"
+      },
+      "expect": {
+        "ok": {
+          "name": "Twenty Chars Name 20"
+        }
+      }
+    },
+    {
+      "id": "name-empty",
+      "description": "An empty name.",
+      "section": "bot-names",
+      "op": "check_name",
+      "input": {
+        "name": ""
+      },
+      "expect": {
+        "error": "bad_name"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "name-too-long",
+      "description": "21 characters.",
+      "section": "bot-names",
+      "op": "check_name",
+      "input": {
+        "name": "Twenty-one chars name"
+      },
+      "expect": {
+        "error": "bad_name"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "name-leading-space",
+      "description": "Starts with a space.",
+      "section": "bot-names",
+      "op": "check_name",
+      "input": {
+        "name": " Sparrow"
+      },
+      "expect": {
+        "error": "bad_name"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "name-leading-underscore",
+      "description": "Starts with an underscore.",
+      "section": "bot-names",
+      "op": "check_name",
+      "input": {
+        "name": "_Sparrow"
+      },
+      "expect": {
+        "error": "bad_name"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "name-trailing-space",
+      "description": "Ends with a space.",
+      "section": "bot-names",
+      "op": "check_name",
+      "input": {
+        "name": "Sparrow "
+      },
+      "expect": {
+        "error": "bad_name"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "name-double-space",
+      "description": "Two spaces in a row.",
+      "section": "bot-names",
+      "op": "check_name",
+      "input": {
+        "name": "Two  Spaces"
+      },
+      "expect": {
+        "error": "bad_name"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "name-star",
+      "description": "A character outside the set.",
+      "section": "bot-names",
+      "op": "check_name",
+      "input": {
+        "name": "Spar*row"
+      },
+      "expect": {
+        "error": "bad_name"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "name-tab",
+      "description": "A tab.",
+      "section": "bot-names",
+      "op": "check_name",
+      "input": {
+        "name": "Spa\trrow"
+      },
+      "expect": {
+        "error": "bad_name"
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "name-non-ascii",
+      "description": "A letter outside ASCII.",
+      "section": "bot-names",
+      "op": "check_name",
+      "input": {
+        "name": "Spärrow"
+      },
+      "expect": {
+        "error": "bad_name"
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    }
+  ]
+}

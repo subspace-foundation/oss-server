@@ -1,0 +1,472 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "bots",
+  "spec_version": "0.2.0",
+  "description": "Which bots play and which wait, as Making room for pilots places them (who_plays).",
+  "cases": [
+    {
+      "id": "no-match-sizes",
+      "description": "A team without a match size has room for all its bots, whatever the pilots.",
+      "section": "making-room-for-pilots",
+      "op": "who_plays",
+      "input": {
+        "matches": {},
+        "pilots": {
+          "0": 12
+        },
+        "bots": [
+          {
+            "name": "Ace",
+            "team": 0,
+            "priority": 5
+          },
+          {
+            "name": "Bee",
+            "team": 0,
+            "priority": 1
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "play": [
+            "Ace",
+            "Bee"
+          ],
+          "wait": []
+        }
+      }
+    },
+    {
+      "id": "room-for-all",
+      "description": "Team 2 fields 4 with one pilot: room for 3, and it has 3 bots.",
+      "section": "making-room-for-pilots",
+      "op": "who_plays",
+      "input": {
+        "matches": {
+          "2": 4
+        },
+        "pilots": {
+          "2": 1
+        },
+        "bots": [
+          {
+            "name": "Ace",
+            "team": 2,
+            "priority": 5
+          },
+          {
+            "name": "Bee",
+            "team": 2,
+            "priority": 5
+          },
+          {
+            "name": "Cub",
+            "team": 2,
+            "priority": 5
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "play": [
+            "Ace",
+            "Bee",
+            "Cub"
+          ],
+          "wait": []
+        }
+      }
+    },
+    {
+      "id": "lowest-priority-steps-aside",
+      "description": "Team 2 fields 4 with two pilots: the lowest priority waits.",
+      "section": "making-room-for-pilots",
+      "op": "who_plays",
+      "input": {
+        "matches": {
+          "2": 4
+        },
+        "pilots": {
+          "2": 2
+        },
+        "bots": [
+          {
+            "name": "Ace",
+            "team": 2,
+            "priority": 3
+          },
+          {
+            "name": "Bee",
+            "team": 2,
+            "priority": 9
+          },
+          {
+            "name": "Cub",
+            "team": 2,
+            "priority": 5
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "play": [
+            "Bee",
+            "Cub"
+          ],
+          "wait": [
+            "Ace"
+          ]
+        }
+      }
+    },
+    {
+      "id": "equal-priority-last-added-waits",
+      "description": "Of equal priority, the bot added last waits first.",
+      "section": "making-room-for-pilots",
+      "op": "who_plays",
+      "input": {
+        "matches": {
+          "1": 3
+        },
+        "pilots": {
+          "1": 1
+        },
+        "bots": [
+          {
+            "name": "Ace",
+            "team": 1,
+            "priority": 5
+          },
+          {
+            "name": "Bee",
+            "team": 1,
+            "priority": 5
+          },
+          {
+            "name": "Cub",
+            "team": 1,
+            "priority": 5
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "play": [
+            "Ace",
+            "Bee"
+          ],
+          "wait": [
+            "Cub"
+          ]
+        }
+      }
+    },
+    {
+      "id": "pilots-fill-the-team",
+      "description": "Pilots equal to the match size leave no room: every bot waits.",
+      "section": "making-room-for-pilots",
+      "op": "who_plays",
+      "input": {
+        "matches": {
+          "1": 2
+        },
+        "pilots": {
+          "1": 2
+        },
+        "bots": [
+          {
+            "name": "Ace",
+            "team": 1,
+            "priority": 9
+          },
+          {
+            "name": "Bee",
+            "team": 1,
+            "priority": 1
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "play": [],
+          "wait": [
+            "Ace",
+            "Bee"
+          ]
+        }
+      }
+    },
+    {
+      "id": "more-pilots-than-size",
+      "description": "More pilots than the match size: no room, never less than none, and no pilot is moved.",
+      "section": "making-room-for-pilots",
+      "op": "who_plays",
+      "input": {
+        "matches": {
+          "1": 2
+        },
+        "pilots": {
+          "1": 5
+        },
+        "bots": [
+          {
+            "name": "Ace",
+            "team": 1,
+            "priority": 9
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "play": [],
+          "wait": [
+            "Ace"
+          ]
+        }
+      }
+    },
+    {
+      "id": "teams-are-separate",
+      "description": "Each team's room is its own: pilots on team 1 never make team 2's bots wait.",
+      "section": "making-room-for-pilots",
+      "op": "who_plays",
+      "input": {
+        "matches": {
+          "1": 1,
+          "2": 2
+        },
+        "pilots": {
+          "1": 1
+        },
+        "bots": [
+          {
+            "name": "Ace",
+            "team": 1,
+            "priority": 5
+          },
+          {
+            "name": "Bee",
+            "team": 2,
+            "priority": 5
+          },
+          {
+            "name": "Cub",
+            "team": 2,
+            "priority": 1
+          },
+          {
+            "name": "Dot",
+            "team": 3,
+            "priority": 1
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "play": [
+            "Bee",
+            "Cub",
+            "Dot"
+          ],
+          "wait": [
+            "Ace"
+          ]
+        }
+      }
+    },
+    {
+      "id": "no-pilots-listed",
+      "description": "A team missing from pilots has none: room is the whole match size.",
+      "section": "making-room-for-pilots",
+      "op": "who_plays",
+      "input": {
+        "matches": {
+          "0": 2
+        },
+        "pilots": {},
+        "bots": [
+          {
+            "name": "Ace",
+            "team": 0,
+            "priority": 1
+          },
+          {
+            "name": "Bee",
+            "team": 0,
+            "priority": 2
+          },
+          {
+            "name": "Cub",
+            "team": 0,
+            "priority": 3
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "play": [
+            "Bee",
+            "Cub"
+          ],
+          "wait": [
+            "Ace"
+          ]
+        }
+      }
+    },
+    {
+      "id": "order-kept",
+      "description": "play and wait keep the order the bots were added, not priority order.",
+      "section": "making-room-for-pilots",
+      "op": "who_plays",
+      "input": {
+        "matches": {
+          "4": 3
+        },
+        "pilots": {
+          "4": 0
+        },
+        "bots": [
+          {
+            "name": "Low",
+            "team": 4,
+            "priority": 1
+          },
+          {
+            "name": "High",
+            "team": 4,
+            "priority": 9
+          },
+          {
+            "name": "Mid",
+            "team": 4,
+            "priority": 5
+          },
+          {
+            "name": "Top",
+            "team": 4,
+            "priority": 9
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "play": [
+            "High",
+            "Mid",
+            "Top"
+          ],
+          "wait": [
+            "Low"
+          ]
+        }
+      }
+    },
+    {
+      "id": "new-high-priority-bot-plays",
+      "description": "A bot added last to a full team, with a higher priority than another there, plays; the lowest steps aside.",
+      "section": "making-room-for-pilots",
+      "op": "who_plays",
+      "input": {
+        "matches": {
+          "1": 3
+        },
+        "pilots": {
+          "1": 1
+        },
+        "bots": [
+          {
+            "name": "Ace",
+            "team": 1,
+            "priority": 5
+          },
+          {
+            "name": "Bee",
+            "team": 1,
+            "priority": 2
+          },
+          {
+            "name": "New",
+            "team": 1,
+            "priority": 7
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "play": [
+            "Ace",
+            "New"
+          ],
+          "wait": [
+            "Bee"
+          ]
+        }
+      }
+    },
+    {
+      "id": "new-equal-priority-bot-waits",
+      "description": "A bot added last to a full team, of the same priority as the lowest there, waits itself.",
+      "section": "making-room-for-pilots",
+      "op": "who_plays",
+      "input": {
+        "matches": {
+          "1": 2
+        },
+        "pilots": {
+          "1": 0
+        },
+        "bots": [
+          {
+            "name": "Ace",
+            "team": 1,
+            "priority": 5
+          },
+          {
+            "name": "Bee",
+            "team": 1,
+            "priority": 2
+          },
+          {
+            "name": "New",
+            "team": 1,
+            "priority": 2
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "play": [
+            "Ace",
+            "Bee"
+          ],
+          "wait": [
+            "New"
+          ]
+        }
+      }
+    },
+    {
+      "id": "no-bots",
+      "description": "No bots: nothing plays or waits.",
+      "section": "making-room-for-pilots",
+      "op": "who_plays",
+      "input": {
+        "matches": {
+          "1": 4
+        },
+        "pilots": {
+          "1": 1
+        },
+        "bots": []
+      },
+      "expect": {
+        "ok": {
+          "play": [],
+          "wait": []
+        }
+      }
+    }
+  ]
+}
