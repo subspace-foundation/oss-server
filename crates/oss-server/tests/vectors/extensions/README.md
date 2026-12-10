@@ -150,3 +150,10 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   skill (0.11.0) and senses (0.12.0) in the bot ops. `tests/zonelink_vectors.rs`
   runs every case of both and checks the counts. The pack's bots 0.3.0 and
   0.4.0 messages (`bots/messages.json`) wait for the oss-proto codec.
+- `feature-bundle/owner.json` and `fixtures/feature-bundle/owner-staged.feature.zip`
+  and `owner-staged-range.feature.zip` (copied at commit
+  `8f32e172a0b9d74fc130ce1503b0ee524b1032db`, feature-bundle 0.6.0): a
+  `staged_regions` setting as an owner setting, accepted with limits and
+  refused for a `max` above its own; `tests/features_vectors.rs` runs them and
+  checks the case count. Zone-link 0.13.0's rectangles in stages have no
+  zone-link vectors; `lua::map`'s tests and `tests/lua_escort.rs` cover them.

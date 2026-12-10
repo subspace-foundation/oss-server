@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "feature-bundle",
-  "spec_version": "0.4.0",
+  "spec_version": "0.6.0",
   "description": "The [owner] table: its shape in feature.toml (parse_feature) and its fit with the module (check_feature).",
   "cases": [
     {
@@ -684,7 +684,7 @@
     },
     {
       "id": "owner-staged-regions",
-      "description": "A staged_regions setting cannot be an owner setting.",
+      "description": "Since 0.6.0 a staged_regions setting may be an owner setting; min and max count its stages.",
       "section": "owner",
       "op": "check_feature",
       "input": {
@@ -692,14 +692,70 @@
       },
       "expect": {
         "ok": {
+          "valid": true,
+          "archive_sha256_hex": "14af4d2620b96ff8b927131f4c938bfff1be13871463dfe32962e236d233e06e",
+          "feature": {
+            "id": "example.owner-check",
+            "version": "1.0.0",
+            "name": "Owner check",
+            "summary": "A module for checking owner tables.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": "server/",
+            "pack": null,
+            "requires": {
+              "server_api": ">=0.4",
+              "client_api": null,
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ]
+            },
+            "migrate": {},
+            "owner": {
+              "settings": {
+                "Stages": {
+                  "min": 2,
+                  "max": 4
+                }
+              }
+            }
+          },
+          "module": {
+            "id": "owner_check",
+            "version": "1.0.0",
+            "api": "0.4.0"
+          },
+          "pack": null
+        }
+      }
+    },
+    {
+      "id": "owner-staged-outside-range",
+      "description": "max above the stage count a staged_regions setting allows (16, its own default): an owner limit only narrows.",
+      "section": "owner",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/owner-staged-range.feature.zip"
+      },
+      "expect": {
+        "ok": {
           "valid": false,
           "code": "owner_mismatch",
           "where": "owner.settings",
-          "message": "[owner] settings \"Stages\" does not fit the module: a staged_regions setting cannot be an owner setting."
+          "message": "[owner] settings \"Stages\" does not fit the module: max is outside the setting's own range."
         }
       },
       "tags": [
-        "negative"
+        "negative",
+        "security"
       ]
     },
     {

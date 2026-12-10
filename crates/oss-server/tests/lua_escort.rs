@@ -458,6 +458,38 @@ fn the_module_runs_with_no_warnings() {
     h.assert_running(a);
 }
 
+/// Rectangles in staged spawns, as an arena's owner sets them (zone-link
+/// 0.13.0): the module reads them as regions of its own, with no warnings,
+/// and each side is put at its first stage's rectangle. Both rectangles are
+/// on the beacon's route, where there are no walls.
+#[test]
+fn rectangles_in_staged_spawns_are_where_each_side_starts() {
+    let dir = zone(
+        "AttackerSpawns = rect:420,512,421,513; AttackForward\n\
+         DefenderSpawns = rect:470,470,471,471; DefendSecond; DefendThird; DefendLast\n",
+    );
+    let mut h = H::new(&dir);
+    let att = h.join("alpha-tester", false, Some(0));
+    let def = h.join("beta-tester", false, Some(1));
+    h.assert_running(att);
+    h.take(att);
+    h.take(def);
+    h.command(att, "?escortrestart");
+    let inside = |(x1, y1, x2, y2): (i16, i16, i16, i16), (x, y): (i16, i16)| {
+        (x1..=x2).contains(&x) && (y1..=y2).contains(&y)
+    };
+    let warps = h.take(att).warps;
+    assert!(
+        warps.iter().any(|&w| inside((420, 512, 421, 513), w)),
+        "{warps:?}"
+    );
+    let warps = h.take(def).warps;
+    assert!(
+        warps.iter().any(|&w| inside((470, 470, 471, 471), w)),
+        "{warps:?}"
+    );
+}
+
 /// Every checkpoint is a HUD marker after the beacon's, so a route with
 /// more checkpoints than markers keeps the first 14 and the end.
 #[test]
