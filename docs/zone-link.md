@@ -6,8 +6,8 @@ implements the `zone-link` 0.5.0 spec of
 [subspace-extensions](https://github.com/subspace-foundation/subspace-extensions)
 (`spec/zone-link.md`), with the bot ops of 0.6.0 (`list_bots`, `set_bots`),
 with bots' skill from 0.11.0 and senses from 0.12.0,
-`zone_info`'s `play_url` from 0.7.0, owner pack ids from 0.8.0 and
-arena co-moderators from 0.10.0.
+`zone_info`'s `play_url` from 0.7.0, owner pack ids from 0.8.0,
+arena co-moderators from 0.10.0 and arena controls from 0.16.0.
 
 - **The zone dials out.** It opens a WebSocket (`wss://`) to the site and keeps
   it open. The zone opens no port and works behind NAT.
@@ -217,6 +217,14 @@ The owner, or staff, may also name co-moderators (`add_arena_comod`,
 `remove_arena_comod`), who change the arena's settings, feature settings and
 bots as the owner does, and nothing else. See
 [Co-moderators](arenaown.md#co-moderators).
+
+With `[Arenas] OwnerControls` set, the owner, co-moderators (all but the
+privacy) and staff may also run the arena: `arena_controls` reads its
+controls, `set_arena_privacy` makes it open, invite only or hidden,
+`restart_arena` restarts it now or sets a restart for later
+(`cancel_restart` drops it), and `set_arena_messages` sets a greeting and
+timed messages. `list_arenas` leaves hidden and invite-only arenas out for
+players who aren't shown them. See [Arena controls](arenaown.md#arena-controls).
 
 ### Bots
 

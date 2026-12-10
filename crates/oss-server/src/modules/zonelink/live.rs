@@ -262,6 +262,10 @@ impl ZoneView for LiveZone<'_> {
         crate::modules::arenaown::helps_active(self.zone, player, arena)
     }
 
+    fn listed_for(&mut self, player: &str, arena: &str) -> bool {
+        crate::modules::arenaown::controls::listed_by_name(self.zone, player, arena)
+    }
+
     fn owns_any_active(&mut self, player: &str) -> bool {
         crate::modules::arenaown::owns_any_active(self.zone, player)
     }
