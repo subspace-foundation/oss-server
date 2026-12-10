@@ -855,7 +855,15 @@ fn fill(name: &str, own: &BTreeMap<String, String>, sh: &mut Shared, v: &ArenaVi
         .cloned()
         .collect();
     sh.flags_taken = v.flag_owner.as_deref().is_some_and(|o| o != name);
-    sh.regions = v.regions.clone();
+    sh.regions = if sh.owner_regions.is_empty() {
+        v.regions.clone()
+    } else {
+        let mut all = (*v.regions).clone();
+        for (n, r) in &sh.owner_regions {
+            all.insert(n.clone(), r.clone());
+        }
+        Rc::new(all)
+    };
     sh.module = name.to_owned();
     sh.access = match v.grants.get(name) {
         Some(granted) => granted.clone(),

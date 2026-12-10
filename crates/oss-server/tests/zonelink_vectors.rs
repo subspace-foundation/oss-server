@@ -137,6 +137,7 @@ fn owner_policy(i: &Value) -> OwnerPolicy {
         "FilesMax" => get("files_max"),
         "FileMaxBytes" => get("file_max_bytes"),
         "Sources" => get("sources"),
+        "FeaturesMax" => get("features_max"),
         _ => None,
     });
     policy
@@ -513,7 +514,7 @@ fn owner_answer(i: &Value) -> Value {
         Some(n) if !early => {
             let n = n.to_ascii_lowercase();
             let c = w.content(&n);
-            writes::content_json(&policy, &n, c.as_ref())
+            writes::content_json(&policy, &n, c.as_ref(), Vec::new())
         }
         _ => Value::Null,
     };
@@ -581,30 +582,6 @@ fn blank(f: &mut Frame) {
     }
 }
 
-/// The cases that need owner packs, which this zone doesn't offer yet: a
-/// session's pack list can't drop a pack, so an owner pack would reach every
-/// player online, not only its arena's. `pack` in `OwnerWrites` is ignored,
-/// so `set_arena_pack` is `forbidden` and `zone_info` doesn't list it.
-const OWNER_PACK_CASES: &[&str] = &[
-    "ow-requested",
-    "ow-busy",
-    "ow-per-minute",
-    "ow-per-minute-edge",
-    "ow-per-minute-not-events",
-    "ow-per-minute-zero",
-    "ow-per-minute-after-state",
-    "ow-pack",
-    "ow-pack-served-same",
-    "ow-pack-served-other",
-    "ow-pack-listed",
-    "ow-pack-not-cosmetic",
-    "ow-pack-scripts",
-    "ow-pack-not-zip",
-    "ow-pack-hash",
-    "ow-pack-remove",
-    "ow-zone-info-owner-policy",
-];
-
 /// The arena ownership vectors (zone-link 0.3.0 and 0.3.1): frames,
 /// catching up, and every `answer` case but the owners' feature ops, which
 /// run against a features store in `zonelink_features_vectors`.
@@ -627,13 +604,8 @@ fn arena_vectors() {
             ));
         }
     };
-    let mut not_offered = 0;
     for c in &cases {
         let i = &c["input"];
-        if OWNER_PACK_CASES.contains(&c["id"].as_str().expect("id")) {
-            not_offered += 1;
-            continue;
-        }
         match c["op"].as_str().expect("op") {
             "parse_frame" => {
                 let max = i["max_bytes"]
@@ -724,10 +696,5 @@ fn arena_vectors() {
         failed.len(),
         failed.join("\n")
     );
-    assert_eq!(not_offered, OWNER_PACK_CASES.len());
-    assert_eq!(
-        ran,
-        276 - 12 - OWNER_PACK_CASES.len(),
-        "the owners' feature ops run elsewhere"
-    );
+    assert_eq!(ran, 276 - 12, "the owners' feature ops run elsewhere");
 }

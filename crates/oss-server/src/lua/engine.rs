@@ -335,9 +335,18 @@ fn read_settings(
     };
     let m = m?;
     let read = {
-        let sh = shared.borrow();
+        let mut sh = shared.borrow_mut();
+        // an owner's rectangle is a region of the module's own
+        let mut own = super::map::Regions::new();
+        let config = super::map::with_rects(&m, &sh.config, &mut own);
+        let mut all = (*sh.regions).clone();
+        for (name, r) in &own {
+            all.insert(name.clone(), r.clone());
+        }
+        sh.owner_regions = own;
+        sh.regions = Rc::new(all);
         let names = sh.regions.keys().cloned().collect();
-        settings::read(&m, &sh.config, &names)?
+        settings::read(&m, &config, &names)?
     };
     shared.borrow_mut().settings = read.values;
     Ok(read

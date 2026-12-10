@@ -1271,7 +1271,24 @@ pub fn check_feature(bytes: &[u8]) -> Result<CheckedBundle, Problem> {
             .map_err(|p| Problem::new(p.code, p.at.as_deref(), p.message))?;
         files.insert(e.name.clone(), data);
     }
-    let manifest_text = std::str::from_utf8(&files["feature.toml"]).map_err(|_| {
+    check_files(files, sha256(bytes))
+}
+
+/// Steps 9 on of [`check_feature`], on a bundle's files already read: an
+/// installed bundle's unpacked folder is checked again this way, its
+/// archive's checks having passed when it was installed.
+pub fn check_files(
+    files: BTreeMap<String, Vec<u8>>,
+    archive_sha256: [u8; 32],
+) -> Result<CheckedBundle, Problem> {
+    let Some(manifest) = files.get("feature.toml") else {
+        return Err(Problem::new(
+            "missing_manifest",
+            None,
+            "The bundle has no feature.toml at its root.".into(),
+        ));
+    };
+    let manifest_text = std::str::from_utf8(manifest).map_err(|_| {
         Problem::new(
             "toml_syntax",
             Some("feature.toml"),
@@ -1339,7 +1356,7 @@ pub fn check_feature(bytes: &[u8]) -> Result<CheckedBundle, Problem> {
         Some(p) => Some(check_pack(p, &files)?),
     };
     Ok(CheckedBundle {
-        archive_sha256: sha256(bytes),
+        archive_sha256,
         feature,
         module,
         pack,

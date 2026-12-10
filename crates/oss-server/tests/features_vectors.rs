@@ -23,11 +23,6 @@ const PACK_ONLY: &[&str] = &[
     "owner-pack-only-settings",
 ];
 
-/// A vector that contradicts TOML itself, skipped until the spec fixes it:
-/// its `owner = "yes"` comes after `[requires]`, so TOML reads it as
-/// `requires.owner` (`unknown_key`), not a top-level `owner`.
-const MISWRITTEN: &[&str] = &["owner-not-table"];
-
 fn vectors(name: &str) -> (Vec<Value>, PathBuf) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/extensions");
     let text = std::fs::read_to_string(dir.join("feature-bundle").join(name)).expect("vectors");
@@ -153,9 +148,6 @@ fn run_bundle_cases(name: &str, count: usize) -> usize {
         let id = c["id"].as_str().expect("id");
         if PACK_ONLY.contains(&id) {
             skipped += 1;
-            continue;
-        }
-        if MISWRITTEN.contains(&id) {
             continue;
         }
         let got = match c["op"].as_str().expect("op") {

@@ -369,7 +369,16 @@ pub struct Event {
 }
 
 /// What a `changed` event's `change` may say it changed.
-pub const CHANGES: &[&str] = &["settings", "map", "file_added", "file_removed", "pack"];
+pub const CHANGES: &[&str] = &[
+    "settings",
+    "map",
+    "file_added",
+    "file_removed",
+    "pack",
+    "feature_installed",
+    "feature_settings",
+    "feature_removed",
+];
 
 impl Event {
     /// Whether every member is in range (`arena_event`'s `event`).

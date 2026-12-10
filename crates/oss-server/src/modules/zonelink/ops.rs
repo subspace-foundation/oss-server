@@ -16,13 +16,14 @@ pub const OPS: &[&str] = &[
     "get_map",
     "list_files",
 ];
-/// Every op this version offers: the read ops, the feature ops, then the
-/// arena ops.
+/// Every op this version offers: the read ops, the feature ops, the arena
+/// ops, the owner writes, then the owner feature ops.
 pub fn all_ops() -> Vec<&'static str> {
     OPS.iter()
         .chain(super::features::OPS.iter())
         .chain(super::arenas::OPS.iter())
         .chain(super::writes::OPS.iter())
+        .chain(super::writes::FEATURE_OPS.iter())
         .copied()
         .collect()
 }

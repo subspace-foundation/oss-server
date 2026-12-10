@@ -97,6 +97,21 @@ pub struct Record {
     pub uses: Uses,
     /// Target (`zone` or an arena) → key → value.
     pub settings: BTreeMap<String, BTreeMap<String, String>>,
+    /// The arenas it is an owner feature of (zone-link 0.5.0), in the order
+    /// first installed: there its pack is always Optional, and only to
+    /// players entering or in the arena when no other arena lists it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owner_arenas: Vec<String>,
+}
+
+impl Record {
+    /// Whether its pack is offered only as an owner arena's: it runs in
+    /// owner arenas only.
+    pub fn arena_only_pack(&self) -> bool {
+        self.scope == "arena"
+            && !self.owner_arenas.is_empty()
+            && self.arenas.iter().all(|a| self.owner_arenas.contains(a))
+    }
 }
 
 /// `[uses]` in a record.
