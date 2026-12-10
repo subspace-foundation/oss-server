@@ -165,6 +165,19 @@ pub const FILES: &[(&str, &[u8])] = &[
         "conf/svs/svs.conf",
         include_bytes!("../../../zone/conf/svs/svs.conf"),
     ),
+    // the base duel example module; no arena runs it by default
+    (
+        "lua/base-duel/README.md",
+        include_bytes!("../../../examples/lua/base-duel/README.md"),
+    ),
+    (
+        "lua/base-duel/main.lua",
+        include_bytes!("../../../examples/lua/base-duel/main.lua"),
+    ),
+    (
+        "lua/base-duel/module.toml",
+        include_bytes!("../../../examples/lua/base-duel/module.toml"),
+    ),
     // the capture the flag example module; no arena runs it by default
     (
         "lua/ctf/README.md",
