@@ -14,6 +14,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 use super::live::LiveZone;
 use super::proto::{self, Claim, ErrorObj, Frame, Software};
+use super::serve::{self, Link, Req};
 use super::store::Stored;
 use super::{Ctl, LinkConfig, Shared, Status, ops};
 use crate::player::PlayerId;
@@ -87,7 +88,7 @@ pub(crate) fn connector_for(scheme: Option<&str>) -> Result<tokio_tungstenite::C
 // key exchange; the alternative provider needs cmake and a C toolchain to
 // build, which the server's build doesn't otherwise need.
 #[allow(deprecated)]
-fn tls() -> Result<rustls::ClientConfig, String> {
+pub(crate) fn tls() -> Result<rustls::ClientConfig, String> {
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
@@ -274,7 +275,7 @@ async fn session(
     let hello = Frame::Hello {
         protocol: proto::PROTOCOL,
         software: software(),
-        ops: ops::OPS.iter().map(|s| (*s).to_owned()).collect(),
+        ops: ops::all_ops().into_iter().map(str::to_owned).collect(),
         scopes: cfg.scopes.clone(),
         zone_id: stored.as_ref().map(|s| s.zone_id.clone()),
         claim: match (&stored, &*claim) {
@@ -525,6 +526,29 @@ fn dispatch(
 ) {
     let busy = in_flight.fetch_add(1, Ordering::SeqCst);
     let bindings = super::bindings(shared);
+    if super::features::OPS.contains(&op.as_str()) {
+        let link = Link {
+            game: Arc::new(handle.clone()),
+            scopes: cfg.scopes.clone(),
+            bindings,
+            changing: lock(shared).changing.clone(),
+        };
+        let (flight, tx) = (in_flight.clone(), out.clone());
+        let emit: serve::Emit = Arc::new(move |f| {
+            let _ = tx.send(f);
+        });
+        let req = Req {
+            id,
+            op,
+            binding,
+            args,
+            in_flight: busy,
+        };
+        serve::spawn(link, req, emit, move || {
+            flight.fetch_sub(1, Ordering::SeqCst);
+        });
+        return;
+    }
     let scopes = cfg.scopes.clone();
     let flight = in_flight.clone();
     let tx = out.clone();

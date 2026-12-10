@@ -21,10 +21,15 @@ check the same cases; `tests/extension.rs` checks the case count.
   counts.
 
 The frame codec's own vectors run in oss-core (`oss-proto`).
-- `zone-link/` (copied from the spec branch adding zone-link 0.1.0, draft):
+- `zone-link/` and `fixtures/zone-link/` (copied at commit
+  `db3d6193e4284d7935dae6b82bfd15245d0e46b1`, zone-link 0.2.1):
   `parse_frame`, `normalize_code`, `auth_proof` and `answer`, which
   `oss_server::modules::zonelink::{proto, ops}` implement;
-  `tests/zonelink_vectors.rs` runs them and checks the case counts.
+  `tests/zonelink_vectors.rs` runs them and checks the case counts. The
+  feature ops (`features.json`, and the `answer.json` cases with a features
+  store) run against a real zone and the features store, through
+  `zonelink::serve`, in `tests/zonelink_features_vectors.rs`, which also runs
+  `zone_facts.json` as a site reads the zone's `zone_info`.
 - `hill/messages.json` (copied from the spec branch adding hill 0.1.0, draft):
   `decode` and `encode`, which `oss_server::modules::hill::codec` implements;
   `tests/hill.rs` runs them and checks the case count.
@@ -41,6 +46,10 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `c4d3b049aea543111720f60592854e628aa49319`, lua-server-api 0.4.0): the `run` operation and
   `parse_settings`, which `oss_server::lua::settings::parse_settings`
   implements; `tests/lua_vectors.rs` runs them and checks the case counts.
+- `lua-server-api/api-0-7.json` and `settings.json` (copied at commit
+  `db3d6193e4284d7935dae6b82bfd15245d0e46b1`, lua-server-api 0.7.0): large
+  sends, `items.info` and `ledger.transact`; `tests/lua_vectors.rs` runs them
+  and checks the case counts.
 - `lua-sandbox/*.json` and `fixtures/lua-sandbox/*.lua` (copied at commit
   `d257c9ef748ff1692e3a26f898f134b2a1af270c`, lua-sandbox 0.2.0): the `run` operation with
   the `common` profile, which every profile must pass; `tests/lua_vectors.rs`

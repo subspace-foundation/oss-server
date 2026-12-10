@@ -1,5 +1,6 @@
 //! The globals `lua-server-api` 0.5.0 adds: `wallet` and `items`, which go
-//! through the zone's native ledger, and `pstore`, per-player data.
+//! through the zone's native ledger, and `pstore`, per-player data; and
+//! 0.7.0's `items.info` and `ledger.transact`.
 //!
 //! A module never writes a balance. A call is checked, in the order of the
 //! spec's codes, against the zone's ledger itself (a [`Store`]: the `items`
@@ -35,6 +36,8 @@ pub const MAX_COUNT: i64 = 65535;
 pub const MAX_PSTORE: usize = 4096;
 /// The longest per-player data key.
 pub const MAX_PSTORE_KEY: usize = 64;
+/// The most steps one transaction may have.
+pub const MAX_STEPS: usize = 16;
 /// The notice kinds, in `shop` reason order.
 pub const NOTICE_KINDS: [&str; 5] = ["other", "kill", "play_time", "objective", "staff"];
 
@@ -179,6 +182,12 @@ pub trait Store: std::fmt::Debug {
     /// row with the module and reason, in one transaction, then counts it
     /// in the windows. `Err` if it couldn't be stored; nothing changed then.
     fn commit(&mut self, c: &Commit) -> Result<(), String>;
+    /// The item's number in the zone's catalogue, if it has `key`.
+    fn id(&self, key: &str) -> Option<u16>;
+    /// Stores `cs` in order, each against the state the earlier ones leave,
+    /// all in one transaction or none, one row each, the rows sharing a
+    /// `txn` id no other transaction has; returns the id.
+    fn commit_all(&mut self, cs: &[Commit]) -> Result<i64, String>;
 }
 
 /// An in-memory ledger: the conformance tests' (`host.ledger`).
@@ -192,6 +201,11 @@ pub struct Book {
     pub purses: BTreeMap<u16, Purse>,
     /// Changes, by module and [`Purse::name`].
     pub moves: HashMap<(String, String), Vec<Move>>,
+    /// Item key → its number; empty: the catalogue's keys numbered in
+    /// order from 1.
+    pub ids: BTreeMap<String, u16>,
+    /// Transactions stored so far: the last `txn` id.
+    pub txns: i64,
 }
 
 impl Store for Book {
@@ -213,16 +227,40 @@ impl Store for Book {
     }
 
     fn commit(&mut self, c: &Commit) -> Result<(), String> {
+        self.store(std::slice::from_ref(c))
+    }
+
+    fn id(&self, key: &str) -> Option<u16> {
+        if !self.ids.is_empty() {
+            return self.ids.get(key).copied();
+        }
+        let i = self.catalog.keys().position(|k| k == key)?;
+        u16::try_from(i + 1).ok()
+    }
+
+    fn commit_all(&mut self, cs: &[Commit]) -> Result<i64, String> {
+        self.store(cs)?;
+        self.txns += 1;
+        Ok(self.txns)
+    }
+}
+
+impl Book {
+    /// Applies `cs` in order, all or none.
+    fn store(&mut self, cs: &[Commit]) -> Result<(), String> {
         if self.fail {
             return Err("the test ledger fails".into());
         }
-        let p = self.purses.get_mut(&c.pid).ok_or("no wallet")?;
-        let name = p.name.clone();
-        let mv = apply(p, c)?;
-        self.moves
-            .entry((c.module.clone(), name))
-            .or_default()
-            .push(mv);
+        let mut purses = self.purses.clone();
+        let mut moves = Vec::with_capacity(cs.len());
+        for c in cs {
+            let p = purses.get_mut(&c.pid).ok_or("no wallet")?;
+            moves.push(((c.module.clone(), p.name.clone()), apply(p, c)?));
+        }
+        self.purses = purses;
+        for (k, mv) in moves {
+            self.moves.entry(k).or_default().push(mv);
+        }
         Ok(())
     }
 }
@@ -335,17 +373,40 @@ enum Answer {
     Count(u16),
 }
 
-/// Checks a call against the store and, if it passes and changes something,
-/// stores it there and records it. `now` is host time.
-fn call(
-    sh: &mut Shared,
-    (v, host): (&Rc<RefCell<Version>>, &Host),
-    now: u64,
+/// What one call or step comes to once checked.
+enum Checked {
+    /// A call that changes nothing by its kind: `get`, `count`.
+    Read(Answer),
+    /// A change that would move nothing (a credit to a full balance).
+    Nothing,
+    /// A change to store.
+    Change(Commit),
+}
+
+/// What a call or a transaction has checked so far: the purses as its
+/// earlier steps leave them, what each player's steps moved per direction
+/// (for the cap), and what they moved per stored name (for the hourly
+/// limits).
+#[derive(Default)]
+struct Draft {
+    purses: HashMap<u16, Purse>,
+    capped: HashMap<(u16, u8), (u64, u64, u64)>,
+    moved: HashMap<String, Move>,
+}
+
+/// Checks one call or step against the store and `d`, in the order of the
+/// spec's codes up to `rate`, and on a change applies it to `d`. `t` is the
+/// store's clock.
+fn check(
+    sh: &Shared,
+    store: &mut dyn Store,
+    d: &mut Draft,
+    t: i64,
     pid: i64,
-    (op, reason, notice): (&Op, &str, Option<Notice>),
-) -> Result<Answer, &'static str> {
+    (op, reason): (&Op, &str),
+) -> Result<Checked, &'static str> {
     // not_allowed
-    let Some(access) = sh.access.clone() else {
+    let Some(access) = sh.access.as_ref() else {
         return Err("not_allowed");
     };
     let zero = match op {
@@ -364,10 +425,6 @@ fn call(
     {
         return Err("not_allowed");
     }
-    let Some(store) = sh.ledger.clone() else {
-        return Err("not_allowed");
-    };
-    let mut store = store.borrow_mut();
     if !sh.here {
         return Err("not_here");
     }
@@ -378,9 +435,13 @@ fn call(
     let Some((pid, cur_ship)) = player.map(|pl| (pl.pid, pl.ship)) else {
         return Err("no_wallet");
     };
-    let Some(purse) = store.purse(pid) else {
-        return Err("no_wallet");
+    let purse = match d.purses.entry(pid) {
+        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+        std::collections::hash_map::Entry::Vacant(e) => {
+            e.insert(store.purse(pid).ok_or("no_wallet")?)
+        }
     };
+    let purse = &*purse;
     let most = match op.key() {
         Some(k) => store.most(k).ok_or("unknown_item")?,
         None => 0,
@@ -395,18 +456,22 @@ fn call(
         .and_then(|k| purse.hulls.get(usize::from(ship))?.get(k).copied())
         .unwrap_or(0);
     match op {
-        Op::Get => return Ok(Answer::Pair(purse.money, purse.exp)),
-        Op::Count(..) => return Ok(Answer::Count(held)),
+        Op::Get => return Ok(Checked::Read(Answer::Pair(purse.money, purse.exp))),
+        Op::Count(..) => return Ok(Checked::Read(Answer::Count(held))),
         _ => {}
     }
-    // cap
-    let cap = sh.cap;
-    let over = match op {
-        Op::Credit(m, e) | Op::Debit(m, e) => *m > cap.money || *e > cap.exp,
-        Op::Give(_, n, _) | Op::Take(_, n, _) => u32::from(*n) > cap.items,
-        _ => false,
+    // cap: per player and direction, over every step so far (0.7.0)
+    let (dir, add) = match op {
+        Op::Credit(m, e) => (0, (u64::from(*m), u64::from(*e), 0)),
+        Op::Debit(m, e) => (1, (u64::from(*m), u64::from(*e), 0)),
+        Op::Give(_, n, _) => (2, (0, 0, u64::from(*n))),
+        Op::Take(_, n, _) => (3, (0, 0, u64::from(*n))),
+        Op::Get | Op::Count(..) => return Err("no_wallet"),
     };
-    if over {
+    let sum = d.capped.get(&(pid, dir)).copied().unwrap_or_default();
+    let sum = (sum.0 + add.0, sum.1 + add.1, sum.2 + add.2);
+    let cap = sh.cap;
+    if sum.0 > u64::from(cap.money) || sum.1 > u64::from(cap.exp) || sum.2 > u64::from(cap.items) {
         return Err("cap");
     }
     // short, full
@@ -425,7 +490,8 @@ fn call(
             let ae = purse.exp.saturating_add(*e) - purse.exp;
             if (am, ae) == (0, 0) {
                 // nothing to add: no change, no row, no count
-                return Ok(Answer::Pair(0, 0));
+                d.capped.insert((pid, dir), sum);
+                return Ok(Checked::Nothing);
             }
             Change::Wallet {
                 money: i64::from(am),
@@ -447,10 +513,8 @@ fn call(
         }
         Op::Get | Op::Count(..) => return Err("no_wallet"),
     };
-    // rate
-    let t = store.now(now);
-    let mut sum = store.window(&sh.module, &purse.name, t);
-    let mut probe = purse.clone();
+    // rate: the store's window, the earlier steps, and this one
+    let name = purse.name.clone();
     let c = Commit {
         pid,
         module: sh.module.clone(),
@@ -458,33 +522,50 @@ fn call(
         at: t,
         change,
     };
-    sum.add(&apply(&mut probe, &c).map_err(|_| "failed")?);
+    let mut after = purse.clone();
+    let mv = apply(&mut after, &c).map_err(|_| "failed")?;
+    let mut total = store.window(&sh.module, &name, t);
+    let mut moved = d.moved.get(&name).copied().unwrap_or_default();
+    moved.add(&mv);
+    total.add(&moved);
     let earn = u64::from(access.earn_per_player_hour);
     let spend = u64::from(access.spend_per_player_hour);
-    if sum.earned_money > earn
-        || sum.earned_exp > earn
-        || sum.spent_money > spend
-        || sum.spent_exp > spend
-        || sum.given > u64::from(access.items_per_player_hour)
+    if total.earned_money > earn
+        || total.earned_exp > earn
+        || total.spent_money > spend
+        || total.spent_exp > spend
+        || total.given > u64::from(access.items_per_player_hour)
     {
         return Err("rate");
     }
-    // busy
+    d.capped.insert((pid, dir), sum);
+    d.moved.insert(name, moved);
+    d.purses.insert(pid, after);
+    Ok(Checked::Change(c))
+}
+
+/// Drops changes older than [`SECOND_MS`] and answers whether `n` more fit
+/// in [`CHANGES_PER_SECOND`].
+fn room(sh: &mut Shared, now: u64, n: usize) -> bool {
     while sh.changes.front().is_some_and(|&at| at + SECOND_MS <= now) {
         sh.changes.pop_front();
     }
-    if sh.changes.len() >= CHANGES_PER_SECOND {
-        return Err("busy");
-    }
-    // failed
-    if let Err(e) = store.commit(&c) {
-        tracing::warn!(target: "lua", module = %sh.module, pid, "ledger change not stored: {e}");
-        sh.failures.push(c.reason);
-        return Err("failed");
-    }
-    sh.changes.push_back(now);
-    sh.used_ledger = true;
-    let Commit { reason, change, .. } = c;
+    sh.changes.len() + n <= CHANGES_PER_SECOND
+}
+
+/// Records a stored change for the host to tell the player.
+fn told(
+    (v, host): (&Rc<RefCell<Version>>, &Host),
+    c: Commit,
+    notice: Option<Notice>,
+    txn: Option<i64>,
+) -> Answer {
+    let Commit {
+        pid,
+        reason,
+        change,
+        ..
+    } = c;
     match change {
         Change::Wallet { money, exp } => {
             record(
@@ -496,12 +577,13 @@ fn call(
                     exp,
                     reason,
                     notice,
+                    txn,
                 },
             );
-            Ok(Answer::Pair(
+            Answer::Pair(
                 u32::try_from(money.unsigned_abs()).unwrap_or(0),
                 u32::try_from(exp.unsigned_abs()).unwrap_or(0),
-            ))
+            )
         }
         Change::Item {
             key,
@@ -519,10 +601,167 @@ fn call(
                     delta,
                     count,
                     reason,
+                    txn,
                 },
             );
-            Ok(Answer::Count(count))
+            Answer::Count(count)
         }
+    }
+}
+
+/// Checks a call against the store and, if it passes and changes something,
+/// stores it there and records it. `now` is host time.
+fn call(
+    sh: &mut Shared,
+    vh: (&Rc<RefCell<Version>>, &Host),
+    now: u64,
+    pid: i64,
+    (op, reason, notice): (&Op, &str, Option<Notice>),
+) -> Result<Answer, &'static str> {
+    if sh.access.is_none() {
+        return Err("not_allowed");
+    }
+    let Some(store) = sh.ledger.clone() else {
+        return Err("not_allowed");
+    };
+    let mut store = store.borrow_mut();
+    let t = store.now(now);
+    let c = match check(sh, &mut *store, &mut Draft::default(), t, pid, (op, reason))? {
+        Checked::Read(a) => return Ok(a),
+        Checked::Nothing => return Ok(Answer::Pair(0, 0)),
+        Checked::Change(c) => c,
+    };
+    // busy
+    if !room(sh, now, 1) {
+        return Err("busy");
+    }
+    // failed
+    if let Err(e) = store.commit(&c) {
+        tracing::warn!(target: "lua", module = %sh.module, pid = c.pid, "ledger change not stored: {e}");
+        sh.failures.push(c.reason);
+        return Err("failed");
+    }
+    sh.changes.push_back(now);
+    sh.used_ledger = true;
+    Ok(told(vh, c, notice, None))
+}
+
+/// How a transaction was refused: the code, and the 1-based step for a
+/// step's refusal.
+type Refusal = (&'static str, Option<usize>);
+
+/// `ledger.transact` (0.7.0): checks every step in order against the state
+/// the earlier ones leave, then the 20-per-second limit with each changing
+/// step as one call, then stores them all in one transaction, or nothing.
+fn transact(
+    sh: &mut Shared,
+    vh: (&Rc<RefCell<Version>>, &Host),
+    now: u64,
+    steps: &[(i64, Op)],
+    (reason, notice): (&str, Option<Notice>),
+) -> Result<(), Refusal> {
+    let store = match (&sh.access, sh.ledger.clone()) {
+        (Some(_), Some(s)) => s,
+        _ => return Err(("not_allowed", Some(1))),
+    };
+    let mut store = store.borrow_mut();
+    let t = store.now(now);
+    let mut d = Draft::default();
+    let mut commits = Vec::with_capacity(steps.len());
+    for (i, (pid, op)) in steps.iter().enumerate() {
+        match check(sh, &mut *store, &mut d, t, *pid, (op, reason)) {
+            Ok(Checked::Change(c)) => commits.push(c),
+            Ok(_) => {}
+            Err(code) => return Err((code, Some(i + 1))),
+        }
+    }
+    // busy: every changing step is a call; a transaction changing nothing
+    // is one
+    let n = commits.len().max(1);
+    if !room(sh, now, n) {
+        return Err(("busy", None));
+    }
+    if commits.is_empty() {
+        sh.changes.push_back(now);
+        return Ok(());
+    }
+    // failed
+    let txn = match store.commit_all(&commits) {
+        Ok(txn) => txn,
+        Err(e) => {
+            tracing::warn!(target: "lua", module = %sh.module, "ledger transaction not stored: {e}");
+            sh.failures.push(reason.to_owned());
+            return Err(("failed", None));
+        }
+    };
+    drop(store);
+    sh.changes.extend(std::iter::repeat_n(now, n));
+    sh.used_ledger = true;
+    for c in commits {
+        let note = matches!(c.change, Change::Wallet { .. })
+            .then(|| notice.clone())
+            .flatten();
+        told(vh, c, note, Some(txn));
+    }
+    Ok(())
+}
+
+/// One `ledger.transact` step, checked as its single call's arguments are.
+fn step(v: &LuaValue) -> mlua::Result<(i64, Op)> {
+    let LuaValue::Table(t) = v else {
+        return Err(runtime("each step must be a table"));
+    };
+    let op = t.raw_get::<LuaValue>("op")?;
+    let op = string(&op, "the step's op")?;
+    let p = pid(&t.raw_get::<LuaValue>("pid")?)?;
+    let op = match op.as_slice() {
+        b"credit" | b"debit" => {
+            let (m, e) = amounts(&t.raw_get::<LuaValue>("amounts")?)?;
+            if op.as_slice() == b"credit" {
+                Op::Credit(m, e)
+            } else {
+                Op::Debit(m, e)
+            }
+        }
+        b"give" | b"take" => {
+            let k = item_key(&t.raw_get::<LuaValue>("key")?)?;
+            let n = count(&t.raw_get::<LuaValue>("count")?)?;
+            let s = ship(&t.raw_get::<LuaValue>("ship")?)?;
+            if op.as_slice() == b"give" {
+                Op::Give(k, n, s)
+            } else {
+                Op::Take(k, n, s)
+            }
+        }
+        _ => return Err(runtime("a step's op is credit, debit, give or take")),
+    };
+    Ok((p, op))
+}
+
+/// `ledger.transact`'s steps: a list of 1 to [`MAX_STEPS`] tables.
+fn steps(v: &LuaValue) -> mlua::Result<Vec<(i64, Op)>> {
+    let LuaValue::Table(t) = v else {
+        return Err(runtime("the steps must be a list"));
+    };
+    let n = t.raw_len();
+    if n == 0 || n > MAX_STEPS || t.clone().pairs::<LuaValue, LuaValue>().count() != n {
+        return Err(runtime(format!(
+            "the steps must be a list of 1 to {MAX_STEPS} tables"
+        )));
+    }
+    (1..=n).map(|i| step(&t.raw_get::<LuaValue>(i)?)).collect()
+}
+
+/// `items.info` (0.7.0): the item's number and most per hull.
+fn info(sh: &Shared, key: &str) -> Result<(u16, u16), &'static str> {
+    let ok = sh.access.as_ref().is_some_and(|a| a.items.contains(key));
+    let (true, Some(store)) = (ok, sh.ledger.clone()) else {
+        return Err("not_allowed");
+    };
+    let store = store.borrow();
+    match (store.id(key), store.most(key)) {
+        (Some(id), Some(most)) => Ok((id, most)),
+        _ => Err("unknown_item"),
     }
 }
 
@@ -680,8 +919,51 @@ pub(crate) fn install(api: &ServerApi, lua: &Lua, env: &Table, host: &Host) -> m
             Ok((op, reason(&a.3)?, None))
         })?,
     )?;
+    let s = api.shared.clone();
+    items.raw_set(
+        "info",
+        lua.create_function(move |lua, key: LuaValue| {
+            use mlua::IntoLuaMulti;
+            let key = item_key(&key)?;
+            match info(&s.borrow(), &key) {
+                Ok((id, most)) => {
+                    let t = lua.create_table()?;
+                    t.raw_set("id", id)?;
+                    t.raw_set("most", most)?;
+                    t.into_lua_multi(lua)
+                }
+                Err(code) => (LuaValue::Nil, code).into_lua_multi(lua),
+            }
+        })?,
+    )?;
     env.raw_set("wallet", wallet)?;
     env.raw_set("items", items)?;
+
+    let ledger = lua.create_table()?;
+    let (s, v, h) = (api.shared.clone(), api.version.clone(), host.clone());
+    ledger.raw_set(
+        "transact",
+        lua.create_function(
+            move |lua, (list, why, note): (LuaValue, LuaValue, LuaValue)| {
+                use mlua::IntoLuaMulti;
+                let list = steps(&list)?;
+                let (why, note) = (reason(&why)?, notice(&note)?);
+                let now = h.now_ms();
+                let r = transact(&mut s.borrow_mut(), (&v, &h), now, &list, (&why, note));
+                match r {
+                    Ok(()) => true.into_lua_multi(lua),
+                    Err((code, at)) => {
+                        tracing::info!(target: "lua", module = %s.borrow().module, code, step = at, "ledger transaction refused");
+                        match at {
+                            Some(i) => (LuaValue::Nil, code, i).into_lua_multi(lua),
+                            None => (LuaValue::Nil, code).into_lua_multi(lua),
+                        }
+                    }
+                }
+            },
+        )?,
+    )?;
+    env.raw_set("ledger", ledger)?;
 
     let pstore = lua.create_table()?;
     let s = api.shared.clone();

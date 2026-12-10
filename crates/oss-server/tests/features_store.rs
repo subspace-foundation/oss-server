@@ -312,6 +312,12 @@ impl H {
 
     /// Joins `arena`; with `ext`, after the extension handshake.
     fn join_as(&mut self, name: &str, arena: &str, ext: bool) -> PlayerId {
+        self.join_with(name, arena, ext.then(Capabilities::default))
+    }
+
+    /// Joins `arena`; with `caps`, after the extension handshake offering
+    /// them.
+    fn join_with(&mut self, name: &str, arena: &str, caps: Option<Capabilities>) -> PlayerId {
         let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
         let mut buf = Vec::new();
         Login {
@@ -337,11 +343,11 @@ impl H {
         .encode(&mut buf);
         self.zone.handle_packet(p, &buf);
         self.tick(10);
-        if ext {
+        if let Some(caps) = caps {
             let caps = Frame::control(Message::Caps(Caps {
                 ext_protocol: 1,
                 api_version: 1,
-                caps: Capabilities::default(),
+                caps,
                 packs: Vec::new(),
             }));
             self.zone
@@ -734,8 +740,12 @@ fn refusals_before_the_stages() {
         h.install(install_req(b, "0.1.0")).expect_err("again").code,
         "already_installed"
     );
-    // every one wrote a line
-    assert_eq!(audit(&dir).len(), 9);
+    // only the ops that reached a stage are logged (zone-link, Audit log:
+    // those that passed authorizing); a refusal before the stages is not
+    assert_eq!(audit(&dir).len(), 6);
+    assert!(audit(&dir).iter().all(|l| l.result != "already_installed"
+        && l.result != "not_found"
+        && l.result != "bad_request"));
 }
 
 #[test]
@@ -839,8 +849,8 @@ fn an_update_migrates_settings_and_a_failed_update_keeps_the_old_version() {
             ("install_feature".to_string(), "done".to_string()),
             ("update_feature".into(), "start_failed".into()),
             ("update_feature".into(), "done".into()),
-            ("update_feature".into(), "not_newer".into()),
-        ]
+        ],
+        "not_newer is refused before the stages, so not logged"
     );
 }
 
@@ -911,7 +921,11 @@ fn remove_stops_the_module_unlists_the_pack_and_keeps_saved_data() {
         .expect("removed")
     );
     assert!(!saved.exists());
-    assert_eq!(audit(&dir).len(), 6, "one line per action");
+    assert_eq!(
+        audit(&dir).len(),
+        4,
+        "one line per action that passed authorizing (not the refusals)"
+    );
 }
 
 #[test]
@@ -957,8 +971,8 @@ fn configure_previews_and_applies() {
     let results: Vec<String> = audit(&dir).into_iter().map(|l| l.result).collect();
     assert_eq!(
         results,
-        ["done", "bad_settings", "done", "not_placed"],
-        "a preview is not logged"
+        ["done", "bad_settings", "done"],
+        "neither a preview nor a refusal before the stages is logged"
     );
 }
 
@@ -1657,5 +1671,63 @@ fn unblock_releases_held_modules_after_the_features_module_was_reloaded() {
             .iter()
             .any(|t| t == &format!("{MODULE} [no pack]: running")),
         "{status:?}"
+    );
+}
+
+/// The `PACK_LIST_ADD` frames among `packets`.
+fn list_adds<F>(packets: &[(Vec<u8>, F)]) -> Vec<ext::PackListAdd> {
+    packets
+        .iter()
+        .filter(|(d, _)| d.first() == Some(&ext::TYPE))
+        .filter_map(|(d, _)| Frame::decode(d, Via::Sized).ok())
+        .filter_map(|f| match f.message {
+            Message::PackListAdd(a) => Some(a),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_pack_list_client_hears_of_the_pack_only_once_the_install_succeeds() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join_with(
+        "list-pilot",
+        "turf",
+        Some(Capabilities {
+            pack_list: true,
+            ..Capabilities::default()
+        }),
+    );
+    h.lo.take(p);
+    let with_pack = || {
+        bundle(&Spec {
+            pack: true,
+            ..Spec::default()
+        })
+    };
+    // rolled back: never announced
+    h.says(Says::Failed);
+    let e = h
+        .install(install_req(with_pack(), "0.1.0"))
+        .expect_err("start failed");
+    assert_eq!(e.code, "start_failed");
+    h.tick(2);
+    assert!(list_adds(&h.lo.take(p)).is_empty(), "a rolled-back pack");
+    // succeeded: announced, once
+    h.says(Says::Running);
+    h.install(install_req(with_pack(), "0.1.0"))
+        .expect("installed");
+    h.tick(2);
+    let adds = list_adds(&h.lo.take(p));
+    let ids: Vec<&str> = adds
+        .iter()
+        .flat_map(|a| a.packs.iter().map(|e| e.pack.id.as_str()))
+        .collect();
+    assert_eq!(ids, [PACK], "{adds:?}");
+    assert_eq!(
+        oss_server::modules::extension::announce_catalogue(&mut h.zone),
+        0,
+        "told once"
     );
 }

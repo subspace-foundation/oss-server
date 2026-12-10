@@ -44,6 +44,7 @@ Category1 = Hull
 Category2 = Kit
 [Item1]
 Name = Test Cell
+Key = test-cell
 Description = More energy.
 Category = 1
 Buy = 300
@@ -103,6 +104,17 @@ MaximumEnergy = 1200
 A = 1
 ";
 
+/// An arena with the ledger but not the native shop (`Items:Shop = 0`).
+const LEDGER_ONLY: &str = "\
+[Modules]
+AttachModules = items
+[Items]
+Shop = 0
+[Warbird]
+InitialEnergy = 1000
+MaximumEnergy = 1500
+";
+
 struct TempDir(PathBuf);
 
 impl Drop for TempDir {
@@ -132,7 +144,7 @@ fn temp_zone() -> TempDir {
     std::fs::create_dir(&dir).expect("a directory of this name already exists");
     let owned = TempDir(dir);
     let zip = pack_zip();
-    let files: [(&str, &[u8]); 8] = [
+    let files: [(&str, &[u8]); 9] = [
         ("conf/global.conf", GLOBAL.as_bytes()),
         (
             "conf/passwd.conf",
@@ -146,6 +158,7 @@ fn temp_zone() -> TempDir {
         ("arenas/(default)/arena.conf", ARENA.as_bytes()),
         ("arenas/noshop/arena.conf", b"[Misc]\nA = 1\n"),
         ("arenas/rewards/arena.conf", REWARDS.as_bytes()),
+        ("arenas/ledger/arena.conf", LEDGER_ONLY.as_bytes()),
         ("packs/example.shop-1.0.0.zip", &zip),
     ];
     for (path, data) in files {
@@ -1306,5 +1319,190 @@ fn reward_deltas_beyond_i32_saturate() {
     assert_eq!(
         h.take(a).shop,
         vec![reward(i32::MIN, 0, reason::OTHER, ""), inv(0, u32::MAX)]
+    );
+}
+
+#[test]
+fn an_arena_with_the_shop_off_keeps_the_ledger_but_answers_no_shop_request() {
+    use oss_server::lua::ledger::{Change, Commit, Store};
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, Some("ledger"));
+    // entering: INVENTORY, but no CATALOG
+    let got = h.take(p);
+    assert!(!got.shop.is_empty(), "INVENTORY on entering");
+    assert!(
+        got.shop
+            .iter()
+            .all(|m| matches!(m, ShopMessage::Inventory(_))),
+        "{:?}",
+        got.shop
+    );
+    // no native answer to a shop request
+    h.data(p, &ShopMessage::CatalogReq);
+    h.buy(p, 1, 1);
+    h.sell(p, 1, 1);
+    h.data(
+        p,
+        &ShopMessage::Use {
+            req: 99,
+            item_id: 1,
+        },
+    );
+    for c in [
+        "?buy 1",
+        "?sell 1",
+        "?use 1",
+        "?shop",
+        "?iteminfo 1",
+        "?shipitems",
+    ] {
+        h.command(p, c);
+    }
+    let got = h.take(p);
+    assert!(got.shop.is_empty(), "{:?}", got.shop);
+    assert!(
+        got.chat
+            .iter()
+            .all(|l| !l.contains("Bought") && !l.contains("Test Cell")),
+        "{:?}",
+        got.chat
+    );
+    assert_eq!(h.money(p), 1000);
+    // ?money and the ledger still work
+    h.command(p, "?money");
+    assert_eq!(h.take(p).chat, vec!["You have 1000.".to_string()]);
+    assert_eq!(
+        items::add_money(&mut h.zone, p, 50, "test grant"),
+        Some(1050)
+    );
+    h.tick(1);
+    let got = h.take(p).shop;
+    assert!(
+        matches!(
+            got.as_slice(),
+            [ShopMessage::Inventory(Inventory { money: 1050, .. })]
+        ),
+        "{got:?}"
+    );
+    // a change through the ledger's Store, as a Lua module makes it: the
+    // item's effects reach the owner's settings
+    let change = Change::Item {
+        key: "test-cell".into(),
+        ship: 0,
+        delta: 1,
+        count: 1,
+    };
+    let accounts = items::accounts(&h.zone).expect("ledger");
+    {
+        let mut a = accounts.borrow_mut();
+        let t = a.now(0);
+        a.commit_all(&[Commit {
+            pid: p.0,
+            module: "shop".into(),
+            reason: "buy".into(),
+            at: t,
+            change: change.clone(),
+        }])
+        .expect("stored");
+    }
+    items::ledger_notify(&mut h.zone, p, &change, None);
+    h.tick(1);
+    let got = h.take(p);
+    assert!(matches!(got.shop.as_slice(), [ShopMessage::Inventory(_)]));
+    assert_eq!(
+        got.settings
+            .last()
+            .map(|s| setting(s, "Warbird", "InitialEnergy")),
+        Some(1200)
+    );
+}
+
+#[test]
+fn an_arena_with_the_shop_on_still_lists_its_commands() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", false, None);
+    h.take(p);
+    h.command(p, "?shop");
+    assert!(h.take(p).chat.iter().any(|l| l == "Hull:"));
+}
+
+fn rewrite(dir: &TempDir, path: &str, data: &str) {
+    // the timestamp must move even on coarse file systems
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(dir.0.join(path), data).expect("write");
+}
+
+#[test]
+fn a_reload_turns_the_native_shop_off_and_on_again() {
+    use oss_server::modules::arenaman;
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", false, None);
+    h.take(p);
+    h.command(p, "?buy cell");
+    assert!(h.take(p).chat.iter().any(|l| l.contains("Bought")));
+    assert_eq!(h.money(p), 700);
+
+    // 1 -> 0: no native trade, by command or by the pack
+    rewrite(
+        &dir,
+        "arenas/(default)/arena.conf",
+        &format!("{ARENA}[Items]\nShop = 0\n"),
+    );
+    assert!(arenaman::reload_config(&mut h.zone) > 0);
+    h.tick(1);
+    h.take(p);
+    for c in [
+        "?buy cell",
+        "?sell cell",
+        "?use cell",
+        "?shop",
+        "?iteminfo cell",
+        "?shipitems",
+    ] {
+        h.command(p, c);
+    }
+    let got = h.take(p);
+    assert!(
+        got.chat
+            .iter()
+            .all(|l| !l.contains("Bought") && !l.contains("Sold") && !l.contains("Test Cell")),
+        "{:?}",
+        got.chat
+    );
+    assert_eq!(h.money(p), 700);
+    assert_eq!(items::hull(&h.zone, p, 0).len(), 1);
+    h.command(p, "?money");
+    assert_eq!(h.take(p).chat, vec!["You have 700.".to_string()]);
+
+    // 0 -> 1: the shop answers again
+    rewrite(&dir, "arenas/(default)/arena.conf", ARENA);
+    assert!(arenaman::reload_config(&mut h.zone) > 0);
+    h.tick(1);
+    h.take(p);
+    h.command(p, "?sell cell");
+    assert!(
+        h.take(p).chat.iter().any(|l| l.contains("Sold")),
+        "selling again"
+    );
+    assert_eq!(h.money(p), 850);
+}
+
+#[test]
+fn a_ship_change_sends_no_cooldowns_where_the_shop_is_off() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, Some("ledger"));
+    h.take(p);
+    h.ship(p, 1);
+    let got = h.take(p);
+    assert!(
+        got.shop
+            .iter()
+            .all(|m| matches!(m, ShopMessage::Inventory(_))),
+        "{:?}",
+        got.shop
     );
 }
