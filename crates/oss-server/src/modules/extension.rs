@@ -824,11 +824,9 @@ fn on_arena(zone: &mut Zone, arena: ArenaId, kind: ArenaActionKind) {
                                 }
                                 None => None,
                             };
-                            let only = p.filter(|p| {
-                                zone.res
-                                    .get::<Catalog>()
-                                    .is_some_and(|c| c.arena_only.iter().any(|o| Arc::ptr_eq(o, p)))
-                            });
+                            // arena-only whenever global [Packs] doesn't
+                            // list it now, wherever the catalog keeps it
+                            let only = p.filter(|p| !listed_now(zone, p));
                             needs.only.extend(only);
                         }
                     }
@@ -912,6 +910,9 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         .get::<Catalog>()
         .map(|c| c.packs.clone())
         .unwrap_or_default();
+    // only what global [Packs] lists now: an owner arena's pack that global
+    // [Packs] once listed is arena-only again once it doesn't
+    packs.retain(|(p, _)| listed_now(zone, p));
     // required first, so they survive if the list has to be cut to fit
     packs.sort_by_key(|(_, required)| !required);
     // positions_ext, position_rate, max_datagram and compress are implemented here;

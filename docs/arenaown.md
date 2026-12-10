@@ -202,9 +202,12 @@ which only sites that ask for them (`ready.arena_changes`) are sent.
 Optional in the arena's `[Packs]` (in `owner.conf`). Its id may not be one
 the zone already names anywhere else: in `global.conf`'s `[Packs]` or
 `[Lua] Modules`, in another arena's configuration, in this arena's
-`[Lua] Modules`, or in a Lua module's manifest (`pack` or `hud`). Such an id
-is refused with `pack_conflict`, so an owner can never take over a pack the
-zone or another arena uses.
+`[Lua] Modules`, in a Lua module's manifest (`pack` or `hud`), or as an
+installed feature's pack, whatever arenas the feature is in. Such an id is
+refused with `pack_conflict`, so an owner can never take over a pack the
+zone or another arena uses. The other way round, a feature install or
+update whose bundle's pack id is an arena's owner pack is refused with
+`pack_conflict` too.
 
 ### Arena-only packs
 
@@ -240,7 +243,8 @@ signature is checked as for any install. Each arena holds at most
   named `<module id>:<key>` for that module in that arena.
 - Removing it from the last arena removes the feature, keeping its saved
   data.
-- `arena_content` lists the arena's owner features.
+- `arena_content` lists the arena's owner features, in the order they were
+  first installed in it.
 - Staff with global `zonelink_features` may do the same in any owner arena,
   and staff with `zonelink_arenas` or `zonelink_features` may remove one.
 
@@ -253,8 +257,9 @@ unchanged.
 - **The arena of a suspended or archived record still loads** for a moment
   when someone asks for it by name: nobody is let in, and the empty arena
   closes as any empty arena does.
-- **`arena_content` lists owner features by id**, not in the order they
-  were first installed in the arena, as the spec asks.
+- **The pack-id checks read the arenas' configuration and the Lua
+  manifests** from disk on each `set_arena_pack`, on the game thread. They
+  are bounded by `WritesPerMinute`.
 - **Pack-only feature bundles** are not supported yet, so the zone-link
   vectors that install one are skipped by name.
 - **A text setting keeps no spaces at its ends**: the configuration reader

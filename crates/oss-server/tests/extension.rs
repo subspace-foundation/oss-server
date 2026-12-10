@@ -1933,3 +1933,58 @@ fn an_owner_arenas_packs_go_only_to_players_entering_or_in_it() {
     assert_eq!(ids, [("example.owner-more".to_owned(), 2)]);
     assert_eq!(list_adds(&h.packets(outside)).0.len(), 0);
 }
+
+/// An owner arena's pack that global `[Packs]` listed and no longer does is
+/// arena-only again: a later login isn't offered it, entering the arena is.
+#[test]
+fn a_pack_global_packs_no_longer_lists_is_arena_only_again() {
+    let skin = pack_archive::build_archive("example.owner-skin", "1.0.0", "", &[]);
+    let records = br#"{"records": [{"name": "duel", "owner": "duel owner", "state": "active", "template": "default", "pitch": "Two ships.", "reason": null}], "log": []}"#;
+    let mut files = base_files();
+    files.retain(|(p, _)| *p != "conf/global.conf");
+    files.extend([
+        (
+            "conf/global.conf",
+            &b"[Chat]\nMessageReliable = 1\n[Packs]\nOptional = example.voice-menu 1.0.0, example.owner-skin 1.0.0\n"[..],
+        ),
+        ("packs/example.owner-skin-1.0.0.zip", &skin[..]),
+        ("data/arenas.json", &records[..]),
+        (
+            "arenas/duel/arena.conf",
+            b"[Packs]\nOptional = example.owner-skin 1.0.0\n",
+        ),
+    ]);
+    let dir = temp_zone(&files);
+    let mut h = H::with(&dir, &["arenaown"]);
+    let list_offer = Capabilities {
+        pack_list: true,
+        ..Capabilities::default()
+    };
+    let early = h.login("early-pilot");
+    let (_, lists) = handshake(&mut h, early, list_offer.clone());
+    assert_eq!(
+        listed_ids(&lists),
+        ["example.voice-menu", "example.owner-skin"],
+        "listed globally"
+    );
+
+    std::fs::write(
+        dir.0.join("conf/global.conf"),
+        b"[Chat]\nMessageReliable = 1\n[Packs]\nOptional = example.voice-menu 1.0.0\n",
+    )
+    .expect("global.conf");
+    oss_server::modules::arenaman::reload_config(&mut h.zone);
+    h.tick(5);
+    let late = h.login("late-pilot");
+    let (_, lists) = handshake(&mut h, late, list_offer);
+    assert_eq!(listed_ids(&lists), ["example.voice-menu"], "not at login");
+    assert_eq!(extension::announce_catalogue(&mut h.zone), 0);
+    h.go(late, Some("duel"));
+    assert_eq!(h.arena_name(late).as_deref(), Some("duel"));
+    let (adds, _) = list_adds(&h.packets(late));
+    let ids: Vec<_> = adds
+        .iter()
+        .flat_map(|a| a.packs.iter().map(|e| (e.pack.id.clone(), e.required)))
+        .collect();
+    assert_eq!(ids, [("example.owner-skin".to_owned(), false)]);
+}

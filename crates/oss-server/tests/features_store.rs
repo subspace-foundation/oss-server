@@ -1924,3 +1924,68 @@ fn a_pack_required_elsewhere_stays_optional_in_an_owner_arena_after_an_update() 
         "{duel}"
     );
 }
+
+/// A feature whose pack id is an owner arena's owner pack is refused
+/// (`pack_conflict`) and changes nothing: the zone finds packs by id.
+#[test]
+fn a_feature_never_takes_an_owner_packs_id() {
+    let dir = temp_zone();
+    let files: [(&str, &[u8]); 3] = [
+        (
+            "data/arenas.json",
+            br#"{"records": [{"name": "duel", "owner": "duel owner", "state": "active", "template": "default", "pitch": "Two ships.", "reason": null}], "log": []}"#,
+        ),
+        ("arenas/duel/arena.conf", b"[Lua]\nModules =\n#include owner.conf\n"),
+        (
+            "arenas/duel/owner.json",
+            br#"{"pack": {"id": "example.beacon-hud", "version": "9.0.0", "sha256": "00"}}"#,
+        ),
+    ];
+    for (path, data) in files {
+        let p = dir.0.join(path);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, data).expect("write");
+    }
+    let mut h = H::build(&dir, true, &["arenaown"]);
+    let before = tree(&dir.0);
+    let e = h
+        .install(install_req(
+            bundle(&Spec {
+                pack: true,
+                ..Spec::default()
+            }),
+            "0.1.0",
+        ))
+        .expect_err("refused");
+    assert_eq!((e.code, e.stage), ("pack_conflict", Some("checking")));
+    assert_eq!(tree(&dir.0), before);
+}
+
+/// `arena_content` lists an arena's owner features in the order they were
+/// first installed in it, not by id.
+#[test]
+fn an_arenas_owner_features_come_in_the_order_first_installed() {
+    let dir = temp_zone();
+    let h = H::new(&dir);
+    let record = |id: &str, order: u64| {
+        format!(
+            r#""{id}": {{"id": "{id}", "version": "1.0.0", "sha256": "00", "name": "{id}", "module": null, "pack": null,
+            "scope": "arena", "arenas": ["turf"], "requires_features": [],
+            "uses": {{"ledger": null, "store": "none", "scope": []}}, "settings": {{"turf": {{}}}},
+            "owner_arenas": ["turf"], "owner_order": {{"turf": {order}}}}}"#
+        )
+    };
+    let text = format!(
+        "{{{}, {}}}",
+        record("example.alpha", 2),
+        record("example.zeta", 1)
+    );
+    let p = paths(&dir);
+    std::fs::create_dir_all(p.records().parent().expect("parent")).expect("mkdir");
+    std::fs::write(p.records(), text).expect("records");
+    let ids: Vec<String> = ops::owner_entries(&h.zone, "turf")
+        .into_iter()
+        .map(|(r, _)| r.id)
+        .collect();
+    assert_eq!(ids, ["example.zeta", "example.alpha"]);
+}

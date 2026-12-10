@@ -295,13 +295,25 @@ fn conf_packs(cfg: &crate::config::ConfigFile) -> Vec<String> {
     out
 }
 
+/// The owner packs of the owner arenas, by id.
+pub fn owner_pack_ids(zone: &Zone) -> Vec<String> {
+    let Some(own) = zone.res.get::<super::ArenaOwn>() else {
+        return Vec::new();
+    };
+    own.record_names()
+        .filter_map(|n| arena_dir(zone, n))
+        .filter_map(|d| load(&d).pack.map(|p| p.id))
+        .collect()
+}
+
 /// Whether anything but `arena`'s own `[Packs]` names the pack id: global
 /// `[Packs]` or modules, another arena's configuration, `arena`'s own
-/// modules, or a module's manifest. An owner pack never takes a pack id the
-/// zone uses already.
+/// modules, a module's manifest, or an installed feature (whatever arenas
+/// it is in). An owner pack never takes a pack id the zone uses already.
 pub fn pack_named(zone: &mut Zone, arena: &str, id: &str) -> bool {
     if conf_packs(zone.cfg.global()).iter().any(|p| p == id)
         || crate::lua::host::manifest_packs(zone).contains(id)
+        || crate::modules::features::ops::feature_pack_ids(zone).contains(id)
     {
         return true;
     }

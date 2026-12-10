@@ -592,7 +592,7 @@ impl H {
 /// staff in the arenas of the zone it runs in, then its record made the
 /// case's (scope, arenas, owner arenas and settings), which a real zone
 /// may not have reached the same way.
-fn install(h: &mut H, f: &Value, regions: &[String], names: &[String]) {
+fn install(h: &mut H, f: &Value, regions: &[String], names: &[String], order: u64) {
     let bytes = fixture(f["bundle_file"].as_str().expect("bundle_file"));
     let checked = bundle::check_feature(&bytes).expect("a good bundle");
     let sig = harness_sign(&sha_hex(&bytes));
@@ -676,6 +676,12 @@ fn install(h: &mut H, f: &Value, regions: &[String], names: &[String]) {
     rec.scope = f["scope"].as_str().unwrap_or("arena").to_owned();
     rec.arenas = strings(&f["arenas"]);
     rec.owner_arenas = strings(&f["owner_arenas"]);
+    // installed in the case's order
+    rec.owner_order = rec
+        .owner_arenas
+        .iter()
+        .map(|a| (a.clone(), order))
+        .collect();
     rec.settings = f["settings"]
         .as_object()
         .into_iter()
@@ -816,8 +822,8 @@ fn run(c: &Value) -> Value {
         .flatten()
         .filter_map(|a| a["name"].as_str().map(str::to_owned))
         .collect();
-    for f in i["installed"].as_array().into_iter().flatten() {
-        install(&mut h, f, &regions, &names);
+    for (n, f) in i["installed"].as_array().into_iter().flatten().enumerate() {
+        install(&mut h, f, &regions, &names, n as u64 + 1);
     }
     // the config as the records now say
     if !i["installed"].as_array().is_none_or(Vec::is_empty) {

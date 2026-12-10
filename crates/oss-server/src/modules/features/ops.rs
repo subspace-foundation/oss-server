@@ -546,6 +546,32 @@ struct Checked {
 /// Settings by target (`zone` or an arena), key → value.
 type Targets = BTreeMap<String, BTreeMap<String, String>>;
 
+/// The pack ids of the installed features, whatever arenas they are in.
+pub fn feature_pack_ids(zone: &Zone) -> BTreeSet<String> {
+    store::read_records(&paths(zone))
+        .unwrap_or_default()
+        .into_values()
+        .filter_map(|r| r.pack.map(|k| k.id))
+        .collect()
+}
+
+/// A bundle whose pack id is an owner arena's owner pack is refused
+/// (`pack_conflict`): the two would share an id, and the zone serves and
+/// finds packs by id.
+fn owner_pack_clash(zone: &Zone, checked: &CheckedBundle) -> Result<(), OpError> {
+    let Some(pack) = &checked.feature.pack else {
+        return Ok(());
+    };
+    if crate::modules::arenaown::owner::owner_pack_ids(zone).contains(&pack.id) {
+        return Err(OpError::new(
+            "pack_conflict",
+            Some("checking"),
+            format!("An arena's owner pack already has the pack id {}.", pack.id),
+        ));
+    }
+    Ok(())
+}
+
 /// `checking`, steps 1–5. `targets` gives the settings each target will
 /// have from the checked bundle (for an update, after migrating).
 #[allow(clippy::too_many_arguments)]
@@ -574,6 +600,7 @@ fn checking(
             format!("The bundle is {} {}, not {id} {version}.", f.id, f.version),
         ));
     }
+    owner_pack_clash(zone, &checked)?;
     let scope_name = match scope {
         Scope::Zone => "zone",
         Scope::Arenas(_) => "arena",
@@ -766,6 +793,7 @@ fn new_record(c: &Checked, scope: &Scope, pack_required: bool) -> Record {
         uses: (&f.uses).into(),
         settings: c.settings.clone(),
         owner_arenas: Vec::new(),
+        owner_order: BTreeMap::new(),
     }
 }
 
@@ -1069,6 +1097,7 @@ pub fn update(
     );
     // owner arenas stay owner arenas, their pack Optional (zone-link 0.5.0)
     record.owner_arenas = installed.owner_arenas.clone();
+    record.owner_order = installed.owner_order.clone();
     let old = records.clone();
     records.insert(record.id.clone(), record.clone());
     // the old version's folder goes only once the new one runs
@@ -1584,6 +1613,7 @@ fn owner_fits(kind: &settings::Kind, l: &bundle::OwnerLimits, value: &str) -> bo
     match kind {
         Kind::Int { .. } => value.trim().parse::<i64>().is_ok_and(|x| num_ok(x as f64)),
         Kind::Number { .. } => value.trim().parse::<f64>().is_ok_and(num_ok),
+        // bytes, as a text setting's own `max` (lua-server-api, Settings)
         Kind::Text { .. } => l.max.is_none_or(|m| value.len() as f64 <= m.as_f64()),
         Kind::Choice(_) => l
             .choices
@@ -1754,6 +1784,9 @@ pub fn owner_install(
                 "The bundle has no [owner] table: it is for the zone's staff only.",
             ));
         };
+        if installed.is_none() {
+            owner_pack_clash(zone, &checked)?;
+        }
         let module = checked.module.as_ref().map(|m| &m.manifest);
         if installed.is_none() {
             let unmet = bundle::resolve(
@@ -1827,6 +1860,12 @@ pub fn owner_install(
     };
     let old = records.clone();
     let arena = req.arena.clone();
+    let next = 1 + records
+        .values()
+        .filter_map(|r| r.owner_order.get(&arena))
+        .max()
+        .copied()
+        .unwrap_or(0);
     let (record, plan) = match &installed {
         None => {
             let c = Checked {
@@ -1835,6 +1874,7 @@ pub fn owner_install(
             };
             let mut r = new_record(&c, &Scope::Arenas(vec![arena.clone()]), false);
             r.owner_arenas = vec![arena.clone()];
+            r.owner_order = BTreeMap::from([(arena.clone(), next)]);
             records.insert(r.id.clone(), r.clone());
             let plan = plan_for(&p, &c.bundle, &r, &old, records, Vec::new());
             (r, plan)
@@ -1843,6 +1883,7 @@ pub fn owner_install(
             let mut r = installed.clone();
             r.arenas.push(arena.clone());
             r.owner_arenas.push(arena.clone());
+            r.owner_order.insert(arena.clone(), next);
             r.settings.insert(arena.clone(), req.settings.clone());
             records.insert(r.id.clone(), r.clone());
             let plan = Plan {
@@ -2017,6 +2058,7 @@ pub fn owner_remove(zone: &mut Zone, who: Who, req: OwnerRemove, still: StillOpe
         let mut r = installed.clone();
         r.arenas.retain(|a| a != &req.arena);
         r.owner_arenas.retain(|a| a != &req.arena);
+        r.owner_order.remove(&req.arena);
         r.settings.remove(&req.arena);
         records.insert(r.id.clone(), r);
         Plan {
@@ -2042,11 +2084,15 @@ pub fn owner_remove(zone: &mut Zone, who: Who, req: OwnerRemove, still: StillOpe
 
 /// What an owner sees of their arena's owner features (zone-link, owner
 /// feature entries), by id.
+/// The arena's owner features, in the order they were first installed in
+/// it, each with its state there.
 pub fn owner_entries(zone: &Zone, arena: &str) -> Vec<(Record, ArenaState)> {
     let Ok(l) = list(zone) else {
         return Vec::new();
     };
-    l.features
+    let mut features = l.features;
+    features.sort_by_key(|(r, _)| r.owner_order.get(arena).copied().unwrap_or(u64::MAX));
+    features
         .into_iter()
         .filter(|(r, _)| r.owner_arenas.iter().any(|a| a == arena))
         .map(|(r, states)| {

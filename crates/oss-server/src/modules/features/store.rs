@@ -102,6 +102,10 @@ pub struct Record {
     /// players entering or in the arena when no other arena lists it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub owner_arenas: Vec<String>,
+    /// Owner arena → when it was installed there, counting up in each
+    /// arena: `arena_content` lists an arena's features in this order.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub owner_order: BTreeMap<String, u64>,
 }
 
 impl Record {

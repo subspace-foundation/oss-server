@@ -611,6 +611,31 @@ fn an_owner_pack_never_takes_a_pack_id_the_zone_names() {
 }
 
 #[test]
+fn an_owner_pack_never_takes_an_installed_features_pack_id() {
+    // a feature (in no arena's config at all) holds the pack id
+    let mut t = T::new("");
+    write(
+        &t.dir,
+        "data/features/installed.json",
+        br#"{"example.skins": {"id": "example.skins", "version": "1.0.0", "sha256": "00", "name": "Skins", "module": null,
+            "pack": {"id": "example.owner-skin", "version": "1.0.0", "sha256": "00", "required": false},
+            "scope": "arena", "arenas": [], "requires_features": [],
+            "uses": {"ledger": null, "store": "none", "scope": []}, "settings": {}}}"#,
+    );
+    let zip = owner_skin();
+    assert_eq!(
+        t.err(
+            "b_alice",
+            "set_arena_pack",
+            json!({"name": "duel", "url": "https://files.example/skin.zip", "sha256": sha(&zip)}),
+            Some(&zip),
+        ),
+        "pack_conflict"
+    );
+    assert_eq!(t.setting("Packs", "Optional"), None);
+}
+
+#[test]
 fn writes_that_fetched_together_are_checked_again_in_their_turn() {
     let mut t = T::new("FilesMax = 1");
     let scopes = ["read".to_owned(), "arenas".to_owned()];
