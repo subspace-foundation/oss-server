@@ -1113,12 +1113,18 @@ fn a_guard_region_must_be_one_of_the_maps() {
         h.take(staff),
         vec![result(kind::ADD_REQ, code::NO_SUCH_REGION)]
     );
-    h.request(staff, &guard("AttackStart"));
+    // oss-bot trims the region it is given, and so does the module.
+    h.request(staff, &guard(" AttackStart "));
     assert_eq!(h.take(staff)[0], result(kind::ADD_REQ, code::DONE));
     let (l, _) = h.started.get(0);
     assert_eq!(
         (l.behaviour, l.region.as_deref()),
         (Behaviour::Guard, Some("AttackStart"))
+    );
+    h.request(staff, &guard(" "));
+    assert_eq!(
+        h.take(staff),
+        vec![result(kind::ADD_REQ, code::NO_SUCH_REGION)]
     );
 
     h.request(
@@ -1164,7 +1170,10 @@ fn each_behaviour_is_its_flags() {
     assert_eq!(tail(&l), ["--chase"]);
     l.behaviour = Behaviour::Patrol;
     l.route = Some(vec![(1, 2), (300, 1023)]);
-    assert_eq!(tail(&l), ["--patrol", "1,2;300,1023"]);
+    // Tiles on the wire, the tile's centre in pixels for oss-bot.
+    assert_eq!(tail(&l), ["--patrol", "24,40;4808,16376"]);
+    l.route = Some(vec![(0, 0)]);
+    assert_eq!(tail(&l), ["--patrol", "8,8"]);
     l.behaviour = Behaviour::Guard;
     l.region = Some("-Base One".into());
     assert_eq!(tail(&l), ["--guard", "-Base One"], "one argument, as given");
@@ -1659,4 +1668,108 @@ fn an_arena_owner_manages_bots_in_their_own_arena_only() {
     }
     assert_eq!(h.started.len(), 1);
     assert!(h.started.get(0).1.load(Ordering::SeqCst), "the bot stays");
+}
+
+/// A destroyed arena takes its bots, waiting ones too: none comes back into
+/// a later arena of the same name.
+#[test]
+fn a_destroyed_arena_takes_its_waiting_bots() {
+    let dir = temp_zone(true, "IdleLeave = 600");
+    std::fs::write(
+        dir.0.join("arenas/(default)/arena.conf"),
+        "[Bots]\nBurst = 50\n",
+    )
+    .expect("write");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.go(staff, 8, "duel");
+    h.fly(staff, 0, 0);
+    h.request(staff, &BotsMessage::MatchReq { team: 0, size: 1 });
+    h.add(staff, 1, Behaviour::Idle, 0, "Sparrow");
+    assert_eq!(state(&mut h, staff, "Sparrow"), State::Waiting);
+    assert_eq!(h.started.len(), 0);
+
+    // The pilot leaves; the empty arena goes.
+    h.go(staff, 8, "");
+    h.tick(500);
+    assert!(
+        !h.zone.arenas.iter().any(|a| a.name == "duel"),
+        "the arena was destroyed"
+    );
+    // The bot may have started coming back as the pilot left, before the
+    // arena went (3 to 15 seconds); either way it is gone with the arena.
+    let running = |h: &H| {
+        (0..h.started.len())
+            .filter(|&i| h.started.get(i).1.load(Ordering::SeqCst))
+            .count()
+    };
+    let before = h.started.len();
+    assert_eq!(running(&h), 0, "no program runs for the gone arena");
+    h.tick(2000);
+    assert_eq!(h.started.len(), before, "the bot never comes back");
+    assert_eq!(running(&h), 0);
+
+    // A new arena of that name starts with no bots and no match sizes, and
+    // the bot's name and room are free again.
+    h.go(staff, 8, "duel");
+    h.take(staff);
+    assert_eq!(h.list(staff), (vec![], vec![]));
+    h.add(staff, 1, Behaviour::Idle, 0, "Sparrow");
+    assert_eq!(h.take(staff)[0], result(kind::ADD_REQ, code::DONE));
+}
+
+/// A log line: its target and its fields, `name=value`.
+#[derive(Debug, Clone)]
+struct Logged(String, Vec<String>);
+
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<Logged>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Logs {
+    fn on_event(&self, ev: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        struct V(Vec<String>);
+        impl tracing::field::Visit for V {
+            fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+                self.0.push(format!("{}={v:?}", f.name()));
+            }
+        }
+        let mut v = V(Vec::new());
+        ev.record(&mut v);
+        self.0
+            .lock()
+            .unwrap()
+            .push(Logged(ev.metadata().target().to_owned(), v.0));
+    }
+}
+
+/// The module warns at load when `[Packs]` offers the Bots pack at a major
+/// version other than the one that speaks bots 0.2.0, and not otherwise.
+#[test]
+fn offering_the_pack_at_another_major_version_is_warned_about() {
+    use tracing_subscriber::prelude::*;
+
+    for (version, warned) in [
+        ("1.0.0", true),
+        ("2.0.0", false),
+        ("2.3.1", false),
+        ("3.0.0", true),
+    ] {
+        let dir = temp_zone(true, "");
+        let global = std::fs::read_to_string(dir.0.join("conf/global.conf")).expect("read");
+        std::fs::write(
+            dir.0.join("conf/global.conf"),
+            global.replace(&format!("{PACK_ID} 2.0.0"), &format!("{PACK_ID} {version}")),
+        )
+        .expect("write");
+        let logs = Logs::default();
+        let sub = tracing_subscriber::registry().with(logs.clone());
+        tracing::subscriber::with_default(sub, || drop(H::new(&dir)));
+        let lines = logs.0.lock().unwrap().clone();
+        let warning = lines.iter().any(|l| {
+            l.0 == "bots"
+                && l.1.contains(&format!("pack={PACK_ID}"))
+                && l.1.contains(&format!("version={version}"))
+        });
+        assert_eq!(warning, warned, "{version}: {lines:?}");
+    }
 }

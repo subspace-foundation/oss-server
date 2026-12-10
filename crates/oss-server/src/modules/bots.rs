@@ -246,7 +246,9 @@ impl Launcher for ProgramLauncher {
 /// which oss-bot takes as given, so a value that starts with `-` (an arena
 /// named `-x`) is still a value and never read as a flag. The behaviour is
 /// `--manoeuvre stationary` (idle), `--fly` (roam), `--chase`, `--patrol
-/// x,y;x,y` (the route in tiles) or `--guard <region>`.
+/// x,y;x,y` or `--guard <region>`. The wire's waypoints are tiles; oss-bot's
+/// `--patrol` takes pixels, so each goes as its tile's centre
+/// (`16 * tile + 8`).
 pub fn launch_args(l: &Launch) -> Vec<String> {
     let mut a: Vec<String> = [
         "--server",
@@ -268,7 +270,11 @@ pub fn launch_args(l: &Launch) -> Vec<String> {
         Behaviour::Chase => a.push("--chase".into()),
         Behaviour::Patrol => {
             let route = l.route.as_deref().unwrap_or_default();
-            let points: Vec<String> = route.iter().map(|(x, y)| format!("{x},{y}")).collect();
+            let centre = |t: u16| u32::from(t) * 16 + 8;
+            let points: Vec<String> = route
+                .iter()
+                .map(|&(x, y)| format!("{},{}", centre(x), centre(y)))
+                .collect();
             a.extend(["--patrol".into(), points.join(";")]);
         }
         Behaviour::Guard => {
@@ -800,7 +806,9 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
         }
         ask.name
     };
-    if let Some(region) = &ask.region {
+    // oss-bot trims the region it is given; judge and keep the same name.
+    let region = ask.region.map(|r| r.trim().to_owned());
+    if let Some(region) = &region {
         let known = super::mapdata::arena_map(zone, arena)
             .is_some_and(|m| m.regions.iter().any(|r| r.name == *region));
         if !known {
@@ -821,7 +829,7 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
         team: ask.team,
         priority: ask.priority,
         route: ask.route,
-        region: ask.region,
+        region,
         by,
         stage: Stage::Waiting { back: None },
         pass: None,
@@ -1127,10 +1135,14 @@ fn on_ship_freq(zone: &mut Zone, ev: &ShipFreqChange) {
     }
 }
 
-/// A destroyed arena takes its match sizes with it.
+/// A destroyed arena takes its bots (waiting ones too) and its match sizes
+/// with it: a later arena of the same name is a new one.
 fn on_arena(zone: &mut Zone, ev: &ArenaAction) {
     if ev.action == ArenaActionKind::Destroy {
-        bots(zone).matches.retain(|(a, _)| *a != ev.arena);
+        let _ = remove_where(zone, true, |b| b.arena == ev.arena);
+        let b = bots(zone);
+        b.matches.retain(|(a, _)| *a != ev.arena);
+        b.seen.retain(|(a, _)| *a != ev.arena);
     }
 }
 

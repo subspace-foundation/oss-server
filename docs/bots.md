@@ -37,7 +37,7 @@ Each bot has a ship, a team, a priority from 1 to 9 and a behaviour:
 | idle | sits still | `--manoeuvre stationary` |
 | roam | flies about | `--fly` |
 | chase | goes after the nearest enemy | `--chase` |
-| patrol | flies a route of up to 16 waypoints, in tiles | `--patrol x,y;x,y` |
+| patrol | flies a route of up to 16 waypoints (tiles in the pack; each tile's centre in pixels, 16 × tile + 8, for oss-bot) | `--patrol x,y;x,y` |
 | guard | stays in a map region | `--guard <region>` |
 
 A guard bot's region must be one of the arena map's regions. A bot can't join the spectators' frequency.
