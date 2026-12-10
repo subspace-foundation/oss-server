@@ -1,8 +1,9 @@
 # Escort
 
 An example game mode for the server's [Lua modules](../../../docs/lua.md),
-written against lua-server-api 0.4.0 and drawn by the game HUD pack
-`foundation.escort-hud`.
+written against lua-server-api 0.8.0 and drawn by the game HUD pack
+`foundation.escort-hud`. It runs on its own, round after round, or as a
+[matchmaking](../../../docs/matchmaking.md) game mode (below).
 
 One team escorts a **beacon** along a fixed route; the other team holds it
 off. The beacon only moves while attackers stay with it, so the round is a
@@ -65,6 +66,40 @@ second a module may take, leaving room for the HUD and for respawns; a
 player the limit still turns away is tried again a moment later. In a big
 arena this takes a few seconds, and the setup doesn't end before everyone
 has been moved, however short `SetupSecs` is.
+
+## Matchmaking
+
+In a zone that runs `matchmaking`, Escort plays the match type `MatchType`
+(`escort` by default) through `mm.play`, so a queue whose `Mode` names it
+makes Escort rounds for its matches:
+
+```ini
+; global.conf
+[Matchmaking]
+Queues = escort-5v5
+
+[Queue.escort-5v5]
+Teams = 2
+TeamSize = 5
+Arena = escort
+Mode = escort
+TimeLimitSeconds = 900
+```
+
+- Between matches Escort waits: no round runs, and `?escort` says so.
+- A match is one round on the match's teams: the first team escorts, the
+  second holds. Matchmaking has put everyone on their team and in a ship;
+  the round starts with its setup as usual. `SwapSides` and `TeamA`/`TeamB`
+  don't apply.
+- Each checkpoint reached is the attackers' match score.
+- The round's winner ends the match with `mm.finish`, so a rated queue
+  rates it. If the queue's time limit runs out first, the defenders win it,
+  as `time_limit`.
+- A match the zone ends (a forfeit, staff cancelling it) stops the round.
+- One round is played at a time: a second match in the same arena ends at
+  once, unrated. Give each Escort queue its own arena.
+- A match type is zone-wide, so in a second arena running Escort, or with
+  `MatchType` empty, rounds run on their own as without matchmaking.
 
 ## Commands
 

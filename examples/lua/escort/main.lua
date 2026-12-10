@@ -33,6 +33,7 @@ local S = {
   sound_checkpoint = settings.SoundCheckpoint,
   sound_alert = settings.SoundAlert,
   sound_win = settings.SoundWin,
+  match_type = settings.MatchType,
 }
 
 -- how often the beacon moves
@@ -92,7 +93,8 @@ end
 
 local G = {
   round = 0,
-  phase = 'setup', -- setup, playing, overtime, over
+  phase = 'setup', -- setup, playing, overtime, over; waiting between matches
+  match = nil, -- with matchmaking, the match this round is played for
   attack = S.team_a,
   defend = S.team_b,
   wins = {},
@@ -127,7 +129,11 @@ local function clock_text(ms)
   return string.format('%d:%02d', s // 60, s % 60)
 end
 
+-- whether Escort plays matches for matchmaking (set below)
+local matched = false
+
 local OBJECTIVE = {
+  waiting = 'Waiting for a match',
   setup = 'Take your positions',
   playing = 'Escort the beacon to the end of the route',
   overtime = 'Overtime: keep an attacker at the beacon',
@@ -138,12 +144,13 @@ local function show(now)
   local scores = {}
   scores[S.team_a] = G.wins[S.team_a] or 0
   scores[S.team_b] = G.wins[S.team_b] or 0
-  local phase = ({ setup = 'warmup', playing = 'playing', overtime = 'playing', over = 'over' })[G.phase]
+  local phase = ({ waiting = 'warmup', setup = 'warmup', playing = 'playing', overtime = 'playing',
+    over = 'over' })[G.phase]
   hud.state({
     phase = phase,
     round = G.round,
     timer = G.phase ~= 'overtime' and left_ms(now) / 1000 or nil,
-    running = G.phase ~= 'over' and not G.paused,
+    running = G.phase ~= 'over' and G.phase ~= 'waiting' and not G.paused,
     objective = OBJECTIVE[G.phase],
     scores = scores,
   })
@@ -278,7 +285,7 @@ local function in_ships(freq)
   return out
 end
 
-local function end_round(winner, why, now)
+local function end_round(winner, why, now, reason)
   G.phase = 'over'
   G.phase_ends = now + S.over_ms
   G.state = 'idle'
@@ -290,13 +297,19 @@ local function end_round(winner, why, now)
     end
   end
   tell(team(winner) .. ' wins round ' .. G.round .. ': ' .. why, S.sound_win, 'win', winner)
+  if G.match then
+    -- the round is the match: matchmaking rates it and frees the players
+    local id = G.match
+    G.match = nil
+    mm.finish(id, winner, reason or 'decided')
+  end
   show(now)
   show_beacon()
 end
 
 local function new_round(now)
   G.round = G.round + 1
-  if G.round > 1 and S.swap then
+  if G.round > 1 and S.swap and not matched then
     G.attack, G.defend = G.defend, G.attack
   end
   G.phase = 'setup'
@@ -326,6 +339,9 @@ local function checkpoint(attackers, now)
     end
   end
   show_checkpoints()
+  if G.match then
+    mm.score(G.match, G.attack, G.reached)
+  end
   if G.reached == #marks then
     end_round(G.attack, 'the beacon is through', now)
     return
@@ -373,6 +389,9 @@ local function step()
   local dt = (now - G.last_step) / 1000
   G.last_step = now
   drain()
+  if G.phase == 'waiting' then
+    return
+  end
   -- one player list a step, for everything below
   local list = server.players()
   if pause(now, dt, list) then
@@ -393,7 +412,12 @@ local function step()
     return
   elseif G.phase == 'over' then
     if now >= G.phase_ends then
-      new_round(now)
+      if matched then
+        G.phase = 'waiting'
+        show(now)
+      else
+        new_round(now)
+      end
     end
     return
   end
@@ -448,7 +472,7 @@ local function step()
 end
 
 on('player.spawn', function(p)
-  if G.phase ~= 'over' then
+  if G.phase ~= 'over' and G.phase ~= 'waiting' then
     spawn(p.pid, p.freq)
   end
 end)
@@ -456,13 +480,13 @@ end)
 -- a ship or team change in play puts the player at their side's spawn
 -- (one from spectator mode comes as player.spawn)
 on('player.ship', function(p, old)
-  if G.phase ~= 'over' and p.ship ~= SPECTATOR and old ~= SPECTATOR then
+  if G.phase ~= 'over' and G.phase ~= 'waiting' and p.ship ~= SPECTATOR and old ~= SPECTATOR then
     spawn(p.pid, p.freq)
   end
 end)
 
 on('player.freq', function(p)
-  if G.phase ~= 'over' and p.ship ~= SPECTATOR then
+  if G.phase ~= 'over' and G.phase ~= 'waiting' and p.ship ~= SPECTATOR then
     spawn(p.pid, p.freq)
   end
 end)
@@ -472,6 +496,10 @@ on('player.leave', function(p)
 end)
 
 on('player.enter', function(p)
+  if matched and G.phase == 'waiting' then
+    server.message(p.pid, 'Escort: rounds are played as matches. Join the queue for one with ?next.')
+    return
+  end
   server.message(p.pid, 'Escort: ' .. team(G.attack) .. ' escorts the beacon along the route, '
     .. team(G.defend) .. ' holds it off. ?escort for the state of play.')
 end)
@@ -480,12 +508,20 @@ command.add('escort', 'The state of the Escort round', function(p)
   local now = server.now()
   local pct = math.floor(G.d / length * 100)
   local clock = G.phase == 'overtime' and 'overtime' or (clock_text(left_ms(now)) .. ' left')
+  if G.phase == 'waiting' then
+    server.message(p.pid, string.format('Round %d (waiting for a match)', G.round))
+    return
+  end
   server.message(p.pid, string.format('Round %d (%s): %s attacks, checkpoint %d of %d, %d%% along, %s',
     G.round, G.paused and 'waiting for players' or G.phase, team(G.attack), G.reached, #marks, pct, clock))
 end)
 
 -- for staff: grant cmd_escortrestart in groupdef.conf
 command.add('escortrestart', 'Restarts the Escort round', function(p)
+  if G.phase == 'waiting' then
+    server.message(p.pid, 'Escort is waiting for a match')
+    return
+  end
   if G.phase == 'over' then
     -- the round's win is counted: go on to the next one now
     new_round(server.now())
@@ -499,5 +535,58 @@ command.add('escortrestart', 'Restarts the Escort round', function(p)
   new_round(server.now())
 end)
 
-new_round(server.now())
+-- ---- matchmaking ------------------------------------------------------
+
+-- Each match is one round, on the match's first two teams: the first
+-- escorts, the second holds. Matchmaking has put them on their teams and in
+-- ships; Escort reports checkpoints as the attackers' score and the round's
+-- winner with mm.finish.
+local function play_match(m)
+  if G.match then
+    -- one round at a time: an error ends a second match at once, as a
+    -- draw that isn't rated
+    error('escort: a round is being played here already')
+  end
+  G.match = m.id
+  G.round = 0
+  G.attack, G.defend = m.teams[1].freq, m.teams[2].freq
+  G.wins = {}
+  new_round(server.now())
+end
+
+local function match_over(id, winner, reason)
+  if id ~= G.match then
+    return
+  end
+  -- the zone ended it (a forfeit, staff): the round stops
+  G.match = nil
+  G.phase, G.state = 'waiting', 'idle'
+  server.arena_message('Escort match over (' .. reason .. ')')
+  show(server.now())
+  show_beacon()
+end
+
+if mm and S.match_type ~= '' then
+  matched = pcall(mm.play, S.match_type, {
+    on_start = play_match,
+    -- the queue's time limit: the defenders held out
+    on_time_up = function(id)
+      if id == G.match then
+        end_round(G.defend, 'time is up', server.now(), 'time_limit')
+      end
+    end,
+    on_end = match_over,
+  })
+  if not matched then
+    -- another arena plays the type already
+    print('escort: match type ' .. S.match_type .. ' is taken; rounds run on their own')
+  end
+end
+
+if matched then
+  G.phase = 'waiting'
+  show(server.now())
+else
+  new_round(server.now())
+end
 timer.every(STEP_MS, step)
