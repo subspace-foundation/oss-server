@@ -74,6 +74,10 @@ use super::settings::{self, Manifest, SettingsError};
 pub const DEFAULT_HUD_PACK: &str = "foundation.round-hud";
 /// `print` lines kept per module for `?luastatus`.
 const KEEP_LINES: usize = 5;
+/// Lines kept per module for [`module_log`].
+pub const LOG_LINES: usize = 200;
+/// The longest text of a [`LogLine`], in characters.
+pub const LOG_TEXT: usize = 300;
 /// Longest module name.
 const MAX_NAME: usize = 32;
 
@@ -86,6 +90,8 @@ struct Running {
     hud: Option<String>,
     store_path: Option<PathBuf>,
     lines: VecDeque<String>,
+    /// Its prints, warnings and errors, for [`module_log`].
+    log: VecDeque<LogLine>,
     last_error: Option<String>,
     /// The settings' warnings when the version running now loaded.
     warnings: Vec<String>,
@@ -193,6 +199,68 @@ pub fn module_state(zone: &Zone, arena: ArenaId, name: &str) -> Option<ModuleSta
             running: r.engine.is_running(),
             last_error: r.last_error.clone(),
         })
+    })
+}
+
+/// How serious a [`LogLine`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogLevel {
+    /// What the module printed.
+    Info,
+    /// A warning about its settings.
+    Warn,
+    /// A load or handler error, or why it was disabled.
+    Error,
+}
+
+impl LogLevel {
+    /// `info`, `warn` or `error`, as zone-link's `feature_log` writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Warn => "warn",
+            Self::Error => "error",
+        }
+    }
+}
+
+/// One line a module wrote to the zone's log, or one of its errors.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogLine {
+    pub level: LogLevel,
+    /// At most [`LOG_TEXT`] characters.
+    pub text: String,
+}
+
+impl LogLine {
+    fn new(level: LogLevel, text: &str) -> Self {
+        Self {
+            level,
+            text: text.chars().take(LOG_TEXT).collect(),
+        }
+    }
+}
+
+/// The last [`LOG_LINES`] lines module `name` wrote in `arena`, and its
+/// load, handler and overrun errors, oldest first; empty if the arena has no
+/// such module. Kept while the module runs there, across reloads. It
+/// borrows the host's zone table, so it is asked from timers and commands,
+/// never from inside a Lua dispatch (where it answers empty).
+pub fn module_log(zone: &Zone, arena: ArenaId, name: &str) -> Vec<LogLine> {
+    let Some(k) = key(zone) else {
+        return Vec::new();
+    };
+    ZONES.with(|z| {
+        z.try_borrow()
+            .ok()
+            .and_then(|z| {
+                z.get(&k)?
+                    .arenas
+                    .get(&arena)?
+                    .get(name)
+                    .map(|r| r.log.iter().cloned().collect())
+            })
+            .unwrap_or_default()
     })
 }
 
@@ -866,6 +934,7 @@ fn apply(zone: &mut Zone, mut d: Done) {
         .map(|a| a.name.clone())
         .unwrap_or_default();
     let mut lines = Vec::new();
+    let mut logged = Vec::new();
     let mut warnings = Vec::new();
     let mut error = None;
     if let Err(f) = &d.step.result {
@@ -873,16 +942,21 @@ fn apply(zone: &mut Zone, mut d: Done) {
         tracing::warn!(target: "lua", arena = %arena_name, module = %d.module, "{text}");
         error = Some(text);
     }
+    // a load error comes after what the chunk printed before it failed
+    let load_error = error.clone();
     let effects = std::mem::take(&mut d.step.effects);
     for out in effects {
         match out {
             Out::Print(line) => {
                 tracing::info!(target: "lua", arena = %arena_name, module = %d.module, "{line}");
+                logged.push(LogLine::new(LogLevel::Info, &line));
                 lines.push(line);
             }
             Out::HandlerError(class) => {
                 tracing::warn!(target: "lua", arena = %arena_name, module = %d.module, "handler failed: {class}");
-                error = Some(format!("handler failed: {class}"));
+                let text = format!("handler failed: {class}");
+                logged.push(LogLine::new(LogLevel::Error, &text));
+                error = Some(text);
             }
             Out::Send { to, payload } => {
                 let Some(pack) = &d.pack else {
@@ -981,6 +1055,8 @@ fn apply(zone: &mut Zone, mut d: Done) {
             }
             r.lines.push_back(l);
         }
+        logged.extend(load_error.iter().map(|e| LogLine::new(LogLevel::Error, e)));
+        logged.extend(warnings.iter().map(|w| LogLine::new(LogLevel::Warn, w)));
         if error.is_some() {
             r.last_error = error;
         }
@@ -990,7 +1066,17 @@ fn apply(zone: &mut Zone, mut d: Done) {
         if let Some(f) = r.engine.disabled()
             && f.class.is_overrun()
         {
-            r.last_error = Some(format!("disabled: {}: {}", f.class, f.message));
+            let text = format!("disabled: {}: {}", f.class, f.message);
+            if r.last_error.as_deref() != Some(text.as_str()) {
+                logged.push(LogLine::new(LogLevel::Error, &text));
+            }
+            r.last_error = Some(text);
+        }
+        for l in logged {
+            if r.log.len() == LOG_LINES {
+                r.log.pop_front();
+            }
+            r.log.push_back(l);
         }
     });
     // a module stopped for overruns keeps no HUD state, as it keeps no flag
@@ -1574,6 +1660,7 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
                     hud,
                     store_path,
                     lines: VecDeque::new(),
+                    log: VecDeque::new(),
                     last_error: None,
                     warnings: Vec::new(),
                     alerted: false,
