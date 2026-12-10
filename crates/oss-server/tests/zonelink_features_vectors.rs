@@ -756,9 +756,8 @@ fn run(c: &Value) -> Value {
     // the operator would, to read what is installed
     if model.sabotaged.load(Ordering::SeqCst) {
         let _ = std::fs::remove_dir_all(p.records());
-        match &records_before {
-            Some(b) => std::fs::write(p.records(), b).expect("records back"),
-            None => {}
+        if let Some(b) = &records_before {
+            std::fs::write(p.records(), b).expect("records back");
         }
     }
     let listing = fops::list(&h.zone).expect("list");
@@ -819,7 +818,7 @@ fn feature_vectors() {
         }
         let got = std::panic::catch_unwind(|| run(c));
         match got {
-            Ok(g) if &g == &c["expect"]["ok"] => {}
+            Ok(g) if g == c["expect"]["ok"] => {}
             Ok(g) => {
                 eprintln!(
                     "FAIL {id}\n got: {}\nwant: {}",

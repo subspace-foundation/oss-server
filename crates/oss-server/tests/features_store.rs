@@ -312,6 +312,12 @@ impl H {
 
     /// Joins `arena`; with `ext`, after the extension handshake.
     fn join_as(&mut self, name: &str, arena: &str, ext: bool) -> PlayerId {
+        self.join_with(name, arena, ext.then(Capabilities::default))
+    }
+
+    /// Joins `arena`; with `caps`, after the extension handshake offering
+    /// them.
+    fn join_with(&mut self, name: &str, arena: &str, caps: Option<Capabilities>) -> PlayerId {
         let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
         let mut buf = Vec::new();
         Login {
@@ -337,11 +343,11 @@ impl H {
         .encode(&mut buf);
         self.zone.handle_packet(p, &buf);
         self.tick(10);
-        if ext {
+        if let Some(caps) = caps {
             let caps = Frame::control(Message::Caps(Caps {
                 ext_protocol: 1,
                 api_version: 1,
-                caps: Capabilities::default(),
+                caps,
                 packs: Vec::new(),
             }));
             self.zone
@@ -1665,5 +1671,63 @@ fn unblock_releases_held_modules_after_the_features_module_was_reloaded() {
             .iter()
             .any(|t| t == &format!("{MODULE} [no pack]: running")),
         "{status:?}"
+    );
+}
+
+/// The `PACK_LIST_ADD` frames among `packets`.
+fn list_adds<F>(packets: &[(Vec<u8>, F)]) -> Vec<ext::PackListAdd> {
+    packets
+        .iter()
+        .filter(|(d, _)| d.first() == Some(&ext::TYPE))
+        .filter_map(|(d, _)| Frame::decode(d, Via::Sized).ok())
+        .filter_map(|f| match f.message {
+            Message::PackListAdd(a) => Some(a),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_pack_list_client_hears_of_the_pack_only_once_the_install_succeeds() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join_with(
+        "list-pilot",
+        "turf",
+        Some(Capabilities {
+            pack_list: true,
+            ..Capabilities::default()
+        }),
+    );
+    h.lo.take(p);
+    let with_pack = || {
+        bundle(&Spec {
+            pack: true,
+            ..Spec::default()
+        })
+    };
+    // rolled back: never announced
+    h.says(Says::Failed);
+    let e = h
+        .install(install_req(with_pack(), "0.1.0"))
+        .expect_err("start failed");
+    assert_eq!(e.code, "start_failed");
+    h.tick(2);
+    assert!(list_adds(&h.lo.take(p)).is_empty(), "a rolled-back pack");
+    // succeeded: announced, once
+    h.says(Says::Running);
+    h.install(install_req(with_pack(), "0.1.0"))
+        .expect("installed");
+    h.tick(2);
+    let adds = list_adds(&h.lo.take(p));
+    let ids: Vec<&str> = adds
+        .iter()
+        .flat_map(|a| a.packs.iter().map(|e| e.pack.id.as_str()))
+        .collect();
+    assert_eq!(ids, [PACK], "{adds:?}");
+    assert_eq!(
+        oss_server::modules::extension::announce_catalogue(&mut h.zone),
+        0,
+        "told once"
     );
 }

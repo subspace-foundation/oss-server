@@ -1874,7 +1874,8 @@ fn succeed(zone: &mut Zone, p: &Paths, tx: &Tx, remove_after: &[PathBuf], finish
     // The journal goes first: until it is gone a crash rolls back, and the
     // rollback needs the old version's folder. A folder left over by a
     // crash after this is deleted at the next start.
-    match store::delete_journal(p) {
+    let gone = store::delete_journal(p);
+    match &gone {
         Ok(()) => {
             for d in remove_after {
                 if let Err(e) = store::remove_dir(d) {
@@ -1898,6 +1899,12 @@ fn succeed(zone: &mut Zone, p: &Paths, tx: &Tx, remove_after: &[PathBuf], finish
     );
     tracing::info!(target: "features", op = tx.op, id = %tx.id, "done");
     finish(zone, Ok(()));
+    // only now, past the point it could be rolled back (a journal left on
+    // disk would be at the next start), are players in the zone told of a
+    // pack it added (zone-link, Applying)
+    if gone.is_ok() && matches!(tx.op, "install_feature" | "update_feature") {
+        crate::modules::extension::announce_catalogue(zone);
+    }
 }
 
 fn fail(zone: &mut Zone, p: &Paths, tx: &Tx, e: OpError, finish: Done<()>) {
