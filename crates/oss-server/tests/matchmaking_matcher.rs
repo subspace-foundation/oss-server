@@ -159,6 +159,8 @@ impl H {
     /// Stops the zone (storing what it had queued) and starts it again on
     /// the same files.
     fn restart(&mut self) {
+        // as a new process would, start once the old store has everything
+        matcher::with_store(&mut self.zone, WAIT, |_| ()).expect("flushed");
         let (zone, log) = build(&self.dir);
         // the old zone, and its store's writer, drop here
         self.zone = zone;
