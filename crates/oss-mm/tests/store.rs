@@ -256,12 +256,17 @@ fn a_batch_whose_commit_fails_is_undone_and_leaves_no_transaction_open() {
     let (w, reports) = writer(Box::new(s));
     w.write(Write::Batch(vec![Write::Match(a_match(4))]))
         .expect("queued");
-    std::thread::sleep(Duration::from_millis(200));
+    // hold the file until the writer has found it busy at least once
+    let start = Instant::now();
+    while reports.lock().expect("lock").is_empty() {
+        assert!(start.elapsed() < WAIT, "the busy tries are reported");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     reader.execute_batch("COMMIT").expect("end");
     w.flush(WAIT).expect("flushed");
     assert!(
-        !reports.lock().expect("lock").is_empty(),
-        "the busy tries are reported"
+        reports.lock().expect("lock").iter().all(|r| !r.2),
+        "retried, not dropped"
     );
     let n: i64 = other
         .query_row("SELECT COUNT(*) FROM match", [], |r| r.get(0))
