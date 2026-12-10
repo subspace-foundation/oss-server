@@ -817,6 +817,12 @@ impl Module for ArenaOwnModule {
             .get::<ArenaOwn>()
             .map(|s| s.book.records.keys().cloned().collect())
             .unwrap_or_default();
+        // staging files of writes the zone stopped in the middle of
+        for n in &names {
+            if let Some(d) = owner::arena_dir(zone, n) {
+                owner::clear_staged(&d);
+            }
+        }
         let waiting: BTreeSet<String> = names
             .into_iter()
             .filter(|n| {

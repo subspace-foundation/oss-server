@@ -602,3 +602,65 @@ fn an_owner_pack_is_listed_after_the_arena_s_packs() {
     );
     assert_eq!(t.setting("Packs", "Optional").as_deref(), Some(""));
 }
+
+#[test]
+fn writes_that_fetched_together_are_checked_again_in_their_turn() {
+    let mut t = T::new("FilesMax = 1");
+    let scopes = ["read".to_owned(), "arenas".to_owned()];
+    let files: Vec<Vec<u8>> = ["a", "b"]
+        .iter()
+        .map(|n| lvz("x.bm2", n.as_bytes()))
+        .collect();
+    // both begin (and fetch) while the arena has no owner files
+    let plans: Vec<_> = ["one", "two"]
+        .iter()
+        .zip(&files)
+        .map(|(name, f)| {
+            let args: Map<String, Value> = serde_json::from_value(json!({
+                "name": "duel", "file": format!("{name}.lvz"),
+                "url": format!("https://files.example/{name}.lvz"),
+                "sha256": sha(f), "size": f.len()}))
+            .expect("args");
+            let (begun, dir) = arenaown::begin_write(
+                &mut t.zone,
+                &t.bindings,
+                &scopes,
+                0,
+                name,
+                "add_arena_file",
+                "b_alice",
+                &args,
+            );
+            let Begun::Go(plan) = begun else {
+                panic!("refused at once");
+            };
+            let (need, check) = plan.fetch.clone().expect("a fetch");
+            let fetched = writes::fetch_and_check(
+                &need,
+                check,
+                |_| Ok(f.clone()),
+                pack_archive::ANY,
+                pack_archive::ANY,
+            );
+            let staged = match &fetched {
+                Ok(Some(c)) => Some(
+                    arenaown::owner::stage(&dir.clone().expect("dir"), &c.data).expect("staged"),
+                ),
+                _ => None,
+            };
+            (plan, fetched, staged)
+        })
+        .collect();
+    let mut codes = Vec::new();
+    for (plan, fetched, staged) in plans {
+        let (res, _) = arenaown::finish_write(&mut t.zone, &t.bindings, &plan, fetched, staged);
+        let res = serde_json::to_value(res).expect("res");
+        codes.push(res["error"]["code"].as_str().unwrap_or("ok").to_owned());
+    }
+    assert_eq!(codes, ["ok", "limit_reached"]);
+    assert!(t.file("arenas/duel/owner/two.lvz").is_none());
+    assert!(
+        t.staged_left().is_empty(),
+        "the refused write's file is gone"
+    );
+}

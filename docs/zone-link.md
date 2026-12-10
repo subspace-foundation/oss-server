@@ -1,8 +1,8 @@
 # The zone link
 
 The `zonelink` module links a zone to a creator site: a website where owners
-look at, and in later versions change, their arenas without logging in to the
-server. It implements the `zone-link` 0.3.1 spec of
+look at, and change, their arenas without logging in to the server. It
+implements the `zone-link` 0.4.0 spec of
 [subspace-extensions](https://github.com/subspace-foundation/subspace-extensions)
 (`spec/zone-link.md`).
 
@@ -17,7 +17,8 @@ server. It implements the `zone-link` 0.3.1 spec of
   signed feature bundles (see [Feature bundles](#feature-bundles)).
 - **With the scope `arenas`, owned arenas.** Players ask for an arena of their
   own on the site, and staff decide on them there; the `arenaown` module keeps
-  the records (see [docs/arenaown.md](arenaown.md)).
+  the records, and owners may change some of their arena from the site when
+  the operator allows it (see [docs/arenaown.md](arenaown.md)).
 
 ## Setting it up
 
@@ -129,6 +130,13 @@ for arenas on players' behalf, and staff (global `zonelink_arenas`) can
 approve, decline, suspend, archive, revive and transfer them.
 [docs/arenaown.md](arenaown.md) has the policy and what each state means.
 
+With owner writes turned on (`[Arenas] OwnerWrites`), the owner of an active
+arena may also change its listed settings, its map, its level files and a
+cosmetic pack (`set_arena_settings`, `set_arena_map`, `add_arena_file`,
+`remove_arena_file`, `set_arena_pack`), see what they set (`arena_content`),
+and read their own arena's settings, map and level files as if they had
+`zonelink_arena` there. See [Owner writes](arenaown.md#owner-writes).
+
 Every change is an event in the zone's public arena log, numbered from 1. The
 zone sends each event to the site as an `arena_event` frame, right after the
 `res` of the request that caused it, with the arena's record as it is when
@@ -139,6 +147,11 @@ sent. A site that keeps the log should:
   the events after it, oldest first, at most 2000, and never one twice;
 - **call `arena_log` with `after` when it receives 2000 at once**, to read the
   rest, 200 at a time.
+
+Each owner write that succeeds is a `changed` event. Only a site that sends
+`arena_changes: true` in `ready` is sent them, live and in the catch-up
+(where the 2000 counts the frames sent), and `arena_log` includes them only
+with `with_changes: true`.
 
 A site that sends no `arena_after` gets only the events from then on. An
 `arena_after` that is not a whole number from 0 to 2^53 − 1 (written without
@@ -164,8 +177,9 @@ site can't be reached the zone tries again after 1 s, doubling to 5 minutes.
 - **Reads run on the game thread.** Maps and level files are read, and hashed,
   inside the game loop; listing arenas reads every arena's map. That is fine
   for zones with tens of arenas and maps of a few hundred kilobytes, but a zone
-  with many large arenas will feel a hitch on each `list_arenas`. Moving reads
-  off the game thread, with a cache, is planned with the write operations.
+  with many large arenas will feel a hitch on each `list_arenas`. Owner
+  writes fetch and check their files off the game thread; moving the reads
+  off it too, with a cache, is still to do.
 - **The state file** is written to a temporary file, flushed and renamed over
   the old one, but the folder itself is not flushed, so a power cut right after
   linking can lose the new link (link again with a new code). On Windows the

@@ -269,6 +269,18 @@ pub fn stage(dir: &Path, data: &[u8]) -> std::io::Result<PathBuf> {
     Ok(p)
 }
 
+/// Removes staging files a write left when the zone stopped in its middle.
+pub fn clear_staged(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir.join(FILES)) else {
+        return;
+    };
+    for e in rd.flatten() {
+        if e.file_name().to_string_lossy().starts_with(".staged-") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// The archive's SHA-256 if the zone serves a file of that name.
 pub fn served(zone: &Zone, archive: &str) -> Option<String> {
     let p = pack_dir(zone)?.join(archive);

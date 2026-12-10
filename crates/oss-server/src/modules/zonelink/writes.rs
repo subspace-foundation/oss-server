@@ -512,7 +512,8 @@ pub struct Plan {
 enum What {
     Settings(Vec<(String, String, Option<String>)>),
     Map(String),
-    AddFile(String),
+    /// The file, and `FilesMax`.
+    AddFile(String, usize),
     RemoveFile(String),
     Pack,
     NoPack,
@@ -875,7 +876,7 @@ pub fn begin(
             }
             (
                 Some((need(policy.file_max_bytes), Check::Lvz)),
-                What::AddFile(file),
+                What::AddFile(file, policy.files_max as usize),
             )
         }
         "remove_arena_file" => {
@@ -1110,7 +1111,26 @@ pub fn finish(
                 json!({"what": "map", "name": info.name, "size": info.size, "sha256": info.sha256}),
             )
         }
-        What::AddFile(file) => {
+        What::AddFile(file, files_max) => {
+            // checked again in its turn: another write may have added files
+            // while this one fetched
+            let owned = content.owner_files.iter().any(|f| f.name == *file);
+            if !owned
+                && content
+                    .level_files
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case(file))
+            {
+                return fail(err(
+                    "name_taken",
+                    "The arena has a level file of that name.",
+                ));
+            }
+            if !owned && content.owner_files.len() >= *files_max {
+                let mut e = err("limit_reached", "The arena has as many files as it may.");
+                e.extra.insert("limit".into(), "files".into());
+                return fail(e);
+            }
             let (info, data) = fetched_file(file, checked);
             let mut files = content.owner_files.clone();
             match files.iter_mut().find(|f| f.name == *file) {
