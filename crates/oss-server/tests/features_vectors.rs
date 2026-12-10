@@ -85,11 +85,38 @@ fn feature_json(f: &Feature) -> Value {
                 .collect();
             json!({ "settings": settings })
         }),
+        "pack_settings": f.pack_settings.iter().map(|(k, c)| {
+            (k.clone(), json!({ "type": c.kind(), "from": c.source() }))
+        }).collect::<serde_json::Map<String, Value>>(),
     })
+}
+
+/// Results written before feature-bundle 0.5.0 lack `pack_settings` and the
+/// pack's `layouts`, which then compare as `{}` and `[]`.
+fn as_written_for(got: &Value, want: &Value) -> Value {
+    let mut got = got.clone();
+    if want
+        .get("feature")
+        .is_some_and(|f| f.get("pack_settings").is_none())
+        && got["feature"]["pack_settings"] == json!({})
+        && let Some(f) = got["feature"].as_object_mut()
+    {
+        f.remove("pack_settings");
+    }
+    if want
+        .get("pack")
+        .is_some_and(|p| p.is_object() && p.get("layouts").is_none())
+        && got["pack"]["layouts"] == json!([])
+        && let Some(p) = got["pack"].as_object_mut()
+    {
+        p.remove("layouts");
+    }
+    got
 }
 
 /// Records a case whose result differs, so one run lists every one.
 fn check(bad: &mut Vec<String>, id: &str, got: &Value, want: &Value) {
+    let got = &as_written_for(got, want);
     if got != want {
         bad.push(format!("case {id}:\n  got  {got}\n  want {want}"));
     }
@@ -155,6 +182,11 @@ fn owner_vectors() {
     run_bundle_cases("owner.json", 24);
 }
 
+#[test]
+fn pack_settings_vectors() {
+    run_bundle_cases("pack-settings.json", 27);
+}
+
 fn check_case(c: &Value, fixtures: &std::path::Path) -> Value {
     {
         let input = &c["input"];
@@ -175,6 +207,7 @@ fn check_case(c: &Value, fixtures: &std::path::Path) -> Value {
                     "path": p.path,
                     "archive_sha256_hex": pack_archive::hex(&p.checked.archive_sha256),
                     "content_hash_hex": pack_archive::hex(&p.checked.content_hash),
+                    "layouts": p.checked.manifest.layouts.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(),
                 })),
             }),
             Err(e) => invalid(&e),
