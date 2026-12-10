@@ -153,7 +153,7 @@ runs, and the module gets them, typed, in `settings`:
   load, and `?luastatus` says which setting.
 - A manifest is refused, and the module doesn't load, when it is not valid
   TOML, breaks a rule of the spec, has an `id` other than the module's
-  folder name, or needs a newer API than the server's (0.6).
+  folder name, or needs a newer API than the server's (0.7).
 - The manifest's `pack` is the module's pack when `[Lua] Modules` names
   none.
 
@@ -227,11 +227,66 @@ reconnects and restarts. A module's changing calls are also limited to 20 a
 second. A change is stored before the call returns, in one transaction
 with its ledger row, so every later call sees it, including one made from
 an event the module's own action set off. If it can't be stored, the call
-answers `failed` and nothing changes. The player is told (`REWARD`,
-`INVENTORY`) when the module's handler returns. Online staff who see
+answers `failed` and nothing changes. The player is told when the module's
+run is over (its top level, one handler, timer or command, whether it
+returns or fails): a `REWARD` for each change with a notice, in order, then,
+since API 0.7.0, one `INVENTORY` with the totals, however many changes the
+run made. Online staff who see
 moderator chat are told of a change that couldn't be stored, and when a
 module that has changed a balance is stopped (unloaded, or disabled for
 overruns), at most once a minute per module.
+
+Since API 0.7.0, `ledger.transact(steps, reason[, notice])` makes several
+changes as one, all of them or none: a purchase (debit the money, give the
+item), a sale, or a trade between two players. Each step is
+`{ op = "credit" | "debit", pid = p, amounts = { money = m, exp = e } }` or
+`{ op = "give" | "take", pid = p, key = k, count = n, ship = s }` (`ship`
+optional), 1 to 16 of them:
+
+```lua
+local ok, code, step = ledger.transact({
+  { op = "debit", pid = pid, amounts = { money = 300 } },
+  { op = "give", pid = pid, key = "gate-badge", count = 1 },
+}, "buy")
+```
+
+The ledger checks each step as it would the single call, against what the
+earlier steps leave, and refuses the whole transaction at the first step
+that fails, returning `nil`, the code and the step's number. It can't do
+more than single calls could: the per-call caps hold for each player's steps
+added up, per direction (credits, debits, gives, takes), and every step that
+changes something counts against the 20 a second (`busy`). The steps are
+stored in one database transaction, one ledger row each, the rows sharing a
+`txn` id (`items_ledger.txn`, empty for single calls), so every part of a
+trade can be traced. `items.info(key)` gives an item's number in the
+catalogue (`id`, the one shop messages and `INVENTORY` carry) and the most a
+hull holds (`most`).
+
+`server.send_large(to, payload)` (API 0.7.0) sends a payload of up to 256
+KiB, such as a shop's `CATALOG`, as `DATA` on the module's pack; past the
+frame limit it goes in a sized transfer. Each player may be sent 512 KiB of
+large sends in any second, by every module together; a send that would take
+any recipient past that sends nothing and returns `false, "busy"`, and so
+does one past `server.send`'s 100 a second, which it counts against. A large
+send isn't ordered with the packets around it: `DATA` and `INVENTORY` sent
+after it may arrive first.
+
+To run a shop as a Lua module on the shop pack, turn the native shop off in
+the arena but keep the ledger:
+
+```ini
+; arena.conf
+[Modules]
+AttachModules = items
+[Items]
+Shop = 0          ; default 1
+```
+
+With `Shop = 0` the arena keeps wallets, `INVENTORY`, `REWARD`, item effects
+and `?money`, but `items` sends no `CATALOG` or cooldowns, answers no
+`CATALOG_REQ`, `BUY`, `SELL` or `USE`, and adds none of `?buy`, `?sell`,
+`?use`, `?shop`, `?iteminfo` and `?shipitems`, so a module may add them. The
+commands are decided when `items` attaches to the arena.
 
 `pstore.get(pid, key)` and `pstore.set(pid, key, value)` keep up to 4 KiB of
 strings (any bytes) per player and module, keyed by the player's name, in the persist
