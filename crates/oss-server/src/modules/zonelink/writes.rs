@@ -39,7 +39,7 @@ pub const FEATURE_OPS: &[&str] = &[
 ];
 
 /// The kinds of owner write, in the order `zone_info` lists them.
-pub const KINDS: &[&str] = &["settings", "map", "files", "pack"];
+pub const KINDS: &[&str] = &["settings", "map", "files", "pack", "bots"];
 
 /// The whole fetch of an owner's file, redirects included.
 pub const FETCH_SECONDS: u64 = 30;

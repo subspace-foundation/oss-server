@@ -77,6 +77,11 @@ pub trait ZoneView {
     fn zone_name(&mut self) -> String;
     /// Players connected.
     fn players(&mut self) -> usize;
+    /// Whether the zone serves the Bots pack, so has the bot ops
+    /// (zone-link 0.6.0).
+    fn serves_bots(&mut self) -> bool {
+        false
+    }
     /// `[ZoneLink] PlayUrl` (zone-link 0.7.0), only when it is valid.
     fn play_url(&mut self) -> Option<String> {
         None
@@ -204,11 +209,15 @@ pub fn answer(
     }
     let ok = match op {
         "zone_info" => {
+            let mut ops = all_ops();
+            if view.serves_bots() {
+                ops.extend(super::botops::OPS);
+            }
             let mut info = json!({
                 "name": view.zone_name(),
                 "software": software,
                 "protocol": super::proto::PROTOCOL,
-                "ops": all_ops(),
+                "ops": ops,
                 "scopes": scopes,
                 "players": view.players(),
             });

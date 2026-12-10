@@ -1773,3 +1773,175 @@ fn offering_the_pack_at_another_major_version_is_warned_about() {
         assert_eq!(warning, warned, "{version}: {lines:?}");
     }
 }
+
+/// The bot ops over the zone link (zone-link 0.6.0): the owner manages bots
+/// in their own arena when `OwnerWrites` has `bots`, staff with
+/// `zonelink_arenas` in any arena, a guest in none; the bots are the
+/// game's, started and listed at once, and an owned arena logs the change.
+#[test]
+fn the_bot_ops_over_the_zone_link() {
+    let dir = temp_zone(false, "IdleLeave = 600");
+    let w = |p: &str, data: &[u8]| {
+        let p = dir.0.join(p);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, data).expect("write");
+    };
+    w(
+        "conf/global.conf",
+        format!(
+            "[Packs]\nOptional = {PACK_ID} 2.0.0\n[Bots]\nServer = 127.0.0.1:5000\nIdleLeave = 600\n[Arenas]\nOwnerWrites = settings, bots\n"
+        )
+        .as_bytes(),
+    );
+    w(
+        "conf/groupdef.conf",
+        b"[default]\ncmd_go\n[sysop]\ncmd_go\nzonelink_arenas\n",
+    );
+    w("conf/staff.conf", b"[(global)]\nzone op = sysop\n");
+    w("arena-templates/default/arena.conf", b"[Misc]\nA = 1\n");
+    let mut h = H::with(&dir, &["arenaown"]);
+    let bindings: std::collections::BTreeMap<String, String> = [
+        ("b_owner", "owner-pilot"),
+        ("b_guest", "guest-pilot"),
+        ("b_op", "zone op"),
+    ]
+    .map(|(b, n)| (b.to_owned(), n.to_owned()))
+    .into();
+    let scopes = ["read".to_owned(), "arenas".to_owned()];
+    let ask = |h: &mut H, n: u32, op: &str, binding: &str, args: serde_json::Value| {
+        let args: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_value(args).expect("args");
+        let id = format!("r{n}");
+        let (res, events) = if op == "request_arena" {
+            oss_server::modules::arenaown::answer(
+                &mut h.zone,
+                &bindings,
+                &scopes,
+                0,
+                &id,
+                op,
+                binding,
+                &args,
+            )
+        } else {
+            bots::link_answer(&mut h.zone, &bindings, &scopes, 0, &id, op, binding, &args)
+        };
+        oss_server::modules::arenaown::publish(&mut h.zone, &events);
+        let events: Vec<serde_json::Value> = events
+            .iter()
+            .map(|e| serde_json::to_value(e).expect("event"))
+            .collect();
+        (serde_json::to_value(res).expect("res"), events)
+    };
+    let (res, _) = ask(
+        &mut h,
+        1,
+        "request_arena",
+        "b_owner",
+        serde_json::json!({"name": "duel", "pitch": "a place to duel"}),
+    );
+    assert!(res["error"].is_null(), "{res}");
+    let owner = h.join("owner-pilot", true);
+    let guest = h.join("guest-pilot", true);
+    h.go(owner, 8, "duel");
+    h.take(owner);
+    h.take(guest);
+
+    let (res, _) = ask(
+        &mut h,
+        2,
+        "list_bots",
+        "b_owner",
+        serde_json::json!({"name": "Duel"}),
+    );
+    assert_eq!(res["ok"]["arena"], "duel", "{res}");
+    assert_eq!(res["ok"]["bots"], serde_json::json!([]));
+    let add = serde_json::json!({"name": "duel", "changes": [
+        {"do": "add", "bot": "Sparrow", "ship": 2, "behaviour": "patrol", "team": 1,
+         "priority": 4, "route": [[10, 20], [30, 40]]},
+    ]});
+    let (res, _) = ask(&mut h, 3, "set_bots", "b_guest", add.clone());
+    assert_eq!(res["error"]["code"], "forbidden", "{res}");
+    assert_eq!(h.started.len(), 0);
+
+    let (res, events) = ask(&mut h, 4, "set_bots", "b_owner", add);
+    assert!(res["error"].is_null(), "{res}");
+    let bot = &res["ok"]["bots"][0];
+    assert_eq!(bot["name"], "Sparrow");
+    assert_eq!(bot["state"], "joining");
+    assert_eq!(bot["by"], "owner-pilot");
+    assert_eq!(res["ok"]["your_bots"], 1);
+    assert_eq!(h.started.len(), 1, "the bot's program starts at once");
+    let (launch, alive) = h.started.get(0);
+    assert_eq!(launch.arena, "duel");
+    assert_eq!(launch.route, Some(vec![(10, 20), (30, 40)]));
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0]["change"],
+        serde_json::json!({"what": "bots", "added": ["Sparrow"], "removed": [], "set": [], "matches": []})
+    );
+    h.tick(2);
+    assert!(
+        h.take(owner)
+            .iter()
+            .any(|m| matches!(m, BotsMessage::List { bots, .. } if bots.len() == 1)),
+        "players in the arena holding the pack see the bot at once"
+    );
+
+    // the name is the zone's now, over the link and in the game
+    let (res, _) = ask(
+        &mut h,
+        5,
+        "set_bots",
+        "b_op",
+        serde_json::json!({"name": "0", "changes": [
+            {"do": "add", "bot": "sparrow", "ship": 1, "behaviour": "idle", "team": 0, "priority": 5},
+        ]}),
+    );
+    assert_eq!(res["error"]["code"], "name_taken", "{res}");
+    assert_eq!(res["error"]["index"], 0);
+
+    // staff, in an arena without a record: no log
+    let (res, events) = ask(
+        &mut h,
+        6,
+        "set_bots",
+        "b_op",
+        serde_json::json!({"name": "0", "changes": [
+            {"do": "add", "bot": "Heron", "ship": 1, "behaviour": "idle", "team": 0, "priority": 5},
+        ]}),
+    );
+    assert!(res["error"].is_null(), "{res}");
+    assert!(events.is_empty());
+    assert_eq!(res["ok"]["zone_bots"], 2);
+    assert_eq!(h.started.len(), 2);
+
+    // all or nothing: the second change fails, so the first never happens
+    let (res, _) = ask(
+        &mut h,
+        7,
+        "set_bots",
+        "b_owner",
+        serde_json::json!({"name": "duel", "changes": [
+            {"do": "remove_all"},
+            {"do": "remove", "bot": "Nobody"},
+        ]}),
+    );
+    assert_eq!(res["error"]["code"], "no_such_bot", "{res}");
+    assert_eq!(res["error"]["index"], 1);
+    assert!(alive.load(Ordering::SeqCst), "nothing changed");
+
+    let (res, events) = ask(
+        &mut h,
+        8,
+        "set_bots",
+        "b_owner",
+        serde_json::json!({"name": "duel", "changes": [{"do": "remove_all"}]}),
+    );
+    assert_eq!(res["ok"]["bots"], serde_json::json!([]), "{res}");
+    assert_eq!(
+        events[0]["change"]["removed"],
+        serde_json::json!(["Sparrow"])
+    );
+    assert!(!alive.load(Ordering::SeqCst), "its program stops");
+}

@@ -119,6 +119,9 @@ use super::capman::Capabilities;
 use super::core::{Action, Auth, AuthData, LoginRequest, PlayerAction, auth_code, auth_done};
 use super::extension::{self, ExtensionData};
 use super::game::{self, ShipFreqChange};
+use super::zonelink::arenas::{ArenaWorld, Event};
+use super::zonelink::botops::{self, BotWorld};
+use super::zonelink::proto::{ErrorObj, Frame};
 
 /// The packs served when `Bots:Packs` is not set.
 pub const DEFAULT_PACKS: &str = "foundation.bots";
@@ -1328,6 +1331,323 @@ fn check_offered(zone: &Zone) {
     }
 }
 
+// ---- the bot ops over the zone link (zone-link 0.6.0) ------------------------
+
+/// Present while the module is loaded: the zone serves the Bots pack, so
+/// the zone link offers the bot ops.
+struct Served;
+
+/// Whether this zone serves the Bots pack (the module is loaded), so the
+/// zone link has `list_bots` and `set_bots`.
+pub fn serves_link(zone: &Zone) -> bool {
+    zone.res.get::<Served>().is_some()
+}
+
+/// When `set_bots` were begun, by arena, on a zone without arenaown (with
+/// it they share arenaown's count with the owner writes).
+#[derive(Default)]
+struct LinkBegun(std::collections::BTreeMap<String, Vec<u64>>);
+
+fn live_arena(zone: &Zone, name: &str) -> Option<ArenaId> {
+    zone.arenas
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(name))
+        .map(|a| a.id)
+}
+
+fn behaviour_named(name: &str) -> Option<Behaviour> {
+    (1..=5)
+        .filter_map(Behaviour::from_byte)
+        .find(|b| b.name() == name)
+}
+
+/// The bots can be started: there is an address for them and a program
+/// (or a launcher) to start.
+fn can_start(zone: &Zone) -> bool {
+    server_addr(zone).is_some()
+        && (zone
+            .res
+            .get::<LauncherSlot>()
+            .is_some_and(|s| s.0.is_some())
+            || program(zone).is_some())
+}
+
+fn entry(b: &Bot) -> botops::BotEntry {
+    let state = match b.stage {
+        Stage::Joining => botops::BotState::Joining,
+        Stage::Playing => botops::BotState::Playing,
+        Stage::Leaving { .. } => botops::BotState::Leaving,
+        Stage::Waiting { .. } => botops::BotState::Waiting,
+    };
+    botops::BotEntry {
+        name: b.name.clone(),
+        ship: b.ship,
+        behaviour: b.behaviour.name().to_owned(),
+        team: b.team,
+        priority: b.priority,
+        state,
+        by: b.by.to_ascii_lowercase(),
+        route: b
+            .route
+            .as_ref()
+            .map(|r| r.iter().map(|&(x, y)| [x, y]).collect()),
+        region: b.region.clone(),
+    }
+}
+
+/// The live zone as the bot ops see it.
+struct LinkBots<'a> {
+    w: super::arenaown::World<'a>,
+}
+
+impl ArenaWorld for LinkBots<'_> {
+    fn binding(&mut self, id: &str) -> Option<String> {
+        self.w.binding(id)
+    }
+    fn has_global_cap(&mut self, player: &str, cap: &str) -> bool {
+        self.w.has_global_cap(player, cap)
+    }
+    fn arenas(&mut self) -> Vec<String> {
+        self.w.arenas()
+    }
+    fn occupied(&mut self, arena: &str) -> bool {
+        self.w.occupied(arena)
+    }
+    fn knows(&mut self, name: &str) -> bool {
+        self.w.knows(name)
+    }
+    fn now(&mut self) -> u64 {
+        self.w.now()
+    }
+}
+
+impl BotWorld for LinkBots<'_> {
+    fn serves_bots(&mut self) -> bool {
+        serves_link(self.w.zone)
+    }
+
+    fn bot_limits(&mut self, arena: &str) -> botops::BotLimits {
+        let zone = &*self.w.zone;
+        let id = live_arena(zone, arena);
+        let arena_max = id.map_or_else(
+            || global_int(zone, "Max", DEFAULT_MAX, 0, MAX_BOTS as i32) as u8,
+            |id| arena_max(zone, id),
+        );
+        let total = zone_max(zone);
+        let recommended = u16::from(arena_max).min(total.div_ceil(2));
+        let per = global_int(
+            zone,
+            "PerPlayer",
+            i32::from(recommended),
+            0,
+            i32::from(u16::MAX),
+        );
+        botops::BotLimits {
+            arena: arena_max,
+            zone: total,
+            player: (per > 0).then_some(per as u16),
+        }
+    }
+
+    fn bot_arena(&mut self, arena: &str) -> Option<botops::BotArena> {
+        let zone = &mut *self.w.zone;
+        let id = live_arena(zone, arena)?;
+        let spectator_team = zone.arenas.get(id).map(super::arenaman::spec_freq)?;
+        let pilots = pilots(zone, id, None);
+        let regions = super::mapdata::arena_map(zone, id)
+            .map(|m| m.regions.iter().map(|r| r.name.clone()).collect())
+            .unwrap_or_default();
+        let b = bots(zone);
+        Some(botops::BotArena {
+            bots: b.list.iter().filter(|x| x.arena == id).map(entry).collect(),
+            matches: b
+                .matches(id)
+                .iter()
+                .map(|m| botops::Match {
+                    team: m.team,
+                    size: m.size,
+                })
+                .collect(),
+            pilots,
+            regions,
+            spectator_team,
+        })
+    }
+
+    fn zone_bots(&mut self) -> Vec<(String, String, String)> {
+        bots(self.w.zone)
+            .list
+            .iter()
+            .map(|b| {
+                (
+                    b.arena_name.to_ascii_lowercase(),
+                    b.name.clone(),
+                    b.by.to_ascii_lowercase(),
+                )
+            })
+            .collect()
+    }
+
+    fn name_known(&mut self, name: &str) -> bool {
+        self.w.knows(name) || super::auth_file::has_user(self.w.zone, name)
+    }
+
+    fn begun(&mut self, arena: &str) -> Vec<u64> {
+        let zone = &mut *self.w.zone;
+        super::arenaown::begun_times(zone, arena).unwrap_or_else(|| {
+            zone.res
+                .get::<LinkBegun>()
+                .and_then(|b| b.0.get(arena).cloned())
+                .unwrap_or_default()
+        })
+    }
+
+    fn begin(&mut self, arena: &str, at: u64) {
+        let zone = &mut *self.w.zone;
+        if !super::arenaown::note_begun(zone, arena, at) {
+            let times = zone
+                .res
+                .get_or_default::<LinkBegun>()
+                .0
+                .entry(arena.to_owned())
+                .or_default();
+            times.retain(|&t| t + 60 > at);
+            times.push(at);
+        }
+    }
+
+    fn apply(&mut self, applied: &botops::Applied) -> Result<(), ErrorObj> {
+        apply_link(self.w.zone, applied)
+    }
+}
+
+/// Carries out a checked `set_bots`, as the bots page's requests would,
+/// then places the arena's bots again once and sends its players the new
+/// `LIST`.
+fn apply_link(zone: &mut Zone, applied: &botops::Applied) -> Result<(), ErrorObj> {
+    let Some(id) = live_arena(zone, &applied.arena) else {
+        return Err(ErrorObj::new("not_running", "The arena isn't running."));
+    };
+    // a bot that is to play now needs its program: refuse before changing
+    // anything, as bots' `RESULT` 7 does
+    if !applied.joining.is_empty() && !can_start(zone) {
+        let index = applied
+            .changes
+            .iter()
+            .position(
+                |c| matches!(c, botops::BotChange::Add(b) if applied.joining.contains(&b.name)),
+            )
+            .unwrap_or(0);
+        let mut e = ErrorObj::new("bots_off", "This zone can't start bots now.");
+        e.extra.insert("index".into(), index.into());
+        return Err(e);
+    }
+    let arena_name = zone
+        .arenas
+        .get(id)
+        .map(|a| a.name.clone())
+        .unwrap_or_default();
+    for c in &applied.changes {
+        match c {
+            botops::BotChange::Add(e) => {
+                let Some(behaviour) = behaviour_named(&e.behaviour) else {
+                    continue;
+                };
+                tracing::info!(target: "bots", bot = %e.name, arena = %arena_name, ship = e.ship, team = e.team, priority = e.priority, by = %applied.by, "bot added over the zone link");
+                bots(zone).list.push(Bot {
+                    name: e.name.clone(),
+                    arena: id,
+                    arena_name: arena_name.clone(),
+                    ship: e.ship,
+                    behaviour,
+                    team: e.team,
+                    priority: e.priority,
+                    route: e
+                        .route
+                        .as_ref()
+                        .map(|r| r.iter().map(|&[x, y]| (x, y)).collect()),
+                    region: e.region.clone(),
+                    by: applied.by.clone(),
+                    stage: Stage::Waiting { back: None },
+                    pass: None,
+                    pid: None,
+                    process: None,
+                });
+            }
+            botops::BotChange::Remove(name) => {
+                remove_where(zone, true, |b| {
+                    b.arena == id && spec::same_name(&b.name, name)
+                });
+            }
+            botops::BotChange::RemoveAll => {
+                remove_where(zone, true, |b| b.arena == id);
+            }
+            botops::BotChange::Set {
+                bot,
+                team,
+                priority,
+            } => {
+                on_set(zone, id, bot, *team, *priority);
+            }
+            botops::BotChange::Match(m) => {
+                on_match(zone, id, m.team, m.size);
+            }
+        }
+    }
+    for name in &applied.joining {
+        let at = bots(zone)
+            .list
+            .iter()
+            .position(|b| b.arena == id && spec::same_name(&b.name, name));
+        if let Some(i) = at
+            && let Err(e) = start(zone, i)
+        {
+            // it waits, and comes back as a waiting bot does
+            tracing::warn!(target: "bots", "can't start a bot: {e}");
+        }
+    }
+    changed(zone, id);
+    Ok(())
+}
+
+/// Answers a bot op from the zone link (zone-link 0.6.0) on the game
+/// thread: the `res`, and the `changed` event to publish after it.
+#[allow(clippy::too_many_arguments)]
+pub fn link_answer(
+    zone: &mut Zone,
+    bindings: &std::collections::BTreeMap<String, String>,
+    scopes: &[String],
+    in_flight: usize,
+    id: &str,
+    op: &str,
+    binding: &str,
+    args: &serde_json::Map<String, serde_json::Value>,
+) -> (Frame, Vec<Event>) {
+    let (policy, _) = super::arenaown::owner_policy(zone);
+    let book = super::arenaown::take_book(zone);
+    let a = botops::answer(
+        &book,
+        &mut LinkBots {
+            w: super::arenaown::World { zone, bindings },
+        },
+        &policy,
+        scopes,
+        in_flight,
+        id,
+        op,
+        binding,
+        args,
+    );
+    super::arenaown::put_book(zone, book);
+    let events = match a.change {
+        Some((arena, player, what)) => {
+            super::arenaown::feature_changed(zone, &arena, &player, what)
+        }
+        None => Vec::new(),
+    };
+    (a.res, events)
+}
+
 /// The `bots` module. Needs `extension` to receive anything; load it after
 /// the auth module, which it wraps.
 pub struct BotsModule;
@@ -1340,6 +1660,7 @@ impl Module for BotsModule {
         zone.on::<ArenaAction>(me, Scope::Global, on_arena);
         zone.set_timer(me, SWEEP, SWEEP, sweep);
         check_offered(zone);
+        zone.res.insert(Served);
         Ok(())
     }
 
@@ -1351,5 +1672,6 @@ impl Module for BotsModule {
 
     fn unload(&self, zone: &mut Zone, _me: Owner) {
         let _ = remove_where(zone, true, |_| true);
+        zone.res.remove::<Served>();
     }
 }
