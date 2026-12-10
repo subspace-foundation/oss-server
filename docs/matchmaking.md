@@ -55,6 +55,7 @@ Solo = 1                    ; players may search alone
 Groups = 1                  ; groups may search
 RatingGroup = 2v2           ; results count here (default: the queue's name)
 TimeLimitSeconds = 0        ; 0 for none
+Lives = 3                   ; team_versus: lives per player, 0 for no limit
 FreqBase = 100              ; where its matches' frequencies start (1–9999)
 ```
 
@@ -68,7 +69,12 @@ A queue name is 1–16 bytes. A queue with a bad setting is skipped, with a warn
 
 **Teams:** for now teams are picked first come, first served. A player in a match (a sub, say) keeps their place in other queues but isn't picked until they're free. Each group is kept on one team, and solo players fill the rest. Rating-balanced matching, holds and ratings are added separately; until then nobody is held and everyone counts as 500.
 
-**Game modes:** the built-in `team_versus` is the default. A Lua mode plays a queue through `mm.play`. If a queue's `Mode` isn't loaded, joins are refused, with a message saying so.
+**Game modes:** the built-in `team_versus` is the default.
+- **Lives:** each player starts with the queue's `Lives` (default 3; 0 for no limit), and each death in the match costs one.
+- **Out:** a player with none left is out. They are put in spectator, which isn't a lag-out, and their slot isn't offered to a sub.
+- **Score:** an enemy kill scores a point for the killer's team. A team kill costs a life but scores nothing. Kills from or of anyone outside the match don't count.
+- **Winning:** the last team with a player still alive wins. If the time limit runs out first, the highest score wins. Level scores at the top are a draw that isn't rated.
+- **Subs:** a sub takes over the lives left in the slot. A Lua mode plays a queue through `mm.play`. If a queue's `Mode` isn't loaded, joins are refused, with a message saying so.
 
 ## Commands
 

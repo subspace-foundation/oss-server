@@ -882,7 +882,9 @@ pub fn set_score(zone: &mut Zone, id: MatchId, freq: u16, score: u16) {
     }
 }
 
-/// Sets a player's lives left; `None` for no limit.
+/// Sets a player's lives left; `None` for no limit. A player at `Some(0)`
+/// is out: the mode puts them in spectator, and leaving play is then no
+/// lag-out.
 pub fn set_lives(zone: &mut Zone, id: MatchId, player: PlayerId, lives: Option<u8>) {
     let changed = st(zone).matches.get_mut(&id).is_some_and(|m| {
         m.find(player).is_some_and(|(t, i)| {
@@ -1129,7 +1131,20 @@ fn on_gone(zone: &mut Zone, player: PlayerId, how: Gone) {
     }) else {
         return;
     };
+    // A player the mode put out of the match (no lives left) has left play,
+    // not the match: going to spectator or another arena is no lag-out, and
+    // their slot isn't offered to a substitute.
+    let out = st(zone)
+        .matches
+        .get(&id)
+        .is_some_and(|m| m.teams[t].slots[i].lives == Some(0));
     match (phase, how) {
+        (Phase::Playing, Gone::Zone) if out => {
+            if let Some(m) = st(zone).matches.get_mut(&id) {
+                m.teams[t].slots[i].pid = None;
+            }
+        }
+        (Phase::Playing, _) if out => {}
         (Phase::Playing, _) => lag_out(zone, id, t, i, how != Gone::Ship),
         (Phase::Arriving, Gone::Zone) => fall_through(zone, id, &[name], "left the zone"),
         // on the way to the match's arena: they are placed when they get there
