@@ -1412,3 +1412,392 @@ fn a_pack_that_passes_is_offered_as_listed() {
             .any(|a| a.pack.id == PACK_ID && a.pack.sha256 == sha256(&good) && a.required)
     );
 }
+
+// ---- packs added during a session (`PACK_LIST_ADD`, spec `extension-packet` 0.10.0) ----
+
+/// The `PACK_LIST_ADD` frames among what the player was sent, and whether
+/// anything else was sent too.
+fn list_adds(packets: &[Vec<u8>]) -> (Vec<ext::PackListAdd>, usize) {
+    let mut adds = Vec::new();
+    let mut other = 0;
+    for (f, _) in frames_unwrapped(packets) {
+        match f.message {
+            Message::PackListAdd(a) => adds.push(a),
+            _ => other += 1,
+        }
+    }
+    (adds, other)
+}
+
+/// What a feature install does to the zone's files: the pack archive in the
+/// pack folder, the pack on global `[Packs]`, and an arena that requires it.
+fn install_pack(dir: &TempDir, id: &str, version: &str) -> [u8; 32] {
+    let zip = pack_archive::build_archive(id, version, "", &[]);
+    std::fs::write(dir.0.join(format!("packs/{id}-{version}.zip")), &zip).expect("write pack");
+    let global = dir.0.join("conf/global.conf");
+    let mut text = std::fs::read_to_string(&global).expect("global.conf");
+    text = text.replace(
+        "Optional = example.voice-menu 1.0.0",
+        &format!("Optional = example.voice-menu 1.0.0, {id} {version}"),
+    );
+    std::fs::write(&global, text).expect("write global.conf");
+    std::fs::create_dir_all(dir.0.join("arenas/escort")).expect("mkdir");
+    std::fs::write(
+        dir.0.join("arenas/escort/arena.conf"),
+        format!("[Packs]\nRequired = {id} {version}\n"),
+    )
+    .expect("write arena.conf");
+    sha256(&zip)
+}
+
+#[test]
+fn a_connected_pack_list_player_gets_a_newly_installed_pack_with_no_reconnect() {
+    let dir = temp_zone(&base_files());
+    let mut h = H::new(&dir);
+    let anchor = h.login("anchor-pilot");
+    h.go(anchor, None);
+
+    // a client granted pack_list, one with the extension but not pack_list,
+    // and a classic client that never sends CAPS
+    let p = h.login("list-pilot");
+    let (_, lists) = handshake(
+        &mut h,
+        p,
+        Capabilities {
+            pack_list: true,
+            ..Capabilities::default()
+        },
+    );
+    let mut list = ext::PackListBuilder::new();
+    for (l, _) in &lists {
+        list.add(l).expect("a valid list");
+    }
+    assert_eq!(list.into_packs().len(), 1, "the voice menu");
+    let q = h.login("caps-pilot");
+    h.frame(q, caps(vec![]));
+    let c = h.login("classic-pilot");
+    h.go(c, None);
+    for who in [p, q, c] {
+        h.packets(who);
+    }
+
+    // the install: files changed and config re-read, not yet announced
+    let sha = install_pack(&dir, "example.escort-hud", "1.0.0");
+    oss_server::modules::arenaman::reload_config(&mut h.zone);
+    h.tick(5);
+    assert_eq!(
+        list_adds(&h.packets(p)).0.len(),
+        0,
+        "nothing before the install has succeeded"
+    );
+
+    // entering an arena that already requires the pack is held, not refused
+    h.go(p, Some("escort"));
+    h.tick(30);
+    assert_eq!(h.arena_name(p), None, "held while the pack is coming");
+
+    // the install succeeded: announce
+    assert_eq!(
+        extension::announce_catalogue(&mut h.zone),
+        1,
+        "only the pack_list client"
+    );
+    h.tick(2);
+    let (adds, _) = list_adds(&h.packets(p));
+    let [add] = &adds[..] else {
+        panic!("expected one PACK_LIST_ADD, got {adds:?}");
+    };
+    let [entry] = &add.packs[..] else {
+        panic!("expected one entry, got {add:?}");
+    };
+    assert_eq!(
+        (
+            entry.pack.id.as_str(),
+            entry.pack.version,
+            entry.pack.sha256,
+            entry.required,
+            entry.pack_idx
+        ),
+        ("example.escort-hud", [1, 0, 0], sha, false, 1),
+        "the next pack_idx after the voice menu's 0; optional, as global [Packs] lists it"
+    );
+
+    // it fetches the pack and enters, in the same session
+    h.frame(p, Frame::control(Message::PackWant { sha256: sha }));
+    let blob = ext_frames(&h.packets(p));
+    assert!(
+        matches!(&blob[..], [Frame { message: Message::PackBlob { sha256, .. }, .. }] if *sha256 == sha),
+        "{blob:?}"
+    );
+    h.tick(20);
+    assert_eq!(h.arena_name(p).as_deref(), Some("escort"));
+    // and its DATA is routed by the new index
+    h.frame(p, Frame::data(1, vec![1, 2]));
+    assert_eq!(ext_frames(&h.packets(p)), vec![Frame::data(1, vec![2, 1])]);
+
+    // the others were told nothing, and their sessions are as they were
+    assert_eq!(list_adds(&h.packets(q)), (vec![], 0));
+    assert_eq!(list_adds(&h.packets(c)), (vec![], 0));
+    h.frame(q, Frame::control(Message::PackWant { sha256: sha }));
+    assert!(
+        matches!(
+            &ext_frames(&h.packets(q))[..],
+            [Frame {
+                message: Message::PackUnavailable { reason: 1, .. },
+                ..
+            }]
+        ),
+        "the new pack is not offered to a client without pack_list"
+    );
+    h.go(q, Some("escort"));
+    h.tick(30);
+    assert_ne!(
+        h.arena_name(q).as_deref(),
+        Some("escort"),
+        "refused, as before"
+    );
+
+    // a second call has nothing new to say
+    assert_eq!(extension::announce_catalogue(&mut h.zone), 0);
+    h.tick(2);
+    assert_eq!(list_adds(&h.packets(p)).0.len(), 0);
+}
+
+#[test]
+fn a_newer_version_is_a_new_entry_with_a_new_index() {
+    let dir = temp_zone(&base_files());
+    let mut h = H::new(&dir);
+    let p = h.login("list-pilot");
+    handshake(
+        &mut h,
+        p,
+        Capabilities {
+            pack_list: true,
+            ..Capabilities::default()
+        },
+    );
+    install_pack(&dir, "example.escort-hud", "1.0.0");
+    oss_server::modules::arenaman::reload_config(&mut h.zone);
+    extension::announce_catalogue(&mut h.zone);
+    h.tick(2);
+    h.packets(p);
+
+    // an update: the newer version replaces the older one on the list
+    let zip = pack_archive::build_archive("example.escort-hud", "1.0.1", "", &[]);
+    std::fs::write(dir.0.join("packs/example.escort-hud-1.0.1.zip"), &zip).expect("write");
+    let global = dir.0.join("conf/global.conf");
+    let text = std::fs::read_to_string(&global)
+        .expect("read")
+        .replace("example.escort-hud 1.0.0", "example.escort-hud 1.0.1");
+    std::fs::write(&global, text).expect("write");
+    oss_server::modules::arenaman::reload_config(&mut h.zone);
+    assert_eq!(extension::announce_catalogue(&mut h.zone), 1);
+    h.tick(2);
+    let (adds, _) = list_adds(&h.packets(p));
+    let idx: Vec<(String, [u16; 3], u16)> = adds
+        .iter()
+        .flat_map(|a| a.packs.iter())
+        .map(|e| (e.pack.id.clone(), e.pack.version, e.pack_idx))
+        .collect();
+    assert_eq!(
+        idx,
+        vec![("example.escort-hud".to_string(), [1, 0, 1], 2)],
+        "index 1 is never reused"
+    );
+}
+
+#[test]
+fn many_new_packs_are_split_within_the_frame_limit() {
+    let dir = temp_zone(&base_files());
+    let mut h = H::new(&dir);
+    let p = h.login("list-pilot");
+    handshake(
+        &mut h,
+        p,
+        Capabilities {
+            pack_list: true,
+            ..Capabilities::default()
+        },
+    );
+    h.packets(p);
+    let mut listed = vec!["example.voice-menu 1.0.0".to_string()];
+    for i in 0..30 {
+        let id = format!("example.added-pack-{i:02}");
+        let zip = pack_archive::build_archive(&id, "1.0.0", "", &[]);
+        std::fs::write(dir.0.join(format!("packs/{id}-1.0.0.zip")), zip).expect("write");
+        listed.push(format!("{id} 1.0.0"));
+    }
+    std::fs::write(
+        dir.0.join("conf/global.conf"),
+        format!(
+            "[Chat]\nMessageReliable = 1\n[Packs]\nOptional = {}\n",
+            listed.join(", ")
+        ),
+    )
+    .expect("write");
+    oss_server::modules::arenaman::reload_config(&mut h.zone);
+    assert_eq!(extension::announce_catalogue(&mut h.zone), 1);
+    h.tick(2);
+    let sent = frames_unwrapped(&h.packets(p));
+    let adds: Vec<&ext::PackListAdd> = sent
+        .iter()
+        .filter_map(|(f, _)| match &f.message {
+            Message::PackListAdd(a) => Some(a),
+            _ => None,
+        })
+        .collect();
+    assert!(adds.len() > 1, "30 packs take several frames");
+    for (f, size) in &sent {
+        if matches!(f.message, Message::PackListAdd(_)) {
+            assert!(*size <= 480, "{size} > 480, the default frame limit");
+        }
+    }
+    let idx: Vec<u16> = adds
+        .iter()
+        .flat_map(|a| a.packs.iter().map(|e| e.pack_idx))
+        .collect();
+    assert_eq!(idx, (1..=30).collect::<Vec<u16>>());
+}
+
+/// A client granted `pack_list`, logged in and past its handshake.
+fn list_client(h: &mut H, name: &str, max_datagram: Option<u16>) -> PlayerId {
+    let p = h.login(name);
+    handshake(
+        h,
+        p,
+        Capabilities {
+            pack_list: true,
+            max_datagram,
+            ..Capabilities::default()
+        },
+    );
+    h.packets(p);
+    p
+}
+
+#[test]
+fn a_pack_a_rollback_took_off_the_list_is_never_announced_or_waited_for() {
+    let dir = temp_zone(&base_files());
+    let mut h = H::new(&dir);
+    let anchor = h.login("anchor-pilot");
+    h.go(anchor, None);
+    let p = list_client(&mut h, "list-pilot", None);
+
+    // the install changes the files and re-reads them, then fails and puts
+    // global [Packs] back; the arena's file still requires the pack
+    let global = dir.0.join("conf/global.conf");
+    let before = std::fs::read_to_string(&global).expect("read");
+    install_pack(&dir, "example.escort-hud", "1.0.0");
+    oss_server::modules::arenaman::reload_config(&mut h.zone);
+    h.go(p, Some("escort"));
+    h.tick(10);
+    assert_eq!(h.arena_name(p), None, "held while the install runs");
+    std::fs::write(&global, format!("{before}\n")).expect("restore");
+    oss_server::modules::arenaman::reload_config(&mut h.zone);
+    h.tick(10);
+    assert_ne!(
+        h.arena_name(p).as_deref(),
+        Some("escort"),
+        "no longer held: refused"
+    );
+    assert!(h.arena_name(p).is_some(), "sent elsewhere");
+
+    assert_eq!(
+        extension::announce_catalogue(&mut h.zone),
+        0,
+        "the pack is off the list"
+    );
+    h.tick(2);
+    assert_eq!(list_adds(&h.packets(p)).0.len(), 0);
+}
+
+#[test]
+fn with_pack_wait_off_the_hold_for_an_unannounced_pack_still_ends() {
+    let files: Files = base_files()
+        .into_iter()
+        .map(|(path, d)| {
+            if path == "conf/global.conf" {
+                (
+                    path.into(),
+                    [d, b"[Extensions]\nPackWaitSeconds = 0\n"].concat(),
+                )
+            } else {
+                (path.into(), d.to_vec())
+            }
+        })
+        .collect();
+    let dir = temp_zone_owned(&files);
+    let mut h = H::new(&dir);
+    let anchor = h.login("anchor-pilot");
+    h.go(anchor, None);
+    let p = list_client(&mut h, "list-pilot", None);
+    install_pack(&dir, "example.escort-hud", "1.0.0");
+    oss_server::modules::arenaman::reload_config(&mut h.zone);
+    h.go(p, Some("escort"));
+    h.tick(2000);
+    assert_eq!(h.arena_name(p), None, "held for a while");
+    // no announcement comes: after the default 30 s it is refused, not held for good
+    h.tick(1100);
+    assert!(h.arena_name(p).is_some(), "the hold ended");
+    assert_ne!(h.arena_name(p).as_deref(), Some("escort"));
+}
+
+#[test]
+fn a_player_who_left_before_the_announcement_is_skipped() {
+    let dir = temp_zone(&base_files());
+    let mut h = H::new(&dir);
+    let gone = list_client(&mut h, "leaving-pilot", None);
+    let stays = list_client(&mut h, "staying-pilot", None);
+    install_pack(&dir, "example.escort-hud", "1.0.0");
+    oss_server::modules::arenaman::reload_config(&mut h.zone);
+    core_mod::kick(&mut h.zone, gone);
+    h.tick(20);
+    assert_eq!(
+        extension::announce_catalogue(&mut h.zone),
+        1,
+        "only the one still here"
+    );
+    h.tick(2);
+    assert_eq!(list_adds(&h.packets(stays)).0.len(), 1);
+    assert_eq!(list_adds(&h.packets(gone)).0.len(), 0);
+}
+
+#[test]
+fn a_larger_granted_frame_takes_fewer_larger_frames() {
+    let dir = temp_zone(&base_files());
+    let mut h = H::new(&dir);
+    let p = list_client(&mut h, "big-frame-pilot", Some(1200));
+    let mut listed = vec!["example.voice-menu 1.0.0".to_string()];
+    for i in 0..30 {
+        let id = format!("example.added-pack-{i:02}");
+        let zip = pack_archive::build_archive(&id, "1.0.0", "", &[]);
+        std::fs::write(dir.0.join(format!("packs/{id}-1.0.0.zip")), zip).expect("write");
+        listed.push(format!("{id} 1.0.0"));
+    }
+    std::fs::write(
+        dir.0.join("conf/global.conf"),
+        format!(
+            "[Chat]\nMessageReliable = 1\n[Packs]\nOptional = {}\n",
+            listed.join(", ")
+        ),
+    )
+    .expect("write");
+    oss_server::modules::arenaman::reload_config(&mut h.zone);
+    assert_eq!(extension::announce_catalogue(&mut h.zone), 1);
+    h.tick(2);
+    let sizes: Vec<usize> = frames_unwrapped(&h.packets(p))
+        .into_iter()
+        .filter(|(f, _)| matches!(f.message, Message::PackListAdd(_)))
+        .map(|(_, n)| n)
+        .collect();
+    assert!(!sizes.is_empty());
+    assert!(
+        sizes.iter().all(|&n| n <= 1168),
+        "{sizes:?} within the granted 1168"
+    );
+    assert!(
+        sizes.iter().any(|&n| n > 480),
+        "{sizes:?}: the larger limit is used"
+    );
+    assert!(sizes.len() < 5, "{sizes:?}: fewer frames than at 480 bytes");
+}
