@@ -168,6 +168,32 @@ fn with_zone<R>(zone: &Zone, f: impl FnOnce(&mut ZoneLua) -> R) -> Option<R> {
     ZONES.with(|z| z.borrow_mut().get_mut(&k).map(f))
 }
 
+/// What `?luastatus` shows of one module of an arena.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleState {
+    /// It is running: its top level ran, and it has not been stopped
+    /// (unloaded, or disabled for overruns).
+    pub running: bool,
+    /// Its last error, if any: a load or handler error, or why it was
+    /// disabled.
+    pub last_error: Option<String>,
+}
+
+/// The state of module `name` in `arena`, as `?luastatus` shows it; `None`
+/// if the arena has no such module (it was never started there, or the
+/// arena is gone).
+pub fn module_state(zone: &Zone, arena: ArenaId, name: &str) -> Option<ModuleState> {
+    let k = key(zone)?;
+    ZONES.with(|z| {
+        let z = z.borrow();
+        let r = z.get(&k)?.arenas.get(&arena)?.get(name)?;
+        Some(ModuleState {
+            running: r.engine.is_running(),
+            last_error: r.last_error.clone(),
+        })
+    })
+}
+
 fn now_ms(zone: &Zone) -> u64 {
     zone.now().0 * (1000 / TICKS_PER_SECOND)
 }
@@ -2002,8 +2028,9 @@ fn cmd_status(zone: &mut Zone, inv: &Invocation<'_>) {
         let mut out = Vec::new();
         for (name, r) in mods {
             let state = match r.engine.disabled() {
-                None => "running".to_owned(),
+                _ if r.engine.is_running() => "running".to_owned(),
                 Some(f) => format!("stopped ({})", f.class),
+                None => "not running (failed to load)".to_owned(),
             };
             let pack = r.pack.as_deref().unwrap_or("no pack");
             out.push(format!("{name} [{pack}]: {state}"));
