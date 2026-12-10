@@ -1,12 +1,12 @@
 # Bots
 
-The `bots` module lets staff add headless bots to an arena from the Bots pack's window: to fill a team that is short of players, to practise against, or to keep a quiet arena moving. It speaks the `bots` DATA messages of the subspace-extensions spec, version 0.2.0. Every bot is its own `oss-bot` process, a headless client from oss-client, logged in to this zone.
+The `bots` module lets staff add headless bots to an arena from the Bots pack's window: to fill a team that is short of players, to practise against, or to keep a quiet arena moving. It speaks the `bots` DATA messages of the subspace-extensions spec, version 0.4.0. Every bot is its own `oss-bot` process, a headless client from oss-client, logged in to this zone.
 
 It is not loaded by default. Add `bots` to `conf/modules.conf`, after the auth module (the module wraps it), and after `extension`.
 
 ## The pack
 
-The window is the Bots pack, `foundation.bots`. Its source lives in oss-client, in `packs/bots`. The module speaks bots 0.2.0, which the pack speaks from version 2.0.0, so offer a 2.x version of it:
+The window is the Bots pack, `foundation.bots`. Its source lives in oss-client, in `packs/bots`. The module speaks bots 0.4.0. The pack speaks 0.2.0 or later from version 2.0.0, and the versions read each other (an older pack's requests have no skill or senses), so offer a 2.x version of it:
 
 ```ini
 [Packs]
@@ -73,7 +73,7 @@ Each bot plays at a **skill**, `easy`, `normal`, `hard` or `expert`, and has **s
 | `Bots:Senses` | arena or global | `human` | the senses of a bot without its own |
 | `Bots:AllowMachine` | arena or global | `on` | `off`: every bot in the arena has human senses, and the default is `human` whatever `Senses` says |
 
-A value the module can't read is the default, with a warning when it loads. The settings are read each time a bot starts, so a changed arena default applies to its bots when they next start. A bot's own skill and senses come from the [creator site](#from-the-creator-site) for now: the pack's messages carry them from bots 0.3.0 and 0.4.0, which the module doesn't speak yet, so bots added from the pack follow the arena's. A changed skill or senses takes effect by starting the bot's program again: a playing bot steps out and comes back 3 to 15 seconds later.
+A value the module can't read is the default, with a warning when it loads. The settings are read each time a bot starts, so a changed arena default applies to its bots when they next start. A bot gets its own skill and senses from the pack (`ADD_REQ` and `SET_REQ` carry them from bots 0.3.0 and 0.4.0) or from the [creator site](#from-the-creator-site); a bot without them follows the arena's. The pack's `LIST` shows each bot's own skill (`default` when it follows the arena's), the senses it has now, and the arena's default senses and whether it allows machine ones. A changed skill or senses takes effect by starting the bot's program again: a playing bot steps out and comes back 3 to 15 seconds later.
 
 ## From the creator site
 
