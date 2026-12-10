@@ -156,11 +156,6 @@ pub trait BotWorld: ArenaWorld {
     fn zone_bots(&mut self) -> Vec<(String, String, String)>;
     /// Whether a player the zone knows has this name (bots aside).
     fn name_known(&mut self, name: &str) -> bool;
-    /// When owner writes, owner feature ops and `set_bots` were begun for
-    /// the arena, in seconds.
-    fn begun(&mut self, arena: &str) -> Vec<u64>;
-    /// One was begun for the arena now.
-    fn begin(&mut self, arena: &str, at: u64);
     /// Makes the changes, all at once; an error leaves the arena as it was.
     fn apply(&mut self, applied: &Applied) -> Result<(), ErrorObj>;
     /// The arena's bots once `applied` is made, as `set_bots` answers them.
@@ -599,7 +594,7 @@ pub fn answer(
     let owner = book
         .records
         .get(&name)
-        .is_some_and(|r| r.owner == player && r.state == State::Active);
+        .is_some_and(|r| r.state == State::Active && (r.owner == player || r.is_comod(&player)));
     let staff = world.has_global_cap(&player, CAP_ARENAS);
     let may = staff || (owner && (op == "list_bots" || policy.writes.contains(&OWNER_KIND)));
     if !may {

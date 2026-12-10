@@ -74,6 +74,10 @@ pub const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../../zone/conf/groupdef.dir/alias"),
     ),
     (
+        "conf/groupdef.dir/arenacomod",
+        include_bytes!("../../../zone/conf/groupdef.dir/arenacomod"),
+    ),
+    (
         "conf/groupdef.dir/arenaowner",
         include_bytes!("../../../zone/conf/groupdef.dir/arenaowner"),
     ),

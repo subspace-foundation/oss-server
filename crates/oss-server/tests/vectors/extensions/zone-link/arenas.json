@@ -36209,6 +36209,8 @@
               "archive_arena",
               "revive_arena",
               "transfer_arena",
+              "add_arena_comod",
+              "remove_arena_comod",
               "set_arena_settings",
               "set_arena_map",
               "add_arena_file",
@@ -36243,7 +36245,8 @@
               "sources": [
                 "https://subspacefoundation.com"
               ],
-              "features_max": 5
+              "features_max": 5,
+              "comods_max": 5
             }
           }
         }
@@ -36579,6 +36582,8 @@
               "archive_arena",
               "revive_arena",
               "transfer_arena",
+              "add_arena_comod",
+              "remove_arena_comod",
               "set_arena_settings",
               "set_arena_map",
               "add_arena_file",
@@ -36614,7 +36619,8 @@
               "sources": [
                 "https://subspacefoundation.com"
               ],
-              "features_max": 5
+              "features_max": 5,
+              "comods_max": 5
             }
           }
         }
@@ -36943,6 +36949,8 @@
               "archive_arena",
               "revive_arena",
               "transfer_arena",
+              "add_arena_comod",
+              "remove_arena_comod",
               "set_arena_settings",
               "set_arena_map",
               "add_arena_file",
@@ -36980,7 +36988,8 @@
               "sources": [
                 "https://subspacefoundation.com"
               ],
-              "features_max": 5
+              "features_max": 5,
+              "comods_max": 5
             }
           }
         }
@@ -37308,6 +37317,8 @@
               "archive_arena",
               "revive_arena",
               "transfer_arena",
+              "add_arena_comod",
+              "remove_arena_comod",
               "set_arena_settings",
               "set_arena_map",
               "add_arena_file",
@@ -37342,7 +37353,8 @@
               "sources": [
                 "https://subspacefoundation.com"
               ],
-              "features_max": 5
+              "features_max": 5,
+              "comods_max": 5
             }
           }
         }
@@ -37665,6 +37677,8 @@
               "archive_arena",
               "revive_arena",
               "transfer_arena",
+              "add_arena_comod",
+              "remove_arena_comod",
               "set_arena_settings",
               "set_arena_map",
               "add_arena_file",
@@ -147283,6 +147297,8 @@
               "archive_arena",
               "revive_arena",
               "transfer_arena",
+              "add_arena_comod",
+              "remove_arena_comod",
               "set_arena_settings",
               "set_arena_map",
               "add_arena_file",
@@ -147317,7 +147333,8 @@
               "sources": [
                 "https://subspacefoundation.com"
               ],
-              "features_max": 5
+              "features_max": 5,
+              "comods_max": 5
             }
           }
         }
@@ -147651,6 +147668,8 @@
               "archive_arena",
               "revive_arena",
               "transfer_arena",
+              "add_arena_comod",
+              "remove_arena_comod",
               "set_arena_settings",
               "set_arena_map",
               "add_arena_file",
@@ -147716,7 +147735,8 @@
               "sources": [
                 "https://maps.example.org"
               ],
-              "features_max": 5
+              "features_max": 5,
+              "comods_max": 5
             }
           }
         }

@@ -487,6 +487,12 @@ impl ArenaWorld for Live<'_> {
     fn now(&mut self) -> u64 {
         self.w.now()
     }
+    fn begun(&mut self, arena: &str) -> Vec<u64> {
+        self.w.begun(arena)
+    }
+    fn begin(&mut self, arena: &str, at: u64) {
+        self.w.begin(arena, at);
+    }
 }
 
 impl OwnerWorld for Live<'_> {
@@ -495,21 +501,6 @@ impl OwnerWorld for Live<'_> {
     }
     fn served_pack(&mut self, archive: &str) -> Option<String> {
         served(self.w.zone, archive)
-    }
-    fn begun(&mut self, arena: &str) -> Vec<u64> {
-        self.w
-            .zone
-            .res
-            .get::<ArenaOwn>()
-            .and_then(|s| s.begun.get(arena).cloned())
-            .unwrap_or_default()
-    }
-    fn begin(&mut self, arena: &str, at: u64) {
-        if let Some(s) = self.w.zone.res.get_mut::<ArenaOwn>() {
-            let times = s.begun.entry(arena.to_owned()).or_default();
-            times.retain(|&t| t + 60 > at);
-            times.push(at);
-        }
     }
     fn features(&mut self, arena: &str) -> Vec<Value> {
         crate::modules::features::ops::owner_entries(self.w.zone, arena)

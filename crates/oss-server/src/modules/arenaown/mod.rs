@@ -326,6 +326,18 @@ pub fn owns_active(zone: &Zone, player: &str, arena: &str) -> bool {
         .is_some_and(|r| r.state == State::Active && r.owner.eq_ignore_ascii_case(player))
 }
 
+/// Whether `player` is a co-moderator of the arena of base name `arena`,
+/// with an active record (zone-link 0.10.0).
+pub fn helps_active(zone: &Zone, player: &str, arena: &str) -> bool {
+    let Some(s) = zone.res.get::<ArenaOwn>() else {
+        return false;
+    };
+    s.book
+        .records
+        .get(&arena.to_ascii_lowercase())
+        .is_some_and(|r| r.comod_active(player))
+}
+
 /// Whether the arena of base name `arena` has a record: it is an owner
 /// arena, in any state.
 pub fn has_record(zone: &Zone, arena: &str) -> bool {
@@ -412,6 +424,14 @@ impl ArenaWorld for World<'_> {
 
     fn now(&mut self) -> u64 {
         now_in(self.zone)
+    }
+
+    fn begun(&mut self, arena: &str) -> Vec<u64> {
+        begun_times(self.zone, arena).unwrap_or_default()
+    }
+
+    fn begin(&mut self, arena: &str, at: u64) {
+        note_begun(self.zone, arena, at);
     }
 
     fn create(&mut self, record: &Record) -> Result<(), String> {
@@ -824,7 +844,8 @@ pub fn finish_write(
 
 /// Works the group out again for everyone in the arenas these events
 /// changed: an owner who lost an arena loses `arenaowner` there, and one
-/// who gained it (or got it back) gets it, without leaving.
+/// who gained it (or got it back) gets it, without leaving; the same for
+/// co-moderators and `arenacomod`.
 fn regroup(zone: &mut Zone, events: &[Event]) {
     let changed: BTreeSet<&str> = events.iter().map(|e| e.arena.as_str()).collect();
     if changed.is_empty() {
