@@ -85,3 +85,9 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `check_feature`, `parse_feature`, `verify_signature`, `resolve` and
   `migrate`, which `oss_server::modules::features::bundle` implements;
   `tests/features_vectors.rs` runs them and checks the case counts.
+- `bots/messages.json`, `names.json`, `room.json` and `who-plays.json`
+  (copied at commit `055606359e618a67384d792eefbc7c41826ae742`, bots 0.2.0,
+  draft): `decode`, `encode`, `check_name`, `room` and `who_plays` through
+  the oss-proto functions `oss_server::modules::bots` uses, and each
+  `who_plays` case again through a zone with real pilots and bots;
+  `tests/bots.rs` runs them and checks the case counts.

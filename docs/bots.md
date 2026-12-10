@@ -1,0 +1,74 @@
+# Bots
+
+The `bots` module lets staff add headless bots to an arena from the Bots pack's window: to fill a team that is short of players, to practise against, or to keep a quiet arena moving. It speaks the `bots` DATA messages of the subspace-extensions spec, version 0.2.0. Every bot is its own `oss-bot` process, a headless client from oss-client, logged in to this zone.
+
+It is not loaded by default. Add `bots` to `conf/modules.conf`, after the auth module (the module wraps it), and after `extension`.
+
+## The pack
+
+The window is the Bots pack, `foundation.bots`. Its source lives in oss-client, in `packs/bots`. The module speaks bots 0.2.0, which the pack speaks from version 2.0.0, so offer a 2.x version of it:
+
+```ini
+[Packs]
+Optional = foundation.bots 2.0.0
+```
+
+The module warns at load when `[Packs]` offers the pack at another major version. Players without the pack see bots as ordinary players; nothing else changes for them.
+
+## Who may manage bots
+
+Every player in the arena holding the pack sees the arena's bots. Adding, changing and removing them, and setting match sizes, needs the `managebots` capability. Give it to a staff group in `conf/groupdef.conf`:
+
+```ini
+[mod]
+managebots = 1
+```
+
+On a zone with owned arenas ([arenaown](arenaown.md)), the example zone also gives `managebots` to the `arenaowner` group, which an owner has only in their own arena: they manage bots there and nowhere else. Every bot they add counts against their `PerPlayer` limit.
+
+A player manages bots only in the arena they are in.
+
+## What a bot does
+
+Each bot has a ship, a team, a priority from 1 to 9 and a behaviour:
+
+| Behaviour | What it does | `oss-bot` flags |
+|---|---|---|
+| idle | sits still | `--manoeuvre stationary` |
+| roam | flies about | `--fly` |
+| chase | goes after the nearest enemy | `--chase` |
+| patrol | flies a route of up to 16 waypoints (tiles in the pack; each tile's centre in pixels, 16 × tile + 8, for oss-bot) | `--patrol x,y;x,y` |
+| guard | stays in a map region | `--guard <region>` |
+
+A guard bot's region must be one of the arena map's regions. A bot can't join the spectators' frequency.
+
+## Making room for pilots
+
+A team can have a **match size**: the number of players it fields. Pilots (players who aren't bots, in a ship, on that team) come first. The team's bots fill the seats that are left, highest priority first, and the earliest added among equals. A team without a match size takes every bot. Up to 8 teams in an arena can have one. Match sizes belong to the arena and stay when its bots are removed.
+
+The bots are placed again whenever a pilot takes a ship, changes team or leaves, and after every change to the bots or the match sizes. A bot that loses its seat steps aside: it spectates at once, and 20 to 60 seconds later it leaves the arena and waits. When a seat opens again, a waiting bot comes back 3 to 15 seconds later if the seat is still open then. A bot that is still spectating goes straight back into its ship.
+
+A waiting bot is still listed, and still counts against the limits below.
+
+## Limits
+
+| Setting | Where | Default | Meaning |
+|---|---|---|---|
+| `Bots:MaxTotal` | global | 32 | bots in the zone; 0 turns bots off |
+| `Bots:Max` | arena or global | 8 (at most 16) | bots in one arena |
+| `Bots:PerPlayer` | global | the arena's `Max` or half of `MaxTotal` rounded up, whichever is smaller | bots one player has added; 0 for no limit |
+| `Bots:Burst`, `Bots:Window`, `Bots:Pause` | arena or global | 5, 10, 10 | at most `Burst` requests in `Window` seconds; the next one pauses the player for `Pause` seconds |
+| `Bots:IdleLeave` | arena or global | 60 (at most 600) | seconds an arena keeps its bots with no pilot in it |
+
+An arena with no pilot for `IdleLeave` seconds loses every bot, waiting ones too. The time counts from when the last pilot left, or from the first bot added. Spectators don't keep bots.
+
+## Starting the program
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `Bots:Program` | `oss-bot` beside the server's executable | the bot program |
+| `Bots:Server` | 127.0.0.1 and the zone's first port | where bots connect |
+| `Bots:PassSeconds` | 30 | how long a bot has to log in |
+| `Bots:Packs` | `foundation.bots` | the packs whose messages the module answers |
+
+Each time a bot is to play, the module starts the program with a new one-time pass. The pass goes in the `OSS_BOT_PASSWORD` environment variable, never on the command line. The module takes it once, within `PassSeconds`, and never as an authenticated login, so a bot never gets a staff group. While a bot exists, nobody else can log in under its name. A bot also goes when its program ends or when it never logs in. Bots are not counted in the zone's population.

@@ -26,7 +26,8 @@ implements the arena ownership part of the `zone-link` 0.4.0 spec of
 4. Look at the `[arenaowner]` group in `conf/groupdef.conf`
    (`groupdef.dir/arenaowner`): it is what an owner may do in their arena,
    on top of the default group. Never give it `zonelink_features` or
-   `zonelink_arenas`.
+   `zonelink_arenas`. The example zone gives it `managebots`, so an owner
+   may manage bots in their own arena ([Bots](bots.md)).
 5. Keep at least one template in `arena-templates/` (the example zone has
    `arena-templates/default/`). A template is an arena folder: the zone copies
    it whole to `arenas/<name>/` when an arena is made.

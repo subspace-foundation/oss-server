@@ -1,6 +1,6 @@
-//! The `bots` module (spec page `bots` 0.1.0): who may add and remove bots,
-//! the burst limit, malformed payloads, caps and names, one-time passes, and
-//! bots leaving. Bots are started by a test launcher that records what it was
+//! The `bots` module (spec page `bots` 0.2.0): who may manage bots, the
+//! burst limit, malformed payloads, limits and names, one-time passes, teams,
+//! priorities and match sizes, making room for pilots, and bots leaving. Bots are started by a test launcher that records what it was
 //! asked; the tests then log the bot in as the real bot program would. Every
 //! name here is invented for the test.
 
@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use oss_proto::Packet;
 use oss_proto::c2s::{self, GoArena, Login};
-use oss_proto::ext::bots::{Behaviour, BotEntry, BotsMessage, State, code, kind};
+use oss_proto::ext::bots::{Behaviour, BotEntry, BotsMessage, MatchSize, State, code, kind};
 use oss_proto::ext::{self, Capabilities, Caps, Frame, Message, PackEntry, Via};
 use oss_proto::wire::FixedStr;
 
@@ -28,7 +28,7 @@ use oss_server::zone::Zone;
 
 /// An invented pack archive, one the zone's pack checks take.
 static ARCHIVE: LazyLock<Vec<u8>> =
-    LazyLock::new(|| pack_archive::build_archive(PACK_ID, "1.0.0", "", &[]));
+    LazyLock::new(|| pack_archive::build_archive(PACK_ID, "2.0.0", "", &[]));
 
 struct TempDir(PathBuf);
 
@@ -50,7 +50,7 @@ fn temp_zone(staff: bool, bots_conf: &str) -> TempDir {
     std::fs::create_dir(&dir).expect("a directory of this name already exists");
     let owned = TempDir(dir);
     let global = format!(
-        "[Packs]\nOptional = {PACK_ID} 1.0.0\n[Bots]\nServer = 127.0.0.1:5000\n{bots_conf}\n"
+        "[Packs]\nOptional = {PACK_ID} 2.0.0\n[Bots]\nServer = 127.0.0.1:5000\n{bots_conf}\n"
     );
     let groupdef = if staff {
         "[default]\ncmd_go = 1\nmanagebots = 1\n"
@@ -66,7 +66,7 @@ fn temp_zone(staff: bool, bots_conf: &str) -> TempDir {
         ("conf/groupdef.conf", groupdef.as_bytes()),
         ("conf/staff.conf", b""),
         ("arenas/(default)/arena.conf", b"[Misc]\nA = 1\n"),
-        (&format!("packs/{PACK_ID}-1.0.0.zip"), &ARCHIVE[..]),
+        (&format!("packs/{PACK_ID}-2.0.0.zip"), &ARCHIVE[..]),
     ];
     for (path, data) in files {
         let p = owned.0.join(path);
@@ -127,7 +127,13 @@ struct H {
 
 impl H {
     fn new(dir: &TempDir) -> Self {
+        Self::with(dir, &[])
+    }
+
+    /// A zone with `extra` modules loaded too (before `bots`).
+    fn with(dir: &TempDir, extra: &[&str]) -> Self {
         let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
+        modules.extend(extra);
         modules.extend(["extension", "bots"]);
         let mut zone = ServerBuilder::new(&dir.0)
             .modules(modules)
@@ -193,13 +199,22 @@ impl H {
     }
 
     fn enter(&mut self, p: PlayerId, ship: u8) {
+        self.go(p, ship, "");
+    }
+
+    /// Sends `p` to the arena named `arena` (`""`: the default one).
+    fn go(&mut self, p: PlayerId, ship: u8, arena: &str) {
         let mut buf = Vec::new();
         GoArena {
             ship,
             x_res: 1024,
             y_res: 768,
-            arena_type: -1,
-            arena: FixedStr::new(b""),
+            arena_type: if arena.is_empty() {
+                -1
+            } else {
+                c2s::arena_type::NAMED
+            },
+            arena: FixedStr::new(arena.as_bytes()),
             ..Default::default()
         }
         .encode(&mut buf);
@@ -217,7 +232,7 @@ impl H {
             packs: if packed {
                 vec![PackEntry {
                     id: PACK_ID.into(),
-                    version: [1, 0, 0],
+                    version: [2, 0, 0],
                     sha256: sha256(&ARCHIVE[..]),
                 }]
             } else {
@@ -254,15 +269,54 @@ impl H {
     }
 
     fn add(&mut self, p: PlayerId, ship: u8, behaviour: Behaviour, team: u16, name: &str) {
+        self.add_at(p, ship, behaviour, team, 5, name);
+    }
+
+    fn add_at(
+        &mut self,
+        p: PlayerId,
+        ship: u8,
+        behaviour: Behaviour,
+        team: u16,
+        priority: u8,
+        name: &str,
+    ) {
         self.request(
             p,
             &BotsMessage::AddReq {
                 ship,
                 behaviour,
                 team,
+                priority,
                 name: name.into(),
+                route: None,
+                region: None,
             },
         );
+    }
+
+    /// The arena's `LIST`, as `p` gets it.
+    fn list(&mut self, p: PlayerId) -> (Vec<BotEntry>, Vec<MatchSize>) {
+        self.request(p, &BotsMessage::ListReq);
+        match self.take(p).pop() {
+            Some(BotsMessage::List { bots, matches, .. }) => (bots, matches),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The states of the arena's bots, by name.
+    fn states(&mut self, p: PlayerId) -> Vec<(String, State)> {
+        self.list(p)
+            .0
+            .into_iter()
+            .map(|b| (b.name, b.state))
+            .collect()
+    }
+
+    /// Puts `p` in `ship` (0–7, or 8 to spectate) on `freq`.
+    fn fly(&mut self, p: PlayerId, ship: u8, freq: u16) {
+        oss_server::modules::game::set_ship_and_freq(&mut self.zone, p, Ship(ship), freq);
+        self.tick(2);
     }
 
     /// Logs the `i`th started bot in on its pass and puts it in the arena,
@@ -290,6 +344,7 @@ fn entry(state: State, ship: u8, behaviour: Behaviour, team: u16, name: &str) ->
         ship,
         behaviour,
         team,
+        priority: 5,
         name: name.into(),
     }
 }
@@ -306,7 +361,8 @@ fn a_player_without_the_right_may_list_but_not_change_bots() {
         vec![BotsMessage::List {
             manage: false,
             max: 8,
-            bots: vec![]
+            bots: vec![],
+            matches: vec![]
         }]
     );
     h.add(p, 1, Behaviour::Idle, 0, "Sparrow");
@@ -352,7 +408,8 @@ fn staff_add_a_bot_that_logs_in_once_on_its_pass_and_holds_its_ship_and_team() {
             BotsMessage::List {
                 manage: true,
                 max: 8,
-                bots: joining.clone()
+                bots: joining.clone(),
+                matches: vec![]
             }
         ]
     );
@@ -361,7 +418,8 @@ fn staff_add_a_bot_that_logs_in_once_on_its_pass_and_holds_its_ship_and_team() {
         vec![BotsMessage::List {
             manage: true,
             max: 8,
-            bots: joining
+            bots: joining,
+            matches: vec![]
         }]
     );
     assert!(
@@ -383,7 +441,8 @@ fn staff_add_a_bot_that_logs_in_once_on_its_pass_and_holds_its_ship_and_team() {
         BotsMessage::List {
             manage: true,
             max: 8,
-            bots: vec![entry(State::Playing, 3, Behaviour::Roam, 7, "Sparrow")]
+            bots: vec![entry(State::Playing, 3, Behaviour::Roam, 7, "Sparrow")],
+            matches: vec![]
         }
     );
 
@@ -456,7 +515,8 @@ fn removing_stops_the_program_and_takes_the_bot_out() {
         Some(&BotsMessage::List {
             manage: true,
             max: 8,
-            bots: vec![entry(State::Playing, 2, Behaviour::Roam, 1, "Heron")]
+            bots: vec![entry(State::Playing, 2, Behaviour::Roam, 1, "Heron")],
+            matches: vec![]
         })
     );
 
@@ -480,7 +540,8 @@ fn removing_stops_the_program_and_takes_the_bot_out() {
         Some(&BotsMessage::List {
             manage: true,
             max: 8,
-            bots: vec![]
+            bots: vec![],
+            matches: vec![]
         })
     );
 }
@@ -517,15 +578,18 @@ fn malformed_payloads_and_server_messages_from_a_client_are_dropped() {
     let p = h.join("staff-pilot", true);
     for payload in [
         &[][..],
-        &[0x02, 0x09, 0x01, 0x00, 0x00, 0x00][..], // ship 9
-        &[0x02, 0x01, 0x03, 0x00, 0x00, 0x00][..], // behaviour 3
-        &[0x02, 0x01, 0x01, 0x10, 0x27, 0x00][..], // team 10000
-        &[0x02, 0x01, 0x01, 0x00, 0x00, 0x03, b'A', 0x0a, b'B'][..], // control character
-        &[0x03, 0x00][..],                         // empty name
-        &[0x03, 0x05, b'A'][..],                   // truncated
-        &[0x10, 0x01, 0x08, 0x00][..],             // LIST from a client
-        &[0x11, 0x02, 0x00][..],                   // RESULT from a client
-        &[0x7f][..],                               // unknown
+        &[0x02, 0x09, 0x01, 0x00, 0x00, 0x05, 0x00][..], // ship 9
+        &[0x02, 0x01, 0x06, 0x00, 0x00, 0x05, 0x00][..], // behaviour 6
+        &[0x02, 0x01, 0x01, 0x10, 0x27, 0x05, 0x00][..], // team 10000
+        &[0x02, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00][..], // priority 0
+        &[0x02, 0x01, 0x04, 0x00, 0x00, 0x05, 0x00, 0x00][..], // patrol, no waypoints
+        &[0x02, 0x01, 0x01, 0x00, 0x00, 0x05, 0x03, b'A', 0x0a, b'B'][..], // control character
+        &[0x06, 0x01, 0x00, 0x11][..],                   // match size 17
+        &[0x03, 0x00][..],                               // empty name
+        &[0x03, 0x05, b'A'][..],                         // truncated
+        &[0x10, 0x01, 0x08, 0x00][..],                   // LIST from a client
+        &[0x11, 0x02, 0x00][..],                         // RESULT from a client
+        &[0x7f][..],                                     // unknown
     ] {
         h.raw(p, payload);
     }
@@ -613,23 +677,22 @@ fn an_unused_pass_expires_and_an_ended_program_takes_its_bot_out() {
         Some(BotsMessage::List {
             manage: true,
             max: 8,
-            bots: vec![]
+            bots: vec![],
+            matches: vec![]
         })
     );
 }
 
 #[test]
-fn bots_leave_an_arena_with_no_other_player() {
+fn bots_leave_an_arena_with_no_pilot() {
     let dir = temp_zone(true, "IdleLeave = 3");
     let mut h = H::new(&dir);
     let staff = h.join("staff-pilot", true);
+    h.fly(staff, 0, 0);
     h.add(staff, 1, Behaviour::Idle, 0, "Sparrow");
     h.bot_arrives(0);
     h.tick(500);
-    assert!(
-        h.started.get(0).1.load(Ordering::SeqCst),
-        "a player is here"
-    );
+    assert!(h.started.get(0).1.load(Ordering::SeqCst), "a pilot is here");
     core_mod::kick(&mut h.zone, staff);
     h.tick(500);
     assert!(
@@ -667,6 +730,8 @@ fn the_pass_goes_in_the_environment_not_on_the_command_line() {
         arena: "-x".into(),
         ship: 3,
         behaviour: Behaviour::Idle,
+        route: None,
+        region: None,
     };
     let args = bots::launch_args(&launch);
     assert!(
@@ -694,4 +759,1017 @@ fn the_pass_goes_in_the_environment_not_on_the_command_line() {
     );
     let at = lines.iter().position(|l| *l == "arg --arena").unwrap();
     assert_eq!(lines[at + 1], "arg -x");
+}
+
+/// The match-size test zone: an arena that keeps its bots, and a staff pilot.
+fn team_zone() -> (TempDir, H, PlayerId) {
+    let dir = temp_zone(true, "IdleLeave = 600");
+    std::fs::write(
+        dir.0.join("arenas/(default)/arena.conf"),
+        "[Bots]\nBurst = 50\n",
+    )
+    .expect("write");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    (dir, h, staff)
+}
+
+fn state(h: &mut H, p: PlayerId, name: &str) -> State {
+    h.states(p)
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, s)| s)
+        .unwrap_or_else(|| panic!("no bot {name}"))
+}
+
+#[test]
+fn bots_step_aside_for_pilots_wait_and_come_back() {
+    let (_dir, mut h, staff) = team_zone();
+    h.request(staff, &BotsMessage::MatchReq { team: 0, size: 2 });
+    assert_eq!(h.take(staff)[0], result(kind::MATCH_REQ, code::DONE));
+    h.add_at(staff, 1, Behaviour::Roam, 0, 7, "Sparrow");
+    h.add_at(staff, 1, Behaviour::Roam, 0, 3, "Heron");
+    let heron = {
+        h.bot_arrives(0);
+        h.bot_arrives(1)
+    };
+    let (bots, matches) = h.list(staff);
+    assert_eq!(matches, vec![MatchSize { team: 0, size: 2 }]);
+    assert!(bots.iter().all(|b| b.state == State::Playing), "{bots:?}");
+
+    // A pilot takes a seat: the lower priority bot spectates at once.
+    h.fly(staff, 0, 0);
+    assert_eq!(state(&mut h, staff, "Heron"), State::Leaving);
+    assert_eq!(state(&mut h, staff, "Sparrow"), State::Playing);
+    let pl = h.zone.players.get(heron).expect("still here");
+    assert_eq!(pl.ship, Ship::SPEC, "spectating");
+    assert!(h.started.get(1).1.load(Ordering::SeqCst), "still running");
+
+    // 20 to 60 seconds later it leaves the arena and its program stops.
+    h.tick(6100);
+    assert_eq!(state(&mut h, staff, "Heron"), State::Waiting);
+    assert!(!h.started.get(1).1.load(Ordering::SeqCst), "stopped");
+    assert!(
+        h.zone.players.get(heron).is_none_or(|p| p.arena.is_none()),
+        "out of the arena"
+    );
+    assert_eq!(h.started.len(), 2);
+
+    // The pilot spectates again: 3 to 15 seconds later the bot comes back
+    // with a new program and a new pass.
+    h.fly(staff, 8, SPEC);
+    assert_eq!(state(&mut h, staff, "Heron"), State::Waiting);
+    h.tick(1600);
+    assert_eq!(h.started.len(), 3, "a new program");
+    let (old, _) = h.started.get(1);
+    let (new, _) = h.started.get(2);
+    assert_eq!(new.name, "Heron");
+    assert_ne!(new.password, old.password, "a new pass");
+    assert_eq!(state(&mut h, staff, "Heron"), State::Joining);
+    let back = h.bot_arrives(2);
+    assert_eq!(state(&mut h, staff, "Heron"), State::Playing);
+    let pl = h.zone.players.get(back).expect("back");
+    assert_eq!((pl.ship, pl.freq), (Ship(0), 0));
+}
+
+#[test]
+fn a_leaving_bot_goes_back_in_and_a_waiting_one_stays_out_if_it_no_longer_should_play() {
+    let (_dir, mut h, staff) = team_zone();
+    h.request(staff, &BotsMessage::MatchReq { team: 0, size: 1 });
+    h.add(staff, 1, Behaviour::Idle, 0, "Sparrow");
+    let sparrow = h.bot_arrives(0);
+    h.fly(staff, 0, 0);
+    assert_eq!(state(&mut h, staff, "Sparrow"), State::Leaving);
+    // The pilot leaves before the bot does: back into its ship at once.
+    h.fly(staff, 8, SPEC);
+    assert_eq!(state(&mut h, staff, "Sparrow"), State::Playing);
+    let pl = h.zone.players.get(sparrow).expect("bot");
+    assert_eq!((pl.ship, pl.freq), (Ship(0), 0));
+
+    // Out to waiting; then the pilot spectates and comes back before the
+    // bot's return: it stays out.
+    h.fly(staff, 0, 0);
+    h.tick(6100);
+    assert_eq!(state(&mut h, staff, "Sparrow"), State::Waiting);
+    h.fly(staff, 8, SPEC);
+    h.fly(staff, 0, 0);
+    h.tick(1600);
+    assert_eq!(h.started.len(), 1, "never started again");
+    assert_eq!(state(&mut h, staff, "Sparrow"), State::Waiting);
+}
+
+#[test]
+fn a_bot_added_where_pilots_fill_the_team_waits_and_counts_against_the_limits() {
+    let dir = temp_zone(true, "IdleLeave = 600");
+    std::fs::write(
+        dir.0.join("arenas/(default)/arena.conf"),
+        "[Bots]\nMax = 1\nBurst = 50\n",
+    )
+    .expect("write");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.fly(staff, 0, 0);
+    h.request(staff, &BotsMessage::MatchReq { team: 0, size: 1 });
+    h.add(staff, 1, Behaviour::Idle, 0, "Sparrow");
+    assert_eq!(h.started.len(), 0, "no program for a bot that waits");
+    assert_eq!(state(&mut h, staff, "Sparrow"), State::Waiting);
+    h.take(staff);
+    h.add(staff, 1, Behaviour::Idle, 1, "Heron");
+    assert_eq!(h.take(staff), vec![result(kind::ADD_REQ, code::FULL)]);
+    // A team with no match size takes every bot.
+    h.request(
+        staff,
+        &BotsMessage::RemoveReq {
+            name: "Sparrow".into(),
+        },
+    );
+    h.add(staff, 1, Behaviour::Idle, 1, "Heron");
+    assert_eq!(h.started.len(), 1);
+}
+
+#[test]
+fn set_moves_a_playing_bot_and_match_sizes_belong_to_the_arena() {
+    let (_dir, mut h, staff) = team_zone();
+    h.add(staff, 2, Behaviour::Idle, 0, "Sparrow");
+    let sparrow = h.bot_arrives(0);
+    h.take(staff);
+    h.request(
+        staff,
+        &BotsMessage::SetReq {
+            name: "sparrow".into(),
+            team: 4,
+            priority: 9,
+        },
+    );
+    let got = h.take(staff);
+    assert_eq!(got[0], result(kind::SET_REQ, code::DONE));
+    assert_eq!(h.zone.players.get(sparrow).map(|p| p.freq), Some(4));
+    let (bots, _) = h.list(staff);
+    assert_eq!((bots[0].team, bots[0].priority), (4, 9));
+    h.request(
+        staff,
+        &BotsMessage::SetReq {
+            name: "Nobody".into(),
+            team: 1,
+            priority: 1,
+        },
+    );
+    assert_eq!(
+        h.take(staff),
+        vec![result(kind::SET_REQ, code::NO_SUCH_BOT)]
+    );
+
+    // Eight teams may have a match size; a ninth is refused. Size 0 clears
+    // one, and they outlast the bots.
+    for team in 0..8 {
+        h.request(staff, &BotsMessage::MatchReq { team, size: 2 });
+    }
+    h.take(staff);
+    h.request(staff, &BotsMessage::MatchReq { team: 8, size: 2 });
+    assert_eq!(
+        h.take(staff),
+        vec![result(kind::MATCH_REQ, code::TOO_MANY_MATCHES)]
+    );
+    h.request(staff, &BotsMessage::MatchReq { team: 3, size: 0 });
+    h.request(staff, &BotsMessage::MatchReq { team: 8, size: 4 });
+    h.request(staff, &BotsMessage::RemoveAllReq);
+    let (bots, matches) = h.list(staff);
+    assert!(bots.is_empty());
+    let teams: Vec<(u16, u8)> = matches.iter().map(|m| (m.team, m.size)).collect();
+    assert_eq!(
+        teams,
+        vec![
+            (0, 2),
+            (1, 2),
+            (2, 2),
+            (4, 2),
+            (5, 2),
+            (6, 2),
+            (7, 2),
+            (8, 4)
+        ]
+    );
+}
+
+#[test]
+fn the_spectator_team_is_no_bots() {
+    let (_dir, mut h, staff) = team_zone();
+    let spec = SPEC;
+    h.add(staff, 1, Behaviour::Idle, spec, "Sparrow");
+    h.request(
+        staff,
+        &BotsMessage::SetReq {
+            name: "Sparrow".into(),
+            team: spec,
+            priority: 1,
+        },
+    );
+    h.request(
+        staff,
+        &BotsMessage::MatchReq {
+            team: spec,
+            size: 1,
+        },
+    );
+    assert_eq!(
+        h.take(staff),
+        vec![
+            result(kind::ADD_REQ, code::BAD_TEAM),
+            result(kind::SET_REQ, code::BAD_TEAM),
+            result(kind::MATCH_REQ, code::BAD_TEAM),
+        ]
+    );
+    assert_eq!(h.started.len(), 0);
+}
+
+#[test]
+fn a_player_has_a_limit_of_their_own() {
+    // The recommended default: the arena's Max or half of MaxTotal rounded
+    // up, whichever is smaller (here min(8, 3) = 3).
+    let dir = temp_zone(true, "MaxTotal = 5\nIdleLeave = 600");
+    std::fs::write(
+        dir.0.join("arenas/(default)/arena.conf"),
+        "[Bots]\nBurst = 50\n",
+    )
+    .expect("write");
+    let mut h = H::new(&dir);
+    let first = h.join("first-pilot", true);
+    let second = h.join("second-pilot", true);
+    for _ in 0..3 {
+        h.add(first, 1, Behaviour::Idle, 0, "");
+    }
+    h.take(first);
+    h.add(first, 1, Behaviour::Idle, 0, "");
+    assert_eq!(h.take(first), vec![result(kind::ADD_REQ, code::YOUR_LIMIT)]);
+    h.add(second, 1, Behaviour::Idle, 0, "");
+    h.add(second, 1, Behaviour::Idle, 0, "");
+    h.take(second);
+    // The zone is full now: that is code 3, checked before the player's.
+    h.add(second, 1, Behaviour::Idle, 0, "");
+    assert_eq!(h.take(second), vec![result(kind::ADD_REQ, code::FULL)]);
+    assert_eq!(h.started.len(), 5);
+    // Removing one of the first player's bots frees one of their own.
+    h.request(
+        first,
+        &BotsMessage::RemoveReq {
+            name: "Kestrel".into(),
+        },
+    );
+    h.add(first, 1, Behaviour::Idle, 0, "");
+    assert_eq!(
+        h.take(first)
+            .last()
+            .map(|m| matches!(m, BotsMessage::List { .. })),
+        Some(true)
+    );
+    assert_eq!(h.started.len(), 6);
+}
+
+#[test]
+fn per_player_setting_and_zero_for_none() {
+    for (conf, adds, started) in [
+        ("PerPlayer = 1", 2, 1),
+        ("PerPlayer = 0\nMaxTotal = 4", 4, 4),
+    ] {
+        let dir = temp_zone(true, &format!("{conf}\nIdleLeave = 600"));
+        std::fs::write(
+            dir.0.join("arenas/(default)/arena.conf"),
+            "[Bots]\nBurst = 50\n",
+        )
+        .expect("write");
+        let mut h = H::new(&dir);
+        let p = h.join("staff-pilot", true);
+        for _ in 0..adds {
+            h.add(p, 1, Behaviour::Idle, 0, "");
+        }
+        assert_eq!(h.started.len(), started, "{conf}");
+    }
+}
+
+#[test]
+fn an_arena_with_no_pilot_loses_every_bot_waiting_ones_too() {
+    let dir = temp_zone(true, "IdleLeave = 5");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.fly(staff, 0, 0);
+    h.request(staff, &BotsMessage::MatchReq { team: 0, size: 1 });
+    h.add(staff, 1, Behaviour::Idle, 0, "Sparrow"); // waits: the pilot plays
+    h.add(staff, 1, Behaviour::Idle, 1, "Heron");
+    h.bot_arrives(0);
+    h.tick(800);
+    assert_eq!(h.states(staff).len(), 2, "a pilot keeps them");
+    // A spectator doesn't keep bots.
+    h.fly(staff, 8, SPEC);
+    h.tick(300);
+    assert_eq!(h.states(staff).len(), 2, "not yet");
+    h.tick(300);
+    assert!(h.states(staff).is_empty(), "every bot out");
+    assert!(!h.started.get(0).1.load(Ordering::SeqCst));
+    // Match sizes stay with the arena.
+    assert_eq!(h.list(staff).1, vec![MatchSize { team: 0, size: 1 }]);
+}
+
+#[test]
+fn idle_leave_is_at_most_ten_minutes() {
+    let dir = temp_zone(true, "IdleLeave = 100000");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.add(staff, 1, Behaviour::Idle, 0, "Sparrow");
+    h.bot_arrives(0);
+    h.tick(59_000);
+    assert_eq!(h.states(staff).len(), 1);
+    h.tick(1_200);
+    assert!(h.states(staff).is_empty(), "out after 600 seconds");
+}
+
+/// The arena's spectator frequency (the default).
+const SPEC: u16 = 8025;
+
+const MAP: &[u8] = include_bytes!("../../../zone/arenas/escort/escort.lvl");
+
+#[test]
+fn a_guard_region_must_be_one_of_the_maps() {
+    let dir = temp_zone(true, "");
+    std::fs::write(
+        dir.0.join("arenas/(default)/arena.conf"),
+        "[General]\nMap = guarded.lvl\n[Bots]\nBurst = 50\n",
+    )
+    .expect("write");
+    std::fs::create_dir_all(dir.0.join("maps")).expect("mkdir");
+    std::fs::write(dir.0.join("maps/guarded.lvl"), MAP).expect("write");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    let guard = |region: &str| BotsMessage::AddReq {
+        ship: 1,
+        behaviour: Behaviour::Guard,
+        team: 0,
+        priority: 5,
+        name: String::new(),
+        route: None,
+        region: Some(region.into()),
+    };
+    h.request(staff, &guard("Nowhere"));
+    assert_eq!(
+        h.take(staff),
+        vec![result(kind::ADD_REQ, code::NO_SUCH_REGION)]
+    );
+    // oss-bot trims the region it is given, and so does the module.
+    h.request(staff, &guard(" AttackStart "));
+    assert_eq!(h.take(staff)[0], result(kind::ADD_REQ, code::DONE));
+    let (l, _) = h.started.get(0);
+    assert_eq!(
+        (l.behaviour, l.region.as_deref()),
+        (Behaviour::Guard, Some("AttackStart"))
+    );
+    h.request(staff, &guard(" "));
+    assert_eq!(
+        h.take(staff),
+        vec![result(kind::ADD_REQ, code::NO_SUCH_REGION)]
+    );
+
+    h.request(
+        staff,
+        &BotsMessage::AddReq {
+            ship: 2,
+            behaviour: Behaviour::Patrol,
+            team: 1,
+            priority: 5,
+            name: String::new(),
+            route: Some(vec![(10, 20), (30, 40), (512, 1023)]),
+            region: None,
+        },
+    );
+    assert_eq!(h.take(staff)[0], result(kind::ADD_REQ, code::DONE));
+    assert_eq!(
+        h.started.get(1).0.route,
+        Some(vec![(10, 20), (30, 40), (512, 1023)])
+    );
+}
+
+#[test]
+fn each_behaviour_is_its_flags() {
+    let mut l = Launch {
+        server: "127.0.0.1:5000".parse().unwrap(),
+        name: "Kestrel".into(),
+        password: "invented-pass-0123".into(),
+        arena: "0".into(),
+        ship: 3,
+        behaviour: Behaviour::Idle,
+        route: None,
+        region: None,
+    };
+    let tail = |l: &Launch| {
+        let a = bots::launch_args(l);
+        let at = a.iter().position(|x| x == "--no-extensions").unwrap();
+        a[at + 1..].to_vec()
+    };
+    assert_eq!(tail(&l), ["--manoeuvre", "stationary"]);
+    l.behaviour = Behaviour::Roam;
+    assert_eq!(tail(&l), ["--fly"]);
+    l.behaviour = Behaviour::Chase;
+    assert_eq!(tail(&l), ["--chase"]);
+    l.behaviour = Behaviour::Patrol;
+    l.route = Some(vec![(1, 2), (300, 1023)]);
+    // Tiles on the wire, the tile's centre in pixels for oss-bot.
+    assert_eq!(tail(&l), ["--patrol", "24,40;4808,16376"]);
+    l.route = Some(vec![(0, 0)]);
+    assert_eq!(tail(&l), ["--patrol", "8,8"]);
+    l.behaviour = Behaviour::Guard;
+    l.region = Some("-Base One".into());
+    assert_eq!(tail(&l), ["--guard", "-Base One"], "one argument, as given");
+}
+
+// ---- the spec's vectors --------------------------------------------------------
+
+mod vectors {
+    //! The bots 0.2.0 vectors (`vectors/extensions/bots/`): `decode`,
+    //! `encode`, `check_name`, `room` and `who_plays` through the oss-proto
+    //! functions this module uses, and each `who_plays` case again through a
+    //! zone, with real pilots and bots.
+
+    use super::*;
+    use oss_proto::ext::bots::{self as spec, BotsError, Limits, Seat};
+    use serde_json::{Value, json};
+
+    pub const MESSAGES: &str = include_str!("vectors/extensions/bots/messages.json");
+    pub const NAMES: &str = include_str!("vectors/extensions/bots/names.json");
+    pub const ROOM: &str = include_str!("vectors/extensions/bots/room.json");
+    pub const WHO_PLAYS: &str = include_str!("vectors/extensions/bots/who-plays.json");
+
+    fn num<T: TryFrom<u64>>(v: &Value) -> T {
+        T::try_from(v.as_u64().expect("a number"))
+            .ok()
+            .expect("in range")
+    }
+
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex"))
+            .collect()
+    }
+
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    fn request_name(t: u8) -> &'static str {
+        match t {
+            kind::LIST_REQ => "list_req",
+            kind::ADD_REQ => "add_req",
+            kind::REMOVE_REQ => "remove_req",
+            kind::REMOVE_ALL_REQ => "remove_all_req",
+            kind::SET_REQ => "set_req",
+            kind::MATCH_REQ => "match_req",
+            other => panic!("request byte {other} decoded"),
+        }
+    }
+
+    fn request_byte(s: &str) -> u8 {
+        match s {
+            "list_req" => kind::LIST_REQ,
+            "add_req" => kind::ADD_REQ,
+            "remove_req" => kind::REMOVE_REQ,
+            "remove_all_req" => kind::REMOVE_ALL_REQ,
+            "set_req" => kind::SET_REQ,
+            "match_req" => kind::MATCH_REQ,
+            other => panic!("unknown request {other}"),
+        }
+    }
+
+    fn to_json(m: &BotsMessage) -> Value {
+        match m {
+            BotsMessage::ListReq => json!({ "msg": "list_req" }),
+            BotsMessage::AddReq {
+                ship,
+                behaviour,
+                team,
+                priority,
+                name,
+                route,
+                region,
+            } => {
+                let mut v = json!({
+                    "msg": "add_req", "ship": ship, "behaviour": behaviour.name(),
+                    "team": team, "priority": priority, "name": name
+                });
+                if let Some(r) = route {
+                    v["route"] = json!(r.iter().map(|&(x, y)| json!([x, y])).collect::<Vec<_>>());
+                }
+                if let Some(r) = region {
+                    v["region"] = json!(r);
+                }
+                v
+            }
+            BotsMessage::RemoveReq { name } => json!({ "msg": "remove_req", "name": name }),
+            BotsMessage::RemoveAllReq => json!({ "msg": "remove_all_req" }),
+            BotsMessage::SetReq {
+                name,
+                team,
+                priority,
+            } => json!({ "msg": "set_req", "name": name, "team": team, "priority": priority }),
+            BotsMessage::MatchReq { team, size } => {
+                json!({ "msg": "match_req", "team": team, "size": size })
+            }
+            BotsMessage::List {
+                manage,
+                max,
+                bots,
+                matches,
+            } => json!({
+                "msg": "list", "manage": manage, "max": max,
+                "bots": bots.iter().map(|b| json!({
+                    "state": b.state.name(), "ship": b.ship, "behaviour": b.behaviour.name(),
+                    "team": b.team, "priority": b.priority, "name": b.name,
+                })).collect::<Vec<_>>(),
+                "matches": matches
+                    .iter()
+                    .map(|m| json!({ "team": m.team, "size": m.size }))
+                    .collect::<Vec<_>>(),
+            }),
+            BotsMessage::Result {
+                request,
+                code,
+                seconds,
+            } => {
+                let mut v =
+                    json!({ "msg": "result", "request": request_name(*request), "code": code });
+                if let Some(s) = seconds {
+                    v["seconds"] = json!(s);
+                }
+                v
+            }
+        }
+    }
+
+    fn from_json(v: &Value) -> BotsMessage {
+        let s = |k: &str| v[k].as_str().expect("a string").to_owned();
+        let behaviour = |v: &Value| Behaviour::from_name(v["behaviour"].as_str().unwrap()).unwrap();
+        match v["msg"].as_str().expect("msg") {
+            "list_req" => BotsMessage::ListReq,
+            "add_req" => BotsMessage::AddReq {
+                ship: num(&v["ship"]),
+                behaviour: behaviour(v),
+                team: num(&v["team"]),
+                priority: num(&v["priority"]),
+                name: s("name"),
+                route: v.get("route").map(|r| {
+                    r.as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|p| (num(&p[0]), num(&p[1])))
+                        .collect()
+                }),
+                region: v.get("region").map(|r| r.as_str().unwrap().to_owned()),
+            },
+            "remove_req" => BotsMessage::RemoveReq { name: s("name") },
+            "remove_all_req" => BotsMessage::RemoveAllReq,
+            "set_req" => BotsMessage::SetReq {
+                name: s("name"),
+                team: num(&v["team"]),
+                priority: num(&v["priority"]),
+            },
+            "match_req" => BotsMessage::MatchReq {
+                team: num(&v["team"]),
+                size: num(&v["size"]),
+            },
+            "list" => BotsMessage::List {
+                manage: v["manage"].as_bool().unwrap(),
+                max: num(&v["max"]),
+                bots: v["bots"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|b| BotEntry {
+                        state: State::from_name(b["state"].as_str().unwrap()).unwrap(),
+                        ship: num(&b["ship"]),
+                        behaviour: behaviour(b),
+                        team: num(&b["team"]),
+                        priority: num(&b["priority"]),
+                        name: b["name"].as_str().unwrap().to_owned(),
+                    })
+                    .collect(),
+                matches: v["matches"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|m| MatchSize {
+                        team: num(&m["team"]),
+                        size: num(&m["size"]),
+                    })
+                    .collect(),
+            },
+            "result" => BotsMessage::Result {
+                request: request_byte(v["request"].as_str().unwrap()),
+                code: num(&v["code"]),
+                seconds: v.get("seconds").map(num),
+            },
+            other => panic!("unknown bots msg {other}"),
+        }
+    }
+
+    /// A `who_plays` case's teams (`matches` or `pilots`), as (team, n).
+    pub fn team_map(input: &Value, k: &str) -> Vec<(u16, u32)> {
+        input[k]
+            .as_object()
+            .expect("an object")
+            .iter()
+            .map(|(t, n)| (t.parse().expect("a team"), num(n)))
+            .collect()
+    }
+
+    fn op(op: &str, input: &Value) -> Result<Value, BotsError> {
+        Ok(match op {
+            "decode" => to_json(&BotsMessage::decode(&unhex(
+                input["payload_hex"].as_str().unwrap(),
+            ))?),
+            "encode" => json!({ "payload_hex": hex(&from_json(&input["message"]).encode()?) }),
+            "check_name" => {
+                let name = input["name"].as_str().unwrap();
+                spec::check_name(name)?;
+                json!({ "name": name })
+            }
+            "who_plays" => {
+                let matches = team_map(input, "matches");
+                let pilots = team_map(input, "pilots");
+                let list = input["bots"].as_array().unwrap();
+                let seats: Vec<Seat> = list
+                    .iter()
+                    .map(|b| Seat {
+                        team: num(&b["team"]),
+                        priority: num(&b["priority"]),
+                    })
+                    .collect();
+                let play = spec::who_plays(
+                    &seats,
+                    |t| matches.iter().find(|m| m.0 == t).map(|m| m.1 as u8),
+                    |t| pilots.iter().find(|p| p.0 == t).map_or(0, |p| p.1),
+                );
+                let names = |want: bool| -> Vec<Value> {
+                    list.iter()
+                        .zip(&play)
+                        .filter(|(_, p)| **p == want)
+                        .map(|(b, _)| b["name"].clone())
+                        .collect()
+                };
+                json!({ "play": names(true), "wait": names(false) })
+            }
+            "room" => {
+                let r = spec::room(Limits {
+                    arena_limit: num(&input["arena_limit"]),
+                    zone_limit: num(&input["zone_limit"]),
+                    player_limit: input["player_limit"].as_u64().map(|v| v as u16),
+                    arena_bots: num(&input["arena_bots"]),
+                    zone_bots: num(&input["zone_bots"]),
+                    player_bots: num(&input["player_bots"]),
+                });
+                json!({ "max": r.max, "add": r.add })
+            }
+            other => panic!("unknown bots op {other}"),
+        })
+    }
+
+    /// The cases of a bots 0.2 vector file.
+    pub fn cases(text: &str) -> Vec<Value> {
+        let file: Value = serde_json::from_str(text).expect("json");
+        assert_eq!(file["spec"], "bots");
+        assert!(
+            file["spec_version"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("0.2."))
+        );
+        file["cases"].as_array().expect("cases").clone()
+    }
+
+    /// Runs a vector file through oss-proto; its number of cases.
+    pub fn run(text: &str) -> usize {
+        let cases = cases(text);
+        let mut failures = Vec::new();
+        for case in &cases {
+            let got = op(case["op"].as_str().unwrap(), &case["input"]);
+            let expect = &case["expect"];
+            let ok = match (&got, expect.get("ok"), expect.get("error")) {
+                (Ok(v), Some(want), None) => v == want,
+                (Err(e), None, Some(want)) => e.code() == want,
+                _ => false,
+            };
+            if !ok {
+                failures.push(format!("{}: expected {expect}, got {got:?}", case["id"]));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        cases.len()
+    }
+}
+
+#[test]
+fn message_vectors() {
+    assert_eq!(vectors::run(vectors::MESSAGES), 135);
+}
+
+#[test]
+fn name_vectors() {
+    assert_eq!(vectors::run(vectors::NAMES), 15);
+}
+
+#[test]
+fn room_vectors() {
+    assert_eq!(vectors::run(vectors::ROOM), 12);
+}
+
+#[test]
+fn who_plays_vectors() {
+    assert_eq!(vectors::run(vectors::WHO_PLAYS), 12);
+}
+
+/// Each `who_plays` case in a zone: its pilots fly on their teams, a staff
+/// spectator sets the match sizes and adds the bots in order, and the bots
+/// that play are the ones the module starts (`joining`); the rest wait.
+#[test]
+fn who_plays_vectors_in_a_zone() {
+    let cases = vectors::cases(vectors::WHO_PLAYS);
+    for case in &cases {
+        let id = case["id"].as_str().expect("id");
+        let input = &case["input"];
+        let dir = temp_zone(true, "IdleLeave = 600");
+        std::fs::write(
+            dir.0.join("arenas/(default)/arena.conf"),
+            "[Bots]\nMax = 16\nBurst = 50\n",
+        )
+        .expect("write");
+        let mut h = H::new(&dir);
+        let staff = h.join("staff-watcher", true);
+        let mut n = 0;
+        for (team, pilots) in vectors::team_map(input, "pilots") {
+            for _ in 0..pilots {
+                n += 1;
+                let p = h.join(&format!("pilot-{n}"), false);
+                h.fly(p, 0, team);
+            }
+        }
+        for (team, size) in vectors::team_map(input, "matches") {
+            h.request(
+                staff,
+                &BotsMessage::MatchReq {
+                    team,
+                    size: size as u8,
+                },
+            );
+        }
+        for b in input["bots"].as_array().expect("bots") {
+            h.add_at(
+                staff,
+                1,
+                Behaviour::Idle,
+                b["team"].as_u64().expect("team") as u16,
+                b["priority"].as_u64().expect("priority") as u8,
+                b["name"].as_str().expect("name"),
+            );
+        }
+        let states = h.states(staff);
+        let names = |f: fn(State) -> bool| -> Vec<String> {
+            states
+                .iter()
+                .filter(|(_, s)| f(*s))
+                .map(|(n, _)| n.clone())
+                .collect()
+        };
+        let got = serde_json::json!({
+            "play": names(|s| matches!(s, State::Joining | State::Playing)),
+            "wait": names(|s| matches!(s, State::Waiting | State::Leaving)),
+        });
+        assert_eq!(got, case["expect"]["ok"], "{id}");
+        let play = got["play"].as_array().expect("play").len();
+        let running = (0..h.started.len())
+            .filter(|&i| h.started.get(i).1.load(Ordering::SeqCst))
+            .count();
+        assert_eq!(running, play, "{id}: one program per playing bot");
+    }
+    assert_eq!(cases.len(), 12);
+}
+
+/// The example zone's grant: `arenaowner` has `managebots`, and an owner has
+/// that group only in their own arena. They manage bots there, and nowhere
+/// else; another player in their arena doesn't.
+#[test]
+fn an_arena_owner_manages_bots_in_their_own_arena_only() {
+    let dir = temp_zone(false, "IdleLeave = 600");
+    let w = |p: &str, data: &[u8]| {
+        let p = dir.0.join(p);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, data).expect("write");
+    };
+    let grant = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../zone/conf/groupdef.dir/arenaowner"),
+    )
+    .expect("the example zone's arenaowner group");
+    w(
+        "conf/groupdef.conf",
+        format!("[default]\ncmd_go\n[arenaowner]\ncmd_go\n{grant}\n").as_bytes(),
+    );
+    // The owner signs in with a password, so the zone gives them their groups.
+    w(
+        "conf/passwd.conf",
+        format!(
+            "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n[users]\nowner-pilot = {}\n",
+            oss_server::modules::auth_file::hash_password("owner-pilot", "x")
+        )
+        .as_bytes(),
+    );
+    w(
+        "arena-templates/default/arena.conf",
+        b"[Bots]\nBurst = 50\n",
+    );
+    w("arenas/elsewhere/arena.conf", b"[Bots]\nBurst = 50\n");
+    w("arenas/(default)/arena.conf", b"[Bots]\nBurst = 50\n");
+    let mut h = H::with(&dir, &["arenaown"]);
+    let bindings: std::collections::BTreeMap<String, String> =
+        [("b_owner".to_owned(), "owner-pilot".to_owned())].into();
+    let args: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_value(serde_json::json!({"name": "duel", "pitch": "a place to duel"}))
+            .expect("args");
+    let scopes = ["read".to_owned(), "arenas".to_owned()];
+    let (res, events) = oss_server::modules::arenaown::answer(
+        &mut h.zone,
+        &bindings,
+        &scopes,
+        0,
+        "r1",
+        "request_arena",
+        "b_owner",
+        &args,
+    );
+    let res = serde_json::to_value(res).expect("res");
+    assert!(res["error"].is_null(), "{res}");
+    oss_server::modules::arenaown::publish(&mut h.zone, &events);
+
+    let owner = h.join("owner-pilot", true);
+    let guest = h.join("guest-pilot", true);
+    h.go(owner, 8, "duel");
+    h.go(guest, 8, "duel");
+    h.take(owner);
+    h.take(guest);
+
+    // In their own arena: the owner may, a guest there may not.
+    h.add(owner, 1, Behaviour::Idle, 0, "Sparrow");
+    assert_eq!(h.take(owner)[0], result(kind::ADD_REQ, code::DONE));
+    assert_eq!(h.started.get(0).0.arena, "duel");
+    h.add(guest, 1, Behaviour::Idle, 0, "Heron");
+    h.request(
+        guest,
+        &BotsMessage::RemoveReq {
+            name: "Sparrow".into(),
+        },
+    );
+    let got: Vec<BotsMessage> = h
+        .take(guest)
+        .into_iter()
+        .filter(|m| matches!(m, BotsMessage::Result { .. }))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            result(kind::ADD_REQ, code::NOT_ALLOWED),
+            result(kind::REMOVE_REQ, code::NOT_ALLOWED),
+        ]
+    );
+    h.request(guest, &BotsMessage::ListReq);
+    assert!(
+        matches!(
+            h.take(guest).pop(),
+            Some(BotsMessage::List { manage: false, .. })
+        ),
+        "the guest sees the list, without the controls"
+    );
+
+    // Anywhere else, the owner is a player like any other.
+    for arena in ["elsewhere", ""] {
+        h.go(owner, 8, arena);
+        h.take(owner);
+        h.request(owner, &BotsMessage::ListReq);
+        assert!(
+            matches!(
+                h.take(owner).pop(),
+                Some(BotsMessage::List { manage: false, .. })
+            ),
+            "{arena:?}"
+        );
+        h.add(owner, 1, Behaviour::Idle, 0, "Heron");
+        h.request(owner, &BotsMessage::RemoveAllReq);
+        assert_eq!(
+            h.take(owner),
+            vec![
+                result(kind::ADD_REQ, code::NOT_ALLOWED),
+                result(kind::REMOVE_ALL_REQ, code::NOT_ALLOWED),
+            ],
+            "{arena:?}"
+        );
+    }
+    assert_eq!(h.started.len(), 1);
+    assert!(h.started.get(0).1.load(Ordering::SeqCst), "the bot stays");
+}
+
+/// A destroyed arena takes its bots, waiting ones too: none comes back into
+/// a later arena of the same name.
+#[test]
+fn a_destroyed_arena_takes_its_waiting_bots() {
+    let dir = temp_zone(true, "IdleLeave = 600");
+    std::fs::write(
+        dir.0.join("arenas/(default)/arena.conf"),
+        "[Bots]\nBurst = 50\n",
+    )
+    .expect("write");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.go(staff, 8, "duel");
+    h.fly(staff, 0, 0);
+    h.request(staff, &BotsMessage::MatchReq { team: 0, size: 1 });
+    h.add(staff, 1, Behaviour::Idle, 0, "Sparrow");
+    assert_eq!(state(&mut h, staff, "Sparrow"), State::Waiting);
+    assert_eq!(h.started.len(), 0);
+
+    // The pilot leaves; the empty arena goes.
+    h.go(staff, 8, "");
+    h.tick(500);
+    assert!(
+        !h.zone.arenas.iter().any(|a| a.name == "duel"),
+        "the arena was destroyed"
+    );
+    // The bot may have started coming back as the pilot left, before the
+    // arena went (3 to 15 seconds); either way it is gone with the arena.
+    let running = |h: &H| {
+        (0..h.started.len())
+            .filter(|&i| h.started.get(i).1.load(Ordering::SeqCst))
+            .count()
+    };
+    let before = h.started.len();
+    assert_eq!(running(&h), 0, "no program runs for the gone arena");
+    h.tick(2000);
+    assert_eq!(h.started.len(), before, "the bot never comes back");
+    assert_eq!(running(&h), 0);
+
+    // A new arena of that name starts with no bots and no match sizes, and
+    // the bot's name and room are free again.
+    h.go(staff, 8, "duel");
+    h.take(staff);
+    assert_eq!(h.list(staff), (vec![], vec![]));
+    h.add(staff, 1, Behaviour::Idle, 0, "Sparrow");
+    assert_eq!(h.take(staff)[0], result(kind::ADD_REQ, code::DONE));
+}
+
+/// A log line: its target and its fields, `name=value`.
+#[derive(Debug, Clone)]
+struct Logged(String, Vec<String>);
+
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<Logged>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Logs {
+    fn on_event(&self, ev: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        struct V(Vec<String>);
+        impl tracing::field::Visit for V {
+            fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+                self.0.push(format!("{}={v:?}", f.name()));
+            }
+        }
+        let mut v = V(Vec::new());
+        ev.record(&mut v);
+        self.0
+            .lock()
+            .unwrap()
+            .push(Logged(ev.metadata().target().to_owned(), v.0));
+    }
+}
+
+/// The module warns at load when `[Packs]` offers the Bots pack at a major
+/// version other than the one that speaks bots 0.2.0, and not otherwise.
+#[test]
+fn offering_the_pack_at_another_major_version_is_warned_about() {
+    use tracing_subscriber::prelude::*;
+
+    for (version, warned) in [
+        ("1.0.0", true),
+        ("2.0.0", false),
+        ("2.3.1", false),
+        ("3.0.0", true),
+    ] {
+        let dir = temp_zone(true, "");
+        let global = std::fs::read_to_string(dir.0.join("conf/global.conf")).expect("read");
+        std::fs::write(
+            dir.0.join("conf/global.conf"),
+            global.replace(&format!("{PACK_ID} 2.0.0"), &format!("{PACK_ID} {version}")),
+        )
+        .expect("write");
+        let logs = Logs::default();
+        let sub = tracing_subscriber::registry().with(logs.clone());
+        tracing::subscriber::with_default(sub, || drop(H::new(&dir)));
+        let lines = logs.0.lock().unwrap().clone();
+        let warning = lines.iter().any(|l| {
+            l.0 == "bots"
+                && l.1.contains(&format!("pack={PACK_ID}"))
+                && l.1.contains(&format!("version={version}"))
+        });
+        assert_eq!(warning, warned, "{version}: {lines:?}");
+    }
 }
