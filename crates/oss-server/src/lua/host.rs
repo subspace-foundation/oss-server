@@ -181,11 +181,12 @@ pub struct ModuleState {
 
 /// The state of module `name` in `arena`, as `?luastatus` shows it; `None`
 /// if the arena has no such module (it was never started there, or the
-/// arena is gone).
+/// arena is gone). Also `None` while the host is running Lua (from an event
+/// a module's call fired), when the modules can't be read: ask again after.
 pub fn module_state(zone: &Zone, arena: ArenaId, name: &str) -> Option<ModuleState> {
     let k = key(zone)?;
     ZONES.with(|z| {
-        let z = z.borrow();
+        let z = z.try_borrow().ok()?;
         let r = z.get(&k)?.arenas.get(&arena)?.get(name)?;
         Some(ModuleState {
             running: r.engine.is_running(),
@@ -909,6 +910,7 @@ fn apply(zone: &mut Zone, mut d: Done) {
         staff_alert(
             zone,
             &d.module,
+            Alert::Failure,
             &format!(
                 "Lua module {} in {arena_name}: a ledger change ({reason:?}) could not be stored",
                 d.module
@@ -956,6 +958,7 @@ fn apply(zone: &mut Zone, mut d: Done) {
             staff_alert(
                 zone,
                 &d.module,
+                Alert::Stop,
                 &format!(
                     "Lua module {} in {arena_name} stopped ({why}); it pays or charges players",
                     d.module
@@ -969,14 +972,25 @@ fn apply(zone: &mut Zone, mut d: Done) {
 /// The most staff alerts one module sends in [`ALERT_EVERY_MS`].
 const ALERT_EVERY_MS: u64 = 60_000;
 
-/// Logs `text` and sends it to online staff who see moderator chat: at most
-/// one per module a minute, the next saying how many were held back.
-fn staff_alert(zone: &mut Zone, module: &str, text: &str) {
+/// What a staff alert is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Alert {
+    /// A ledger change couldn't be stored: at most one a minute per module.
+    Failure,
+    /// A module that changed balances stopped (ADR 0001, point 5): always
+    /// sent.
+    Stop,
+}
+
+/// Logs `text` and sends it to online staff who see moderator chat. Failure
+/// alerts are sent at most once a minute per module; a stop alert always is.
+/// Either says how many were held back since the last one.
+fn staff_alert(zone: &mut Zone, module: &str, kind: Alert, text: &str) {
     tracing::warn!(target: "lua", module, "{text}");
     let now = now_ms(zone);
     let held = with_zone(zone, |zl| {
         let e = zl.alerts.entry(module.to_owned()).or_insert((0, 0));
-        if e.0 != 0 && now < e.0 + ALERT_EVERY_MS {
+        if kind == Alert::Failure && e.0 != 0 && now < e.0 + ALERT_EVERY_MS {
             e.1 += 1;
             None
         } else {
@@ -1503,6 +1517,7 @@ fn stop(zone: &mut Zone, arena: ArenaId, name: &str) {
             staff_alert(
                 zone,
                 name,
+                Alert::Stop,
                 &format!(
                     "Lua module {name} in {} stopped (unloaded); it pays or charges players",
                     arena_name.unwrap_or_default()
