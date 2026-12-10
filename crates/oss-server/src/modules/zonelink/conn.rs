@@ -303,7 +303,7 @@ async fn session(
                     let proof = proto::auth_proof(&secret, &s.zone_id, &nonce);
                     send(&mut ws, &Frame::Auth { proof }).await?;
                 }
-                Frame::Ready { zone_id }
+                Frame::Ready { zone_id, .. }
                     if stored.as_ref().is_some_and(|s| s.zone_id == zone_id) =>
                 {
                     return Ok(None);

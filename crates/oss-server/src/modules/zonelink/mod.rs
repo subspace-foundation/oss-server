@@ -30,6 +30,7 @@
 //! `?unlink <name>` (remove that player's bindings), both with
 //! `zonelink_link`.
 
+pub mod arenas;
 pub mod conn;
 pub mod features;
 pub mod fetch;
