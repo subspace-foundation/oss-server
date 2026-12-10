@@ -15,7 +15,10 @@ money and the items (lua-server-api 0.7).
   naming it and saying which.
 - **The pack.** A pack holder is sent `CATALOG` (by `server.send_large`) on
   entering the arena, and again when the pack asks (`CATALOG_REQ`, at most
-  once in 10 seconds). `INVENTORY` comes from the ledger.
+  once in 10 seconds). `INVENTORY` comes from the ledger: on entry and after
+  every change. A `CATALOG_REQ` is answered with `CATALOG` only, not the
+  page's `CATALOG` then `INVENTORY`, as the Lua API has no call that sends an
+  `INVENTORY`; the pack keeps the one it was last sent.
 - **Buying and selling.** `BUY` and `SELL` are checked in the page's order
   (`unknown_item`, `not_for_sale`, `wrong_ship`, `not_here`, then `max_count`
   and `no_money` for a buy, `not_owned` for a sale), then applied as one
@@ -28,8 +31,17 @@ money and the items (lua-server-api 0.7).
   - `busy` is `busy`;
   - over an hourly limit (`rate`), over the zone's per-call cap (`cap`) or
     not stored (`failed`) is `refused`, with a message saying which.
-- **Limits.** More than `Burst` buys and sells in `WindowSecs` seconds are
-  answered `busy`, before any other check. Bots are refused.
+- **Limits.** More than `Burst` requests (`BUY`, `SELL`, `USE` and the chat
+  commands) in `WindowSecs` seconds are answered `busy`, before any other
+  check, and at most one `busy` answer a second is sent; the rest are
+  dropped. The counts are kept by player name, so leaving and coming back
+  doesn't reset them. Bots are refused.
+- **The catalogue is checked** when the module starts: names of 1 to 32
+  bytes, descriptions up to 255, prices whole numbers from 0 to 4294967295,
+  ships 1 to 8 each once, up to 32 props each with a key of 1 to 24
+  printable characters and a whole 32-bit change, and no item twice. Anything
+  else stops the module with an error naming the item, so the window never
+  shows a price other than the one charged.
 - **Abilities.** `USE` is answered `not_usable`: abilities stay with the
   native shop for now.
 - **Commands.** Players without the pack use `?shop` (the list), `?buy <item>
@@ -81,5 +93,5 @@ cmd_sell = 1
 |---|---|---|
 | `StoreRegion` | empty | The map region players must be in to buy and sell; empty is anywhere. |
 | `Categories` | `Equipment` | The window's categories, separated by commas; an item's `category` is its number in this list. |
-| `Burst` | 5 | Buys and sells a player may make in each window. |
+| `Burst` | 5 | Requests (buy, sell, use, by the pack or by command) a player may make in each window. |
 | `WindowSecs` | 2 | The window, in seconds. |

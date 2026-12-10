@@ -102,6 +102,12 @@ fn example() -> PathBuf {
 }
 
 fn temp_zone(arena_conf: &str) -> TempDir {
+    temp_zone_with(arena_conf, None)
+}
+
+/// A zone running the example, with `catalog` in place of its
+/// `scripts/catalog.lua` if given.
+fn temp_zone_with(arena_conf: &str, catalog: Option<&str>) -> TempDir {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -130,7 +136,10 @@ fn temp_zone(arena_conf: &str) -> TempDir {
         "scripts/bytes.lua",
         "scripts/catalog.lua",
     ] {
-        let data = std::fs::read(example().join(f)).expect("example file");
+        let data = match (f, catalog) {
+            ("scripts/catalog.lua", Some(c)) => c.as_bytes().to_vec(),
+            _ => std::fs::read(example().join(f)).expect("example file"),
+        };
         files.push((format!("lua/shop/{f}"), data));
     }
     for (path, data) in files {
@@ -340,7 +349,11 @@ impl H {
             kind: chat_type::PUBLIC,
             sound: 0,
             pid: -1,
-            text: text.as_bytes().to_vec(),
+            // the classic single-byte charset, as a client sends it
+            text: text
+                .chars()
+                .map(|c| u8::try_from(c).expect("Latin-1"))
+                .collect(),
         })
         .encode(&mut buf);
         self.send(p, &buf);
@@ -368,10 +381,42 @@ impl H {
                 }
             } else if d.first() == Some(&s2c::kind::CHAT) {
                 let c = S2CChat::decode(&d).expect("chat").0;
-                out.push(Got::Chat(String::from_utf8_lossy(&c.text).into_owned()));
+                // the classic single-byte charset: é is one byte, 0xE9
+                out.push(Got::Chat(c.text.iter().map(|&b| char::from(b)).collect()));
             }
         }
         out
+    }
+
+    /// Leaves the arena and enters it again.
+    fn reenter(&mut self, p: PlayerId) {
+        let mut buf = Vec::new();
+        c2s::LeaveArena {}.encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(10);
+        let mut buf = Vec::new();
+        GoArena {
+            ship: 8,
+            x_res: 1024,
+            y_res: 768,
+            arena_type: -1,
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(20);
+        self.take(p);
+    }
+
+    /// The shop module's state in `p`'s arena.
+    fn state(&self, p: PlayerId) -> oss_server::lua::host::ModuleState {
+        let arena = self
+            .zone
+            .players
+            .get(p)
+            .and_then(|q| q.arena)
+            .expect("in an arena");
+        oss_server::lua::host::module_state(&self.zone, arena, "shop").expect("the module")
     }
 
     fn money(&self, p: PlayerId) -> u32 {
@@ -610,6 +655,44 @@ fn no_money_and_busy() {
     assert_eq!(result_of(&h.buy(p, 99, 1)).1, status::UNKNOWN_ITEM);
 }
 
+/// Over Burst, a player is told the shop is busy at most once a second;
+/// USE counts; and leaving and coming back doesn't reset the count.
+#[test]
+fn busy_answers_are_limited_and_the_count_survives_reentry() {
+    let dir = temp_zone(&arena("Burst = 2\nWindowSecs = 30\n"));
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, 0);
+    let got = h.shop(
+        p,
+        &ShopMessage::Use {
+            req: 1,
+            item_id: CELL,
+        },
+    );
+    assert_eq!(result_of(&got).1, status::NOT_USABLE);
+    h.reenter(p);
+    assert_eq!(result_of(&h.buy(p, 99, 1)).1, status::UNKNOWN_ITEM);
+    // the third request in the window, after re-entering: busy
+    assert_eq!(result_of(&h.buy(p, 99, 1)).1, status::BUSY);
+    // more within the second get no answer at all
+    for _ in 0..5 {
+        let got = h.buy(p, 99, 1);
+        assert!(shop_of(&got).is_empty(), "{got:?}");
+        let got = h.shop(
+            p,
+            &ShopMessage::Use {
+                req: 2,
+                item_id: CELL,
+            },
+        );
+        assert!(shop_of(&got).is_empty(), "{got:?}");
+    }
+    assert!(h.command(p, "?buy cell").is_empty());
+    h.tick(100);
+    h.take(p);
+    assert_eq!(result_of(&h.buy(p, 99, 1)).1, status::BUSY);
+}
+
 #[test]
 fn a_buy_over_the_hourly_limit_is_refused_whole() {
     let dir =
@@ -687,6 +770,93 @@ fn players_without_the_pack_trade_by_command() {
     assert_eq!(no.len(), 1);
     assert!(no[0].contains("at most 3"), "{no:?}");
     assert!(h.command(p, "?buy nothing")[0].contains("no item called"));
+}
+
+/// Chat answers fit server.message's 200 bytes, cut on a UTF-8 boundary,
+/// however long the line typed or the description.
+#[test]
+fn long_lines_are_cut_to_fit_a_chat_message() {
+    let long = "\u{e9}".repeat(127) + "x"; // 255 bytes
+    let catalog = format!(
+        "return {{ {{ key = 'cell', category = 1, name = 'Capacitor Bank', description = '{long}', \
+         buy = 300, sell = 150, ships = 'all' }} }}"
+    );
+    let dir = temp_zone_with(&arena(""), Some(&catalog));
+    let mut h = H::new(&dir);
+    let p = h.join("bravo-pilot", false, 0);
+    let fits = |lines: &[String]| {
+        assert_eq!(lines.len(), 1, "one line: {lines:?}");
+        // one byte a character on the wire; a cut inside a UTF-8 sequence
+        // would arrive as a replacement character, sent as '?'
+        let n = lines[0].chars().count();
+        assert!(n <= 200, "{n} bytes");
+        assert!(
+            !lines[0].replace("?shop", "").contains('?'),
+            "cut inside a character: {lines:?}"
+        );
+    };
+    let shop = h.command(p, "?shop");
+    fits(&shop);
+    assert!(shop[0].starts_with("Capacitor Bank (cell): buy 300, sell 150. \u{e9}"));
+    let typed = format!("?buy {}", "\u{e9}".repeat(150));
+    let no = h.command(p, &typed);
+    fits(&no);
+    assert!(no[0].contains("no item called"), "{no:?}");
+    // a long ASCII name, under the old 200-byte overflow
+    let no = h.command(p, &format!("?sell {}", "z".repeat(200)));
+    fits(&no);
+    assert!(no[0].contains("no item called"), "{no:?}");
+    assert!(h.state(p).running);
+}
+
+/// A catalogue entry the CATALOG can't carry as written stops the module
+/// with an error naming the item and the problem.
+#[test]
+fn a_bad_catalogue_entry_stops_the_module() {
+    let entry = |field: &str| {
+        let mut e = std::collections::BTreeMap::from([
+            ("key", "'cell'"),
+            ("category", "1"),
+            ("name", "'Capacitor Bank'"),
+            ("buy", "300"),
+            ("sell", "150"),
+            ("ships", "'all'"),
+        ]);
+        let (k, v) = field.split_once('=').expect("k=v");
+        e.insert(k, v);
+        let body: Vec<String> = e.iter().map(|(k, v)| format!("{k} = {v}")).collect();
+        format!("return {{ {{ {} }} }}", body.join(", "))
+    };
+    for (field, why) in [
+        ("buy=-1", "buy price"),
+        ("buy=1.5", "buy price"),
+        ("sell=4294967296", "sell price"),
+        ("ships={ 0 }", "ships"),
+        ("ships={ 9 }", "ships"),
+        ("ships={ 1, 1 }", "ships"),
+        ("ships={ }", "ships"),
+        ("name=''", "name"),
+        ("name=string.rep('n', 33)", "name"),
+        ("description=string.rep('d', 256)", "description"),
+        ("props={ { 'energy', 2^31 } }", "prop"),
+        ("props={ { 'two words', 1 } }", "prop key"),
+    ] {
+        let dir = temp_zone_with(&arena(""), Some(&entry(field)));
+        let mut h = H::new(&dir);
+        let p = h.join("alpha-pilot", false, 0);
+        let st = h.state(p);
+        assert!(!st.running, "{field} loads");
+        let err = st.last_error.unwrap_or_default();
+        assert!(
+            err.contains("catalogue item 1 ('cell')") && err.contains(why),
+            "{field}: {err}"
+        );
+    }
+    // the same entry, valid, runs
+    let dir = temp_zone_with(&arena(""), Some(&entry("buy=4294967295")));
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", false, 0);
+    assert!(h.state(p).running, "{:?}", h.state(p).last_error);
 }
 
 #[test]

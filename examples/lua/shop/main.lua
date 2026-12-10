@@ -36,6 +36,26 @@ local OK, UNKNOWN_ITEM, NOT_FOR_SALE, WRONG_SHIP, NOT_HERE, MAX_COUNT,
 local BUY, SELL, USE = 1, 2, 3
 local SPECTATOR = 8
 
+local MAX_MESSAGE = 200 -- server.message's limit, in bytes
+
+-- s cut to at most n bytes, not inside a UTF-8 sequence.
+local function clip(s, n)
+  if #s <= n then
+    return s
+  end
+  local cut = n
+  -- back off continuation bytes (0x80-0xBF) to the start of a sequence
+  while cut > 0 and (s:byte(cut + 1) or 0) >= 0x80 and (s:byte(cut + 1) or 0) < 0xC0 do
+    cut = cut - 1
+  end
+  return s:sub(1, cut)
+end
+
+-- A chat line to one player, cut to what server.message takes.
+local function say(pid, text)
+  server.message(pid, clip(text, MAX_MESSAGE))
+end
+
 -- ---- the catalogue --------------------------------------------------------
 
 local function category_names()
@@ -52,9 +72,64 @@ end
 -- The catalogue's items with their numbers and limits from the zone: a key
 -- the zone doesn't have, or a category that isn't in Categories, stops the
 -- module with an error saying which.
+local MAX_U32 = 4294967295
+
+local function whole(n, lo, hi)
+  return type(n) == 'number' and n == math.floor(n) and n >= lo and n <= hi
+end
+
+-- Stops the module unless catalogue entry e (number i) is one the shop
+-- page's CATALOG can carry as written: what the window shows is what is
+-- charged.
+local function check_entry(i, e)
+  local function bad(why)
+    error('catalogue item ' .. i .. " ('" .. tostring(e.key) .. "'): " .. why, 0)
+  end
+  if type(e.name) ~= 'string' or #e.name < 1 or #e.name > 32 then
+    bad('the name must be 1 to 32 bytes')
+  end
+  if e.description ~= nil and (type(e.description) ~= 'string' or #e.description > 255) then
+    bad('the description must be at most 255 bytes')
+  end
+  for _, k in ipairs({ 'buy', 'sell' }) do
+    if e[k] ~= nil and not whole(e[k], 0, MAX_U32) then
+      bad('the ' .. k .. ' price must be a whole number from 0 to ' .. MAX_U32)
+    end
+  end
+  if e.ships ~= 'all' then
+    if type(e.ships) ~= 'table' or #e.ships == 0 then
+      bad("ships must be 'all' or a list of ships 1 to 8")
+    end
+    local seen = {}
+    for _, s in ipairs(e.ships) do
+      if not whole(s, 1, 8) or seen[s] then
+        bad('ships must be 1 to 8, each once')
+      end
+      seen[s] = true
+    end
+  end
+  local props = e.props or {}
+  if type(props) ~= 'table' or #props > 32 then
+    bad('at most 32 props')
+  end
+  for _, p in ipairs(props) do
+    local k, d = p[1], p[2]
+    if type(k) ~= 'string' or #k < 1 or #k > 24 or k:find('[^\33-\126]') then
+      bad('a prop key is 1 to 24 printable characters without spaces')
+    end
+    if not whole(d, -2147483648, 2147483647) then
+      bad("prop '" .. k .. "' needs a whole change that fits 32 bits")
+    end
+  end
+end
+
 local function load_items(categories)
   local list, by_id, by_key = {}, {}, {}
+  if #catalog > 4096 then
+    error('the catalogue has more than 4096 items', 0)
+  end
   for i, e in ipairs(catalog) do
+    check_entry(i, e)
     local info, code = items.info(e.key)
     if not info then
       local why = tostring(code)
@@ -65,6 +140,9 @@ local function load_items(categories)
         why = 'no item in the zone has this Key'
       end
       error('catalogue item ' .. i .. " ('" .. tostring(e.key) .. "'): " .. why, 0)
+    end
+    if by_id[info.id] then
+      error('catalogue item ' .. i .. " ('" .. e.key .. "') is listed twice", 0)
     end
     if not categories[e.category] then
       error('catalogue item ' .. i .. " ('" .. e.key .. "'): no category " .. tostring(e.category)
@@ -119,28 +197,68 @@ local CATALOG = encode_catalog()
 
 -- ---- per-player state ------------------------------------------------------
 
-local asked = {} -- pid -> when the catalogue was last sent on request
-local recent = {} -- pid -> times of recent buys and sells
+-- Kept by player name, so leaving and coming back doesn't reset them.
+local asked = {} -- name -> when the catalogue was last sent on request
+local recent = {} -- name -> times of recent requests
+local hushed = {} -- name -> when the player was last told the shop is busy
+local seen = 0 -- requests since the last sweep of old entries
+local BUSY_GAP_MS = 1000
 
 local function send_catalog(pid)
   server.send_large(pid, CATALOG)
 end
 
+-- Drops what no longer matters, now and then, so the tables don't grow
+-- with every name that ever traded.
+local function sweep(now)
+  seen = seen + 1
+  if seen < 256 then
+    return
+  end
+  seen = 0
+  for name, times in pairs(recent) do
+    if now - times[#times] >= WINDOW_MS then
+      recent[name] = nil
+    end
+  end
+  for name, t in pairs(hushed) do
+    if now - t >= BUSY_GAP_MS then
+      hushed[name] = nil
+    end
+  end
+  for name, t in pairs(asked) do
+    if now - t >= CATALOG_GAP_MS then
+      asked[name] = nil
+    end
+  end
+end
+
 -- Whether the player is over Burst requests in the window; counts this one.
-local function busy(pid, now)
+local function busy(p, now)
+  sweep(now)
   local kept = {}
-  for _, t in ipairs(recent[pid] or {}) do
+  for _, t in ipairs(recent[p.name] or {}) do
     if now - t < WINDOW_MS then
       kept[#kept + 1] = t
     end
   end
   if #kept >= BURST then
-    recent[pid] = kept
+    recent[p.name] = kept
     return true
   end
   kept[#kept + 1] = now
-  recent[pid] = kept
+  recent[p.name] = kept
   return false
+end
+
+-- Whether to tell a busy player so: at most once a second, so a flood of
+-- requests can't spend the module's sends.
+local function tell_busy(p, now)
+  if hushed[p.name] and now - hushed[p.name] < BUSY_GAP_MS then
+    return false
+  end
+  hushed[p.name] = now
+  return true
 end
 
 local function in_store(pid)
@@ -180,6 +298,8 @@ local function refusal(action, code)
     return REFUSED, "That's more than one trade may move. Try fewer."
   elseif code == 'failed' then
     return REFUSED, "The trade couldn't be saved. Nothing changed."
+  elseif code == 'no_wallet' then
+    return REFUSED, 'You have no wallet in this arena yet. Try again in a moment.'
   end
   return REFUSED, 'The shop is closed to you here (' .. tostring(code) .. ').'
 end
@@ -210,14 +330,22 @@ local function trade(p, action, item_id, count)
   if not in_store(pid) then
     return NOT_HERE, 'You need to be at the store to trade.', it
   end
-  local held = items.count(pid, it.key) or 0
+  local held, why = items.count(pid, it.key)
+  if not held then
+    local status, message = refusal(action, why)
+    return status, message, it
+  end
   local total = price * count
   local steps
   if action == BUY then
     if held + count > it.most then
       return MAX_COUNT, 'Your ship holds at most ' .. it.most .. ' ' .. it.name .. '.', it
     end
-    local money = wallet.get(pid) or 0
+    local money, code = wallet.get(pid)
+    if not money then
+      local status, message = refusal(action, code)
+      return status, message, it
+    end
     if total > money then
       return NO_MONEY, 'That costs ' .. total .. '; you have ' .. money .. '.', it
     end
@@ -258,16 +386,12 @@ on('player.enter', function(p)
   end
 end)
 
-on('player.leave', function(p)
-  asked[p.pid], recent[p.pid] = nil, nil
-end)
-
 on('ext.data', function(p, payload)
   local kind = payload:byte(1)
   local now = server.now()
   if kind == 0x01 then
-    if not asked[p.pid] or now - asked[p.pid] >= CATALOG_GAP_MS then
-      asked[p.pid] = now
+    if not asked[p.name] or now - asked[p.name] >= CATALOG_GAP_MS then
+      asked[p.name] = now
       send_catalog(p.pid)
     end
     return
@@ -276,19 +400,27 @@ on('ext.data', function(p, payload)
   if not item_id or item_id == 0 then
     return -- malformed
   end
-  if kind == 0x02 or kind == 0x03 then
-    local count = bytes.u16(payload, 6)
+  local action = ({ [0x02] = BUY, [0x03] = SELL, [0x04] = USE })[kind]
+  if not action then
+    return
+  end
+  local count = 1
+  if action ~= USE then
+    count = bytes.u16(payload, 6)
     if not count or count == 0 then
       return
     end
-    local action = kind == 0x02 and BUY or SELL
-    if busy(p.pid, now) then
+  end
+  if busy(p, now) then
+    if tell_busy(p, now) then
       result(p.pid, req, action, BUSY, item_id, 'Too many requests. Try again in a moment.')
-      return
     end
+    return
+  end
+  if action ~= USE then
     local status, message = trade(p, action, item_id, count)
     result(p.pid, req, action, status, item_id, message)
-  elseif kind == 0x04 then
+  else
     if not BY_ID[item_id] then
       result(p.pid, req, USE, UNKNOWN_ITEM, item_id, "There's no such item.")
     else
@@ -315,31 +447,41 @@ end
 
 -- "?buy cell 2": the item and the count (1 if none given).
 local function chat_trade(p, args, action)
-  local what, n = (args or ''):match('^%s*(.-)%s+(%d+)%s*$')
+  args = args or ''
+  if #args > 64 then
+    -- longer than any item name and count; also kept short of the
+    -- sandbox's limit on matching patterns against long strings
+    say(p.pid, "There's no item called " .. clip(args, 32) .. '... ?shop lists the items.')
+    return
+  end
+  local what, n = args:match('^%s*(.-)%s+(%d+)%s*$')
   if not what then
-    what, n = (args or ''):match('^%s*(.-)%s*$'), '1'
+    what, n = args:match('^%s*(.-)%s*$'), '1'
   end
   local verb = action == BUY and 'buy' or 'sell'
   if what == '' then
-    server.message(p.pid, 'Usage: ?' .. verb .. ' <item> [count]. ?shop lists the items.')
+    say(p.pid, 'Usage: ?' .. verb .. ' <item> [count]. ?shop lists the items.')
     return
   end
   local it = find(what)
   local count = math.floor(tonumber(n) or 1)
   if not it then
-    server.message(p.pid, "There's no item called " .. what .. '. ?shop lists the items.')
+    say(p.pid, "There's no item called " .. clip(what, 32) .. '. ?shop lists the items.')
     return
   end
   if count < 1 or count > 65535 then
-    server.message(p.pid, 'The count is 1 to 65535.')
+    say(p.pid, 'The count is 1 to 65535.')
     return
   end
-  if busy(p.pid, server.now()) then
-    server.message(p.pid, 'Too many requests. Try again in a moment.')
+  local now = server.now()
+  if busy(p, now) then
+    if tell_busy(p, now) then
+      say(p.pid, 'Too many requests. Try again in a moment.')
+    end
     return
   end
   local _, message = trade(p, action, it.id, count)
-  server.message(p.pid, message)
+  say(p.pid, message)
 end
 
 command.add('shop', 'Lists what the shop sells', function(p)
@@ -348,7 +490,7 @@ command.add('shop', 'Lists what the shop sells', function(p)
     if it.sell > 0 then
       price = price .. ', sell ' .. it.sell
     end
-    server.message(p.pid, string.format('%s (%s): %s. %s', it.name, it.key, price, it.description))
+    say(p.pid, string.format('%s (%s): %s. %s', it.name, it.key, price, it.description))
   end
 end)
 
