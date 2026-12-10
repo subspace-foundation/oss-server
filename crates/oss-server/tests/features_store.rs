@@ -2242,3 +2242,27 @@ fn a_rollback_at_start_puts_a_stores_keys_back_as_a_new_revision() {
     assert_eq!(s.revision, 3);
     assert!(!p.journal().exists(), "the journal goes");
 }
+
+#[test]
+fn an_arena_created_after_the_install_gets_its_layout_without_another_op() {
+    let dir = temp_zone();
+    let mut h = H::build(&dir, true, &["packsettings"]);
+    let mut req = install_req(bundle(&layout_spec("0.1.0")), "0.1.0");
+    req.scope = Scope::Zone;
+    req.settings.insert("layout".into(), "minimal".into());
+    h.install(req).expect("installed");
+    let dir_of = |h: &H| oss_server::modules::packsettings::store_dir(&h.zone).expect("dir");
+    let duel = oss_server::modules::packsettings::settings_path(&dir_of(&h), "duel", PACK);
+    assert!(!duel.exists(), "no arena duel yet");
+    h.join("pilot", "duel1");
+    h.tick(2);
+    let s = oss_server::modules::packsettings::read_file(&duel).expect("readable");
+    assert_eq!(layout_of(&s).as_deref(), Some("minimal"));
+    assert_eq!(s.revision, 1);
+    assert!(!paths(&dir).journal().exists(), "the journal goes");
+    // entering again changes nothing
+    h.join("other", "duel2");
+    h.tick(2);
+    let again = oss_server::modules::packsettings::read_file(&duel).expect("readable");
+    assert_eq!(again.revision, 1);
+}

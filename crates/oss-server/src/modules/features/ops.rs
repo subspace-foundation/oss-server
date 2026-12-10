@@ -2646,10 +2646,25 @@ fn store_writes(
     p: &Paths,
     records: &Records,
 ) -> std::io::Result<Vec<(PathBuf, Option<Vec<u8>>)>> {
+    let old = store::read_records(p)?;
+    let mut names: BTreeSet<String> = conf_arenas(p)
+        .into_iter()
+        .filter(|n| n != "(default)")
+        .collect();
+    names.extend(zone.arenas.iter().map(|a| a.name.clone()));
+    store_writes_for(zone, records, &old, names)
+}
+
+/// [`store_writes`] for the arenas `names`, and those the features name.
+fn store_writes_for(
+    zone: &Zone,
+    records: &Records,
+    old: &Records,
+    mut names: BTreeSet<String>,
+) -> std::io::Result<Vec<(PathBuf, Option<Vec<u8>>)>> {
     let Some(dir) = packsettings::store_dir(zone) else {
         return Ok(Vec::new());
     };
-    let old = store::read_records(p)?;
     let with_choices = || {
         records
             .values()
@@ -2662,11 +2677,6 @@ fn store_writes(
     if packs.is_empty() {
         return Ok(Vec::new());
     }
-    let mut names: BTreeSet<String> = conf_arenas(p)
-        .into_iter()
-        .filter(|n| n != "(default)")
-        .collect();
-    names.extend(zone.arenas.iter().map(|a| a.name.clone()));
     names.extend(with_choices().flat_map(|r| r.arenas.iter().cloned()));
     let mut want: BTreeMap<(String, String), BTreeMap<String, String>> = BTreeMap::new();
     for n in &names {
@@ -2702,6 +2712,60 @@ fn store_writes(
         }
     }
     Ok(out)
+}
+
+/// An arena the zone creates (or loads) after the feature ops: the pack
+/// choice keys that apply to it go into its packs' stores now, as an op
+/// would write them, journaled. While an op applies, the arena waits for it
+/// to finish; while the zone is blocked, it waits for the next op.
+pub fn arena_keys(zone: &mut Zone, name: &str) {
+    if let Some(s) = zone.res.get_mut::<Store>()
+        && s.pending.is_some()
+    {
+        s.late.insert(name.to_string());
+        return;
+    }
+    let p = paths(zone);
+    if store::is_blocked(&p) || p.journal().exists() {
+        return;
+    }
+    if let Err(e) = write_arena_keys(zone, &p, name) {
+        tracing::error!(target: "features", arena = name, "can't write the pack choice keys: {e}");
+    }
+}
+
+fn write_arena_keys(zone: &mut Zone, p: &Paths, name: &str) -> std::io::Result<()> {
+    let records = store::read_records(p)?;
+    let names = BTreeSet::from([name.to_string()]);
+    let writes = store_writes_for(zone, &records, &records, names)?;
+    if writes.is_empty() {
+        return Ok(());
+    }
+    let stores: Vec<PathBuf> = writes.iter().map(|(path, _)| path.clone()).collect();
+    let journal = Journal {
+        op: "arena_keys".into(),
+        id: name.to_string(),
+        snapshot: snapshot(&writes)?,
+        live: Vec::new(),
+        added_dirs: Vec::new(),
+        added_archive: None,
+        modules: Vec::new(),
+        stores: stores.clone(),
+    };
+    store::write_journal(p, &journal)?;
+    let written = writes.iter().try_for_each(|(path, bytes)| match bytes {
+        Some(b) => store::write_durably(path, b),
+        None => store::remove_durably(path),
+    });
+    if let Err(e) = written {
+        // put back what was written; the journal stays if that fails too,
+        // for the start to roll back
+        undo(zone, p, &journal)?;
+        return Err(e);
+    }
+    store::delete_journal(p)?;
+    packsettings::reload(zone, &stores);
+    Ok(())
 }
 
 /// The pack settings files among `paths`.
@@ -2967,6 +3031,15 @@ fn finish_pending(zone: &mut Zone, pending: Pending, result: Result<(), OpError>
     match result {
         Ok(()) => succeed(zone, &p, &tx, &remove_after, finish),
         Err(e) => roll_back(zone, &p, &tx, &journal, e, finish),
+    }
+    // the arenas that came while it applied
+    let late = zone
+        .res
+        .get_mut::<Store>()
+        .map(|s| std::mem::take(&mut s.late))
+        .unwrap_or_default();
+    for name in late {
+        arena_keys(zone, &name);
     }
 }
 
