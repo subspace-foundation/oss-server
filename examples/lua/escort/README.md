@@ -148,3 +148,12 @@ arena's map. The bundled zone's `escort` arena is set up for its own map
 with `oss-server --zone <dir>`.
 
 `crates/oss-server/tests/lua_escort.rs` plays rounds of it with test players.
+
+## Versions
+
+- **0.3.0**: the module's code is 0.2.0's. An arena's owner may now set the route, its checkpoints
+  and both sides' spawns, each spawn stage made of regions or rectangles on the map (oss-server#237),
+  when a feature bundle names them in its `[owner]` table.
+- **0.2.0**: matchmaking: with a match type set, the arena plays queued, rated matches, one round
+  per match (oss-server#170).
+- **0.1.0**: the first version.
