@@ -33,6 +33,7 @@
 //! `zonelink_link`.
 
 pub mod arenas;
+pub mod botops;
 pub mod conn;
 pub mod features;
 pub mod fetch;

@@ -62,6 +62,10 @@ A waiting bot is still listed, and still counts against the limits below.
 
 An arena with no pilot for `IdleLeave` seconds loses every bot, waiting ones too. The time counts from when the last pilot left, or from the first bot added. Spectators don't keep bots.
 
+## From the creator site
+
+With the [zone link](zone-link.md#bots) connected and scope `arenas` allowed, the site can list and manage an arena's bots too (`list_bots`, `set_bots`): staff whose global group has `zonelink_arenas` in any arena, and an arena's owner in their own arena when `[Arenas] OwnerWrites` has `bots`. The site's requests go by the same limits and rules as the pack's, all of one request or none of it, and count towards the arena's `[Arenas] WritesPerMinute` instead of a burst. Bots added from the site count against the player the site acts for.
+
 ## Starting the program
 
 | Setting | Default | Meaning |

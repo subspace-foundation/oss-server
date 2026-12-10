@@ -259,6 +259,46 @@ pub fn set_begun(zone: &mut Zone, arena: &str, times: Vec<u64>) {
     }
 }
 
+/// When owner writes, owner feature ops and `set_bots` were begun for the
+/// arena within the last minute; `None` when the zone doesn't run arenaown.
+pub fn begun_times(zone: &Zone, arena: &str) -> Option<Vec<u64>> {
+    let s = zone.res.get::<ArenaOwn>()?;
+    Some(s.begun.get(arena).cloned().unwrap_or_default())
+}
+
+/// Notes that one was begun for the arena at `at`; false when the zone
+/// doesn't run arenaown.
+pub fn note_begun(zone: &mut Zone, arena: &str, at: u64) -> bool {
+    let Some(s) = zone.res.get_mut::<ArenaOwn>() else {
+        return false;
+    };
+    let times = s.begun.entry(arena.to_owned()).or_default();
+    times.retain(|&t| t + 60 > at);
+    times.push(at);
+    true
+}
+
+/// Takes the book out for a pure step (empty without arenaown); give it
+/// back with [`put_book`].
+pub fn take_book(zone: &mut Zone) -> Book {
+    zone.res
+        .get_mut::<ArenaOwn>()
+        .map(|s| std::mem::take(&mut s.book))
+        .unwrap_or_default()
+}
+
+/// Gives back the book [`take_book`] took.
+pub fn put_book(zone: &mut Zone, book: Book) {
+    if let Some(s) = zone.res.get_mut::<ArenaOwn>() {
+        s.book = book;
+    }
+}
+
+/// The current time as the arena ops see it, in seconds.
+pub fn now_secs(zone: &Zone) -> u64 {
+    now_in(zone)
+}
+
 /// What owners may write (`[Arenas]`, zone-link 0.4.0), and warnings for
 /// values and entries the zone ignores.
 pub fn owner_policy(zone: &Zone) -> (OwnerPolicy, Vec<String>) {
@@ -316,9 +356,11 @@ pub fn is_closed(zone: &Zone, arena: &str) -> bool {
 
 // ---- the zone, as the arena ops see it ---------------------------------------
 
-struct World<'a> {
-    zone: &'a mut Zone,
-    bindings: &'a BTreeMap<String, String>,
+/// The live zone as the arena ops see it (and the bot ops, which add to
+/// it).
+pub(crate) struct World<'a> {
+    pub(crate) zone: &'a mut Zone,
+    pub(crate) bindings: &'a BTreeMap<String, String>,
 }
 
 impl ArenaWorld for World<'_> {

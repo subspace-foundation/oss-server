@@ -4,9 +4,8 @@ The `zonelink` module links a zone to a creator site: a website where owners
 look at, and change, their arenas without logging in to the server. It
 implements the `zone-link` 0.5.0 spec of
 [subspace-extensions](https://github.com/subspace-foundation/subspace-extensions)
-(`spec/zone-link.md`), with `zone_info`'s `play_url` from 0.7.0 and owner
-pack ids from 0.8.0. The bot ops of 0.6.0 (`list_bots`, `set_bots`) are not
-implemented yet.
+(`spec/zone-link.md`), with the bot ops of 0.6.0 (`list_bots`, `set_bots`),
+`zone_info`'s `play_url` from 0.7.0 and owner pack ids from 0.8.0.
 
 - **The zone dials out.** It opens a WebSocket (`wss://`) to the site and keeps
   it open. The zone opens no port and works behind NAT.
@@ -159,6 +158,37 @@ arena may also change its listed settings, its map and its level files
 and read their own arena's settings, map and level files as if they had
 `zonelink_arena` there. `set_arena_pack` is refused for now: owner packs are
 not offered yet. See [Owner writes](arenaown.md#owner-writes).
+
+### Bots
+
+On a zone that runs the [bots](bots.md) module, the site can see and manage
+an arena's bots: `list_bots` and `set_bots`, in scope `arenas`. They are the
+Bots pack's requests carried over the link: the same limits, names, teams,
+match sizes and placement, and the same bots, which players in the arena
+holding the pack see at once. A zone without the module leaves them out of
+`hello` and answers `unknown_op`.
+
+- **Who may.** The owner of an active arena, in that arena only (`set_bots`
+  also needs `bots` in `[Arenas] OwnerWrites`), and staff whose global group
+  has `zonelink_arenas`, in any arena that exists, owned or not. Arena groups
+  never count, and neither does `managebots`: a right in the game is not a
+  right over the link.
+- **The per-minute limit.** Each `set_bots` that gets past the arena being
+  live counts towards the arena's `[Arenas] WritesPerMinute`, shared with
+  the owner writes and owner feature ops, from staff too. `list_bots` doesn't
+  count. Over the link there is no burst of the player's own.
+- **All or nothing.** A `set_bots` carries 1 to 16 changes (`add`, `remove`,
+  `remove_all`, `set`, `match`). Each member is bounded before anything else
+  (names, ships, teams, priorities, routes and regions); then every change is
+  checked in order against the arena as the ones before it left it. The first
+  that fails is the error, with its `index`, and nothing changes. Otherwise
+  the zone makes them all and places the arena's bots again once: a new bot
+  that is to play starts its program at once. When it can't (no
+  `Bots:Program`, no address), the request is `bots_off` and nothing changes.
+- **The log.** In an arena with a record, a `set_bots` is one `changed`
+  event, `{"what": "bots", "added", "removed", "set", "matches"}`.
+- **Names.** The site always names a new bot. A name a player the zone knows,
+  an account or any bot has is `name_taken`.
 
 Every change is an event in the zone's public arena log, numbered from 1. The
 zone sends each event to the site as an `arena_event` frame, right after the

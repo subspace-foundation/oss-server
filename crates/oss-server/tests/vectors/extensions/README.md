@@ -110,8 +110,13 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `stage` or `rolled_back`, and an open `changed` `what` (0.6.0).
   `tests/zonelink_vectors.rs` runs the `set_arena_pack` cases of
   `owner-packs.json` and `tests/zonelink_features_vectors.rs` its feature
-  case. `bots.json` and `join.json` are not vendored: the zone doesn't
-  implement them yet.
+  case.
+- `zone-link/bots.json` (copied at commit
+  `78efd41cb02b70498d31551ec9df50aaf3501f07`, zone-link 0.6.0 as 0.8.0 has it): the bot ops,
+  `list_bots` and `set_bots`, through
+  `oss_server::modules::zonelink::botops::answer` and a modelled zone;
+  `tests/zonelink_vectors.rs` runs every case and checks the count, and
+  `tests/bots.rs` checks the ops against a real zone.
 - `zone-link/join.json` (copied at commit
   `e34914ddd0105dba22eeba4d9d371a0dcbfe0953`, zone-link 0.7.0): `join_link`, through
   `oss_server::modules::zonelink::proto::join_link`, and the zone's own
