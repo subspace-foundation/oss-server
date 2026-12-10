@@ -126,19 +126,24 @@ fn short(f: &Value) -> String {
     }
 }
 
-/// The site: an owner write, then at once a staff op; the frames until the
-/// write's `res` and, with `changes`, its event; and how long the staff
-/// op's `res` took.
+/// Owner writes in flight at once: every slot of the connection.
+const WRITES: usize = 8;
+
+/// The site: [`WRITES`] owner writes, then at once a staff op; the frames
+/// until every write's `res` and event; and how long the staff op's `res`
+/// took.
 async fn script(mut ws: WebSocket) -> (Vec<String>, Duration) {
     handshake(&mut ws, true).await;
     let start = tokio::time::Instant::now();
-    send(
-        &mut ws,
-        json!({"type": "req", "id": "w", "op": "set_arena_map", "binding": "b_alice",
-               "args": {"name": "duel", "file": "mine.lvl", "url": "https://files.example/mine.lvl",
-                        "sha256": pack_archive::hex(&pack_archive::sha256(MAP)), "size": MAP.len()}}),
-    )
-    .await;
+    for n in 0..WRITES {
+        send(
+            &mut ws,
+            json!({"type": "req", "id": format!("w{n}"), "op": "set_arena_map", "binding": "b_alice",
+                   "args": {"name": "duel", "file": "mine.lvl", "url": "https://files.example/mine.lvl",
+                            "sha256": pack_archive::hex(&pack_archive::sha256(MAP)), "size": MAP.len()}}),
+        )
+        .await;
+    }
     send(
         &mut ws,
         json!({"type": "req", "id": "s", "op": "approve_arena", "binding": "b_op",
@@ -147,14 +152,14 @@ async fn script(mut ws: WebSocket) -> (Vec<String>, Duration) {
     .await;
     let mut got = Vec::new();
     let mut staff = Duration::ZERO;
-    while !got.iter().any(|g| g == "event changed") {
+    while got.iter().filter(|g| *g == "event changed").count() < WRITES {
         let f = recv(&mut ws).await.expect("frame");
         let s = short(&f);
         if s == "res s" {
             staff = start.elapsed();
             assert!(f["error"].is_null(), "{f}");
         }
-        if s == "res w" {
+        if s.starts_with("res w") {
             assert!(f["error"].is_null(), "{f}");
         }
         got.push(s);
@@ -163,7 +168,7 @@ async fn script(mut ws: WebSocket) -> (Vec<String>, Duration) {
 }
 
 #[test]
-fn a_slow_fetch_holds_up_no_staff_op() {
+fn slow_fetches_in_every_slot_hold_up_no_staff_op() {
     let rt = tokio::runtime::Runtime::new().expect("rt");
     let (tx, mut rx) = mpsc::unbounded_channel::<(Vec<String>, Duration)>();
     let count = Arc::new(AtomicUsize::new(0));
@@ -212,9 +217,14 @@ fn a_slow_fetch_holds_up_no_staff_op() {
     *got.lock().expect("lock") = Some(r);
     let (frames, staff) = got.into_inner().expect("lock").expect("got");
     let at = |s: &str| frames.iter().position(|f| f == s).expect(s);
-    assert!(at("res s") < at("res w"), "{frames:?}");
+    // staff have slots of their own: neither busy nor kept waiting
+    assert!(at("res s") < at("res w0"), "{frames:?}");
     assert!(staff < SLOW, "the staff op waited for the fetch: {staff:?}");
-    assert_eq!(at("event changed"), at("res w") + 1, "{frames:?}");
+    for n in 0..WRITES {
+        // each write's res comes right before its event
+        let w = at(&format!("res w{n}"));
+        assert_eq!(frames[w + 1], "event changed", "{frames:?}");
+    }
     let owner_map = std::fs::read(dir.join("arenas/duel/owner/mine.lvl")).expect("map");
     assert_eq!(owner_map, MAP);
     drop(server);

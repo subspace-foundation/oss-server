@@ -122,8 +122,9 @@ the operation, the arena and the outcome.
 
 Owner writes are off until the operator turns them on. With them, the owner
 of an active arena (or staff, with global `zonelink_arenas`) changes from
-the site some of the arena's settings, its map, its level files (LVZ) and
-one cosmetic pack. In `conf/global.conf`, with the defaults:
+the site some of the arena's settings, its map and its level files (LVZ).
+Owner packs are not offered yet (see [Known limits](#known-limits)). In
+`conf/global.conf`, with the defaults:
 
 ```ini
 [Arenas]
@@ -138,13 +139,13 @@ Sources = https://subspacefoundation.com
 
 | Key | Meaning |
 |---|---|
-| `OwnerWrites` | Which kinds of write the zone takes, comma-separated: `settings`, `map`, `files`, `pack`. Empty takes none. A kind not listed is refused for staff too. |
+| `OwnerWrites` | Which kinds of write the zone takes, comma-separated: `settings`, `map`, `files`. Empty takes none. A kind not listed is refused for staff too. `pack` is ignored with a warning for now, so `set_arena_pack` is refused. |
 | `OwnerSettings` | The settings owners may change, comma-separated, each `Section:Key int <min> <max>` or `Section:Key text <max>` (for example `Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000`). Settings the link never sends (`[Modules]`, `General:Map`, `General:LevelFiles`, `General:ScoreGroup`, `General:NeedCap`, `Misc:LevelFiles`) and anything in `[Packs]` are ignored with a warning. |
 | `WritesPerMinute` | Writes begun for one arena in any 60 seconds, refused ones and staff ones included (0–65535). |
 | `MapMaxBytes` | Largest map (at most 2 MiB). |
 | `FilesMax` | Most level files an owner adds to one arena (0–65535). |
 | `FileMaxBytes` | Largest level file (at most 8 MiB). |
-| `Sources` | The `https` origins the zone fetches owners' files from, comma-separated, as for `[Features] Sources`. |
+| `Sources` | The `https` origins the zone fetches owners' files from, comma-separated, as for `[Features] Sources`. The zone dials a listed host at whatever address its name resolves to, so list only public hosts you trust. |
 
 ### Where it goes
 
@@ -156,29 +157,11 @@ In the arena's folder the zone keeps:
   at the end of `arena.conf` once, so the owner's values win over the
   arena's own. Setting a value to null takes the owner's value away, and the
   arena's own value (if it has one) applies again. `owner.conf` also names
-  the owner's map, lists the arena's own level files followed by the owner's,
-  and lists the owner pack after the arena's other optional packs. Edits to
+  the owner's map and lists the arena's own level files followed by the
+  owner's. Edits to
   it are lost at the next owner write; change `arena.conf` instead;
 - `owner/`: the owner's map and level files, and `owner/pending/` a new map
   waiting for the arena to empty.
-
-An owner pack is written to the zone's pack folder (`[Packs] Directory`,
-default `packs/`) as `<pack_id>-<version>.zip`, and the `extension` module
-serves it, by pack id and version, for that one arena:
-
-- only its own arena may list it; another arena listing it gets the same
-  warning as for a pack the zone doesn't serve;
-- it is always optional, even if the arena's `[Packs] Required` names it;
-- its pack id may not be one the zone's catalog serves or `global.conf`
-  lists, nor another arena's owner pack: such a write is refused
-  (`pack_conflict`);
-- a pack that replaces it, or taking it off, takes the old one out of the
-  catalog and deletes its archive. When the arena is archived or suspended
-  the pack leaves the catalog but its archive stays, and a revive serves it
-  again.
-
-A player whose client was already offered a pack since taken out may still
-fetch it in that session, as with any pack the zone stops listing.
 
 ### How a write is checked
 
@@ -190,14 +173,16 @@ all, and never read past its limit; then its SHA-256 and size must be the
 ones the request named. A map must be a map file (an optional tileset, then
 whole tiles, each in the map); a level file must be one whose headers all
 check out, unpacking to at most 16 MiB in all (checked before anything is
-unpacked), each section exactly its stated length; a pack must pass the pack
-format's checks, hold no scripts and say `cosmetic = true`, and must not
-clash with another pack the arena lists or the zone serves.
+unpacked), each section exactly its stated length.
 
 The fetch and the file checks run off the game thread, so a slow source
 holds up nothing else: other requests, staff ones included, are answered
-meanwhile. The checked file is written to a staging file in `owner/`; then,
-in its turn on the game thread, the zone checks the record is still active,
+meanwhile. Staff's arena ops (approve, decline, suspend, archive, revive,
+transfer) have 8 in-flight slots of their own on each connection, so
+owners' fetches filling the usual 8 never make them busy. The checked file is written to a staging file in `owner/`; then,
+in its turn on the game thread, the zone checks the record is still active
+and still the player's (a write fetched before a transfer is refused,
+unless the player is staff),
 renames the file into place, writes `owner.json` and `owner.conf` (each to a
 temporary file, flushed, then renamed), reads the arena's configuration
 again, and only then removes what the write replaced. A refused write leaves
@@ -213,5 +198,14 @@ which only sites that ask for them (`ready.arena_changes`) are sent.
 - **The arena of a suspended or archived record still loads** for a moment
   when someone asks for it by name: nobody is let in, and the empty arena
   closes as any empty arena does.
+- **Owner packs are not offered yet.** A client gets the zone's pack list
+  once, at login and before it picks an arena, and later additions can't be
+  taken back in that session. So an owner pack would be offered to every
+  player online, not only to its arena's, and a client that fetches the
+  packs it is offered would download each one. Until the extension protocol
+  can offer a pack to one arena's players only, `pack` in `OwnerWrites` is
+  ignored with a warning, `zone_info` doesn't list it, and `set_arena_pack`
+  is refused (`forbidden`). The zone-link vectors that set a pack are
+  skipped by name in `tests/zonelink_vectors.rs`.
 - **A text setting keeps no spaces at its ends**: the configuration reader
   trims them, as for any setting.

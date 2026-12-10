@@ -57,7 +57,8 @@ With `Scopes = read, features`, a player whose global group has
 installs only bundles that are:
 
 - fetched from `[Features] Sources` (https origins; default
-  `https://subspacefoundation.com`), and
+  `https://subspacefoundation.com`; the zone dials a listed host at whatever
+  address its name resolves to, so list only public hosts you trust), and
 - signed by a key in `[Features] Keys`.
 
 `Keys` is a comma-separated list of Ed25519 public keys, 64 hex digits each.
@@ -131,11 +132,12 @@ approve, decline, suspend, archive, revive and transfer them.
 [docs/arenaown.md](arenaown.md) has the policy and what each state means.
 
 With owner writes turned on (`[Arenas] OwnerWrites`), the owner of an active
-arena may also change its listed settings, its map, its level files and a
-cosmetic pack (`set_arena_settings`, `set_arena_map`, `add_arena_file`,
-`remove_arena_file`, `set_arena_pack`), see what they set (`arena_content`),
+arena may also change its listed settings, its map and its level files
+(`set_arena_settings`, `set_arena_map`, `add_arena_file`,
+`remove_arena_file`), see what they set (`arena_content`),
 and read their own arena's settings, map and level files as if they had
-`zonelink_arena` there. See [Owner writes](arenaown.md#owner-writes).
+`zonelink_arena` there. `set_arena_pack` is refused for now: owner packs are
+not offered yet. See [Owner writes](arenaown.md#owner-writes).
 
 Every change is an event in the zone's public arena log, numbered from 1. The
 zone sends each event to the site as an `arena_event` frame, right after the

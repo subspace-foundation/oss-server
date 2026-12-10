@@ -12,6 +12,17 @@ use serde_json::{Map, Value, json};
 
 use super::proto::{ErrorObj, Frame};
 
+/// The ops only staff use (`zonelink_arenas`). A connection gives them
+/// their own [`MAX_IN_FLIGHT`](super::ops::MAX_IN_FLIGHT) slots.
+pub const STAFF_OPS: &[&str] = &[
+    "approve_arena",
+    "decline_arena",
+    "suspend_arena",
+    "archive_arena",
+    "revive_arena",
+    "transfer_arena",
+];
+
 /// The arena ops, in the order of the spec's headings.
 pub const OPS: &[&str] = &[
     "request_arena",

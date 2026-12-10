@@ -178,6 +178,13 @@ impl OwnerPolicy {
             .filter(|e| !e.is_empty())
         {
             match KINDS.iter().find(|k| k.eq_ignore_ascii_case(e)) {
+                // An owner pack can't be offered to one arena's players
+                // only: a session's pack list can't drop a pack again, so
+                // it would reach every player online. Not offered yet.
+                Some(&"pack") => warn.push(
+                    "Arenas:OwnerWrites entry \"pack\": owner packs are not offered yet, so set_arena_pack is refused: ignored"
+                        .to_owned(),
+                ),
                 Some(k) => writes.push(*k),
                 None => warn.push(format!(
                     "Arenas:OwnerWrites entry {e:?} is not settings, map, files or pack: ignored"
@@ -465,12 +472,6 @@ pub trait OwnerWorld: ArenaWorld {
     fn content(&mut self, arena: &str) -> Option<Content>;
     /// The SHA-256 (hex) of the archive the zone serves under this name.
     fn served_pack(&mut self, archive: &str) -> Option<String>;
-    /// Whether the zone serves a pack with this id that isn't this
-    /// arena's owner pack (its catalog, or another arena's owner pack).
-    fn pack_clash(&mut self, arena: &str, pack_id: &str) -> bool {
-        let _ = (arena, pack_id);
-        false
-    }
     /// When owner writes were begun for the arena, in seconds.
     fn begun(&mut self, arena: &str) -> Vec<u64>;
     /// A write was begun for the arena now.
@@ -1088,6 +1089,18 @@ pub fn finish(
     {
         return fail(err("wrong_state", "The arena stopped being active."));
     }
+    // the arena may have been transferred while this write fetched
+    if book
+        .records
+        .get(&plan.arena)
+        .is_some_and(|r| r.owner != plan.player)
+        && !world.has_global_cap(&plan.player, CAP_ARENAS)
+    {
+        return fail(err(
+            "forbidden",
+            "The arena changed owner while the write was fetched.",
+        ));
+    }
     let checked = match fetched {
         Ok(c) => c,
         Err(e) => return fail(e),
@@ -1178,7 +1191,6 @@ pub fn finish(
             };
             // 5. no clash with the arena's other packs or what the zone serves
             if content.packs.contains(&p.id)
-                || world.pack_clash(&name, &p.id)
                 || world
                     .served_pack(&p.archive())
                     .is_some_and(|s| s != p.sha256)
@@ -1256,9 +1268,10 @@ mod tests {
             _ => None,
         }
         });
-        assert_eq!(p.writes, ["settings", "map", "pack"]);
+        // pack is not offered yet: ignored, with a warning
+        assert_eq!(p.writes, ["settings", "map"]);
         assert_eq!(p.settings.len(), 2);
-        assert_eq!(warn.len(), 6, "{warn:?}");
+        assert_eq!(warn.len(), 7, "{warn:?}");
     }
 
     #[test]

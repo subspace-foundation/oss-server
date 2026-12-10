@@ -398,6 +398,9 @@ async fn session(
 
     // ---- requests
     let in_flight = Arc::new(AtomicUsize::new(0));
+    // staff's arena ops have slots of their own, so owners' slow fetches
+    // can't make staff wait or be refused as busy
+    let staff_flight = Arc::new(AtomicUsize::new(0));
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Frame>();
     // the arena log: caught up after `arena_after`, then each event as it
     // is appended, on the same channel as the res frames (spec: ordering)
@@ -430,7 +433,12 @@ async fn session(
                 };
                 match frame {
                     Frame::Req { id, op, binding, args } => {
-                        dispatch(handle, shared, cfg, &in_flight, &out_tx, id, op, binding, args);
+                        let slots = if super::arenas::STAFF_OPS.contains(&op.as_str()) {
+                            &staff_flight
+                        } else {
+                            &in_flight
+                        };
+                        dispatch(handle, shared, cfg, slots, &out_tx, id, op, binding, args);
                     }
                     Frame::Bound { reference, binding } => {
                         if let Some(who) = pending_binds.remove(&reference) {

@@ -366,31 +366,18 @@ pub fn apply(
             st.files.retain(|f| f.name != *file);
             drop_after.push(dir.join(FILES).join(file));
         }
-        Change::Pack(None) => {
-            let old = crate::modules::extension::set_owner_pack(zone, name, None)?;
-            drop_after.extend(old_archive(zone, old));
-            st.pack = None;
-        }
+        Change::Pack(None) => st.pack = None,
         Change::Pack(Some((p, _))) => {
             let to = pack_dir(zone)
                 .ok_or("the zone has no folder")?
                 .join(p.archive());
-            let placed = !to.exists();
-            if placed {
-                take(&to)?;
-            } else if let Some(s) = staged {
-                // the same archive (checked at its turn): keep the one there
-                let _ = std::fs::remove_file(s);
-            }
-            let r = pack_ref(p);
-            match crate::modules::extension::set_owner_pack(zone, name, Some(&r)) {
-                Ok(old) => drop_after.extend(old_archive(zone, old).filter(|o| *o != to)),
-                Err(e) => {
-                    if placed {
-                        let _ = std::fs::remove_file(&to);
-                    }
-                    return Err(e);
+            if to.exists() {
+                // the same archive (checked at its turn): keep the served one
+                if let Some(s) = staged {
+                    let _ = std::fs::remove_file(s);
                 }
+            } else {
+                take(&to)?;
             }
             st.pack = Some(p.clone());
         }
@@ -400,33 +387,6 @@ pub fn apply(
         let _ = std::fs::remove_file(p);
     }
     Ok(())
-}
-
-fn pack_ref(p: &PackInfo) -> crate::modules::extension::PackRef {
-    crate::modules::extension::PackRef {
-        pack_id: p.id.clone(),
-        version: p.version.clone(),
-    }
-}
-
-/// The archive of an owner pack the catalog took out.
-fn old_archive(zone: &Zone, old: Option<crate::modules::extension::PackRef>) -> Option<PathBuf> {
-    let o = old?;
-    Some(pack_dir(zone)?.join(format!("{}-{}.zip", o.pack_id, o.version)))
-}
-
-/// Serves the arena's owner pack while its record is active, and takes it
-/// out of the catalog otherwise (its archive stays, for a revive).
-pub fn sync_pack(zone: &mut Zone, name: &str, active: bool) {
-    let pack = if active {
-        arena_dir(zone, name).and_then(|d| load(&d).pack)
-    } else {
-        None
-    };
-    let r = pack.as_ref().map(pack_ref);
-    if let Err(e) = crate::modules::extension::set_owner_pack(zone, name, r.as_ref()) {
-        tracing::warn!(target: "arenaown", arena = %name, "the owner pack can't be served: {e}");
-    }
 }
 
 /// Writes `owner.json` and `owner.conf` for `st` and has the zone read the
@@ -534,9 +494,6 @@ impl OwnerWorld for Live<'_> {
     }
     fn served_pack(&mut self, archive: &str) -> Option<String> {
         served(self.w.zone, archive)
-    }
-    fn pack_clash(&mut self, arena: &str, pack_id: &str) -> bool {
-        crate::modules::extension::owner_pack_clash(self.w.zone, arena, pack_id).is_some()
     }
     fn begun(&mut self, arena: &str) -> Vec<u64> {
         self.w
