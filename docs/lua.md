@@ -361,6 +361,17 @@ regions for its spawns, and draws the beacon and its progress with
 `hud.marker` and `hud.track`. The bundled zone's `escort` arena runs it the
 same way as `ctf` runs the announcer.
 
+[`examples/lua/ctf`](../examples/lua/ctf/README.md) is capture the flag: two
+teams, a flag each in its base, run with `flags.take`. Its bases are `region`
+settings, so they can be the map's regions or rectangles an arena's owner
+draws.
+
+[`examples/lua/hold-base`](../examples/lua/hold-base/README.md) is hold the
+base: any number of teams fight over one region, and a second counts for a
+team only while its ships alone are in it. It finds who is inside each second
+with `server.players()` and `map.contains`. No arena runs `ctf` or `hold-base`
+by default; name either in an arena's `[Lua] Modules`.
+
 [`examples/lua/streaks`](../examples/lua/streaks/README.md) announces kill
 streaks and pays a bonus through the ledger (`wallet.credit`, API 0.6): the
 smallest example of a module that pays players. It needs the arena's shop
