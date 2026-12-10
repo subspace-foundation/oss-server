@@ -227,8 +227,11 @@ reconnects and restarts. A module's changing calls are also limited to 20 a
 second. A change is stored before the call returns, in one transaction
 with its ledger row, so every later call sees it, including one made from
 an event the module's own action set off. If it can't be stored, the call
-answers `failed` and nothing changes. The player is told (`REWARD`,
-`INVENTORY`) when the module's handler returns. Online staff who see
+answers `failed` and nothing changes. The player is told when the module's
+run is over (its top level, one handler, timer or command, whether it
+returns or fails): a `REWARD` for each change with a notice, in order, then,
+since API 0.7.0, one `INVENTORY` with the totals, however many changes the
+run made. Online staff who see
 moderator chat are told of a change that couldn't be stored, and when a
 module that has changed a balance is stopped (unloaded, or disabled for
 overruns), at most once a minute per module.
@@ -258,6 +261,15 @@ stored in one database transaction, one ledger row each, the rows sharing a
 trade can be traced. `items.info(key)` gives an item's number in the
 catalogue (`id`, the one shop messages and `INVENTORY` carry) and the most a
 hull holds (`most`).
+
+`server.send_large(to, payload)` (API 0.7.0) sends a payload of up to 256
+KiB, such as a shop's `CATALOG`, as `DATA` on the module's pack; past the
+frame limit it goes in a sized transfer. Each player may be sent 512 KiB of
+large sends in any second, by every module together; a send that would take
+any recipient past that sends nothing and returns `false, "busy"`, and so
+does one past `server.send`'s 100 a second, which it counts against. A large
+send isn't ordered with the packets around it: `DATA` and `INVENTORY` sent
+after it may arrive first.
 
 To run a shop as a Lua module on the shop pack, turn the native shop off in
 the arena but keep the ledger:

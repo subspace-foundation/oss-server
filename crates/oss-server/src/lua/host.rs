@@ -63,7 +63,7 @@ use oss_proto::Packet;
 use oss_proto::common::chat_type;
 use oss_proto::s2c::{PrizeReceive, ShipReset, WarpTo};
 
-use super::api::{BallView, FlagView, Out, PlayerInfo, Shared, Target};
+use super::api::{BallView, FlagView, LargeSends, Out, PlayerInfo, Shared, Target};
 use super::engine::{Engine, Step};
 use super::hud;
 use super::ledger::{Access, Cap, PlayerStore, Store};
@@ -120,6 +120,8 @@ struct ZoneLua {
     /// Staff alerts by module: when the last was sent (host ms) and how
     /// many were held back since.
     alerts: HashMap<String, (u64, u32)>,
+    /// Every module's large sends, per player (0.7.0).
+    large: Rc<RefCell<LargeSends>>,
 }
 
 impl ZoneLua {
@@ -517,6 +519,8 @@ struct ArenaView {
     here: bool,
     /// The per-player data of the modules the view was made for.
     pstores: HashMap<String, Rc<RefCell<PlayerStore>>>,
+    /// The zone's large sends.
+    large: Rc<RefCell<LargeSends>>,
 }
 
 /// The arena map's named regions, built once per map and kept in the
@@ -785,6 +789,7 @@ fn view_for(
         commands,
         flag_owner: with_zone(zone, |zl| zl.flag_owner.get(&arena).map(|o| o.0.clone())).flatten(),
         regions: regions(zone, arena),
+        large: with_zone(zone, |zl| zl.large.clone()).unwrap_or_default(),
     }
 }
 
@@ -822,6 +827,7 @@ fn fill(name: &str, own: &BTreeMap<String, String>, sh: &mut Shared, v: &ArenaVi
     sh.ledger = v.store.clone();
     sh.here = v.here;
     sh.cap = cap(&v.cfg);
+    sh.large = v.large.clone();
     if let Some(ps) = v.pstores.get(name) {
         sh.pstore = ps.clone();
     }
@@ -945,6 +951,13 @@ fn apply(zone: &mut Zone, mut d: Done) {
     // a load error comes after what the chunk printed before it failed
     let load_error = error.clone();
     let effects = std::mem::take(&mut d.step.effects);
+    // players the run's ledger changes reached, in order, and whether their
+    // items changed: told once when the run is over (0.7.0), errors or not
+    let mut told: Vec<(PlayerId, bool)> = Vec::new();
+    let mut changed = |p: PlayerId, items: bool| match told.iter_mut().find(|(q, _)| *q == p) {
+        Some((_, i)) => *i |= items,
+        None => told.push((p, items)),
+    };
     for out in effects {
         match out {
             Out::Print(line) => {
@@ -972,6 +985,26 @@ fn apply(zone: &mut Zone, mut d: Done) {
                         .players
                         .get(p)
                         .is_some_and(|pl| pl.arena == Some(d.arena));
+                    if here && extension::has_pack(zone, p, pack) {
+                        extension::send_data(zone, p, pack, &payload);
+                    }
+                }
+            }
+            Out::SendLarge { to, payload } => {
+                let Some(pack) = &d.pack else {
+                    tracing::debug!(target: "lua", module = %d.module, "large send from a module with no pack dropped");
+                    continue;
+                };
+                let to: Vec<PlayerId> = match to {
+                    Target::Player(p) => vec![PlayerId(p)],
+                    Target::Arena => zone.players.in_arena(d.arena).map(|p| p.id).collect(),
+                };
+                for p in to {
+                    let here = zone
+                        .players
+                        .get(p)
+                        .is_some_and(|pl| pl.arena == Some(d.arena));
+                    // past the frame limit, send_data uses a sized transfer
                     if here && extension::has_pack(zone, p, pack) {
                         extension::send_data(zone, p, pack, &payload);
                     }
@@ -1007,29 +1040,20 @@ fn apply(zone: &mut Zone, mut d: Done) {
                 let n = notice.map(|n| items::Notice::new(n.reason(), n.text));
                 if let Some(p) = here(zone, d.arena, pid) {
                     let change = super::ledger::Change::Wallet { money, exp };
-                    items::ledger_notify(zone, p, &change, n.as_ref());
+                    items::ledger_reward(zone, p, &change, n.as_ref());
+                    changed(p, false);
                 }
             }
-            Out::Item {
-                pid,
-                key,
-                ship,
-                delta,
-                count,
-                ..
-            } => {
+            Out::Item { pid, .. } => {
                 if let Some(p) = here(zone, d.arena, pid) {
-                    let change = super::ledger::Change::Item {
-                        key,
-                        ship,
-                        delta,
-                        count,
-                    };
-                    items::ledger_notify(zone, p, &change, None);
+                    changed(p, true);
                 }
             }
             out => game_action(zone, d.arena, &d.module, out),
         }
+    }
+    for (p, items_changed) in told {
+        items::ledger_settle(zone, p, items_changed);
     }
     save_pstore(zone, &d.module);
     // changes the ledger couldn't store: the module was answered `failed`
@@ -1354,6 +1378,7 @@ fn game_action(zone: &mut Zone, arena: ArenaId, module: &str, out: Out) {
         Out::Print(_)
         | Out::HandlerError(_)
         | Out::Send { .. }
+        | Out::SendLarge { .. }
         | Out::Message { .. }
         | Out::ArenaMessage { .. }
         | Out::SettingWarning { .. } => {}

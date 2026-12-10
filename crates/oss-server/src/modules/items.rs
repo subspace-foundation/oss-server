@@ -1089,11 +1089,29 @@ pub fn ledger_notify(
     change: &LuaChange,
     notice: Option<&Notice>,
 ) {
+    ledger_reward(zone, player, change, notice);
+    ledger_settle(zone, player, matches!(change, LuaChange::Item { .. }));
+}
+
+/// The `REWARD` for a wallet change a Lua module stored with a notice; an
+/// item change, or one without a notice, sends nothing.
+pub fn ledger_reward(
+    zone: &mut Zone,
+    player: PlayerId,
+    change: &LuaChange,
+    notice: Option<&Notice>,
+) {
     if let (LuaChange::Wallet { money, exp }, Some(n)) = (change, notice) {
         send_reward(zone, player, *money, *exp, n);
     }
+}
+
+/// Tells a player the totals after a Lua module's run changed them (0.7.0:
+/// once per run, however many changes): `INVENTORY`, then the settings
+/// packet if `items_changed` changed their ship's settings.
+pub fn ledger_settle(zone: &mut Zone, player: PlayerId, items_changed: bool) {
     send_inventory(zone, player);
-    if matches!(change, LuaChange::Item { .. }) && apply_effects(zone, player) {
+    if items_changed && apply_effects(zone, player) {
         send_settings(zone, player);
     }
 }

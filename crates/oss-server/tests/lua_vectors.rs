@@ -108,6 +108,16 @@ fn out_json(o: &Out) -> Json {
             };
             json!({ "send": { "to": to, "payload_hex": hex(payload) } })
         }
+        Out::SendLarge { to, payload } => {
+            use sha2::Digest;
+            let to = match to {
+                Target::Player(p) => json!(p),
+                Target::Arena => json!("arena"),
+            };
+            json!({ "send_large": {
+                "to": to, "len": payload.len(), "sha256_hex": hex(&sha2::Sha256::digest(payload)),
+            } })
+        }
         Out::Message { to, text } => json!({ "message": { "to": to, "text": text } }),
         Out::ArenaMessage { text, sound: 0 } => json!({ "arena_message": text }),
         Out::ArenaMessage { text, sound } => {
@@ -583,17 +593,7 @@ fn server_api_0_6_vectors() {
 
 #[test]
 fn server_api_0_7_vectors() {
-    // TODO(#158): server.send_large is not wired yet (lua/host.rs); this
-    // skip list goes before the PR opens.
-    let mut file: Json = serde_json::from_str(API_0_7).unwrap();
-    let cases = file["cases"].as_array_mut().unwrap();
-    assert_eq!(cases.len(), 55, "api-0-7: case count");
-    cases.retain(|c| {
-        let id = c["id"].as_str().unwrap();
-        !(id.starts_with("send-large") || id == "api-0-7-functions")
-    });
-    let n = cases.len();
-    check("api-0-7", &file.to_string(), n);
+    check("api-0-7", API_0_7, 55);
 }
 
 #[test]

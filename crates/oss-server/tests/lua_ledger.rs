@@ -66,7 +66,7 @@ const ARENA: &str = "\
 [Modules]
 AttachModules = items
 [Lua]
-Modules = bank
+Modules = bank:example.shop
 [Ledger]
 MoneyPerCall = 500
 [Ledger.bank]
@@ -97,6 +97,18 @@ on('chat.message', function(p, kind, text)
   elseif op == 'note' then pstore.set(id, 'note', arg) say(id, 'noted')
   elseif op == 'read' then say(id, pstore.get(id, 'note'))
   elseif op == 'spin' then while true do end
+  elseif op == 'buy' then
+    say(id, ledger.transact({ { op = 'debit', pid = id, amounts = { money = 300 } },
+      { op = 'give', pid = id, key = 'cell', count = 1 } }, 'test buy'))
+  elseif op == 'many' then
+    -- several changes in one run, then an error: still one INVENTORY
+    wallet.credit(id, { money = 10 }, 'test a')
+    wallet.credit(id, { money = 20 }, 'test b')
+    ledger.transact({ { op = 'credit', pid = id, amounts = { money = 5 } },
+      { op = 'give', pid = id, key = 'cell', count = 1 } }, 'test c')
+    error('after the changes')
+  elseif op == 'large' then
+    say(id, server.send_large(id, string.rep('z', n)))
   elseif op == 'nest' then
     nesting = true
     say(id, 'outer', wallet.debit(id, { money = 200 }, 'outer'))
@@ -161,6 +173,8 @@ fn sha256(data: &[u8]) -> [u8; 32] {
 enum Got {
     Chat(String),
     Shop(ShopMessage),
+    /// `DATA` on the pack that isn't a shop message.
+    Data(Vec<u8>),
 }
 
 struct H {
@@ -278,7 +292,7 @@ impl H {
             .into_iter()
             .filter_map(|g| match g {
                 Got::Chat(t) => Some(t),
-                Got::Shop(_) => None,
+                Got::Shop(_) | Got::Data(_) => None,
             })
             .collect()
     }
@@ -287,11 +301,15 @@ impl H {
         let mut out = Vec::new();
         for (d, _) in self.lo.take(p) {
             if d.first() == Some(&ext::TYPE) {
-                if let Ok(f) = Frame::decode(&d, Via::DATAGRAM)
+                let frame =
+                    Frame::decode(&d, Via::DATAGRAM).or_else(|_| Frame::decode(&d, Via::Sized));
+                if let Ok(f) = frame
                     && let Message::Data(payload) = f.message
-                    && let Ok(m) = ShopMessage::decode(&payload)
                 {
-                    out.push(Got::Shop(m));
+                    out.push(match ShopMessage::decode(&payload) {
+                        Ok(m) => Got::Shop(m),
+                        Err(_) => Got::Data(payload),
+                    });
                 }
             } else if d.first() == Some(&s2c::kind::CHAT) {
                 let c = S2CChat::decode(&d).expect("chat").0;
@@ -329,7 +347,7 @@ fn a_credit_pays_records_the_module_and_tells_the_holder() {
         .iter()
         .filter_map(|g| match g {
             Got::Shop(m) => Some(m),
-            Got::Chat(_) => None,
+            Got::Chat(_) | Got::Data(_) => None,
         })
         .collect();
     assert!(
@@ -562,4 +580,80 @@ fn a_stop_alert_gets_past_the_alert_limit() {
             .any(|t| t.contains("Lua module bank") && t.contains("stopped (budget)")),
         "the stop alert: {got:?}"
     );
+}
+
+fn shop_of(got: &[Got]) -> Vec<&ShopMessage> {
+    got.iter()
+        .filter_map(|g| match g {
+            Got::Shop(m) => Some(m),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_purchase_is_one_transaction_its_rows_sharing_a_txn() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true);
+    let got = h.say(p, "buy");
+    assert!(got.contains(&Got::Chat("true".into())), "{got:?}");
+    assert_eq!(h.money(p), 700);
+    assert_eq!(items::hull(&h.zone, p, 0).len(), 1);
+    // the answer, then one INVENTORY with both changes, and no REWARD
+    let shop = shop_of(&got);
+    assert!(
+        matches!(shop.as_slice(), [ShopMessage::Inventory(i)] if i.money == 700 && i.items.len() == 1),
+        "{shop:?}"
+    );
+    let distinct: i64 = h.sql("SELECT COUNT(DISTINCT txn) FROM items_ledger WHERE module = 'bank'");
+    let rows: i64 = h.sql("SELECT COUNT(*) FROM items_ledger WHERE txn IS NOT NULL");
+    assert_eq!((distinct, rows), (1, 2));
+    // over the hourly spend (300): refused whole at the debit
+    let before = h.rows();
+    assert_eq!(h.ask(p, "buy"), ["nil rate 1"]);
+    assert_eq!(h.rows(), before);
+    assert_eq!(h.money(p), 700);
+    assert_eq!(items::hull(&h.zone, p, 0)[0].count, 1);
+}
+
+#[test]
+fn a_run_tells_each_player_once_even_when_the_handler_fails() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true);
+    let got = h.say(p, "many");
+    assert_eq!(h.money(p), 1035);
+    let shop = shop_of(&got);
+    assert!(
+        matches!(shop.as_slice(), [ShopMessage::Inventory(i)] if i.money == 1035 && i.items.len() == 1),
+        "one INVENTORY for the run: {shop:?}"
+    );
+    let rows: i64 = h.sql("SELECT COUNT(*) FROM items_ledger WHERE module = 'bank'");
+    assert_eq!(rows, 4);
+}
+
+#[test]
+fn a_large_send_reaches_the_pack_holder_whole_within_the_budget() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true);
+    let got = h.say(p, "large 200000");
+    assert!(got.contains(&Got::Chat("true".into())), "{got:?}");
+    let data: Vec<&Vec<u8>> = got
+        .iter()
+        .filter_map(|g| match g {
+            Got::Data(d) => Some(d),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(data.len(), 1);
+    assert_eq!(data[0].len(), 200_000);
+    assert!(data[0].iter().all(|&b| b == b'z'));
+    // 400000 bytes in the window: the next 200000 would pass 512 KiB
+    assert_eq!(h.ask(p, "large 200000"), ["true"]);
+    assert_eq!(h.ask(p, "large 200000"), ["false busy"]);
+    // a second later the window has rolled
+    h.tick(110);
+    assert_eq!(h.ask(p, "large 200000"), ["true"]);
 }

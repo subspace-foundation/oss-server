@@ -8,7 +8,7 @@
 //! module's `print` lines.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
 
 use oss_sandbox::mlua::{self, Function, Lua, Table};
@@ -51,6 +51,43 @@ pub fn is_request(event: &str) -> Option<bool> {
 pub const MAX_SEND: usize = 472;
 /// Sends per second of host time.
 pub const SENDS_PER_SECOND: u32 = 100;
+/// The largest payload `server.send_large` takes (0.7.0).
+pub const MAX_SEND_LARGE: usize = 262_144;
+/// Bytes of large sends one player may be sent in any [`LARGE_WINDOW_MS`],
+/// by every module together (0.7.0).
+pub const LARGE_PER_PLAYER: usize = 524_288;
+/// The window of [`LARGE_PER_PLAYER`].
+pub const LARGE_WINDOW_MS: u64 = 1000;
+
+/// The large sends each player was sent in the last [`LARGE_WINDOW_MS`]:
+/// one table for the zone, shared by every module.
+#[derive(Debug, Default)]
+pub struct LargeSends {
+    sent: HashMap<u16, VecDeque<(u64, usize)>>,
+}
+
+impl LargeSends {
+    /// Whether `len` more bytes at `now` keep every one of `to` within
+    /// [`LARGE_PER_PLAYER`].
+    fn fits(&mut self, to: &[u16], now: u64, len: usize) -> bool {
+        to.iter().all(|p| {
+            let q = self.sent.entry(*p).or_default();
+            while q
+                .front()
+                .is_some_and(|&(at, _)| at + LARGE_WINDOW_MS <= now)
+            {
+                q.pop_front();
+            }
+            q.iter().map(|&(_, n)| n).sum::<usize>() + len <= LARGE_PER_PLAYER
+        })
+    }
+
+    fn add(&mut self, to: &[u16], now: u64, len: usize) {
+        for p in to {
+            self.sent.entry(*p).or_default().push_back((now, len));
+        }
+    }
+}
 /// The longest chat line.
 pub const MAX_MESSAGE: usize = 200;
 /// Saved data per module: keys and values together.
@@ -192,6 +229,13 @@ pub enum Out {
         /// Recipient.
         to: Target,
         /// Payload.
+        payload: Vec<u8>,
+    },
+    /// `server.send_large` (0.7.0).
+    SendLarge {
+        /// Recipient.
+        to: Target,
+        /// Payload, up to [`MAX_SEND_LARGE`].
         payload: Vec<u8>,
     },
     /// `server.message`.
@@ -396,6 +440,8 @@ pub struct Shared {
     pub pstore: Rc<RefCell<super::ledger::PlayerStore>>,
     /// The module keeps no saved data (a bundle's `store = "none"`).
     pub store_none: bool,
+    /// The zone's large sends (0.7.0).
+    pub large: Rc<RefCell<LargeSends>>,
 }
 
 impl Shared {
@@ -587,6 +633,54 @@ impl Api for ServerApi {
                 }
                 record(&v, &h, Out::Send { to, payload });
                 Ok(true)
+            })?,
+        )?;
+        let (v, h, s) = (self.version.clone(), host.clone(), self.shared.clone());
+        server.raw_set(
+            "send_large",
+            lua.create_function(move |lua, (to, payload): (mlua::Value, mlua::Value)| {
+                use mlua::IntoLuaMulti;
+                let to = match &to {
+                    mlua::Value::String(s) if s.as_bytes() == b"arena".as_slice() => Target::Arena,
+                    mlua::Value::String(_) => {
+                        return Err(runtime("send to a player id or 'arena'"));
+                    }
+                    other => {
+                        let pid = integer(other, "the player id")?;
+                        Target::Player(
+                            u16::try_from(pid).map_err(|_| runtime("no such player id"))?,
+                        )
+                    }
+                };
+                let mlua::Value::String(payload) = &payload else {
+                    return Err(runtime("the payload must be a string"));
+                };
+                let payload = payload.as_bytes().to_vec();
+                if payload.is_empty() {
+                    return Err(runtime("the payload is empty"));
+                }
+                if payload.len() > MAX_SEND_LARGE {
+                    return Err(limit(format!("the payload is over {MAX_SEND_LARGE} bytes")));
+                }
+                let now = h.now_ms();
+                let second = now / 1000;
+                {
+                    let mut sh = s.borrow_mut();
+                    let count = if sh.sends.0 == second { sh.sends.1 } else { 0 };
+                    let pids: Vec<u16> = match to {
+                        Target::Player(p) => vec![p],
+                        Target::Arena => sh.players.iter().map(|p| p.pid).collect(),
+                    };
+                    let large = sh.large.clone();
+                    let mut large = large.borrow_mut();
+                    if count >= SENDS_PER_SECOND || !large.fits(&pids, now, payload.len()) {
+                        return (false, "busy").into_lua_multi(lua);
+                    }
+                    large.add(&pids, now, payload.len());
+                    sh.sends = (second, count + 1);
+                }
+                record(&v, &h, Out::SendLarge { to, payload });
+                true.into_lua_multi(lua)
             })?,
         )?;
         let (v, h) = (self.version.clone(), host.clone());
