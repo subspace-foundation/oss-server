@@ -1735,7 +1735,9 @@ fn installed_bundle(
 /// An arena's settings and region names as the schema checks see them
 /// (zone-link 0.5.0): the value of each `region` setting `[owner]` names
 /// that is a rectangle, whoever wrote it, stands for a region of the
-/// module's own, `<module id>:<key>`.
+/// module's own, `<module id>:<key>`. Since zone-link 0.13.0 so does each
+/// rectangle in the stages of a `staged_regions` setting `[owner]` names,
+/// `<module id>:<key>:<stage>:<n>`.
 fn with_rects(
     m: &settings::Manifest,
     owner: Option<&bundle::Owner>,
@@ -1750,7 +1752,25 @@ fn with_rects(
             .settings
             .iter()
             .any(|(o, _)| o.eq_ignore_ascii_case(&s.key));
-        if s.kind != settings::Kind::Region || !named {
+        if !named {
+            continue;
+        }
+        if matches!(s.kind, settings::Kind::Staged { .. }) {
+            let found = values
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(&s.key))
+                .and_then(|(k, v)| {
+                    let (value, rects) =
+                        crate::lua::map::staged_rects(&format!("{}:{}", m.id, s.key), v)?;
+                    Some((k.clone(), value, rects))
+                });
+            if let Some((k, value, rects)) = found {
+                regions.extend(rects.into_iter().map(|(name, _)| name));
+                values.insert(k, value);
+            }
+            continue;
+        }
+        if s.kind != settings::Kind::Region {
             continue;
         }
         let rect = values
@@ -1789,6 +1809,8 @@ fn owner_fits(kind: &settings::Kind, l: &bundle::OwnerLimits, value: &str) -> bo
             .choices
             .as_ref()
             .is_none_or(|c| c.iter().any(|c| c.eq_ignore_ascii_case(value.trim()))),
+        // how many stages; a rectangle has no `;` in it
+        Kind::Staged { .. } => num_ok(value.split(';').count() as f64),
         _ => true,
     }
 }

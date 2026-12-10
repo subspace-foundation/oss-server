@@ -163,3 +163,10 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   controls, which `oss_server::modules::zonelink::controls` implements, and
   the control ops and policy members in `zone_info`;
   `tests/zonelink_vectors.rs` runs every case and checks the counts.
+- `feature-bundle/owner.json` and `fixtures/feature-bundle/owner-staged.feature.zip`
+  and `owner-staged-range.feature.zip` (copied at commit
+  `8f32e172a0b9d74fc130ce1503b0ee524b1032db`, feature-bundle 0.6.0): a
+  `staged_regions` setting as an owner setting, accepted with limits and
+  refused for a `max` above its own; `tests/features_vectors.rs` runs them and
+  checks the case count. Zone-link 0.13.0's rectangles in stages have no
+  zone-link vectors; `lua::map`'s tests and `tests/lua_escort.rs` cover them.

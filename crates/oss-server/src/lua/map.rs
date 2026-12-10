@@ -86,7 +86,7 @@ pub fn parse_rect(s: &str) -> Option<(u32, u32, u32, u32)> {
 }
 
 /// The region of a rectangle's tiles.
-pub fn rect_region((x1, y1, x2, y2): (u32, u32, u32, u32)) -> Region {
+pub fn rect_region((x1, y1, x2, y2): Rect) -> Region {
     let mut bits = RegionBitmap::new();
     for y in y1..=y2 {
         for x in x1..=x2 {
@@ -96,12 +96,60 @@ pub fn rect_region((x1, y1, x2, y2): (u32, u32, u32, u32)) -> Region {
     Region::new(bits)
 }
 
+/// A rectangle's tiles, both corners included.
+pub type Rect = (u32, u32, u32, u32);
+
+/// A `staged_regions` value with owners' rectangles (zone-link 0.13.0): a
+/// stage is split at `,`, except that a name beginning `rect:` runs to the
+/// third `,` after it and has [`parse_rect`]'s form, with no spaces inside;
+/// spaces around a whole name are ignored. Each rectangle becomes the name
+/// `<prefix>:<stage>:<n>`, the stage's place in the value and the name's in
+/// its stage, both from 1. Gives the value with those names in place of the
+/// rectangles, and the rectangles by name; `None` when the value has no
+/// rectangle, or does not split that way, or has the same rectangle twice
+/// in a stage (left as it is, the schema refuses it).
+pub fn staged_rects(prefix: &str, value: &str) -> Option<(String, Vec<(String, Rect)>)> {
+    if !value.contains("rect:") {
+        return None;
+    }
+    let mut stages = Vec::new();
+    let mut rects = Vec::new();
+    for (si, stage) in value.split(';').enumerate() {
+        let pieces: Vec<&str> = stage.split(',').collect();
+        let mut names: Vec<String> = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut i = 0;
+        while i < pieces.len() {
+            let first = pieces[i].trim_start();
+            if !first.starts_with("rect:") {
+                names.push(pieces[i].trim().to_owned());
+                i += 1;
+                continue;
+            }
+            let rest = pieces.get(i + 1..i + 4)?;
+            let text = format!("{first},{},{},{}", rest[0], rest[1], rest[2].trim_end());
+            let r = parse_rect(&text)?;
+            if !seen.insert(r) {
+                return None;
+            }
+            let name = format!("{prefix}:{}:{}", si + 1, names.len() + 1);
+            rects.push((name.clone(), r));
+            names.push(name);
+            i += 4;
+        }
+        stages.push(names.join(","));
+    }
+    Some((stages.join(";"), rects))
+}
+
 /// A module's view of its arena's regions with its owners' rectangles
 /// (zone-link 0.5.0): each `region` setting of `manifest` whose value in
 /// `config` (keys in any case) is a rectangle becomes a region named
 /// `<module id>:<key>`, the key as the manifest spells it, in place of a map
-/// region of that name, and the setting's value becomes that name. Gives the
-/// config to read the settings from.
+/// region of that name, and the setting's value becomes that name. Since
+/// zone-link 0.13.0 the same goes for the rectangles in a `staged_regions`
+/// setting's stages ([`staged_rects`]). Gives the config to read the
+/// settings from.
 pub fn with_rects(
     manifest: &super::settings::Manifest,
     config: &BTreeMap<String, String>,
@@ -109,13 +157,23 @@ pub fn with_rects(
 ) -> BTreeMap<String, String> {
     let mut out = config.clone();
     for s in &manifest.settings {
-        if s.kind != super::settings::Kind::Region {
+        let staged = matches!(s.kind, super::settings::Kind::Staged { .. });
+        if s.kind != super::settings::Kind::Region && !staged {
             continue;
         }
         // read by its first spelling, as settings are
         let Some((k, v)) = config.iter().find(|(k, _)| k.eq_ignore_ascii_case(&s.key)) else {
             continue;
         };
+        if staged {
+            if let Some((value, rects)) = staged_rects(&format!("{}:{}", manifest.id, s.key), v) {
+                for (name, r) in rects {
+                    regions.insert(name, rect_region(r));
+                }
+                out.insert(k.clone(), value);
+            }
+            continue;
+        }
         if let Some(r) = parse_rect(v) {
             let name = format!("{}:{}", manifest.id, s.key);
             regions.insert(name.clone(), rect_region(r));
@@ -229,4 +287,46 @@ pub(crate) fn install(sh: &Sh, lua: &Lua, env: &Table) -> mlua::Result<()> {
     // frozen too: table.insert and rawset write past __newindex
     settings.set_readonly(true);
     env.raw_set("settings", settings)
+}
+
+#[cfg(test)]
+mod staged_tests {
+    use super::staged_rects;
+
+    #[test]
+    fn rectangles_in_stages_become_names_counted_from_one() {
+        let (v, r) = staged_rects("m:K", " rect:0,0,9,9 , gate; rect:40,40,49,49").expect("rects");
+        assert_eq!(v, "m:K:1:1,gate;m:K:2:1");
+        assert_eq!(
+            r,
+            vec![
+                ("m:K:1:1".to_owned(), (0, 0, 9, 9)),
+                ("m:K:2:1".to_owned(), (40, 40, 49, 49))
+            ]
+        );
+        let (v, _) = staged_rects("m:K", "a, b, rect:1,1,1,1").expect("rects");
+        assert_eq!(v, "a,b,m:K:1:3");
+    }
+
+    #[test]
+    fn a_value_that_does_not_split_is_left_alone() {
+        assert_eq!(staged_rects("m:K", "a, b; c"), None, "no rectangle");
+        assert_eq!(staged_rects("m:K", "rect:1,2,3"), None, "three numbers");
+        assert_eq!(
+            staged_rects("m:K", "rect:1,2,3;4"),
+            None,
+            "split by a stage"
+        );
+        assert_eq!(staged_rects("m:K", "rect:1, 2,3,4"), None, "a space inside");
+        assert_eq!(staged_rects("m:K", "rect:5,5,1,1"), None, "reversed");
+        assert_eq!(
+            staged_rects("m:K", "rect:1,1,2,2,rect:1,1,2,2"),
+            None,
+            "twice in a stage"
+        );
+        assert!(
+            staged_rects("m:K", "rect:1,1,2,2;rect:1,1,2,2").is_some(),
+            "once in each of two stages"
+        );
+    }
 }
