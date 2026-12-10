@@ -120,3 +120,12 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `oss_server::modules::zonelink::proto::join_link`, and the zone's own
   `[ZoneLink] PlayUrl` check against each case; `tests/zonelink_play_url.rs`
   runs them and checks the case count.
+- `feature-bundle/pack-settings.json` and the `fixtures/feature-bundle/pc-*`
+  bundles it names, and `pack-format/layouts.json` (copied at commit
+  `17bd28988ff47b5940cde65e6f5e425da18d7615`, feature-bundle 0.5.0 and
+  pack-format 0.4.0): pack choices and `[[layout]]`, through
+  `oss_server::modules::features::bundle` and
+  `oss_server::modules::pack_archive::load_layouts`;
+  `tests/features_vectors.rs` and `tests/pack_archive_vectors.rs` run them
+  and check the case counts. The older feature-bundle files lack
+  `pack_settings` and `layouts`, which compare as `{}` and `[]`.

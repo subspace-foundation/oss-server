@@ -90,6 +90,105 @@ pub struct Manifest {
     pub cosmetic: bool,
     /// `[files]`: pack path to lower-case hex SHA-256, if present.
     pub files: Option<BTreeMap<String, String>>,
+    /// `[[layout]]` (pack-format 0.4.0): the layouts the pack offers, the
+    /// first its default. Empty without the table, and when the table
+    /// breaks a rule, which leaves the pack valid.
+    pub layouts: Vec<Layout>,
+}
+
+/// One named HUD layout a pack offers (pack-format 0.4.0, "Layouts").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layout {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+}
+
+/// The most layouts a pack may offer.
+pub const MAX_LAYOUTS: usize = 16;
+
+fn is_layout_id(s: &str) -> bool {
+    (1..=32).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// Reads a manifest's `layout` value (`[[layout]]`): the layouts in order,
+/// or the first problem, by the spec's order (the shape, the count, then
+/// each layout's `id`, with its duplicate check, `name` and `description`).
+/// `None`, a manifest without the table, offers none and is no problem.
+pub fn load_layouts(value: Option<&toml::Value>) -> Result<Vec<Layout>, PackError> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let shape = || {
+        PackError::new(
+            "layout_type",
+            Some("layout"),
+            "layout must be a list of tables, each with the text fields id, name and description."
+                .into(),
+        )
+    };
+    let list = value.as_array().ok_or_else(shape)?;
+    if !(1..=MAX_LAYOUTS).contains(&list.len()) {
+        return Err(PackError::new(
+            "layout_count",
+            Some("layout"),
+            format!("layout must list 1 to {MAX_LAYOUTS} layouts."),
+        ));
+    }
+    let mut out: Vec<Layout> = Vec::with_capacity(list.len());
+    for (n, entry) in list.iter().enumerate() {
+        let i = n + 1;
+        let t = entry.as_table().ok_or_else(shape)?;
+        let field = |f: &str| -> Result<String, PackError> {
+            match t.get(f) {
+                None => Err(PackError::new(
+                    "layout_missing",
+                    Some(&format!("layout.{i}.{f}")),
+                    format!("layout {i} is missing the field \"{f}\"."),
+                )),
+                Some(toml::Value::String(s)) => Ok(s.clone()),
+                Some(_) => Err(shape()),
+            }
+        };
+        let id = field("id")?;
+        if !is_layout_id(&id) {
+            return Err(PackError::new(
+                "layout_id",
+                Some(&format!("layout.{i}.id")),
+                format!(
+                    "layout {i} id \"{id}\" is not valid: use lowercase letters, digits, \"_\" or \"-\" (at most 32)."
+                ),
+            ));
+        }
+        if out.iter().any(|l| l.id == id) {
+            return Err(PackError::new(
+                "layout_duplicate",
+                Some(&format!("layout.{i}.id")),
+                format!("layout {i} id \"{id}\" is already used by an earlier layout."),
+            ));
+        }
+        let sized = |f: &str, hi: usize| -> Result<String, PackError> {
+            let v = field(f)?;
+            if !(1..=hi).contains(&v.chars().count()) {
+                return Err(PackError::new(
+                    "layout_length",
+                    Some(&format!("layout.{i}.{f}")),
+                    format!("layout {i} {f} must be 1 to {hi} characters long."),
+                ));
+            }
+            Ok(v)
+        };
+        let name = sized("name", 64)?;
+        let description = sized("description", 280)?;
+        out.push(Layout {
+            id,
+            name,
+            description,
+        });
+    }
+    Ok(out)
 }
 
 /// A pack archive that passed every check.
@@ -497,6 +596,8 @@ pub fn check_manifest(text: &str, api: u8, ext: u8) -> Result<Manifest, PackErro
         conflicts,
         cosmetic,
         files,
+        // a broken [[layout]] leaves the pack valid, offering none
+        layouts: load_layouts(doc.get("layout")).unwrap_or_default(),
     })
 }
 

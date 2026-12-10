@@ -99,3 +99,31 @@ fn manifest_vectors() {
         assert_eq!(got, c["expect"]["ok"], "case {id}");
     }
 }
+
+/// `load_layouts` (pack-format 0.4.0): the `layout` value as JSON, turned
+/// into the TOML value a manifest would give.
+#[test]
+fn layout_vectors() {
+    let (cases, _) = vectors("layouts.json");
+    assert_eq!(cases.len(), 24, "layouts.json case count");
+    for c in &cases {
+        let id = c["id"].as_str().expect("id");
+        assert_eq!(c["op"], "load_layouts", "{id}");
+        let value = &c["input"]["layout"];
+        let toml_value: Option<toml::Value> =
+            (!value.is_null()).then(|| toml::Value::try_from(value).expect("toml value"));
+        let got = match pack_archive::load_layouts(toml_value.as_ref()) {
+            Ok(list) => json!({
+                "layouts": list.iter().map(|l| json!({
+                    "id": l.id, "name": l.name, "description": l.description,
+                })).collect::<Vec<_>>(),
+                "problem": null,
+            }),
+            Err(e) => json!({
+                "layouts": [],
+                "problem": { "code": e.code, "where": e.at, "message": e.message },
+            }),
+        };
+        assert_eq!(got, c["expect"]["ok"], "case {id}");
+    }
+}

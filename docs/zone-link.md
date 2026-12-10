@@ -95,6 +95,18 @@ checks and journal as any bundle, but nothing runs on the server:
 - `list_features` reports each arena `running` or `stopped`, as the arena
   is, and `feature_log` has no lines.
 
+### Pack choices
+
+A bundle may name choices for its pack in `[pack_settings]`
+(feature-bundle 0.5.0). In this version there is one, `layout`: one of the
+ready-made HUD layouts its pack lists in `[[layout]]` (pack-format 0.4.0).
+The zone checks it with the bundle: a `[pack_settings]` without a pack, a
+pack that offers no valid layouts (`no_layouts`), a module setting of the
+same name (`pack_setting_clash`), and `[owner] settings` that name `layout`
+with `min`, `max` or a choice that is not one of the pack's layouts
+(`owner_mismatch`) all refuse the bundle. `[owner] settings` of a pack-only
+bundle may name only its pack choices.
+
 ### Features for arena owners
 
 By default (`[Features] OwnerMay = none`) only `zonelink_features` lets a

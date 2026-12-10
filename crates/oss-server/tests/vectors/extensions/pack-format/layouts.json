@@ -1,0 +1,928 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "pack-format",
+  "spec_version": "0.4.0",
+  "description": "Reading a pack's [[layout]] table: the layouts it offers, or the first problem, which leaves the pack valid and offering none.",
+  "cases": [
+    {
+      "id": "three",
+      "description": "Three layouts, in the manifest's order; the first is the default.",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": [
+          {
+            "id": "classic",
+            "name": "Classic",
+            "description": "Score at the top, flag carriers on the radar."
+          },
+          {
+            "id": "minimal",
+            "name": "Minimal",
+            "description": "Only the score and the clock."
+          },
+          {
+            "id": "big-score",
+            "name": "Big score",
+            "description": "The score large in the middle."
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "layouts": [
+            {
+              "id": "classic",
+              "name": "Classic",
+              "description": "Score at the top, flag carriers on the radar."
+            },
+            {
+              "id": "minimal",
+              "name": "Minimal",
+              "description": "Only the score and the clock."
+            },
+            {
+              "id": "big-score",
+              "name": "Big score",
+              "description": "The score large in the middle."
+            }
+          ],
+          "problem": null
+        }
+      }
+    },
+    {
+      "id": "none",
+      "description": "A manifest without [[layout]] offers no layouts, and that is no problem.",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": null
+      },
+      "expect": {
+        "ok": {
+          "layouts": [],
+          "problem": null
+        }
+      }
+    },
+    {
+      "id": "one",
+      "description": "A single layout.",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": [
+          {
+            "id": "classic",
+            "name": "Classic",
+            "description": "Score at the top, flag carriers on the radar."
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "layouts": [
+            {
+              "id": "classic",
+              "name": "Classic",
+              "description": "Score at the top, flag carriers on the radar."
+            }
+          ],
+          "problem": null
+        }
+      }
+    },
+    {
+      "id": "sixteen",
+      "description": "Sixteen layouts, the most.",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": [
+          {
+            "id": "l0",
+            "name": "Layout 0",
+            "description": "One of many."
+          },
+          {
+            "id": "l1",
+            "name": "Layout 1",
+            "description": "One of many."
+          },
+          {
+            "id": "l2",
+            "name": "Layout 2",
+            "description": "One of many."
+          },
+          {
+            "id": "l3",
+            "name": "Layout 3",
+            "description": "One of many."
+          },
+          {
+            "id": "l4",
+            "name": "Layout 4",
+            "description": "One of many."
+          },
+          {
+            "id": "l5",
+            "name": "Layout 5",
+            "description": "One of many."
+          },
+          {
+            "id": "l6",
+            "name": "Layout 6",
+            "description": "One of many."
+          },
+          {
+            "id": "l7",
+            "name": "Layout 7",
+            "description": "One of many."
+          },
+          {
+            "id": "l8",
+            "name": "Layout 8",
+            "description": "One of many."
+          },
+          {
+            "id": "l9",
+            "name": "Layout 9",
+            "description": "One of many."
+          },
+          {
+            "id": "l10",
+            "name": "Layout 10",
+            "description": "One of many."
+          },
+          {
+            "id": "l11",
+            "name": "Layout 11",
+            "description": "One of many."
+          },
+          {
+            "id": "l12",
+            "name": "Layout 12",
+            "description": "One of many."
+          },
+          {
+            "id": "l13",
+            "name": "Layout 13",
+            "description": "One of many."
+          },
+          {
+            "id": "l14",
+            "name": "Layout 14",
+            "description": "One of many."
+          },
+          {
+            "id": "l15",
+            "name": "Layout 15",
+            "description": "One of many."
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "layouts": [
+            {
+              "id": "l0",
+              "name": "Layout 0",
+              "description": "One of many."
+            },
+            {
+              "id": "l1",
+              "name": "Layout 1",
+              "description": "One of many."
+            },
+            {
+              "id": "l2",
+              "name": "Layout 2",
+              "description": "One of many."
+            },
+            {
+              "id": "l3",
+              "name": "Layout 3",
+              "description": "One of many."
+            },
+            {
+              "id": "l4",
+              "name": "Layout 4",
+              "description": "One of many."
+            },
+            {
+              "id": "l5",
+              "name": "Layout 5",
+              "description": "One of many."
+            },
+            {
+              "id": "l6",
+              "name": "Layout 6",
+              "description": "One of many."
+            },
+            {
+              "id": "l7",
+              "name": "Layout 7",
+              "description": "One of many."
+            },
+            {
+              "id": "l8",
+              "name": "Layout 8",
+              "description": "One of many."
+            },
+            {
+              "id": "l9",
+              "name": "Layout 9",
+              "description": "One of many."
+            },
+            {
+              "id": "l10",
+              "name": "Layout 10",
+              "description": "One of many."
+            },
+            {
+              "id": "l11",
+              "name": "Layout 11",
+              "description": "One of many."
+            },
+            {
+              "id": "l12",
+              "name": "Layout 12",
+              "description": "One of many."
+            },
+            {
+              "id": "l13",
+              "name": "Layout 13",
+              "description": "One of many."
+            },
+            {
+              "id": "l14",
+              "name": "Layout 14",
+              "description": "One of many."
+            },
+            {
+              "id": "l15",
+              "name": "Layout 15",
+              "description": "One of many."
+            }
+          ],
+          "problem": null
+        }
+      }
+    },
+    {
+      "id": "extra-field",
+      "description": "A field this page does not define is ignored.",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": [
+          {
+            "id": "classic",
+            "name": "Classic",
+            "description": "Score at the top, flag carriers on the radar.",
+            "preview": "assets/classic.png"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "layouts": [
+            {
+              "id": "classic",
+              "name": "Classic",
+              "description": "Score at the top, flag carriers on the radar."
+            }
+          ],
+          "problem": null
+        }
+      }
+    },
+    {
+      "id": "limits",
+      "description": "An id of 32 characters, a name of 64 and a description of 280, counted in characters.",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": [
+          {
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "name": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+            "description": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "layouts": [
+            {
+              "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "name": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+              "description": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          ],
+          "problem": null
+        }
+      }
+    },
+    {
+      "id": "id-chars",
+      "description": "Digits, _ and - are allowed in an id, anywhere.",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": [
+          {
+            "id": "2-big_score",
+            "name": "Two",
+            "description": "Two scores."
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "layouts": [
+            {
+              "id": "2-big_score",
+              "name": "Two",
+              "description": "Two scores."
+            }
+          ],
+          "problem": null
+        }
+      }
+    },
+    {
+      "id": "not-list",
+      "description": "layout as a single table, not a list of tables.",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": {
+          "id": "classic",
+          "name": "Classic",
+          "description": "Score at the top, flag carriers on the radar."
+        }
+      },
+      "expect": {
+        "ok": {
+          "layouts": [],
+          "problem": {
+            "code": "layout_type",
+            "where": "layout",
+            "message": "layout must be a list of tables, each with the text fields id, name and description."
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "entry-not-table",
+      "description": "A layout that is text, not a table.",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": [
+          {
+            "id": "classic",
+            "name": "Classic",
+            "description": "Score at the top, flag carriers on the radar."
+          },
+          "minimal"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "layouts": [],
+          "problem": {
+            "code": "layout_type",
+            "where": "layout",
+            "message": "layout must be a list of tables, each with the text fields id, name and description."
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "field-wrong-type",
+      "description": "A name that is a number.",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": [
+          {
+            "id": "classic",
+            "name": 7,
+            "description": "Score at the top, flag carriers on the radar."
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "layouts": [],
+          "problem": {
+            "code": "layout_type",
+            "where": "layout",
+            "message": "layout must be a list of tables, each with the text fields id, name and description."
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "empty",
+      "description": "An empty list.",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": []
+      },
+      "expect": {
+        "ok": {
+          "layouts": [],
+          "problem": {
+            "code": "layout_count",
+            "where": "layout",
+            "message": "layout must list 1 to 16 layouts."
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "seventeen",
+      "description": "Seventeen layouts, checked before the entries (the last is broken too).",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": [
+          {
+            "id": "l0",
+            "name": "Layout 0",
+            "description": "One of many."
+          },
+          {
+            "id": "l1",
+            "name": "Layout 1",
+            "description": "One of many."
+          },
+          {
+            "id": "l2",
+            "name": "Layout 2",
+            "description": "One of many."
+          },
+          {
+            "id": "l3",
+            "name": "Layout 3",
+            "description": "One of many."
+          },
+          {
+            "id": "l4",
+            "name": "Layout 4",
+            "description": "One of many."
+          },
+          {
+            "id": "l5",
+            "name": "Layout 5",
+            "description": "One of many."
+          },
+          {
+            "id": "l6",
+            "name": "Layout 6",
+            "description": "One of many."
+          },
+          {
+            "id": "l7",
+            "name": "Layout 7",
+            "description": "One of many."
+          },
+          {
+            "id": "l8",
+            "name": "Layout 8",
+            "description": "One of many."
+          },
+          {
+            "id": "l9",
+            "name": "Layout 9",
+            "description": "One of many."
+          },
+          {
+            "id": "l10",
+            "name": "Layout 10",
+            "description": "One of many."
+          },
+          {
+            "id": "l11",
+            "name": "Layout 11",
+            "description": "One of many."
+          },
+          {
+            "id": "l12",
+            "name": "Layout 12",
+            "description": "One of many."
+          },
+          {
+            "id": "l13",
+            "name": "Layout 13",
+            "description": "One of many."
+          },
+          {
+            "id": "l14",
+            "name": "Layout 14",
+            "description": "One of many."
+          },
+          {
+            "id": "l15",
+            "name": "Layout 15",
+            "description": "One of many."
+          },
+          {
+            "id": "BAD"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "layouts": [],
+          "problem": {
+            "code": "layout_count",
+            "where": "layout",
+            "message": "layout must list 1 to 16 layouts."
+          }
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "missing-id",
+      "description": "A layout without an id.",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": [
+          {
+            "id": "classic",
+            "name": "Classic",
+            "description": "Score at the top, flag carriers on the radar."
+          },
+          {
+            "name": "Minimal",
+            "description": "Only the score."
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "layouts": [],
+          "problem": {
+            "code": "layout_missing",
+            "where": "layout.2.id",
+            "message": "layout 2 is missing the field \"id\"."
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "missing-description",
+      "description": "A layout without a description.",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": [
+          {
+            "id": "classic",
+            "name": "Classic"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "layouts": [],
+          "problem": {
+            "code": "layout_missing",
+            "where": "layout.1.description",
+            "message": "layout 1 is missing the field \"description\"."
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "id-upper",
+      "description": "An id with a capital letter.",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": [
+          {
+            "id": "Classic",
+            "name": "Classic",
+            "description": "x"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "layouts": [],
+          "problem": {
+            "code": "layout_id",
+            "where": "layout.1.id",
+            "message": "layout 1 id \"Classic\" is not valid: use lowercase letters, digits, \"_\" or \"-\" (at most 32)."
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "id-long",
+      "description": "An id of 33 characters.",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": [
+          {
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "name": "Long",
+            "description": "x"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "layouts": [],
+          "problem": {
+            "code": "layout_id",
+            "where": "layout.1.id",
+            "message": "layout 1 id \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" is not valid: use lowercase letters, digits, \"_\" or \"-\" (at most 32)."
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "id-empty",
+      "description": "An empty id.",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": [
+          {
+            "id": "",
+            "name": "Empty",
+            "description": "x"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "layouts": [],
+          "problem": {
+            "code": "layout_id",
+            "where": "layout.1.id",
+            "message": "layout 1 id \"\" is not valid: use lowercase letters, digits, \"_\" or \"-\" (at most 32)."
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "id-path",
+      "description": "An id that looks like a path.",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": [
+          {
+            "id": "../hud",
+            "name": "Up",
+            "description": "x"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "layouts": [],
+          "problem": {
+            "code": "layout_id",
+            "where": "layout.1.id",
+            "message": "layout 1 id \"../hud\" is not valid: use lowercase letters, digits, \"_\" or \"-\" (at most 32)."
+          }
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "duplicate",
+      "description": "Two layouts with the same id; the second is reported.",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": [
+          {
+            "id": "classic",
+            "name": "Classic",
+            "description": "Score at the top, flag carriers on the radar."
+          },
+          {
+            "id": "minimal",
+            "name": "Minimal",
+            "description": "Only the score and the clock."
+          },
+          {
+            "id": "classic",
+            "name": "Classic again",
+            "description": "x"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "layouts": [],
+          "problem": {
+            "code": "layout_duplicate",
+            "where": "layout.3.id",
+            "message": "layout 3 id \"classic\" is already used by an earlier layout."
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "duplicate-before-name",
+      "description": "The duplicate id is reported before that layout's empty name.",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": [
+          {
+            "id": "classic",
+            "name": "Classic",
+            "description": "Score at the top, flag carriers on the radar."
+          },
+          {
+            "id": "classic",
+            "name": "",
+            "description": "x"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "layouts": [],
+          "problem": {
+            "code": "layout_duplicate",
+            "where": "layout.2.id",
+            "message": "layout 2 id \"classic\" is already used by an earlier layout."
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "name-empty",
+      "description": "An empty name.",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": [
+          {
+            "id": "classic",
+            "name": "",
+            "description": "x"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "layouts": [],
+          "problem": {
+            "code": "layout_length",
+            "where": "layout.1.name",
+            "message": "layout 1 name must be 1 to 64 characters long."
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "name-long",
+      "description": "A name of 65 characters.",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": [
+          {
+            "id": "classic",
+            "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+            "description": "x"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "layouts": [],
+          "problem": {
+            "code": "layout_length",
+            "where": "layout.1.name",
+            "message": "layout 1 name must be 1 to 64 characters long."
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "description-long",
+      "description": "A description of 281 characters.",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": [
+          {
+            "id": "classic",
+            "name": "Classic",
+            "description": "ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "layouts": [],
+          "problem": {
+            "code": "layout_length",
+            "where": "layout.1.description",
+            "message": "layout 1 description must be 1 to 280 characters long."
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "first-problem",
+      "description": "Only the first problem is reported: layout 1's name, not layout 2's id.",
+      "section": "layouts",
+      "op": "load_layouts",
+      "input": {
+        "layout": [
+          {
+            "id": "classic",
+            "name": "",
+            "description": "x"
+          },
+          {
+            "id": "BAD",
+            "name": "Bad",
+            "description": "x"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "layouts": [],
+          "problem": {
+            "code": "layout_length",
+            "where": "layout.1.name",
+            "message": "layout 1 name must be 1 to 64 characters long."
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}
