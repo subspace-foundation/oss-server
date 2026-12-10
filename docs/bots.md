@@ -64,7 +64,7 @@ An arena with no pilot for `IdleLeave` seconds loses every bot, waiting ones too
 
 ## From the creator site
 
-With the [zone link](zone-link.md#bots) connected and scope `arenas` allowed, the site can list and manage an arena's bots too (`list_bots`, `set_bots`): staff whose global group has `zonelink_arenas` in any arena, and an arena's owner in their own arena when `[Arenas] OwnerWrites` has `bots`. The site's requests go by the same limits and rules as the pack's, all of one request or none of it, and count towards the arena's `[Arenas] WritesPerMinute` instead of a burst. Bots added from the site count against the player the site acts for.
+With the [zone link](zone-link.md#bots) connected and scope `arenas` allowed, the site can list and manage an arena's bots too (`list_bots`, `set_bots`): staff whose global group has `zonelink_arenas` in any arena, and an arena's owner in their own arena when `[Arenas] OwnerWrites` has `bots`. The site's requests go by the same limits and rules as the pack's, all of one request or none of it, and count towards the arena's `[Arenas] WritesPerMinute` instead of a burst. Bots added from the site count against the player the site acts for. A suspended or archived arena doesn't run, so `set_bots` for it is `not_running`, even while its players are still being sent out. `set_bots` answers each bot in the state it is really in: a bot whose program couldn't start is `waiting`, and comes back as a waiting bot does.
 
 ## Starting the program
 

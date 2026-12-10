@@ -1519,6 +1519,21 @@ impl BotWorld for LinkBots<'_> {
     fn apply(&mut self, applied: &botops::Applied) -> Result<(), ErrorObj> {
         apply_link(self.w.zone, applied)
     }
+
+    /// The bots as they are now: a bot whose program failed to start stays
+    /// `waiting`, whatever the placement said.
+    fn bots_after(&mut self, applied: &botops::Applied) -> Vec<botops::BotEntry> {
+        let zone = &mut *self.w.zone;
+        let Some(id) = live_arena(zone, &applied.arena) else {
+            return applied.bots.clone();
+        };
+        bots(zone)
+            .list
+            .iter()
+            .filter(|b| b.arena == id)
+            .map(entry)
+            .collect()
+    }
 }
 
 /// Carries out a checked `set_bots`, as the bots page's requests would,

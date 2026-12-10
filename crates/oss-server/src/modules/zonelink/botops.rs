@@ -163,6 +163,12 @@ pub trait BotWorld: ArenaWorld {
     fn begin(&mut self, arena: &str, at: u64);
     /// Makes the changes, all at once; an error leaves the arena as it was.
     fn apply(&mut self, applied: &Applied) -> Result<(), ErrorObj>;
+    /// The arena's bots once `applied` is made, as `set_bots` answers them.
+    /// By default the placement; a zone that started their programs gives
+    /// their real states, so a bot whose program didn't start is `waiting`.
+    fn bots_after(&mut self, applied: &Applied) -> Vec<BotEntry> {
+        applied.bots.clone()
+    }
 }
 
 /// A bot op's answer: the `res`, and the `changed` event's `change` when
@@ -611,8 +617,13 @@ pub fn answer(
             .map(|a| (a.bots.as_slice(), a.matches.as_slice()));
         return done(Ok(list_json(&name, list, limits, &zone_bots, &player)));
     }
-    // 1. the arena is live
-    let Some(arena) = live else {
+    // 1. the arena is live: a suspended or archived one does not run
+    // (Arena records), even while it still has players being sent out
+    let stopped = book
+        .records
+        .get(&name)
+        .is_some_and(|r| matches!(r.state, State::Suspended | State::Archived));
+    let Some(arena) = live.filter(|_| !stopped) else {
         return fail("not_running", "The arena isn't running.");
     };
     // 2. the per-minute limit, shared with the owner writes and feature ops
@@ -647,7 +658,8 @@ pub fn answer(
     if let Err(e) = world.apply(&applied) {
         return done(Err(e));
     }
-    let list = Some((applied.bots.as_slice(), applied.matches.as_slice()));
+    let bots = world.bots_after(&applied);
+    let list = Some((bots.as_slice(), applied.matches.as_slice()));
     let mut a = done(Ok(list_json(&name, list, limits, &zone_bots, &player)));
     a.change = Some((name, player, what));
     a

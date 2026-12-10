@@ -42,6 +42,7 @@ use crate::modules::zonelink::proto::{ErrorObj, Frame};
 use crate::modules::zonelink::writes::{self, Begun, Fetched, OwnerPolicy, Plan};
 use crate::player::PlayerId;
 use crate::registry::{Owner, Scope};
+use crate::time::Ticks;
 use crate::zone::Zone;
 
 /// Where the records, the log and what the zone remembers of players live.
@@ -381,15 +382,7 @@ impl ArenaWorld for World<'_> {
             .iter()
             .map(|a| a.name.to_ascii_lowercase())
             .collect();
-        if let Some(dir) = &self.zone.dir
-            && let Ok(rd) = std::fs::read_dir(dir.root().join("arenas"))
-        {
-            for e in rd.flatten() {
-                if e.path().is_dir() {
-                    out.insert(e.file_name().to_string_lossy().to_ascii_lowercase());
-                }
-            }
-        }
+        out.extend(arena_dirs(self.zone));
         out.into_iter().collect()
     }
 
@@ -425,12 +418,50 @@ impl ArenaWorld for World<'_> {
         let Some(dir) = &self.zone.dir else {
             return Ok(());
         };
-        copy_template(dir.root(), &record.template, &record.name)
+        let made = copy_template(dir.root(), &record.template, &record.name);
+        forget_arena_dirs(self.zone);
+        made
     }
 
     fn close(&mut self, name: &str) {
         send_out(self.zone, name);
     }
+}
+
+/// The folders under `arenas/` as last read, in lower case, and when: the
+/// arena read ops ask for them on the game thread for every request, so one
+/// read serves for [`ARENA_DIRS_TICKS`], or until this module makes an arena.
+#[derive(Default)]
+struct ArenaDirs(Option<(Ticks, Vec<String>)>);
+
+/// How long a read of `arenas/` serves: a second of host time.
+const ARENA_DIRS_TICKS: u64 = 100;
+
+/// The zone's arena folders, read at most once a second.
+fn arena_dirs(zone: &mut Zone) -> Vec<String> {
+    let now = zone.now();
+    if let Some((at, names)) = &zone.res.get_or_default::<ArenaDirs>().0
+        && now.0 < at.0 + ARENA_DIRS_TICKS
+    {
+        return names.clone();
+    }
+    let mut names = Vec::new();
+    if let Some(dir) = &zone.dir
+        && let Ok(rd) = std::fs::read_dir(dir.root().join("arenas"))
+    {
+        for e in rd.flatten() {
+            if e.path().is_dir() {
+                names.push(e.file_name().to_string_lossy().to_ascii_lowercase());
+            }
+        }
+    }
+    zone.res.get_or_default::<ArenaDirs>().0 = Some((now, names.clone()));
+    names
+}
+
+/// The next read of `arenas/` reads the folder again.
+fn forget_arena_dirs(zone: &mut Zone) {
+    zone.res.get_or_default::<ArenaDirs>().0 = None;
 }
 
 /// Copies `zone/arena-templates/<template>/` to `arenas/<name>/`, through a
