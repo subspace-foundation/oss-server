@@ -2,7 +2,7 @@
 
 The `zonelink` module links a zone to a creator site: a website where owners
 look at, and in later versions change, their arenas without logging in to the
-server. It implements the `zone-link` 0.2.1 spec of
+server. It implements the `zone-link` 0.3.1 spec of
 [subspace-extensions](https://github.com/subspace-foundation/subspace-extensions)
 (`spec/zone-link.md`).
 
@@ -15,6 +15,9 @@ server. It implements the `zone-link` 0.2.1 spec of
   arenas and read an arena's settings, its map and its level files (LVZ). With
   `Scopes = read, features` it can also install, configure, update and remove
   signed feature bundles (see [Feature bundles](#feature-bundles)).
+- **With the scope `arenas`, owned arenas.** Players ask for an arena of their
+  own on the site, and staff decide on them there; the `arenaown` module keeps
+  the records (see [docs/arenaown.md](arenaown.md)).
 
 ## Setting it up
 
@@ -30,8 +33,10 @@ server. It implements the `zone-link` 0.2.1 spec of
 3. Give the capabilities in `conf/groupdef.dir/` (the example zone does):
    - `cmd_link` to `default`, so players can bind themselves with `?link`;
    - `zonelink_link`, `zonelink_zone` and `cmd_unlink` to `sysop`;
-   - `zonelink_arena` to the group you make arena owners, given per arena in
-     `conf/staff.conf` (`[duel]` / `SomeOwner = arenaowner`).
+   - `zonelink_arena` to a group you give per arena in `conf/staff.conf`
+     (`[duel]` / `SomeOwner = duelstaff`), for players who may read that
+     arena over the link. The owner of an owned arena gets the group
+     `arenaowner` there without a staff line (see [arenaown](arenaown.md)).
 4. Link the zone, one of two ways:
    - **in game:** on the site choose to add a zone and copy the code, then, logged
      in as a sysop, type `?link 7KQ2-M9XD`. That links the zone and you;
@@ -68,6 +73,19 @@ add their key after a comma. To trust only your own, replace the list. An
 empty `Keys =` trusts no one, so no bundle installs. An entry that is not a
 key is ignored, with a warning in the log.
 
+### Features for arena owners
+
+By default (`[Features] OwnerMay = none`) only `zonelink_features` lets a
+player change features. With `OwnerMay = listed`, the owner of an active
+[owned arena](arenaown.md) may also check, install, configure, update and
+remove the features whose ids are on `[Features] OwnerList`
+(comma-separated), and read their logs, in that one arena only: an install
+names exactly that arena, and the other ops work only on a feature installed
+in exactly that arena. Everything else is checked as for a sysop. List only
+features you would accept in any owner's arena. `any` is reserved for a
+later version and, like any value the zone doesn't know, means `none`, with a
+warning in the log.
+
 ## Players
 
 A player gets a code on the site ("link me in this zone") and types `?link
@@ -103,6 +121,30 @@ Keep passwords and tokens out of arena configuration: `get_settings` sends it.
   for example after the site lost or reset its records). Either way the zone
   forgets the link, logs an error under `zonelink`, and stops dialling until it
   is linked again with a new code.
+
+## Owned arenas
+
+With `arenas` in `Scopes` and the `arenaown` module loaded, the site can ask
+for arenas on players' behalf, and staff (global `zonelink_arenas`) can
+approve, decline, suspend, archive, revive and transfer them.
+[docs/arenaown.md](arenaown.md) has the policy and what each state means.
+
+Every change is an event in the zone's public arena log, numbered from 1. The
+zone sends each event to the site as an `arena_event` frame, right after the
+`res` of the request that caused it, with the arena's record as it is when
+sent. A site that keeps the log should:
+
+- **send `arena_after` in `ready` when it reconnects**: the highest `seq` it
+  holds. Before any other `arena_event` on that connection the zone sends
+  the events after it, oldest first, at most 2000, and never one twice;
+- **call `arena_log` with `after` when it receives 2000 at once**, to read the
+  rest, 200 at a time.
+
+A site that sends no `arena_after` gets only the events from then on. An
+`arena_after` that is not a whole number from 0 to 2^53 − 1 (written without
+a fraction or exponent) is a malformed frame, and the zone drops the
+connection. The zone keeps the whole log; see
+[Where it is kept](arenaown.md#where-it-is-kept).
 
 ## Where things are kept
 

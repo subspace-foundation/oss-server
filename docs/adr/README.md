@@ -17,3 +17,4 @@ A record has these parts:
 | No. | Decision | Status |
 |---|---|---|
 | [0001](0001-native-ledger.md) | A native wallet and items ledger; game features as server pack scripts | accepted |
+| [0002](0002-arena-ownership.md) | Arena ownership: one arena per player, approved automatically within limits | accepted |
