@@ -407,14 +407,26 @@ fn may_change(zone: &Zone, p: &Paths) -> Result<(), OpError> {
         ));
     }
     match zone.res.get::<Store>() {
-        None => Err(OpError::internal(None, "the features module is not loaded")),
-        Some(s) if s.pending.is_some() => Err(OpError::new(
-            "busy",
-            None,
-            "Another feature op is still applying.",
-        )),
-        Some(_) => Ok(()),
+        None => return Err(OpError::internal(None, "the features module is not loaded")),
+        Some(s) if s.pending.is_some() => {
+            return Err(OpError::new(
+                "busy",
+                None,
+                "Another feature op is still applying.",
+            ));
+        }
+        Some(_) => {}
     }
+    // a journal without an op applying is one a rollback could not finish:
+    // a new op would write over it
+    if p.journal().exists() {
+        return Err(OpError::new(
+            "blocked",
+            None,
+            "An earlier op was not rolled back in full; its operator must resolve it (?features unblock).",
+        ));
+    }
+    Ok(())
 }
 
 fn records(p: &Paths, stage: Option<&'static str>) -> Result<Records, OpError> {
@@ -1534,7 +1546,17 @@ fn apply(zone: &mut Zone, p: Paths, tx: Tx, plan: Plan, finish: Done<()>) {
     const STAGE: Option<&str> = Some("installing");
     let prepared = (|| {
         let writes = render(zone, &p, &plan.records)?;
+        let old = store::read_records(&p)?;
+        let mut modules: BTreeSet<String> = plan.live.iter().map(|(m, _)| m.clone()).collect();
+        modules.extend(plan.module.clone());
+        for r in [plan.records.get(&tx.id), old.get(&tx.id)]
+            .into_iter()
+            .flatten()
+        {
+            modules.extend(r.module.clone());
+        }
         let journal = Journal {
+            modules: modules.into_iter().collect(),
             op: tx.op.into(),
             id: tx.id.clone(),
             snapshot: snapshot(&writes)?,
@@ -1732,13 +1754,20 @@ fn finish_pending(zone: &mut Zone, pending: Pending, result: Result<(), OpError>
 }
 
 fn succeed(zone: &mut Zone, p: &Paths, tx: &Tx, remove_after: &[PathBuf], finish: Done<()>) {
-    for d in remove_after {
-        if let Err(e) = store::remove_dir(d) {
-            tracing::warn!(target: "features", dir = %d.display(), "can't delete an old feature folder: {e}");
+    // The journal goes first: until it is gone a crash rolls back, and the
+    // rollback needs the old version's folder. A folder left over by a
+    // crash after this is deleted at the next start.
+    match store::delete_journal(p) {
+        Ok(()) => {
+            for d in remove_after {
+                if let Err(e) = store::remove_dir(d) {
+                    tracing::warn!(target: "features", dir = %d.display(), "can't delete an old feature folder: {e}");
+                }
+            }
         }
-    }
-    if let Err(e) = store::delete_journal(p) {
-        tracing::error!(target: "features", "can't delete the journal: {e}");
+        Err(e) => {
+            tracing::error!(target: "features", "can't delete the journal, so the old version's folders stay: {e}")
+        }
     }
     audit(
         p,
@@ -1803,6 +1832,8 @@ fn roll_back(zone: &mut Zone, p: &Paths, tx: &Tx, j: &Journal, mut e: OpError, f
             if let Err(b) = store::set_blocked(p, &why) {
                 tracing::error!(target: "features", "can't record blocked: {b}");
             }
+            // zone-link: the feature's module stops in every arena
+            hold(zone, &j.modules);
             tracing::error!(target: "features", "{why}; the zone is blocked until its operator repairs it and runs ?features unblock");
             let mut r = OpError::new(
                 "rollback_failed",
@@ -1823,8 +1854,20 @@ fn roll_back(zone: &mut Zone, p: &Paths, tx: &Tx, j: &Journal, mut e: OpError, f
 /// blocks the zone).
 pub fn recover(zone: &mut Zone) {
     let p = paths(zone);
+    if store::is_blocked(&p) {
+        // left for a sysop: ?features unblock retries the rollback
+        if let store::Found::Whole(j) = store::read_journal(&p) {
+            hold(zone, &j.modules);
+        }
+        return;
+    }
     match store::read_journal(&p) {
-        store::Found::None => {}
+        store::Found::None => {
+            // what a crash after an op's journal went may have left
+            if let Err(e) = delete_unused(zone, &p) {
+                tracing::warn!(target: "features", "can't delete unused feature folders: {e}");
+            }
+        }
         store::Found::Partial => {
             tracing::warn!(target: "features", "deleting a journal that was not written in full; nothing was changed");
             if let Err(e) = store::delete_journal(&p) {
@@ -1833,7 +1876,7 @@ pub fn recover(zone: &mut Zone) {
         }
         store::Found::Whole(j) => {
             let who = Who::default();
-            let result = undo(zone, &p, &j).and_then(|()| delete_unused(&p));
+            let result = undo(zone, &p, &j).and_then(|()| delete_unused(zone, &p));
             match result {
                 Ok(()) => {
                     tracing::warn!(target: "features", op = %j.op, id = %j.id, "an op was interrupted; rolled back");
@@ -1862,6 +1905,84 @@ pub fn recover(zone: &mut Zone) {
             }
         }
     }
+}
+
+/// Holds `modules` stopped in every arena (see [`host::hold_module`]).
+fn hold(zone: &mut Zone, modules: &[String]) {
+    for m in modules {
+        host::hold_module(zone, m);
+        if let Some(s) = zone.res.get_mut::<Store>() {
+            s.held.insert(m.clone());
+        }
+    }
+}
+
+/// `?features unblock`: what a sysop runs after a failed rollback. A
+/// journal the rollback kept is rolled back again; if that fails the zone
+/// stays blocked, and the sysop repairs the files by hand (the journal
+/// names every one, with its old bytes) and deletes the journal before
+/// running it again. With no journal left, the blocked state is cleared and
+/// the held modules start again. Returns what happened, for the sysop.
+pub fn unblock(zone: &mut Zone, who: &Who) -> Result<String, OpError> {
+    let p = paths(zone);
+    if zone.res.get::<Store>().is_some_and(|s| s.pending.is_some()) {
+        return Err(OpError::new(
+            "busy",
+            None,
+            "A feature op is still applying.",
+        ));
+    }
+    let what = match store::read_journal(&p) {
+        store::Found::Whole(j) => {
+            if let Err(e) = undo(zone, &p, &j).and_then(|()| delete_unused(zone, &p)) {
+                audit(
+                    &p,
+                    who,
+                    "unblock",
+                    &j.id,
+                    None,
+                    None,
+                    None,
+                    "rollback_failed",
+                );
+                return Err(OpError::new(
+                    "rollback_failed",
+                    None,
+                    format!(
+                        "Rolling back {} {} failed again: {e}. The zone stays blocked: restore the files the journal ({}) names, delete it, then ?features unblock.",
+                        j.op,
+                        j.id,
+                        p.journal().display()
+                    ),
+                ));
+            }
+            audit(&p, who, "unblock", &j.id, None, None, None, "rolled_back");
+            format!(
+                "Rolled back {} {}; the features store is no longer blocked.",
+                j.op, j.id
+            )
+        }
+        store::Found::Partial => {
+            store::delete_journal(&p).map_err(|e| OpError::internal(None, e))?;
+            audit(&p, who, "unblock", "", None, None, None, "done");
+            "The features store is no longer blocked.".into()
+        }
+        store::Found::None => {
+            audit(&p, who, "unblock", "", None, None, None, "done");
+            "The features store is no longer blocked.".into()
+        }
+    };
+    store::clear_blocked(&p)
+        .map_err(|e| OpError::internal(None, format!("can't clear blocked: {e}")))?;
+    let held = zone
+        .res
+        .get_mut::<Store>()
+        .map(|s| std::mem::take(&mut s.held))
+        .unwrap_or_default();
+    for m in held {
+        host::release_module(zone, &m);
+    }
+    Ok(what)
 }
 
 /// Tells the Lua host each installed module's ledger access: its bundle's
@@ -1897,9 +2018,46 @@ pub(crate) fn sync_grants(zone: &mut Zone, records: &Records) {
 }
 
 /// Deletes unpacked folders under `features/` that no installed feature
-/// uses.
-fn delete_unused(p: &Paths) -> std::io::Result<()> {
+/// uses, and `.zip` archives in the pack folder that no installed feature
+/// and no `[Packs]` entry (global or any arena) names.
+fn delete_unused(zone: &Zone, p: &Paths) -> std::io::Result<()> {
     let records = store::read_records(p)?;
+    // pack archives no feature and no [Packs] entry names: those an update
+    // or remove left (kept while the zone ran, since a connected player may
+    // still be fetching one) or a crash left
+    let mut named: BTreeSet<String> = records
+        .values()
+        .filter_map(|r| r.pack.as_ref())
+        .map(|pk| format!("{}-{}.zip", pk.id, pk.version))
+        .collect();
+    let src = zone.cfg.source();
+    let arenas = conf_arenas(p);
+    let files = std::iter::once(ConfigFile::load(src, None, "global.conf")).chain(
+        arenas
+            .iter()
+            .map(|n| ConfigFile::load(src, Some(n), "arena.conf")),
+    );
+    for f in files.flatten() {
+        for k in ["Required", "Optional"] {
+            for e in f.get("Packs", k).unwrap_or("").split(',') {
+                let mut w = e.split_whitespace();
+                if let (Some(id), Some(v)) = (w.next(), w.next()) {
+                    named.insert(format!("{id}-{v}.zip"));
+                }
+            }
+        }
+    }
+    for e in std::fs::read_dir(&p.pack_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".zip") && e.path().is_file() && !named.contains(&name) {
+            tracing::info!(target: "features", archive = %name, "deleting a pack archive nothing names");
+            store::remove_durably(&e.path())?;
+        }
+    }
     for id_dir in std::fs::read_dir(p.features())
         .into_iter()
         .flatten()

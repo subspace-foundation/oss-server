@@ -6,8 +6,10 @@
 //! The store works without the zone link: [`ops`] takes a bundle already
 //! fetched, from the link, a test, or the zone itself. In game, `?features`
 //! lists what is installed and where it runs, for players whose global
-//! group has `zonelink_features`, and `?features unblock` clears the
-//! blocked state after the operator has repaired the zone.
+//! group has `zonelink_features`. After a failed rollback the zone is
+//! blocked, the feature's module is held stopped, and the journal is kept;
+//! `?features unblock` (`features_unblock`) rolls it back again and, if
+//! that works, clears the block and starts the module again.
 //!
 //! - `features/<id>/<version>/` is each feature's source of truth; the live
 //!   copy of its module in `<[Lua] Directory>/<module id>/` is derived from
@@ -40,6 +42,9 @@ use crate::zone::Zone;
 
 /// Who may use `?features`: the capability, in the player's global group.
 pub const CAP_FEATURES: &str = "zonelink_features";
+/// The global-group capability `?features unblock` needs, apart from
+/// listing: it changes the zone.
+pub const CAP_UNBLOCK: &str = "features_unblock";
 
 /// Whether a Lua module runs in an arena, as `?luastatus` shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,8 +77,8 @@ impl ModuleStatus for HostStatus {
 }
 
 /// The zone's native capabilities (name → version), for resolving
-/// `[requires] server`. Modules that implement one add it here; none does
-/// yet.
+/// `[requires] server`. Modules that implement one add it here at load
+/// and take it out at unload; the Lua host adds `ledger` 1.
 #[derive(Debug, Clone, Default)]
 pub struct NativeCapabilities(pub BTreeMap<String, u32>);
 
@@ -85,6 +90,8 @@ pub(crate) struct Store {
     /// Modules given ledger access by their installed feature, as the Lua
     /// host was last told.
     granted: std::collections::BTreeSet<String>,
+    /// Modules held stopped after a failed rollback.
+    held: std::collections::BTreeSet<String>,
 }
 
 /// The `features` module.
@@ -96,6 +103,7 @@ impl Module for FeaturesModule {
             owner: me,
             pending: None,
             granted: Default::default(),
+            held: Default::default(),
         });
         if zone.res.get::<StatusSource>().is_none() {
             zone.res.insert(StatusSource(Arc::new(HostStatus)));
@@ -144,20 +152,34 @@ fn cmd_features(zone: &mut Zone, inv: &Invocation<'_>) {
         );
         return;
     }
-    let p = ops::paths(zone);
     match inv.params.trim() {
         "unblock" => {
-            let text = match store::clear_blocked(&p) {
-                Ok(()) => {
-                    tracing::warn!(target: "features", by = %name, "blocked cleared");
-                    "The features store is no longer blocked."
+            let may = zone
+                .iface::<dyn super::capman::Capabilities>()
+                .is_some_and(|cm| cm.has_capability_by_name(zone, &name, CAP_UNBLOCK));
+            if !may {
+                tell(
+                    zone,
+                    inv.sender,
+                    "?features unblock needs features_unblock in your global group.",
+                );
+                return;
+            }
+            let who = ops::Who {
+                player: Some(name.clone()),
+                ..ops::Who::default()
+            };
+            let text = match ops::unblock(zone, &who) {
+                Ok(t) => {
+                    tracing::warn!(target: "features", by = %name, "{t}");
+                    t
                 }
                 Err(e) => {
-                    tracing::error!(target: "features", "can't clear blocked: {e}");
-                    "Could not clear the blocked state; see the server log."
+                    tracing::error!(target: "features", by = %name, "{}", e.message);
+                    e.message
                 }
             };
-            tell(zone, inv.sender, text);
+            tell(zone, inv.sender, &text);
         }
         "" => {
             let lines = match ops::list(zone) {

@@ -188,6 +188,9 @@ pub struct Journal {
     pub added_dirs: Vec<PathBuf>,
     /// The pack archive the op adds, if it was not there.
     pub added_archive: Option<PathBuf>,
+    /// The Lua modules the op touches: held stopped if its rollback fails.
+    #[serde(default)]
+    pub modules: Vec<String>,
 }
 
 /// Writes `bytes` to `path` durably: a temporary file, flushed, renamed into

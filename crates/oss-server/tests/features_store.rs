@@ -169,9 +169,9 @@ fn temp_zone() -> TempDir {
         ),
         (
             "conf/groupdef.conf".into(),
-            b"[default]\ncmd_go = 1\ncmd_luastatus = 1\ncmd_features = 1\n[sysop]\nzonelink_features\ncmd_go = 1\ncmd_luastatus = 1\ncmd_features = 1\n".to_vec(),
+            b"[default]\ncmd_go = 1\ncmd_luastatus = 1\ncmd_features = 1\n[mod]\nzonelink_features\ncmd_go = 1\ncmd_luastatus = 1\ncmd_features = 1\n[sysop]\nzonelink_features\nfeatures_unblock\ncmd_go = 1\ncmd_luastatus = 1\ncmd_features = 1\n".to_vec(),
         ),
-        ("conf/staff.conf".into(), b"[(global)]\nzone-op = sysop\n".to_vec()),
+        ("conf/staff.conf".into(), b"[(global)]\nzone-op = sysop\nzone-mod = mod\n".to_vec()),
         ("arenas/(default)/arena.conf".into(), b"[Lua]\nModules =\n".to_vec()),
         ("arenas/turf/arena.conf".into(), ARENA_CONF.as_bytes().to_vec()),
         ("lua/greet/main.lua".into(), b"on('player.enter', function(p) server.message(p.pid, 'greet') end)".to_vec()),
@@ -622,8 +622,9 @@ fn a_missing_capability_is_unmet_with_the_spec_code() {
     let dir = temp_zone();
     let mut h = H::new(&dir);
     let before = tree(&dir.0);
+    // the Lua host offers ledger 1, not 2
     let b = bundle(&Spec {
-        requires_server: "server = [\"ledger>=1\"]",
+        requires_server: "server = [\"ledger>=2\"]",
         ..Spec::default()
     });
     let e = h
@@ -637,14 +638,35 @@ fn a_missing_capability_is_unmet_with_the_spec_code() {
             e.detail.unmet[0].need.as_str(),
             e.detail.unmet[0].have.as_deref()
         ),
-        ("capability", "ledger>=1", None)
+        ("capability", "ledger>=2", Some("1"))
     );
     assert_eq!(tree(&dir.0), before);
     // a zone with the capability takes it
     h.zone
         .res
-        .insert(NativeCapabilities(BTreeMap::from([("ledger".into(), 1)])));
+        .insert(NativeCapabilities(BTreeMap::from([("ledger".into(), 2)])));
     h.install(install_req(b, "0.1.0")).expect("installed");
+}
+
+#[test]
+fn the_lua_host_offers_ledger_1_while_it_is_loaded() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let caps = |h: &H| {
+        h.zone
+            .res
+            .get::<NativeCapabilities>()
+            .and_then(|c| c.0.get("ledger").copied())
+    };
+    assert_eq!(caps(&h), Some(1));
+    let b = bundle(&Spec {
+        requires_server: "server = [\"ledger>=1\"]",
+        ..Spec::default()
+    });
+    h.install(install_req(b, "0.1.0"))
+        .expect("ledger>=1 is met");
+    oss_server::module::unload(&mut h.zone, "lua").expect("unloaded");
+    assert_eq!(caps(&h), None);
 }
 
 #[test]
@@ -1345,4 +1367,239 @@ fn a_bundle_without_uses_ledger_gets_no_ledger_access_whatever_the_arena_says() 
         ["nil rate"],
         "50 an hour, as declared"
     );
+}
+
+// ---- the review's crash, rollback-failure and busy cases ----------------------
+
+fn paths(dir: &TempDir) -> store::Paths {
+    store::Paths {
+        root: dir.0.clone(),
+        lua_dir: dir.0.join("lua"),
+        pack_dir: dir.0.join("packs"),
+    }
+}
+
+fn update_req(v: &'static str) -> Update {
+    Update {
+        id: ID.into(),
+        version: v.into(),
+        bundle: bundle(&Spec {
+            version: v,
+            pack: true,
+            ..Spec::default()
+        }),
+        settings: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn a_crash_between_the_journal_and_the_old_folders_leaves_a_working_zone() {
+    let dir = temp_zone();
+    let p = paths(&dir);
+    let old_dir = p.unpacked(ID, "0.1.0");
+    let old_zip = p.pack_archive(PACK, "0.1.0");
+    {
+        let mut h = H::new(&dir);
+        h.join("zone-op", "turf");
+        h.install(install_req(
+            bundle(&Spec {
+                pack: true,
+                ..Spec::default()
+            }),
+            "0.1.0",
+        ))
+        .expect("installed");
+        let saved = store::read_tree(&old_dir).expect("0.1.0 unpacked");
+        h.update(update_req("0.2.0")).expect("updated");
+        assert!(
+            !old_dir.exists(),
+            "the old folder goes once the journal has"
+        );
+        assert!(
+            old_zip.is_file(),
+            "the old archive stays while the zone runs"
+        );
+        // as a crash after the journal went, before the folder did, leaves it
+        store::write_tree(&old_dir, &saved).expect("put back");
+    }
+    let mut h = H::new(&dir);
+    assert!(!store::is_blocked(&p));
+    assert!(!old_dir.exists(), "deleted at start");
+    assert!(!old_zip.exists(), "nothing names it: deleted at start");
+    assert!(p.pack_archive(PACK, "0.2.0").is_file());
+    assert!(p.unpacked(ID, "0.2.0").is_dir());
+    let p2 = h.join("player-two", "turf");
+    assert!(h.texts(p2).iter().any(|t| t.starts_with("beacon")));
+}
+
+#[test]
+fn a_failed_rollback_holds_the_module_stopped_until_unblock_rolls_back() {
+    let dir = temp_zone();
+    let p = paths(&dir);
+    let mut h = H::new(&dir);
+    let op = h.join("zone-op", "turf");
+    h.install(install_req(bundle(&Spec::default()), "0.1.0"))
+        .expect("installed");
+    // the update applies, then fails to start; meanwhile the records file
+    // becomes something the rollback can't write over
+    h.says(Says::Nothing);
+    let (s, done) = slot::<(
+        store::Record,
+        BTreeMap<String, oss_server::modules::features::bundle::Migrated>,
+    )>();
+    ops::update(
+        &mut h.zone,
+        Who::default(),
+        Update {
+            id: ID.into(),
+            version: "0.2.0".into(),
+            bundle: bundle(&Spec {
+                version: "0.2.0",
+                ..Spec::default()
+            }),
+            settings: BTreeMap::new(),
+        },
+        done,
+    );
+    h.tick(3);
+    let records = p.records();
+    std::fs::remove_file(&records).expect("rm");
+    std::fs::create_dir_all(records.join("in-the-way")).expect("mkdir");
+    h.says(Says::Failed);
+    let e = h.wait(&s).expect_err("rollback failed");
+    assert_eq!(e.code, "rollback_failed", "{e:?}");
+    assert!(store::is_blocked(&p));
+    assert!(p.journal().is_file(), "the journal stays for the sysop");
+    // the config lists the module again, but it is held stopped
+    assert!(read(&dir, "arenas/turf/arena.conf").contains(MODULE));
+    let held = |h: &mut H, op| {
+        !h.chat(op, "?luastatus")
+            .iter()
+            .any(|t| t.starts_with(MODULE))
+    };
+    assert!(held(&mut h, op), "stopped in every arena");
+    // no op may write over the kept journal, even with the flag gone
+    store::clear_blocked(&p).expect("clear");
+    let refused = h
+        .install(install_req(bundle(&Spec::default()), "0.1.0"))
+        .expect_err("refused");
+    assert_eq!(refused.code, "blocked");
+    assert!(
+        refused.message.contains("not rolled back"),
+        "{}",
+        refused.message
+    );
+    store::set_blocked(&p, "again").expect("blocked");
+
+    // a restart keeps it held
+    drop(h);
+    let mut h = H::new(&dir);
+    let op = h.join("zone-op", "turf");
+    assert!(held(&mut h, op), "still held after a restart");
+    // unblock needs its own capability, not just the listing's
+    let moderator = h.join("zone-mod", "turf");
+    let listed = h.chat(moderator, "?features");
+    assert!(!listed.iter().any(|t| t.contains(" needs ")), "{listed:?}");
+    let no = h.chat(moderator, "?features unblock");
+    assert!(no.iter().any(|t| t.contains("features_unblock")), "{no:?}");
+    // unblock retries the rollback: still in the way, so still blocked
+    let again = h.chat(op, "?features unblock");
+    assert!(
+        again.iter().any(|t| t.contains("failed again")),
+        "{again:?}"
+    );
+    assert!(store::is_blocked(&p));
+    // the sysop clears the way; unblock rolls back and starts 0.1 again
+    std::fs::remove_dir_all(&records).expect("rm");
+    let ok = h.chat(op, "?features unblock");
+    assert!(ok.iter().any(|t| t.contains("no longer blocked")), "{ok:?}");
+    assert!(!store::is_blocked(&p));
+    assert!(!p.journal().exists());
+    let status = h.chat(op, "?luastatus");
+    assert!(
+        status
+            .iter()
+            .any(|t| t == &format!("{MODULE} [no pack]: running")),
+        "{status:?}"
+    );
+    assert_eq!(
+        store::read_records(&p).expect("records")[ID].version,
+        "0.1.0"
+    );
+    let last = audit(&dir).pop().expect("line");
+    assert_eq!(
+        (last.op.as_str(), last.result.as_str()),
+        ("unblock", "rolled_back")
+    );
+}
+
+#[test]
+fn a_second_op_while_one_applies_is_busy() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    h.join("zone-op", "turf");
+    h.says(Says::Nothing);
+    let (s, done) = slot::<store::Record>();
+    ops::install(
+        &mut h.zone,
+        Who::default(),
+        install_req(bundle(&Spec::default()), "0.1.0"),
+        done,
+    );
+    h.tick(3);
+    let e = h
+        .remove(Remove {
+            id: ID.into(),
+            delete_data: false,
+            confirm: None,
+        })
+        .expect_err("busy");
+    assert_eq!((e.code, e.stage), ("busy", None));
+    h.says(Says::Running);
+    h.wait(&s).expect("the first op finishes");
+}
+
+#[test]
+fn a_crash_before_the_journal_goes_rolls_back_with_the_old_folder_there() {
+    let dir = temp_zone();
+    let p = paths(&dir);
+    let journal;
+    {
+        let mut h = H::new(&dir);
+        h.join("zone-op", "turf");
+        h.install(install_req(bundle(&Spec::default()), "0.1.0"))
+            .expect("installed");
+        h.says(Says::Nothing);
+        let (s, done) = slot::<(
+            store::Record,
+            BTreeMap<String, oss_server::modules::features::bundle::Migrated>,
+        )>();
+        let mut req = update_req("0.2.0");
+        req.bundle = bundle(&Spec {
+            version: "0.2.0",
+            ..Spec::default()
+        });
+        ops::update(&mut h.zone, Who::default(), req, done);
+        h.tick(3);
+        // the journal can't be deleted: the op stops there, as a crash would
+        journal = std::fs::read(p.journal()).expect("journal");
+        std::fs::remove_file(p.journal()).expect("rm");
+        std::fs::create_dir_all(p.journal().join("in-the-way")).expect("mkdir");
+        h.says(Says::Running);
+        h.wait(&s).expect("updated");
+        assert!(
+            p.unpacked(ID, "0.1.0").is_dir(),
+            "the old folder stays while the journal does"
+        );
+    }
+    std::fs::remove_dir_all(p.journal()).expect("rm");
+    std::fs::write(p.journal(), journal).expect("journal back");
+    let _h = H::new(&dir);
+    assert!(!store::is_blocked(&p), "rolled back, not blocked");
+    assert_eq!(
+        store::read_records(&p).expect("records")[ID].version,
+        "0.1.0"
+    );
+    let last = audit(&dir).pop().expect("line");
+    assert_eq!(last.result, "rolled_back_at_start");
 }
