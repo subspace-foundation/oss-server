@@ -1,0 +1,44 @@
+id = "shop"
+name = "Shop"
+version = "0.1.0"
+api = "0.7.0"
+pack = "example.shop"
+summary = "The shop pack's shop (spec page shop 0.2) run on the zone's ledger: buy and sell items, priced by the module."
+
+[[setting]]
+key = "StoreRegion"
+type = "text"
+label = "Store region"
+help = "The map region players must be in to buy and sell. Empty lets them trade anywhere in the arena."
+group = "Shop"
+max = 32
+default = ""
+
+[[setting]]
+key = "Categories"
+type = "text"
+label = "Category names"
+help = "The shop window's categories, separated by commas. An item's category in scripts/catalog.lua is its number in this list, from 1."
+group = "Shop"
+max = 200
+default = "Equipment"
+
+[[setting]]
+key = "Burst"
+type = "int"
+label = "Requests per window"
+help = "How many buys and sells a player may make in each window before being told the shop is busy."
+group = "Limits"
+min = 1
+max = 100
+default = 5
+
+[[setting]]
+key = "WindowSecs"
+type = "int"
+label = "Window"
+help = "The length of the request window, in seconds."
+group = "Limits"
+min = 1
+max = 60
+default = 2

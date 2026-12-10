@@ -180,6 +180,27 @@ pub const FILES: &[(&str, &[u8])] = &[
         "lua/flag-announcer/module.toml",
         include_bytes!("../../../examples/lua/flag-announcer/module.toml"),
     ),
+    // the shop example module, switched off: see its README
+    (
+        "lua/shop/README.md",
+        include_bytes!("../../../examples/lua/shop/README.md"),
+    ),
+    (
+        "lua/shop/main.lua",
+        include_bytes!("../../../examples/lua/shop/main.lua"),
+    ),
+    (
+        "lua/shop/module.toml",
+        include_bytes!("../../../examples/lua/shop/module.toml"),
+    ),
+    (
+        "lua/shop/scripts/bytes.lua",
+        include_bytes!("../../../examples/lua/shop/scripts/bytes.lua"),
+    ),
+    (
+        "lua/shop/scripts/catalog.lua",
+        include_bytes!("../../../examples/lua/shop/scripts/catalog.lua"),
+    ),
     (
         "lua/streaks/README.md",
         include_bytes!("../../../examples/lua/streaks/README.md"),
