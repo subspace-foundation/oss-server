@@ -92,6 +92,10 @@ read its own settings.
 
 - Positions are in world pixels (a tile is 16 pixels); warps land on the
   tile that holds the point.
+- Since API 0.6.0 every player table (in events, `server.players()` and
+  `server.player(pid)`) has `bot`: `true` for a fake player the zone drives,
+  `false` for a client. A mode that rewards kills or counts players can
+  leave bots out.
 - `config.get(key)` reads the arena's configuration section named after the
   module, such as `[ctf]` for the module `ctf`.
 - `command.add(name, help, fn)` adds `?name` in the module's arena. Like any
@@ -149,7 +153,7 @@ runs, and the module gets them, typed, in `settings`:
   load, and `?luastatus` says which setting.
 - A manifest is refused, and the module doesn't load, when it is not valid
   TOML, breaks a rule of the spec, has an `id` other than the module's
-  folder name, or needs a newer API than the server's (0.5).
+  folder name, or needs a newer API than the server's (0.6).
 - The manifest's `pack` is the module's pack when `[Lua] Modules` names
   none.
 
@@ -177,7 +181,8 @@ items through the zone's ledger, the `items` module (see
 with `wallet.get` and `items.count`), and the ledger checks each call, stores
 it as a ledger row with the module's name and reason, and tells the player
 (a pack holder gets `REWARD` and `INVENTORY`). A refused call returns `nil`
-and a code such as `short` or `rate`, and changes nothing.
+and a code such as `short` or `rate`, and changes nothing. Since API 0.6.0
+every call on a bot is refused (`not_allowed`), whatever the module's access.
 
 A module has no access until the arena's configuration gives it some:
 
@@ -196,8 +201,18 @@ Items = gate-badge fuel      ; the item keys it may count, give and take
 ItemsPerPlayerHour = 3       ; items given per player per hour; 0 = no gives
 ```
 
-These are the four values of a feature bundle's `[uses] ledger`. Items are
-named by their key in the catalogue:
+These are the four values of a feature bundle's `[uses] ledger`. A module
+installed from a feature bundle takes its access from the bundle's
+[`[uses] ledger`](https://github.com/subspace-foundation/subspace-extensions/blob/main/spec/feature-bundle.md#uses)
+instead: those four values take the place of the arena's `[Ledger.<module>]`
+section, so the zone's configuration can't widen what the bundle declared,
+and a bundle without `[uses] ledger` gives no access at all. The zone's
+per-call caps (`[Ledger] MoneyPerCall`, `ExpPerCall`, `ItemsPerCall`) still
+apply on top. Every refused call is logged at info level (target `lua`) with
+the module, the player and the code, so a zone owner can see what a module
+tried and couldn't do.
+
+Items are named by their key in the catalogue:
 
 ```ini
 ; global.conf
@@ -239,7 +254,7 @@ regions for its spawns, and draws the beacon and its progress with
 same way as `ctf` runs the announcer.
 
 [`examples/lua/streaks`](../examples/lua/streaks/README.md) announces kill
-streaks and pays a bonus through the ledger (`wallet.credit`, API 0.5): the
+streaks and pays a bonus through the ledger (`wallet.credit`, API 0.6): the
 smallest example of a module that pays players. It needs the arena's shop
 (`items`) and a `[Ledger.streaks]` section giving it access.
 

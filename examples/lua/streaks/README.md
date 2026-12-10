@@ -3,17 +3,16 @@
 An example [Lua server module](../../../docs/lua.md) that pays players. It
 counts each player's kills in a row, announces streaks to the arena at set
 counts, and pays a bonus into the player's wallet through the ledger
-(`wallet.credit`, lua-server-api 0.5).
+(`wallet.credit`, lua-server-api 0.6).
 
 - **Counting.** A kill adds one to the killer's streak when the victim is
-  on another team and at least `MinPlayers` players are in ships in the
-  arena. A streak ends, back to 0, when its owner dies, leaves the arena or
+  on another team, neither is a bot, and at least `MinPlayers` players who
+  aren't bots are in ships in the arena. A streak ends, back to 0, when its owner dies, leaves the arena or
   goes to spectator. Streaks are kept in memory only, so a reload or a
   reconnect starts from 0.
-- **Bots count.** lua-server-api 0.5 doesn't say which players are bots
-  (fake players), so this module counts bot kills, and bots in ships count
-  toward `MinPlayers`, until lua-server-api 0.6 adds that
-  (subspace-foundation/subspace-extensions#110).
+- **Bots.** Kills of or by a bot (a fake player the zone drives) don't
+  count, and bots don't count toward `MinPlayers`. Being killed by a bot
+  still ends a streak.
 - **Announcements.** Reaching a streak count announces "`<name>` is on a
   `<n>`-kill streak!" to the arena. Past the last count, with `Repeat` set,
   every `Repeat` more kills announce again. With `EndAnnounce` set, the

@@ -1,0 +1,732 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-server-api",
+  "spec_version": "0.6.0",
+  "description": "0.6.0: the bot flag on player tables, and the ledger refusing bots.",
+  "cases": [
+    {
+      "id": "players-bot",
+      "description": "server.players() gives every player's bot flag; a host player without one is not a bot.",
+      "section": "player-state",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "bot": false
+            },
+            {
+              "pid": 4,
+              "name": "Bot Four",
+              "ship": 1,
+              "freq": 1,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "ledger": {
+            "access": {
+              "earn_per_player_hour": 500,
+              "spend_per_player_hour": 200,
+              "items": [
+                "fuel"
+              ],
+              "items_per_player_hour": 3
+            },
+            "catalog": {
+              "fuel": 10
+            },
+            "wallets": {
+              "1": {
+                "money": 100,
+                "exp": 5,
+                "items": {
+                  "0": {
+                    "fuel": 4
+                  }
+                }
+              },
+              "4": {
+                "money": 100,
+                "exp": 5,
+                "items": {
+                  "1": {
+                    "fuel": 4
+                  }
+                }
+              }
+            }
+          }
+        },
+        "source": "local out = {}\nfor _, p in ipairs(server.players()) do out[#out + 1] = p.bot end\nreturn table.unpack(out)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false,
+              false,
+              true
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "player-bot",
+      "description": "server.player(pid) has bot too.",
+      "section": "player-state",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "bot": false
+            },
+            {
+              "pid": 4,
+              "name": "Bot Four",
+              "ship": 1,
+              "freq": 1,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "ledger": {
+            "access": {
+              "earn_per_player_hour": 500,
+              "spend_per_player_hour": 200,
+              "items": [
+                "fuel"
+              ],
+              "items_per_player_hour": 3
+            },
+            "catalog": {
+              "fuel": 10
+            },
+            "wallets": {
+              "1": {
+                "money": 100,
+                "exp": 5,
+                "items": {
+                  "0": {
+                    "fuel": 4
+                  }
+                }
+              },
+              "4": {
+                "money": 100,
+                "exp": 5,
+                "items": {
+                  "1": {
+                    "fuel": 4
+                  }
+                }
+              }
+            }
+          }
+        },
+        "source": "return server.player(4).bot, server.player(1).bot, type(server.player(2).bot)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              false,
+              "boolean"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "event-player-bot",
+      "description": "A player in an event has bot; one given without it is not a bot.",
+      "section": "events",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "bot": false
+            },
+            {
+              "pid": 4,
+              "name": "Bot Four",
+              "ship": 1,
+              "freq": 1,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "ledger": {
+            "access": {
+              "earn_per_player_hour": 500,
+              "spend_per_player_hour": 200,
+              "items": [
+                "fuel"
+              ],
+              "items_per_player_hour": 3
+            },
+            "catalog": {
+              "fuel": 10
+            },
+            "wallets": {
+              "1": {
+                "money": 100,
+                "exp": 5,
+                "items": {
+                  "0": {
+                    "fuel": 4
+                  }
+                }
+              },
+              "4": {
+                "money": 100,
+                "exp": 5,
+                "items": {
+                  "1": {
+                    "fuel": 4
+                  }
+                }
+              }
+            }
+          }
+        },
+        "source": "on('player.enter', function(p) print(p.name .. ' ' .. tostring(p.bot)) end)",
+        "steps": [
+          {
+            "event": "player.enter",
+            "args": [
+              {
+                "pid": 4,
+                "name": "Bot Four",
+                "ship": 1,
+                "freq": 1,
+                "bot": true
+              }
+            ]
+          },
+          {
+            "event": "player.enter",
+            "args": [
+              {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "Bot Four true"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "Pilot One false"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "kill-bot",
+      "description": "player.kill gives the killer's and the killed's bot flags.",
+      "section": "game-events",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "bot": false
+            },
+            {
+              "pid": 4,
+              "name": "Bot Four",
+              "ship": 1,
+              "freq": 1,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "ledger": {
+            "access": {
+              "earn_per_player_hour": 500,
+              "spend_per_player_hour": 200,
+              "items": [
+                "fuel"
+              ],
+              "items_per_player_hour": 3
+            },
+            "catalog": {
+              "fuel": 10
+            },
+            "wallets": {
+              "1": {
+                "money": 100,
+                "exp": 5,
+                "items": {
+                  "0": {
+                    "fuel": 4
+                  }
+                }
+              },
+              "4": {
+                "money": 100,
+                "exp": 5,
+                "items": {
+                  "1": {
+                    "fuel": 4
+                  }
+                }
+              }
+            }
+          }
+        },
+        "source": "on('player.kill', function(k, d) print(tostring(k.bot) .. ' > ' .. tostring(d.bot)) end)",
+        "steps": [
+          {
+            "game": "kill",
+            "data": {
+              "killer": {
+                "pid": 1,
+                "name": "Pilot One",
+                "ship": 0,
+                "freq": 0
+              },
+              "killed": {
+                "pid": 4,
+                "name": "Bot Four",
+                "ship": 1,
+                "freq": 1,
+                "bot": true
+              },
+              "bounty": 10,
+              "flags": 0
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "false > true"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ledger-bot-refused",
+      "description": "Every ledger call on a bot is not_allowed and changes nothing, though it has a wallet.",
+      "section": "ledger-codes",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "bot": false
+            },
+            {
+              "pid": 4,
+              "name": "Bot Four",
+              "ship": 1,
+              "freq": 1,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "ledger": {
+            "access": {
+              "earn_per_player_hour": 500,
+              "spend_per_player_hour": 200,
+              "items": [
+                "fuel"
+              ],
+              "items_per_player_hour": 3
+            },
+            "catalog": {
+              "fuel": 10
+            },
+            "wallets": {
+              "1": {
+                "money": 100,
+                "exp": 5,
+                "items": {
+                  "0": {
+                    "fuel": 4
+                  }
+                }
+              },
+              "4": {
+                "money": 100,
+                "exp": 5,
+                "items": {
+                  "1": {
+                    "fuel": 4
+                  }
+                }
+              }
+            }
+          }
+        },
+        "source": "return select(2, wallet.get(4)), select(2, wallet.credit(4, { money = 1 }, 'r')),\n  select(2, wallet.debit(4, { money = 1 }, 'r')), select(2, items.count(4, 'fuel')),\n  select(2, items.give(4, 'fuel', 1, 'r')), select(2, items.take(4, 'fuel', 1, 'r'))"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "not_allowed",
+              "not_allowed",
+              "not_allowed",
+              "not_allowed",
+              "not_allowed",
+              "not_allowed"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "ledger-bot-before-not-here",
+      "description": "A call on a bot is not_allowed before not_here is checked.",
+      "section": "ledger-codes",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "bot": false
+            },
+            {
+              "pid": 4,
+              "name": "Bot Four",
+              "ship": 1,
+              "freq": 1,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "ledger": {
+            "access": {
+              "earn_per_player_hour": 500,
+              "spend_per_player_hour": 200,
+              "items": [
+                "fuel"
+              ],
+              "items_per_player_hour": 3
+            },
+            "catalog": {
+              "fuel": 10
+            },
+            "wallets": {
+              "1": {
+                "money": 100,
+                "exp": 5,
+                "items": {
+                  "0": {
+                    "fuel": 4
+                  }
+                }
+              },
+              "4": {
+                "money": 100,
+                "exp": 5,
+                "items": {
+                  "1": {
+                    "fuel": 4
+                  }
+                }
+              }
+            },
+            "here": false
+          }
+        },
+        "source": "return wallet.credit(4, { money = 1 }, 'r')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              null,
+              "not_allowed"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "ledger-player-beside-bot",
+      "description": "A real player is paid as before with a bot in the arena.",
+      "section": "calls",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "bot": false
+            },
+            {
+              "pid": 4,
+              "name": "Bot Four",
+              "ship": 1,
+              "freq": 1,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "ledger": {
+            "access": {
+              "earn_per_player_hour": 500,
+              "spend_per_player_hour": 200,
+              "items": [
+                "fuel"
+              ],
+              "items_per_player_hour": 3
+            },
+            "catalog": {
+              "fuel": 10
+            },
+            "wallets": {
+              "1": {
+                "money": 100,
+                "exp": 5,
+                "items": {
+                  "0": {
+                    "fuel": 4
+                  }
+                }
+              },
+              "4": {
+                "money": 100,
+                "exp": 5,
+                "items": {
+                  "1": {
+                    "fuel": 4
+                  }
+                }
+              }
+            }
+          }
+        },
+        "source": "return wallet.credit(1, { money = 10 }, 'r')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              10,
+              0
+            ],
+            "effects": [
+              {
+                "wallet": {
+                  "pid": 1,
+                  "money": 10,
+                  "exp": 0,
+                  "reason": "r",
+                  "notice": null
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "api-0-6-manifest",
+      "description": "A module written for 0.6.0 loads.",
+      "section": "module-manifest",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "bot": false
+            },
+            {
+              "pid": 4,
+              "name": "Bot Four",
+              "ship": 1,
+              "freq": 1,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "ledger": {
+            "access": {
+              "earn_per_player_hour": 500,
+              "spend_per_player_hour": 200,
+              "items": [
+                "fuel"
+              ],
+              "items_per_player_hour": 3
+            },
+            "catalog": {
+              "fuel": 10
+            },
+            "wallets": {
+              "1": {
+                "money": 100,
+                "exp": 5,
+                "items": {
+                  "0": {
+                    "fuel": 4
+                  }
+                }
+              },
+              "4": {
+                "money": 100,
+                "exp": 5,
+                "items": {
+                  "1": {
+                    "fuel": 4
+                  }
+                }
+              }
+            }
+          },
+          "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.0.0\"\napi = \"0.6.0\"\n"
+        },
+        "source": "return 'loaded'"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "loaded"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    }
+  ]
+}

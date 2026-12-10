@@ -1,12 +1,10 @@
 -- streaks: kills in a row, announced to the arena at set counts, with a
 -- bonus paid into the player's wallet through the ledger (lua-server-api
--- 0.5).
+-- 0.6).
 --
 -- A kill adds one to the killer's streak when the victim is on another
--- team and at least MinPlayers players are in ships in the arena. Bots
--- (fake players) count like anyone else until lua-server-api 0.6 says which
--- players are bots (subspace-foundation/subspace-extensions#110). A streak
--- ends, back to 0, when its owner dies, leaves the arena or goes to
+-- team, neither is a bot, and at least MinPlayers players who aren't bots
+-- are in ships in the arena. A streak ends, back to 0, when its owner dies, leaves the arena or goes to
 -- spectator. Streaks are kept in memory only: a reload or a reconnect
 -- starts from 0.
 --
@@ -94,7 +92,7 @@ end
 local function in_ships()
   local n = 0
   for _, p in ipairs(server.players()) do
-    if p.ship < 8 then
+    if p.ship < 8 and not p.bot then
       n = n + 1
     end
   end
@@ -123,9 +121,10 @@ on('player.kill', function(killer, killed)
   if END_ANNOUNCE > 0 and ended >= END_ANNOUNCE and killer.pid ~= killed.pid then
     server.arena_message(killer.name .. ' ended ' .. killed.name .. "'s " .. ended .. '-kill streak.')
   end
-  -- TODO(subspace-foundation/subspace-extensions#110): with lua-server-api
-  -- 0.6, skip kills of or by bots (`killer.bot`, `killed.bot`) and leave
-  -- bots out of in_ships().
+  -- kills of or by bots don't count
+  if killer.bot or killed.bot then
+    return
+  end
   if killer.pid == killed.pid or killer.freq == killed.freq or in_ships() < MIN_PLAYERS then
     return
   end

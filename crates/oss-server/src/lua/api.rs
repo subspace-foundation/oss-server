@@ -79,6 +79,9 @@ pub struct PlayerInfo {
     pub flags: u16,
     /// Kill and flag points together.
     pub points: i64,
+    /// A player the zone itself drives (a bot or another fake player), not
+    /// a client (0.6.0).
+    pub bot: bool,
 }
 
 impl Default for PlayerInfo {
@@ -93,6 +96,7 @@ impl Default for PlayerInfo {
             alive: true,
             flags: 0,
             points: 0,
+            bot: false,
         }
     }
 }
@@ -164,6 +168,7 @@ impl PlayerInfo {
             ("name".into(), Value::str(&self.name)),
             ("ship".into(), Value::Number(f64::from(self.ship))),
             ("freq".into(), Value::Number(f64::from(self.freq))),
+            ("bot".into(), Value::Bool(self.bot)),
         ]))
     }
 }
@@ -512,6 +517,7 @@ fn player_table(lua: &Lua, p: &PlayerInfo) -> mlua::Result<Table> {
     t.raw_set("name", p.name.as_str())?;
     t.raw_set("ship", p.ship)?;
     t.raw_set("freq", p.freq)?;
+    t.raw_set("bot", p.bot)?;
     Ok(t)
 }
 

@@ -357,6 +357,13 @@ fn call(
     if zero || op.key().is_some_and(|k| !access.items.contains(k)) {
         return Err("not_allowed");
     }
+    // 0.6.0: never a bot, whatever the access
+    if u16::try_from(pid)
+        .ok()
+        .is_some_and(|p| sh.players.iter().any(|pl| pl.pid == p && pl.bot))
+    {
+        return Err("not_allowed");
+    }
     let Some(store) = sh.ledger.clone() else {
         return Err("not_allowed");
     };
