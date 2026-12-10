@@ -26,8 +26,8 @@ use oss_server::modules::core as core_mod;
 use oss_server::modules::matchmaking::holds::{self, LEAVE_SECS, NOT_READY_SECS, StoredHolds};
 use oss_server::modules::matchmaking::lifecycle::{self, Phase};
 use oss_server::modules::matchmaking::matcher::{
-    self, MAX_PENDING, MIN_SHARE, RECENT_WAITS, RatingMatcher, StoredRatings, TICK_STEPS, split,
-    update,
+    self, MAX_PENDING, MIN_SHARE, QUEUE_STEPS, RECENT_WAITS, RatingMatcher, StoredRatings,
+    TICK_STEPS, split, update,
 };
 use oss_server::modules::matchmaking::queue;
 use oss_server::modules::matchmaking::{
@@ -616,26 +616,41 @@ fn the_search_spends_at_most_its_budget_a_tick_across_queues() {
         "{:?}",
         start.elapsed()
     );
-    // a duel in the same tick finds the budget spent, and matches on the next
-    let duel = [entry(1, 0), entry(1, 0)];
-    let even = vec![vec![Some(500)]; 2];
-    let open = RatingMatcher::new(1000.0, 0.0);
-    assert!(
-        open.pick(now, "duel", 2, 1, &duel, &even).is_some(),
-        "its own budget"
-    );
+    // each queue spends at most its share, however often it is picked
     for _ in 0..64 {
         let _ = m.pick(now, "q0", 4, 4, &waiting, &ratings);
     }
-    assert_eq!(m.steps_used(now), TICK_STEPS);
-    let wide = RatingMatcher::new(1e9, 0.0);
-    for _ in 0..8 {
-        let _ = wide.pick(now, "big", 4, 4, &waiting, &ratings);
-    }
-    assert!(wide.steps_used(now) <= TICK_STEPS);
+    assert_eq!(m.steps_used(now), TICK_STEPS, "8 queues, 8 full shares");
     assert!(m.steps_used(Ticks(5001)) == 0, "a new tick, a new budget");
-    let pick = m.pick(Ticks(5001), "duel", 2, 1, &duel, &even);
-    assert!(pick.is_some());
+}
+
+#[test]
+fn a_queue_that_never_matches_leaves_the_others_their_share() {
+    // one matcher, gap growth 0: the costly queue's spread-out ratings
+    // never fit a gap of 0, and it is picked first every tick
+    let m = RatingMatcher::new(0.0, 0.0);
+    let costly: Vec<Waiting> = (0..16).map(|i| entry(1, i)).collect();
+    let spread: Vec<Vec<Option<u16>>> = (0..16u16).map(|i| vec![Some(137 + i * i * 13)]).collect();
+    // the other queue is costly too, but has an even split
+    let other: Vec<Waiting> = (0..16).map(|i| entry(1, i)).collect();
+    let even: Vec<Vec<Option<u16>>> = (0..16u16)
+        .map(|i| vec![Some(400 + (i % 2) * 200)])
+        .collect();
+    let mut matched = None;
+    for tick in 0..3 {
+        let now = Ticks(9000 + tick);
+        for _ in 0..8 {
+            assert_eq!(m.pick(now, "costly", 4, 4, &costly, &spread), None);
+        }
+        assert!(m.steps_used(now) <= QUEUE_STEPS, "its share only");
+        if let Some(teams) = m.pick(now, "other", 4, 4, &other, &even) {
+            matched = Some((tick, teams));
+            break;
+        }
+    }
+    let (tick, teams) = matched.expect("the other queue matches");
+    assert_eq!(tick, 0, "in the first tick");
+    assert_eq!(teams.len(), 4);
 }
 
 // ---- substitutes' weighting -------------------------------------------------

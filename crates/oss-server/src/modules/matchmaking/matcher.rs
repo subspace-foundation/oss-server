@@ -72,9 +72,14 @@ pub const RECENT_WAITS: usize = 10;
 const SEARCH_STEPS: usize = 100_000;
 
 /// The steps [`RatingMatcher`] may search in one tick, across every pick
-/// of every queue: about a millisecond. A pick that finds the budget spent
-/// makes no match this tick and is tried again on the next.
+/// of every queue: about a millisecond.
 pub const TICK_STEPS: usize = 20_000;
+
+/// Each queue's share of [`TICK_STEPS`], whatever order the queues are
+/// picked in, so a queue that never matches can't keep the rest from
+/// matching. A pick that finds its queue's share spent makes no match this
+/// tick and is tried again on the next.
+pub const QUEUE_STEPS: usize = TICK_STEPS / super::queue::MAX_QUEUES;
 
 /// The rating a player with none to show counts as.
 const UNRATED: f64 = rating::DISPLAY_BASE;
@@ -103,8 +108,8 @@ pub struct RatingMatcher {
     /// How much the allowed gap widens each second the oldest entry waits.
     pub gap_per_second: f64,
     waits: Mutex<HashMap<String, VecDeque<u32>>>,
-    /// The tick, and the search steps used in it so far.
-    used: Mutex<(Ticks, usize)>,
+    /// The tick, and the search steps each queue (lowercase) used in it.
+    used: Mutex<(Ticks, HashMap<String, usize>)>,
 }
 
 impl RatingMatcher {
@@ -114,14 +119,18 @@ impl RatingMatcher {
             gap,
             gap_per_second,
             waits: Mutex::default(),
-            used: Mutex::new((Ticks(u64::MAX), 0)),
+            used: Mutex::new((Ticks(u64::MAX), HashMap::new())),
         }
     }
 
-    /// Search steps used in tick `now` so far.
+    /// Search steps used in tick `now` so far, by every queue.
     pub fn steps_used(&self, now: Ticks) -> usize {
         let used = self.used.lock().unwrap_or_else(|e| e.into_inner());
-        if used.0 == now { used.1 } else { 0 }
+        if used.0 == now {
+            used.1.values().sum()
+        } else {
+            0
+        }
     }
 }
 
@@ -162,12 +171,18 @@ impl Matcher for RatingMatcher {
                 .sum();
             (waiting[i].players.len(), sum)
         };
-        // this tick's search budget, shared by every pick in it
+        // this queue's share of this tick's search budget, shared by its
+        // picks in it, and never past the whole budget
         let mut used = self.used.lock().unwrap_or_else(|e| e.into_inner());
         if used.0 != now {
-            *used = (now, 0);
+            *used = (now, HashMap::new());
         }
-        let mut budget = TICK_STEPS.saturating_sub(used.1);
+        let total: usize = used.1.values().sum();
+        let key = queue.to_ascii_lowercase();
+        let mine = used.1.get(&key).copied().unwrap_or(0);
+        let mut budget = QUEUE_STEPS
+            .saturating_sub(mine)
+            .min(TICK_STEPS.saturating_sub(total));
         let start = budget;
         let result = (|| {
             // the longest-waiting entries that fill every team exactly
@@ -203,7 +218,7 @@ impl Matcher for RatingMatcher {
             let best = search(&es, teams, size, &mut budget, false, Some(first)).best?;
             Some((cands, best))
         })();
-        used.1 += start - budget;
+        *used.1.entry(key).or_default() += start - budget;
         drop(used);
         let (cands, (assign, gap)) = result?;
         let oldest = cands.iter().map(|&i| waiting[i].since).min()?;

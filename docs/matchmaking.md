@@ -87,7 +87,7 @@ A queue name is 1–16 bytes. A queue with a bad setting is skipped, with a warn
 - It splits them into teams so the gap between the strongest and weakest team's average rating is as small as it can be, keeping each group on one team.
 - It makes the match only if that gap is within `RatingGap`, plus `RatingGapPerSecond` for each second the oldest entry has waited. Until then they keep searching, and the allowed gap widens.
 - A player with no rating to show yet counts as 500.
-- The search is bounded: every queue together searches at most about a millisecond a tick, and a queue that finds the time spent tries again on the next.
+- The search is bounded: every queue together searches at most about a millisecond a tick, each queue getting an equal share, so one that never matches can't hold up the others. A queue that finds its share spent tries again on the next tick.
 - **Wait estimate:** the average of the queue's last 10 waits; none until there is one.
 
 **Ratings:** OpenSkill ratings, kept per rating group (a queue's `RatingGroup`).
