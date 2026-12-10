@@ -1,8 +1,8 @@
 # Test zone runbook
 
 This is how to run the Open SubSpace template as a public test zone. It covers the
-vanilla zone, the three example packs, and a browser page for players who don't
-install a client. Everything it needs is in [`deploy/test-zone/`](../deploy/test-zone):
+vanilla zone, the three example packs, a browser page for players who don't
+install a client, and [matchmaking](#matchmaking). Everything it needs is in [`deploy/test-zone/`](../deploy/test-zone):
 
 | File | What it is |
 |---|---|
@@ -226,6 +226,71 @@ players pick any name and a password, and keep the name with that password.
 
 Every browser player reaches the zone from the gateway's address (`127.0.0.1` here). IP bans
 and per-IP limits therefore treat them all as one player.
+
+## Matchmaking
+
+The [`matchmaking`](matchmaking.md) module is off in the bundled zone. To try queued, rated
+matches on the test zone, with Escort as a second game mode:
+
+1. **The module:** add `matchmaking` on a line of its own in `conf/modules.conf`.
+2. **The queues,** in `conf/global.conf`. Short times make a trial quicker:
+
+   ```ini
+   [Matchmaking]
+   Queues = 2v2, escort-2v2
+   ArriveSeconds = 20
+   ReadySeconds = 20
+   CountdownSeconds = 3
+   ReturnSeconds = 8
+   SubPrioritySeconds = 3
+
+   [Queue.2v2]
+   Teams = 2
+   TeamSize = 2
+   Arena = duel2v2
+   Lives = 1
+   TimeLimitSeconds = 90
+
+   [Queue.escort-2v2]
+   Teams = 2
+   TeamSize = 2
+   Arena = escort
+   Mode = escort
+   TimeLimitSeconds = 180
+   ```
+
+3. **The arenas:**
+   - `arenas/duel2v2/arena.conf` with `#include arenas/(default)/arena.conf` and
+     `[Team] DesiredTeams = 2`.
+   - In `arenas/escort/arena.conf`, uncomment `[ Lua ] Modules = escort` and the
+     `[ escort ]` route lines, and add `MatchType = escort` under `[ escort ]` and
+     `[Team] MaxFrequency = 102`, so the arena holds one match at a time. Escort's setup
+     counts toward the queue's time limit, so leave room for it and the round.
+4. **The pack:** `prepare-zone.sh --packs ../oss-client/examples` already offers
+   `example.matchmaking`, the pack the module serves by default.
+5. **Staff:** `?mm` (queues, ratings, cancelling a match, clearing holds) needs a staff
+   group, and `conf/staff.conf` gives one only to a name that logged in with its own
+   password. Append the line `deploy/test-zone/passwd-hash.sh <name>` prints to
+   `conf/passwd.conf`, and give the name `sysop` (or a group with `cmd_mm` and
+   `matchmaking_admin`) in `staff.conf`.
+
+Restart the zone. Players type `?next 2v2` in `duel2v2` (or `?next escort-2v2` in
+`escort`), then `?ready`. A client with the pack sees the queue, the match card and the
+rating changes in its window and hears the sounds; a classic client gets the same as chat
+lines.
+
+**What to check:**
+- **The match:** found, the ready check, the countdown, play, and the end with the winner.
+  Then `?mm rating <name> <group>` shows each player's new mean, uncertainty and placement
+  count.
+- **A lag-out and a sub:** a player who disconnects has `ReturnSeconds` to come back and
+  `?return`. After that their slot is open, anyone in the arena may `?sub` into it, and the
+  player who left is held 5 minutes (`?next` says how long is left).
+- **A match falling through:** a player who doesn't `?ready` in time cancels the match, the
+  others go back to the queue, and that player is held 3 minutes.
+
+Ratings, matches and holds are kept in `data/matchmaking.db`. Stop the zone and move the
+file aside to start them afresh.
 
 ## Remove it
 

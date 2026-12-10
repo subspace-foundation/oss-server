@@ -637,6 +637,23 @@ fn holders_are_spared_repeated_lines_but_not_the_rest() {
     assert!(h.take(a).heard("ready"));
 }
 
+/// A match found with everyone already in its arena: the pack's card says
+/// so, and only the classic player hears it in chat.
+#[test]
+fn holders_in_the_arena_are_spared_the_match_found_line() {
+    let mut h = H::new();
+    let a = h.join("ace-pilot", true, "duel");
+    let c = h.join("comet-pilot", false, "duel");
+    h.join_queue(a, "duel");
+    h.say(c, "?next duel");
+    h.seconds(1);
+    let got_a = h.take(a);
+    let got_c = h.take(c);
+    assert!(got_c.heard("Match found"), "{:?}", got_c.chat);
+    assert!(!got_a.heard("Match found"), "{:?}", got_a.chat);
+    assert!(!got_a.matches().is_empty(), "the card");
+}
+
 #[test]
 fn a_full_match_is_sent_within_one_frame() {
     let mut h = H::new();

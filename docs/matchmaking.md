@@ -14,7 +14,7 @@ Players use the commands below. A matchmaking pack, which speaks the `matchmakin
 4. **Playing.** The queue's game mode runs the match.
 5. **End.**
    - The mode reports the winner, and the result is rated.
-   - If the queue's `TimeLimitSeconds` runs out first, the game mode may break the tie and name a winner (rated). Otherwise the match ends as a draw that isn't rated.
+   - If the queue's `TimeLimitSeconds` runs out first (it counts from the countdown's end, so a game mode's own setup, such as Escort's, uses part of it), the game mode may break the tie and name a winner (rated). Otherwise the match ends as a draw that isn't rated.
    - If every player has left and none comes back within `ReturnSeconds`, the match ends as a forfeit that isn't rated.
 
 **If the match falls through before play** (a player didn't arrive, didn't ready, or left), those players are held. Everyone else goes back to their old place in the queue.
@@ -53,7 +53,7 @@ Database = data/matchmaking.db ; ratings, matches and holds, relative to the zon
 [Queue.2v2]
 Description = Two on two.   ; up to 32 bytes
 Teams = 2                   ; 2–4
-TeamSize = 2                ; 1–8, at most 16 players in all
+TeamSize = 2                ; 1–8 (default 1), at most 16 players in all
 Arena = 2v2                 ; default: the queue's name
 Mode = team_versus          ; the game mode that plays it (the default)
 Solo = 1                    ; players may search alone
@@ -92,7 +92,7 @@ A queue name is 1–16 bytes. A queue with a bad setting is skipped, with a warn
 
 **Ratings:** OpenSkill ratings, kept per rating group (a queue's `RatingGroup`).
 - Updated when a rated match ends: a win, or a time limit the mode breaks. Draws, forfeits and cancelled matches aren't rated.
-- **Displayed rating:** 500-based, at least 100. It is shown once a player has played 5 matches in the season; until then, `?mm rating` shows how many of the 5 they've played.
+- **Displayed rating:** 500 + 20 × (mean − 3 × uncertainty), rounded, at least 100, so a new player shows about 500. It is shown once a player has played 5 matches in the season; until then, `?mm rating` shows how many of the 5 they've played.
 - **Decay:** a player's uncertainty grows with the time since their last rated match, which lowers the displayed rating; their mean stays.
 - **Seasons:** off unless the group is in `MonthlySeasons`, which starts a new season on the first of each month (UTC). Staff start one by hand with `?mm season new <group>`. A new season keeps each player's mean, raises their uncertainty and starts their 5 placement matches again.
 - **Substitutes:** each slot counts once in its team's strength, as the time-weighted mix of the players who held it. A player who played a share of the match counts for that share of their mean and of their variance, so their rating changes by that share of a full match's change. Under 1% of the match, it doesn't change.
@@ -133,7 +133,7 @@ Other modules may add `?mm` subcommands; `?mm` with an unknown one lists them al
 
 **Permissions:**
 - Like any command, each needs its `cmd_<name>` permission in `conf/groupdef.conf`.
-- `?mm` also needs the `matchmaking_admin` capability.
+- `?mm` also needs the `matchmaking_admin` capability. A staff group from `conf/staff.conf` applies only to a player who logged in with their own password, not with a zone password (see [the test zone](test-zone.md#matchmaking)).
 - The sample zone's `groupdef.dir/default` gives every player the player commands, and `groupdef.dir/mod` gives moderators and up `cmd_mm` and `matchmaking_admin`.
 
 **Groups searching:** when a group's members change, its searches stop and its members are told. A group can search only in a queue that takes groups, and only if it isn't larger than one team.
