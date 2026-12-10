@@ -198,7 +198,9 @@ impl Engine {
                     .collect::<oss_sandbox::mlua::Result<Vec<_>>>()?;
                 Ok((f, MultiValue::from_vec(args)))
             });
-            let s = step(&self.script, outcome);
+            let mut s = step(&self.script, outcome);
+            // a match the handler finished gets its on_end now
+            self.mm_after(&mut s, now_ms);
             effects.extend(s.effects);
             match s.result {
                 Ok(v) => {
@@ -247,6 +249,7 @@ impl Engine {
             s.effects.push(Out::HandlerError(f.class));
         }
         s.result = Ok(Vec::new());
+        self.mm_after(&mut s, now_ms);
         s
     }
 
@@ -272,13 +275,18 @@ impl Engine {
     /// Calls a global function (the vectors' `call` step).
     pub fn call(&mut self, name: &str, args: &[Value], now_ms: u64) -> Step {
         let outcome = self.script.call(name, args, now_ms);
-        step(&self.script, outcome)
+        let mut s = step(&self.script, outcome);
+        self.mm_after(&mut s, now_ms);
+        s
     }
 
-    /// Moves host time to `now_ms`, running due timers.
+    /// Moves host time to `now_ms`, running due timers, then the `on_end`s
+    /// of the matches they finished.
     pub fn advance_to(&mut self, now_ms: u64) -> Step {
         let outcome = self.script.advance_to(now_ms);
-        step(&self.script, outcome)
+        let mut s = step(&self.script, outcome);
+        self.mm_after(&mut s, now_ms);
+        s
     }
 
     /// Reloads the module with new source. The new main chunk runs first;
