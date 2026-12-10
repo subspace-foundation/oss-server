@@ -76,6 +76,25 @@ add their key after a comma. To trust only your own, replace the list. An
 empty `Keys =` trusts no one, so no bundle installs. An entry that is not a
 key is ignored, with a warning in the log.
 
+### Pack-only features
+
+A bundle may be only a pack, with no module (feature-bundle 0.3.0): a
+client-side feature such as a HUD. It goes through the same fetch, signature,
+checks and journal as any bundle, but nothing runs on the server:
+
+- **Installing** copies its pack into `packs/` and lists it in the chosen
+  arenas, or zone-wide in the default arena, Required or Optional as the
+  install asks. Players who are online hear of it at once.
+- **It has no settings**: a setting given to it is `bad_settings`.
+- **Updating** lists the new pack where the old one was, Required or
+  Optional as before. An update to a version with a module is checked as an
+  install is. An update that drops an installed module is refused
+  (`module_changed`).
+- **Removing** takes the pack off every list. The archive stays in `packs/`
+  until the next start, as for any feature.
+- `list_features` reports each arena `running` or `stopped`, as the arena
+  is, and `feature_log` has no lines.
+
 ### Features for arena owners
 
 By default (`[Features] OwnerMay = none`) only `zonelink_features` lets a

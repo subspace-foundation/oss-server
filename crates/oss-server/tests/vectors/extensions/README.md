@@ -39,9 +39,7 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `ready.arena_changes`, which `oss_server::modules::zonelink::writes`
   implements;
   `tests/zonelink_vectors.rs` runs them, and the arena owners' feature ops
-  run in `tests/zonelink_features_vectors.rs`. `features.json` stays at the
-  0.2.1 copy until the zone supports pack-only feature bundles (zone-link
-  0.2.2), whose cases that commit adds.
+  run in `tests/zonelink_features_vectors.rs`.
 - `hill/messages.json` (copied from the spec branch adding hill 0.1.0, draft):
   `decode` and `encode`, which `oss_server::modules::hill::codec` implements;
   `tests/hill.rs` runs them and checks the case count.
@@ -99,9 +97,9 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `feature-bundle/owner.json` from the later commit `a0d76091045fdec19231ed37a5bf845229f727ca`): the owner
   feature ops, arena-only packs and the `[owner]` table.
   `tests/zonelink_features_vectors.rs` runs the zone-link ones against a
-  real zone and `tests/features_vectors.rs` the feature-bundle ones. The
-  `features.json` cases that install pack-only bundles are skipped by name,
-  and `settings/run-bad-manifest` (written before lua-server-api 0.9.0,
+  real zone and `tests/features_vectors.rs` the feature-bundle ones, the
+  pack-only bundles' cases (feature-bundle 0.3.0, zone-link 0.2.2) included.
+  `settings/run-bad-manifest` (written before lua-server-api 0.9.0,
   which this server implements) is skipped in `tests/lua_vectors.rs`.
 - `zone-link/arenas.json`, `owner-features.json` and `owner-packs.json`,
   `feature-bundle/owner.json`, and the fixtures they name in

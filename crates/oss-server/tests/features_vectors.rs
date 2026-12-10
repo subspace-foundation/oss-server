@@ -1,9 +1,6 @@
 //! The feature-bundle conformance vectors (`parse_feature`, `check_feature`,
 //! `verify_signature`, `resolve` and `migrate`, vendored in
 //! `tests/vectors/extensions/`) against `oss_server::modules::features::bundle`.
-//!
-//! Pack-only bundles (feature-bundle 0.3.0) are not taken yet (oss-server
-//! issue 185): their cases are skipped by name, [`PACK_ONLY`].
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -11,17 +8,6 @@ use std::path::PathBuf;
 use oss_server::modules::features::bundle::{self, Feature, OwnerNum, Problem, ZoneView};
 use oss_server::modules::pack_archive;
 use serde_json::{Value, json};
-
-/// The cases of a pack-only bundle, a feature-bundle 0.3.0 addition this
-/// zone does not take yet: it still refuses a bundle with no module and no
-/// native server half (`no_server_half`, with the 0.2.0 message).
-const PACK_ONLY: &[&str] = &[
-    // manifest.json and archive.json
-    "pack-only",
-    "no-server-half",
-    // owner.json: a pack-only bundle's [owner] settings
-    "owner-pack-only-settings",
-];
 
 fn vectors(name: &str) -> (Vec<Value>, PathBuf) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/extensions");
@@ -137,19 +123,13 @@ fn parse_case(c: &Value) -> Value {
     }
 }
 
-/// Runs a file's `parse_feature` and `check_feature` cases, skipping the
-/// pack-only ones; returns how many it skipped.
-fn run_bundle_cases(name: &str, count: usize) -> usize {
+/// Runs a file's `parse_feature` and `check_feature` cases.
+fn run_bundle_cases(name: &str, count: usize) {
     let (cases, fixtures) = vectors(name);
     assert_eq!(cases.len(), count, "{name} case count");
     let mut bad = Vec::new();
-    let mut skipped = 0;
     for c in &cases {
         let id = c["id"].as_str().expect("id");
-        if PACK_ONLY.contains(&id) {
-            skipped += 1;
-            continue;
-        }
         let got = match c["op"].as_str().expect("op") {
             "parse_feature" => parse_case(c),
             "check_feature" => check_case(c, &fixtures),
@@ -158,7 +138,6 @@ fn run_bundle_cases(name: &str, count: usize) -> usize {
         check(&mut bad, id, &got, &c["expect"]["ok"]);
     }
     report(&bad);
-    skipped
 }
 
 #[test]
@@ -174,20 +153,6 @@ fn archive_vectors() {
 #[test]
 fn owner_vectors() {
     run_bundle_cases("owner.json", 24);
-}
-
-#[test]
-fn every_pack_only_case_is_named_once() {
-    // pack-only is in both manifest.json and archive.json
-    let mut named = 0;
-    for (f, n) in [
-        ("manifest.json", 57),
-        ("archive.json", 41),
-        ("owner.json", 24),
-    ] {
-        named += run_bundle_cases(f, n);
-    }
-    assert_eq!(named, PACK_ONLY.len() + 1);
 }
 
 fn check_case(c: &Value, fixtures: &std::path::Path) -> Value {
