@@ -20,6 +20,7 @@ use oss_server::modules::bots::{self, BotProcess, Launch, Launcher, PACK_ID};
 use oss_server::modules::core as core_mod;
 use oss_server::modules::directory;
 use oss_server::modules::pack_archive;
+use oss_server::modules::zonelink::botops::{Senses, Skill};
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId, PlayerStatus, Ship};
 use oss_server::runtime::ServerBuilder;
@@ -732,6 +733,8 @@ fn the_pass_goes_in_the_environment_not_on_the_command_line() {
         behaviour: Behaviour::Idle,
         route: None,
         region: None,
+        skill: Skill::Normal,
+        senses: Senses::Human,
     };
     let args = bots::launch_args(&launch);
     assert!(
@@ -742,7 +745,10 @@ fn the_pass_goes_in_the_environment_not_on_the_command_line() {
     let at = args.iter().position(|a| a == "--arena").unwrap();
     assert_eq!(args[at + 1], "-x");
 
-    let mut launcher = bots::ProgramLauncher { program: script };
+    let mut launcher = bots::ProgramLauncher {
+        program: script,
+        takes: None,
+    };
     let mut child = launcher.start(&launch).expect("the script starts");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while child.running() && std::time::Instant::now() < deadline {
@@ -759,6 +765,187 @@ fn the_pass_goes_in_the_environment_not_on_the_command_line() {
     );
     let at = lines.iter().position(|l| *l == "arg --arena").unwrap();
     assert_eq!(lines[at + 1], "arg -x");
+}
+
+/// The real launcher asks the program's `--help` once and passes only the
+/// newer flags it lists: an `oss-bot` without `--skill` still starts.
+#[cfg(unix)]
+#[test]
+fn the_program_gets_only_the_flags_its_help_lists() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp_zone(false, "");
+    let out = dir.0.join("seen.txt");
+    let asked = dir.0.join("asked.txt");
+    let script = dir.0.join("fake-bot.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = --help ]; then echo help >> '{}'; printf '  --senses <how>         human or machine\\n'; exit 0; fi\nfor a in \"$@\"; do printf 'arg %s\\n' \"$a\"; done > '{}'\n",
+            asked.display(),
+            out.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut launch = Launch {
+        server: "127.0.0.1:5000".parse().unwrap(),
+        name: "Kestrel".into(),
+        password: "invented-pass-0123".into(),
+        arena: "0".into(),
+        ship: 3,
+        behaviour: Behaviour::Roam,
+        route: None,
+        region: None,
+        skill: Skill::Hard,
+        senses: Senses::Machine,
+    };
+    let mut launcher = bots::ProgramLauncher {
+        program: script,
+        takes: None,
+    };
+    let seen = |launcher: &mut bots::ProgramLauncher, l: &Launch| {
+        let _ = std::fs::remove_file(&out);
+        let mut child = launcher.start(l).expect("the script starts");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while child.running() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        std::fs::read_to_string(&out).expect("the script ran")
+    };
+    let first = seen(&mut launcher, &launch);
+    assert!(first.contains("arg --senses\narg machine\n"), "{first}");
+    assert!(!first.contains("--skill"), "{first}");
+    launch.senses = Senses::Human;
+    let second = seen(&mut launcher, &launch);
+    assert!(second.contains("arg --senses\narg human\n"), "{second}");
+    assert_eq!(
+        std::fs::read_to_string(&asked).unwrap(),
+        "help\n",
+        "asked once"
+    );
+    assert_eq!(
+        bots::Takes::from_help("  --skill <level>  easy\n  --senses <how>"),
+        bots::Takes::ALL
+    );
+    let all = bots::launch_args(&launch);
+    let at = all.iter().position(|a| a == "--skill").unwrap();
+    assert_eq!(all[at + 1..], ["hard", "--senses", "human"]);
+}
+
+/// Skill and senses over the zone link (zone-link 0.11.0 and 0.12.0): the
+/// zone's defaults and highest from `[Bots]`, each bot's own capped to
+/// them, the program started with what the bot plays at, and a changed
+/// skill starting it again.
+#[test]
+fn skill_and_senses_over_the_zone_link() {
+    let dir = temp_zone(false, "");
+    let w = |p: &str, data: &[u8]| {
+        let p = dir.0.join(p);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, data).expect("write");
+    };
+    w(
+        "conf/global.conf",
+        format!(
+            "[Packs]\nOptional = {PACK_ID} 2.0.0\n[Bots]\nServer = 127.0.0.1:5000\nIdleLeave = 600\nSkill = easy\nMaxSkill = hard\nSenses = machine\n[Arenas]\nOwnerWrites = bots\n"
+        )
+        .as_bytes(),
+    );
+    w(
+        "conf/groupdef.conf",
+        b"[default]\ncmd_go\n[sysop]\ncmd_go\nzonelink_arenas\n",
+    );
+    w("conf/staff.conf", b"[(global)]\nzone op = sysop\n");
+    w("arena-templates/default/arena.conf", b"[Misc]\nA = 1\n");
+    // an arena of the zone's that allows no machine senses
+    w("arenas/calm/arena.conf", b"[Bots]\nAllowMachine = off\n");
+    let mut h = H::with(&dir, &["arenaown"]);
+    let bindings: std::collections::BTreeMap<String, String> = [("b_op", "zone op")]
+        .map(|(b, n)| (b.to_owned(), n.to_owned()))
+        .into();
+    let scopes = ["read".to_owned(), "arenas".to_owned()];
+    let ask = |h: &mut H, op: &str, args: serde_json::Value| {
+        let args: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_value(args).expect("args");
+        let (res, _) =
+            bots::link_answer(&mut h.zone, &bindings, &scopes, 0, "r", op, "b_op", &args);
+        let res = serde_json::to_value(res).expect("res");
+        assert!(res["error"].is_null(), "{res}");
+        res["ok"].clone()
+    };
+    let op = h.join("zone op", true);
+    h.go(op, 8, "duel");
+    let ok = ask(
+        &mut h,
+        "set_bots",
+        serde_json::json!({"name": "duel", "changes": [
+            {"do": "add", "bot": "Plain", "ship": 1, "behaviour": "roam", "team": 1, "priority": 5},
+            {"do": "add", "bot": "Ace", "ship": 2, "behaviour": "roam", "team": 1, "priority": 5,
+             "skill": "expert", "senses": "human"},
+        ]}),
+    );
+    assert_eq!(
+        ok["skills"],
+        serde_json::json!({"default": "easy", "max": "hard"})
+    );
+    assert_eq!(
+        ok["senses"],
+        serde_json::json!({"default": "machine", "machine": true})
+    );
+    assert!(ok["bots"][0].get("skill").is_none(), "{ok}");
+    assert_eq!(ok["bots"][1]["skill"], "hard", "capped to the highest");
+    assert_eq!(ok["bots"][1]["senses"], "human");
+    let plain = h.started.get(0).0;
+    assert_eq!((plain.skill, plain.senses), (Skill::Easy, Senses::Machine));
+    let ace = h.started.get(1).0;
+    assert_eq!((ace.skill, ace.senses), (Skill::Hard, Senses::Human));
+
+    // a set without skill or senses starts nothing again
+    ask(
+        &mut h,
+        "set_bots",
+        serde_json::json!({"name": "duel", "changes": [
+            {"do": "set", "bot": "plain", "team": 1, "priority": 6},
+        ]}),
+    );
+    assert!(h.started.get(0).1.load(Ordering::SeqCst));
+    assert_eq!(h.started.len(), 2);
+    // a changed skill: the program stops, and the bot comes back with it
+    let ok = ask(
+        &mut h,
+        "set_bots",
+        serde_json::json!({"name": "duel", "changes": [
+            {"do": "set", "bot": "plain", "team": 1, "priority": 6, "skill": "hard"},
+        ]}),
+    );
+    assert_eq!(ok["bots"][0]["skill"], "hard", "{ok}");
+    assert!(!h.started.get(0).1.load(Ordering::SeqCst), "stopped");
+    h.tick(1600);
+    assert_eq!(h.started.len(), 3, "back with a new program");
+    let again = h.started.get(2).0;
+    assert_eq!((again.name.as_str(), again.skill), ("Plain", Skill::Hard));
+
+    // machine senses where the arena allows none are human
+    h.go(op, 8, "calm");
+    let ok = ask(
+        &mut h,
+        "set_bots",
+        serde_json::json!({"name": "calm", "changes": [
+            {"do": "add", "bot": "Quiet", "ship": 1, "behaviour": "roam", "team": 1, "priority": 5,
+             "senses": "machine"},
+        ]}),
+    );
+    assert_eq!(
+        ok["senses"],
+        serde_json::json!({"default": "human", "machine": false})
+    );
+    assert_eq!(ok["bots"][0]["senses"], "human");
+    let quiet = h.started.get(3).0;
+    assert_eq!(
+        (quiet.name.as_str(), quiet.senses),
+        ("Quiet", Senses::Human)
+    );
 }
 
 /// The match-size test zone: an arena that keeps its bots, and a staff pilot.
@@ -1157,9 +1344,11 @@ fn each_behaviour_is_its_flags() {
         behaviour: Behaviour::Idle,
         route: None,
         region: None,
+        skill: Skill::Normal,
+        senses: Senses::Human,
     };
     let tail = |l: &Launch| {
-        let a = bots::launch_args(l);
+        let a = bots::launch_args_taking(l, bots::Takes::default());
         let at = a.iter().position(|x| x == "--no-extensions").unwrap();
         a[at + 1..].to_vec()
     };

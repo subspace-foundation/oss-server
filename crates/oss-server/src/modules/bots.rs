@@ -59,6 +59,20 @@
 //! `roam` flies about, `chase`, `patrol` (a route of waypoints) and `guard`
 //! (a map region) as the spec says.
 //!
+//! **Skill and senses.** Each bot plays at a skill (`easy`, `normal`,
+//! `hard`, `expert`) and has senses (`human`, a player's, or `machine`, the
+//! bot at its fastest), its own or else its arena's: `Bots:Skill` (default
+//! `normal`) and `Bots:Senses` (default `human`), each arena or global. An
+//! arena holds its bots to `Bots:MaxSkill` (default `expert`), and
+//! `Bots:AllowMachine = off` gives every bot there human senses. A bot asked
+//! for more gets the most allowed, which is not an error. The program gets
+//! them as `--skill` and `--senses`; a changed skill or senses takes effect
+//! by starting the bot's program again. The module asks the program for its
+//! `--help` once and passes each flag only when the help lists it, so an
+//! older `oss-bot` still starts. Skill and senses come from the zone link
+//! (zone-link 0.11.0 and 0.12.0) for now: the pack's messages carry them
+//! from bots 0.3.0 and 0.4.0, which this module doesn't speak yet.
+//!
 //! **Leaving.** `REMOVE_REQ` and `REMOVE_ALL_REQ` stop the program and take
 //! the bot out, waiting or not. A bot also goes when its program ends, when
 //! it never logs in, and when its arena has had no pilot for
@@ -92,6 +106,10 @@
 //! Window = 10
 //! Pause = 10
 //! IdleLeave = 60
+//! Skill = normal          ; easy, normal, hard or expert
+//! MaxSkill = expert
+//! Senses = human          ; human or machine
+//! AllowMachine = on
 //! ```
 
 use std::collections::VecDeque;
@@ -120,7 +138,7 @@ use super::core::{Action, Auth, AuthData, LoginRequest, PlayerAction, auth_code,
 use super::extension::{self, ExtensionData};
 use super::game::{self, ShipFreqChange};
 use super::zonelink::arenas::{ArenaWorld, Event};
-use super::zonelink::botops::{self, BotWorld};
+use super::zonelink::botops::{self, BotWorld, Senses, SensesPolicy, Skill, Skills};
 use super::zonelink::proto::{ErrorObj, Frame};
 
 /// The packs served when `Bots:Packs` is not set.
@@ -189,6 +207,80 @@ pub struct Launch {
     pub route: Option<Vec<Waypoint>>,
     /// For `guard`: its map region.
     pub region: Option<String>,
+    /// How well it plays (`--skill`).
+    pub skill: Skill,
+    /// How it takes in the arena (`--senses`).
+    pub senses: Senses,
+}
+
+/// Which of the newer flags a bot program takes, as its `--help` lists
+/// them: an older `oss-bot` refuses a flag it doesn't know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Takes {
+    /// `--skill`.
+    pub skill: bool,
+    /// `--senses`.
+    pub senses: bool,
+}
+
+impl Takes {
+    /// Every flag.
+    pub const ALL: Takes = Takes {
+        skill: true,
+        senses: true,
+    };
+
+    /// What a program's `--help` says it takes.
+    pub fn from_help(help: &str) -> Self {
+        Self {
+            skill: help.contains("--skill "),
+            senses: help.contains("--senses "),
+        }
+    }
+}
+
+/// How long a bot program's `--help` may take.
+const HELP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Runs `program --help` and reads which flags it takes; none when it
+/// doesn't answer in 3 seconds.
+pub fn probe(program: &std::path::Path) -> Takes {
+    use std::io::Read;
+    let child = std::process::Command::new(program)
+        .arg("--help")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(target: "bots", program = %program.display(), "can't ask the bot program what it takes: {e}");
+            return Takes::default();
+        }
+    };
+    let deadline = std::time::Instant::now() + HELP_WAIT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                tracing::warn!(target: "bots", program = %program.display(), "the bot program's --help didn't answer: passing it neither --skill nor --senses");
+                return Takes::default();
+            }
+        }
+    }
+    let mut help = String::new();
+    if let Some(mut out) = child.stdout.take() {
+        let _ = out.read_to_string(&mut help);
+    }
+    let takes = Takes::from_help(&help);
+    tracing::info!(target: "bots", program = %program.display(), skill = takes.skill, senses = takes.senses, "the bot program's flags");
+    takes
 }
 
 /// A running bot program.
@@ -210,6 +302,9 @@ pub trait Launcher: Send {
 pub struct ProgramLauncher {
     /// The program.
     pub program: PathBuf,
+    /// Which newer flags it takes: `None` until the first bot, when the
+    /// launcher asks it ([`probe`]).
+    pub takes: Option<Takes>,
 }
 
 struct Child(std::process::Child);
@@ -233,8 +328,10 @@ impl Drop for Child {
 
 impl Launcher for ProgramLauncher {
     fn start(&mut self, l: &Launch) -> Result<Box<dyn BotProcess>, String> {
+        let takes = *self.takes.get_or_insert_with(|| probe(&self.program));
         let mut cmd = std::process::Command::new(&self.program);
-        cmd.args(launch_args(l)).env(PASS_ENV, &l.password);
+        cmd.args(launch_args_taking(l, takes))
+            .env(PASS_ENV, &l.password);
         cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
@@ -251,8 +348,13 @@ impl Launcher for ProgramLauncher {
 /// `--manoeuvre stationary` (idle), `--fly` (roam), `--chase`, `--patrol
 /// x,y;x,y` or `--guard <region>`. The wire's waypoints are tiles; oss-bot's
 /// `--patrol` takes pixels, so each goes as its tile's centre
-/// (`16 * tile + 8`).
+/// (`16 * tile + 8`). Then `--skill <level>` and `--senses <how>`.
 pub fn launch_args(l: &Launch) -> Vec<String> {
+    launch_args_taking(l, Takes::ALL)
+}
+
+/// [`launch_args`], with only the newer flags the program takes.
+pub fn launch_args_taking(l: &Launch, takes: Takes) -> Vec<String> {
     let mut a: Vec<String> = [
         "--server",
         &l.server.to_string(),
@@ -283,6 +385,12 @@ pub fn launch_args(l: &Launch) -> Vec<String> {
         Behaviour::Guard => {
             a.extend(["--guard".into(), l.region.clone().unwrap_or_default()]);
         }
+    }
+    if takes.skill {
+        a.extend(["--skill".into(), l.skill.name().into()]);
+    }
+    if takes.senses {
+        a.extend(["--senses".into(), l.senses.name().into()]);
     }
     a
 }
@@ -321,6 +429,10 @@ struct Bot {
     priority: u8,
     route: Option<Vec<Waypoint>>,
     region: Option<String>,
+    /// Its own skill; `None` plays at the arena's.
+    skill: Option<Skill>,
+    /// Its own senses; `None` has the arena's.
+    senses: Option<Senses>,
     /// The player whose `ADD_REQ` added it, for the per-player limit.
     by: String,
     stage: Stage,
@@ -402,6 +514,76 @@ fn arena_int(zone: &Zone, arena: ArenaId, key: &str, d: i32, lo: i32, hi: i32) -
         .get(arena)
         .map_or(d, |a| a.cfg.get_int("Bots", key, d))
         .clamp(lo, hi)
+}
+
+/// An arena's `[Bots]` text setting, else the global one.
+fn arena_text(zone: &Zone, arena: Option<ArenaId>, key: &str) -> Option<String> {
+    arena
+        .and_then(|a| zone.arenas.get(a))
+        .and_then(|a| a.cfg.get("Bots", key))
+        .or_else(|| zone.cfg.global().get("Bots", key))
+        .map(str::to_owned)
+}
+
+/// `on`, `yes`, `true` or `1`, and their opposites; `None` for anything else.
+fn switch(v: &str) -> Option<bool> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "on" | "yes" | "true" | "1" => Some(true),
+        "off" | "no" | "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// An arena's skill levels: `Bots:Skill` and `Bots:MaxSkill`, arena or
+/// global (the zone's own for `None`). A value that is no level is the
+/// default (the module warns of it when it loads).
+pub fn arena_skills(zone: &Zone, arena: Option<ArenaId>) -> Skills {
+    let d = Skills::default();
+    let level = |key: &str, d: Skill| {
+        arena_text(zone, arena, key)
+            .and_then(|v| Skill::parse(&v))
+            .unwrap_or(d)
+    };
+    let max = level("MaxSkill", d.max);
+    Skills {
+        default: level("Skill", d.default).min(max),
+        max,
+    }
+}
+
+/// An arena's senses: `Bots:Senses` and `Bots:AllowMachine`, arena or
+/// global (the zone's own for `None`).
+pub fn arena_senses(zone: &Zone, arena: Option<ArenaId>) -> SensesPolicy {
+    let d = SensesPolicy::default();
+    let default = arena_text(zone, arena, "Senses")
+        .and_then(|v| Senses::parse(&v))
+        .unwrap_or(d.default);
+    let machine = arena_text(zone, arena, "AllowMachine")
+        .and_then(|v| switch(&v))
+        .unwrap_or(d.machine);
+    SensesPolicy::new(default, machine)
+}
+
+/// Warns of a global skill or senses setting the module doesn't read.
+fn check_settings(zone: &Zone) {
+    let g = zone.cfg.global();
+    for key in ["Skill", "MaxSkill"] {
+        if let Some(v) = g.get("Bots", key)
+            && Skill::parse(v).is_none()
+        {
+            tracing::warn!(target: "bots", "Bots:{key} {v:?} is not easy, normal, hard or expert: using the default");
+        }
+    }
+    if let Some(v) = g.get("Bots", "Senses")
+        && Senses::parse(v).is_none()
+    {
+        tracing::warn!(target: "bots", "Bots:Senses {v:?} is not human or machine: using human");
+    }
+    if let Some(v) = g.get("Bots", "AllowMachine")
+        && switch(v).is_none()
+    {
+        tracing::warn!(target: "bots", "Bots:AllowMachine {v:?} is not on or off: using on");
+    }
 }
 
 fn global_int(zone: &Zone, key: &str, d: i32, lo: i32, hi: i32) -> i32 {
@@ -616,8 +798,10 @@ fn launch(zone: &mut Zone, l: &Launch) -> Result<Box<dyn BotProcess>, String> {
         let Some(program) = program(zone) else {
             return Err("no bot program: set Bots:Program".into());
         };
-        zone.res
-            .insert(LauncherSlot(Some(Box::new(ProgramLauncher { program }))));
+        zone.res.insert(LauncherSlot(Some(Box::new(ProgramLauncher {
+            program,
+            takes: None,
+        }))));
     }
     let slot = zone.res.get_mut::<LauncherSlot>().expect("just set");
     slot.0.as_mut().expect("just set").start(l)
@@ -627,6 +811,12 @@ fn launch(zone: &mut Zone, l: &Launch) -> Result<Box<dyn BotProcess>, String> {
 fn start(zone: &mut Zone, i: usize) -> Result<(), String> {
     let server = server_addr(zone).ok_or("no address for bots to connect to: set Bots:Server")?;
     let password = new_pass();
+    let (arena, asked_skill, asked_senses) = {
+        let b = &bots(zone).list[i];
+        (b.arena, b.skill, b.senses)
+    };
+    let skill = arena_skills(zone, Some(arena)).of(asked_skill);
+    let senses = arena_senses(zone, Some(arena)).of(asked_senses);
     let l = {
         let b = &bots(zone).list[i];
         Launch {
@@ -638,6 +828,8 @@ fn start(zone: &mut Zone, i: usize) -> Result<(), String> {
             behaviour: b.behaviour,
             route: b.route.clone(),
             region: b.region.clone(),
+            skill,
+            senses,
         }
     };
     let process = launch(zone, &l)?;
@@ -833,6 +1025,8 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
         priority: ask.priority,
         route: ask.route,
         region,
+        skill: None,
+        senses: None,
         by,
         stage: Stage::Waiting { back: None },
         pass: None,
@@ -881,6 +1075,47 @@ fn on_set(zone: &mut Zone, arena: ArenaId, name: &str, team: u16, priority: u8) 
         game::set_ship_and_freq(zone, pid, ship, team);
     }
     code::DONE
+}
+
+/// Gives a bot its skill and senses as a `set` left them. When what it
+/// plays with changes and its program runs, it steps out and comes back
+/// with a new program that has them, as a waiting bot does.
+fn set_play(
+    zone: &mut Zone,
+    arena: ArenaId,
+    name: &str,
+    skill: Option<Skill>,
+    senses: Option<Senses>,
+) {
+    let Some(i) = bots(zone)
+        .list
+        .iter()
+        .position(|b| b.arena == arena && spec::same_name(&b.name, name))
+    else {
+        return;
+    };
+    let (skills, sensing) = (
+        arena_skills(zone, Some(arena)),
+        arena_senses(zone, Some(arena)),
+    );
+    let (before, running) = {
+        let b = &bots(zone).list[i];
+        (
+            (skills.of(b.skill), sensing.of(b.senses)),
+            matches!(b.stage, Stage::Joining | Stage::Playing),
+        )
+    };
+    {
+        let b = &mut bots(zone).list[i];
+        b.skill = skill;
+        b.senses = senses;
+    }
+    if !running || before == (skills.of(skill), sensing.of(senses)) {
+        return;
+    }
+    // out now; the placement that follows brings it back in 3 to 15
+    // seconds with a new program
+    park(zone, i);
 }
 
 fn on_match(zone: &mut Zone, arena: ArenaId, team: u16, size: u8) -> u8 {
@@ -1392,6 +1627,8 @@ fn entry(b: &Bot) -> botops::BotEntry {
             .as_ref()
             .map(|r| r.iter().map(|&(x, y)| [x, y]).collect()),
         region: b.region.clone(),
+        skill: b.skill,
+        senses: b.senses,
     }
 }
 
@@ -1470,6 +1707,8 @@ impl BotWorld for LinkBots<'_> {
             arena: arena_max,
             zone: total,
             player: (per > 0).then_some(per as u16),
+            skills: arena_skills(zone, id),
+            senses: arena_senses(zone, id),
         }
     }
 
@@ -1569,6 +1808,13 @@ fn apply_link(zone: &mut Zone, applied: &botops::Applied) -> Result<(), ErrorObj
                     continue;
                 };
                 tracing::info!(target: "bots", bot = %e.name, arena = %arena_name, ship = e.ship, team = e.team, priority = e.priority, by = %applied.by, "bot added over the zone link");
+                // its skill and senses as the checks left them: capped to
+                // what the arena allows
+                let placed = applied
+                    .bots
+                    .iter()
+                    .find(|b| spec::same_name(&b.name, &e.name));
+                let (skill, senses) = placed.map_or((None, None), |b| (b.skill, b.senses));
                 bots(zone).list.push(Bot {
                     name: e.name.clone(),
                     arena: id,
@@ -1582,6 +1828,8 @@ fn apply_link(zone: &mut Zone, applied: &botops::Applied) -> Result<(), ErrorObj
                         .as_ref()
                         .map(|r| r.iter().map(|&[x, y]| (x, y)).collect()),
                     region: e.region.clone(),
+                    skill,
+                    senses,
                     by: applied.by.clone(),
                     stage: Stage::Waiting { back: None },
                     pass: None,
@@ -1601,8 +1849,16 @@ fn apply_link(zone: &mut Zone, applied: &botops::Applied) -> Result<(), ErrorObj
                 bot,
                 team,
                 priority,
+                skill,
+                senses,
             } => {
                 on_set(zone, id, bot, *team, *priority);
+                let entry = applied.bots.iter().find(|b| spec::same_name(&b.name, bot));
+                if (skill.is_some() || senses.is_some())
+                    && let Some(entry) = entry
+                {
+                    set_play(zone, id, bot, entry.skill, entry.senses);
+                }
             }
             botops::BotChange::Match(m) => {
                 on_match(zone, id, m.team, m.size);
@@ -1675,6 +1931,7 @@ impl Module for BotsModule {
         zone.on::<ArenaAction>(me, Scope::Global, on_arena);
         zone.set_timer(me, SWEEP, SWEEP, sweep);
         check_offered(zone);
+        check_settings(zone);
         zone.res.insert(Served);
         Ok(())
     }

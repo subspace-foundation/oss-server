@@ -1,5 +1,6 @@
 //! The bot ops of zone-link 0.6.0: `list_bots` and `set_bots`, an arena's
-//! headless bots seen and managed from the site.
+//! headless bots seen and managed from the site; since 0.11.0 with each
+//! bot's skill and since 0.12.0 its senses (bots 0.3.0 and 0.4.0).
 //!
 //! This is the zone's side without the game: [`answer`] authorizes a
 //! request, checks a `set_bots` against the arena as a [`BotWorld`] shows
@@ -43,6 +44,143 @@ pub enum BotState {
     Waiting,
 }
 
+/// How well a bot plays (bots 0.3.0, Skill), lowest first. A bot without
+/// one plays at its arena's default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Skill {
+    /// 1.
+    Easy,
+    /// 2.
+    Normal,
+    /// 3.
+    Hard,
+    /// 4.
+    Expert,
+}
+
+impl Skill {
+    /// The level of this name.
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s.trim().to_ascii_lowercase().as_str() {
+            "easy" => Self::Easy,
+            "normal" => Self::Normal,
+            "hard" => Self::Hard,
+            "expert" => Self::Expert,
+            _ => return None,
+        })
+    }
+
+    /// Its name, as `oss-bot --skill` and the link take it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Easy => "easy",
+            Self::Normal => "normal",
+            Self::Hard => "hard",
+            Self::Expert => "expert",
+        }
+    }
+}
+
+/// How fast and how far a bot takes in the arena (bots 0.4.0, Senses). A
+/// bot without them has its arena's default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Senses {
+    /// A player's: late, with a reaction time, about a screen around it.
+    Human,
+    /// The bot at its fastest.
+    Machine,
+}
+
+impl Senses {
+    /// The senses of this name.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "human" => Some(Self::Human),
+            "machine" => Some(Self::Machine),
+            _ => None,
+        }
+    }
+
+    /// Their name, as `oss-bot --senses` and the link take it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Human => "human",
+            Self::Machine => "machine",
+        }
+    }
+}
+
+/// An arena's skill levels (`list_bots`' `skills`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Skills {
+    /// The level a bot without its own plays at.
+    pub default: Skill,
+    /// The highest a bot gets; a higher one asked for is lowered to it.
+    pub max: Skill,
+}
+
+impl Default for Skills {
+    fn default() -> Self {
+        Self {
+            default: Skill::Normal,
+            max: Skill::Expert,
+        }
+    }
+}
+
+impl Skills {
+    /// The level a bot asked for `asked` plays at.
+    pub fn of(self, asked: Option<Skill>) -> Skill {
+        asked.unwrap_or(self.default).min(self.max)
+    }
+}
+
+/// An arena's senses (`list_bots`' `senses`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SensesPolicy {
+    /// The senses a bot without its own has; `human` when `machine` isn't
+    /// allowed.
+    pub default: Senses,
+    /// Whether the arena allows `machine`.
+    pub machine: bool,
+}
+
+impl Default for SensesPolicy {
+    fn default() -> Self {
+        Self {
+            default: Senses::Human,
+            machine: true,
+        }
+    }
+}
+
+impl SensesPolicy {
+    /// The policy as an arena has it: the default is `human` where
+    /// `machine` isn't allowed.
+    pub fn new(default: Senses, machine: bool) -> Self {
+        Self {
+            default: if machine { default } else { Senses::Human },
+            machine,
+        }
+    }
+
+    /// The senses a bot asked for `asked` has.
+    pub fn of(self, asked: Option<Senses>) -> Senses {
+        match asked.unwrap_or(self.default) {
+            Senses::Machine if !self.machine => Senses::Human,
+            s => s,
+        }
+    }
+
+    /// What a bot asked for `asked` keeps: `machine` where it isn't
+    /// allowed becomes `human`.
+    fn allowed(self, asked: Option<Senses>) -> Option<Senses> {
+        asked.map(|s| self.of(Some(s)))
+    }
+}
+
 /// One bot as the bot ops show it (spec: Bot entries).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BotEntry {
@@ -66,6 +204,12 @@ pub struct BotEntry {
     /// `guard`'s map region.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
+    /// Since 0.11.0: its own skill; `None` plays at the arena's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill: Option<Skill>,
+    /// Since 0.12.0: its own senses; `None` has the arena's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub senses: Option<Senses>,
 }
 
 /// A team's match size.
@@ -86,6 +230,11 @@ pub struct BotLimits {
     pub zone: u16,
     /// The most bots one player has added, if the zone states one.
     pub player: Option<u16>,
+    /// Since 0.11.0: the arena's default and highest skill.
+    pub skills: Skills,
+    /// Since 0.12.0: the arena's default senses, and whether it allows
+    /// `machine`.
+    pub senses: SensesPolicy,
 }
 
 /// A live arena's bots, as a [`BotWorld`] shows them.
@@ -112,7 +261,8 @@ pub enum BotChange {
     Remove(String),
     /// `remove_all`.
     RemoveAll,
-    /// `set`: a bot's new team and priority.
+    /// `set`: a bot's new team and priority, and its skill and senses
+    /// when given (`Some(None)` puts it back on the arena's default).
     Set {
         /// The bot.
         bot: String,
@@ -120,6 +270,10 @@ pub enum BotChange {
         team: u16,
         /// Its new priority.
         priority: u8,
+        /// Its new skill, if the change has one.
+        skill: Option<Option<Skill>>,
+        /// Its new senses, if the change has them.
+        senses: Option<Option<Senses>>,
     },
     /// `match`: a team's match size, 0 to remove it.
     Match(Match),
@@ -231,9 +385,46 @@ fn region(v: &Value) -> Option<String> {
 
 const BEHAVIOURS: &[&str] = &["idle", "roam", "chase", "patrol", "guard"];
 
+/// A change's `skill`: `None` when left out, `Some(None)` for `default`.
+/// Only a level's own name, in lower case.
+fn skill_of(o: &Map<String, Value>) -> Option<Option<Option<Skill>>> {
+    match o.get("skill") {
+        None => Some(None),
+        Some(v) => match v.as_str()? {
+            "default" => Some(Some(None)),
+            s if s == s.to_ascii_lowercase() => Some(Some(Some(Skill::parse(s)?))),
+            _ => None,
+        },
+    }
+}
+
+/// A change's `senses`, as [`skill_of`].
+fn senses_of(o: &Map<String, Value>) -> Option<Option<Option<Senses>>> {
+    match o.get("senses") {
+        None => Some(None),
+        Some(v) => match v.as_str()? {
+            "default" => Some(Some(None)),
+            s if s == s.to_ascii_lowercase() => Some(Some(Some(Senses::parse(s)?))),
+            _ => None,
+        },
+    }
+}
+
 /// One member of `changes`, with exactly the members its kind lists.
 fn change(v: &Value) -> Option<BotChange> {
-    let o = v.as_object()?;
+    let full = v.as_object()?;
+    // `add` and `set` may have `skill` (0.11.0) and `senses` (0.12.0); the
+    // other kinds never
+    let skill = skill_of(full)?;
+    let senses = senses_of(full)?;
+    let mut o = full.clone();
+    o.remove("skill");
+    o.remove("senses");
+    let extra = o.len() != full.len();
+    if extra && !matches!(o.get("do").and_then(Value::as_str), Some("add" | "set")) {
+        return None;
+    }
+    let o = &o;
     let has = |keys: &[&str]| o.len() == keys.len() && keys.iter().all(|k| o.contains_key(*k));
     let team = |k: &str| whole(&o[k], 0, u64::from(spec::MAX_TEAM)).map(|n| n as u16);
     let priority = || whole(&o["priority"], 1, 9).map(|n| n as u8);
@@ -275,6 +466,8 @@ fn change(v: &Value) -> Option<BotChange> {
                 by: String::new(),
                 route,
                 region,
+                skill: skill.flatten(),
+                senses: senses.flatten(),
             }))
         }
         "remove" if has(&["do", "bot"]) => Some(BotChange::Remove(bot()?)),
@@ -283,6 +476,8 @@ fn change(v: &Value) -> Option<BotChange> {
             bot: bot()?,
             team: team("team")?,
             priority: priority()?,
+            skill,
+            senses,
         }),
         "match" if has(&["do", "team", "size"]) => Some(BotChange::Match(Match {
             team: team("team")?,
@@ -339,6 +534,8 @@ fn list_json(
         "limits": {"arena": limits.arena, "zone": limits.zone, "player": limits.player},
         "zone_bots": zone_bots.len(),
         "your_bots": zone_bots.iter().filter(|b| b.2 == player).count(),
+        "skills": limits.skills,
+        "senses": limits.senses,
     })
 }
 
@@ -453,6 +650,10 @@ fn check_changes(
                 }
                 let mut b = b.clone();
                 b.by = player.to_owned();
+                // above the highest skill gets the highest, and machine
+                // senses where they aren't allowed human: not errors
+                b.skill = b.skill.map(|s| s.min(limits.skills.max));
+                b.senses = limits.senses.allowed(b.senses);
                 added.push(b.name.clone());
                 zone_bots.push((name.to_owned(), b.name.clone(), player.to_owned()));
                 arena.bots.push(b);
@@ -479,6 +680,8 @@ fn check_changes(
                 bot,
                 team,
                 priority,
+                skill,
+                senses,
             } => {
                 let Some(k) = find(&arena.bots, bot) else {
                     return Err(at(
@@ -488,6 +691,12 @@ fn check_changes(
                 };
                 arena.bots[k].team = *team;
                 arena.bots[k].priority = *priority;
+                if let Some(s) = skill {
+                    arena.bots[k].skill = s.map(|s| s.min(limits.skills.max));
+                }
+                if let Some(s) = senses {
+                    arena.bots[k].senses = limits.senses.allowed(*s);
+                }
                 set.push(arena.bots[k].name.clone());
             }
             BotChange::Match(m) => {
@@ -770,6 +979,8 @@ mod tests {
             by: "p".into(),
             route: None,
             region: None,
+            skill: None,
+            senses: None,
         };
         let mut bots = vec![
             bot("a", 9, BotState::Playing),

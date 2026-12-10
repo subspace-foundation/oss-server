@@ -62,9 +62,22 @@ A waiting bot is still listed, and still counts against the limits below.
 
 An arena with no pilot for `IdleLeave` seconds loses every bot, waiting ones too. The time counts from when the last pilot left, or from the first bot added. Spectators don't keep bots.
 
+## Skill and senses
+
+Each bot plays at a **skill**, `easy`, `normal`, `hard` or `expert`, and has **senses**, `human` (it learns what happens a little late, reacts after a moment and sees about a screen around it, as a player does) or `machine` (the bot at its fastest). Either way it never knows what a client in its place wouldn't be sent or shown. A bot has its own skill and senses, or follows its arena's.
+
+| Setting | Where | Default | Meaning |
+|---|---|---|---|
+| `Bots:Skill` | arena or global | `normal` | the skill of a bot without its own |
+| `Bots:MaxSkill` | arena or global | `expert` | the highest skill a bot gets in the arena; a bot asked for more gets this, which is not an error |
+| `Bots:Senses` | arena or global | `human` | the senses of a bot without its own |
+| `Bots:AllowMachine` | arena or global | `on` | `off`: every bot in the arena has human senses, and the default is `human` whatever `Senses` says |
+
+A value the module can't read is the default, with a warning when it loads. The settings are read each time a bot starts, so a changed arena default applies to its bots when they next start. A bot's own skill and senses come from the [creator site](#from-the-creator-site) for now: the pack's messages carry them from bots 0.3.0 and 0.4.0, which the module doesn't speak yet, so bots added from the pack follow the arena's. A changed skill or senses takes effect by starting the bot's program again: a playing bot steps out and comes back 3 to 15 seconds later.
+
 ## From the creator site
 
-With the [zone link](zone-link.md#bots) connected and scope `arenas` allowed, the site can list and manage an arena's bots too (`list_bots`, `set_bots`): staff whose global group has `zonelink_arenas` in any arena, and an arena's owner and co-moderators in that arena when `[Arenas] OwnerWrites` has `bots`. The site's requests go by the same limits and rules as the pack's, all of one request or none of it, and count towards the arena's `[Arenas] WritesPerMinute` instead of a burst. Bots added from the site count against the player the site acts for. A suspended or archived arena doesn't run, so `set_bots` for it is `not_running`, even while its players are still being sent out. `set_bots` answers each bot in the state it is really in: a bot whose program couldn't start is `waiting`, and comes back as a waiting bot does.
+With the [zone link](zone-link.md#bots) connected and scope `arenas` allowed, the site can list and manage an arena's bots too (`list_bots`, `set_bots`): staff whose global group has `zonelink_arenas` in any arena, and an arena's owner and co-moderators in that arena when `[Arenas] OwnerWrites` has `bots`. The site's requests go by the same limits and rules as the pack's, all of one request or none of it, and count towards the arena's `[Arenas] WritesPerMinute` instead of a burst. Bots added from the site count against the player the site acts for. A suspended or archived arena doesn't run, so `set_bots` for it is `not_running`, even while its players are still being sent out. `set_bots` answers each bot in the state it is really in: a bot whose program couldn't start is `waiting`, and comes back as a waiting bot does. Since zone-link 0.11.0 and 0.12.0 the site gives a bot its own skill and senses with `add` and `set`, and `list_bots` shows each arena's `skills` and `senses`.
 
 ## Starting the program
 
@@ -75,4 +88,4 @@ With the [zone link](zone-link.md#bots) connected and scope `arenas` allowed, th
 | `Bots:PassSeconds` | 30 | how long a bot has to log in |
 | `Bots:Packs` | `foundation.bots` | the packs whose messages the module answers |
 
-Each time a bot is to play, the module starts the program with a new one-time pass. The pass goes in the `OSS_BOT_PASSWORD` environment variable, never on the command line. The module takes it once, within `PassSeconds`, and never as an authenticated login, so a bot never gets a staff group. While a bot exists, nobody else can log in under its name. A bot also goes when its program ends or when it never logs in. Bots are not counted in the zone's population.
+Each time a bot is to play, the module starts the program with a new one-time pass, and with `--skill` and `--senses` for what the bot plays at. The first time, the module runs the program's `--help` and passes each of those two flags only when the help lists it, so an older `oss-bot`, which refuses a flag it doesn't know, still starts; restart the zone after updating the program. The pass goes in the `OSS_BOT_PASSWORD` environment variable, never on the command line. The module takes it once, within `PassSeconds`, and never as an authenticated login, so a bot never gets a staff group. While a bot exists, nobody else can log in under its name. A bot also goes when its program ends or when it never logs in. Bots are not counted in the zone's population.
