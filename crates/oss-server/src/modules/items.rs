@@ -807,6 +807,16 @@ pub fn accounts(zone: &Zone) -> Option<Rc<RefCell<Accounts>>> {
     Some(a)
 }
 
+impl Accounts {
+    /// Drops a player who left: their account and their hourly windows,
+    /// which are read from the rows again if they come back.
+    fn forget(&mut self, player: PlayerId) {
+        if let Some(a) = self.accounts.remove(&player) {
+            self.windows.retain(|(_, name), _| *name != a.key);
+        }
+    }
+}
+
 impl Store for Accounts {
     fn purse(&self, pid: u16) -> Option<Purse> {
         let a = self.accounts.get(&PlayerId(pid))?;
@@ -1790,7 +1800,7 @@ fn on_player_action(zone: &mut Zone, ev: &PlayerAction) {
         Action::Disconnect => {
             save_cooldowns(zone, ev.player);
             if let Some(a) = accounts(zone) {
-                a.borrow_mut().accounts.remove(&ev.player);
+                a.borrow_mut().forget(ev.player);
             }
             if let Some(p) = zone.players.get_mut(ev.player) {
                 p.ext.remove::<Wallet>();
@@ -2257,6 +2267,56 @@ impl Module for ItemsModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_player_who_leaves_takes_their_windows_and_gets_them_back_from_rows() {
+        let db = Connection::open_in_memory().expect("db");
+        migrate(&db).expect("tables");
+        let mut a = Accounts {
+            db: std::sync::Arc::new(std::sync::Mutex::new(db)),
+            accounts: HashMap::new(),
+            keys: BTreeMap::new(),
+            most: HashMap::new(),
+            windows: HashMap::new(),
+            clock: 0,
+        };
+        let (alpha, beta) = (PlayerId(1), PlayerId(2));
+        for (p, key) in [(alpha, "alpha"), (beta, "beta")] {
+            a.accounts.insert(
+                p,
+                Account {
+                    key: key.into(),
+                    money: 1000,
+                    ..Account::default()
+                },
+            );
+        }
+        let t = a.now(0);
+        for (p, name) in [(alpha, "alpha"), (beta, "beta")] {
+            assert_eq!(a.window("bank", name, t), Move::default());
+            a.commit(&Commit {
+                pid: p.0,
+                module: "bank".into(),
+                reason: "pay".into(),
+                at: t,
+                change: LuaChange::Wallet { money: 100, exp: 0 },
+            })
+            .expect("stored");
+        }
+        a.forget(alpha);
+        let names: Vec<&str> = a.windows.keys().map(|(_, n)| n.as_str()).collect();
+        assert_eq!(names, ["beta"], "only beta's windows are kept");
+        // alpha comes back: the window is read from the rows again
+        a.accounts.insert(
+            alpha,
+            Account {
+                key: "alpha".into(),
+                money: 1100,
+                ..Account::default()
+            },
+        );
+        assert_eq!(a.window("bank", "alpha", t).earned_money, 100);
+    }
 
     /// The tables as they were before lua-server-api 0.5 (shop 0.2.0):
     /// experience, but no `module`, `at_ms` or `item_delta`.

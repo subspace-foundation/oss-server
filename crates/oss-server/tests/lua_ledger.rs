@@ -538,3 +538,28 @@ fn staff_are_told_when_an_economy_module_stops() {
         .collect();
     assert_eq!(alerts.len(), 1, "told once: {got:?}");
 }
+
+#[test]
+fn a_stop_alert_gets_past_the_alert_limit() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", false);
+    assert_eq!(h.ask(p, "credit 10"), ["10 0"]);
+    persist::with_db(&h.zone, |db| {
+        db.execute_batch("ALTER TABLE items_ledger RENAME TO items_ledger_away")
+    })
+    .expect("persist")
+    .expect("rename");
+    let got = h.ask(p, "credit 100");
+    assert!(
+        got.iter().any(|t| t.contains("could not be stored")),
+        "the failure alert: {got:?}"
+    );
+    // within the minute, the module is stopped: staff still hear of it
+    let got = spin_until_stopped(&mut h, p);
+    assert!(
+        got.iter()
+            .any(|t| t.contains("Lua module bank") && t.contains("stopped (budget)")),
+        "the stop alert: {got:?}"
+    );
+}
