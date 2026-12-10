@@ -808,7 +808,7 @@ fn dispatch(
         tokio::spawn(w.run(tx, flight));
         return;
     }
-    if super::arenas::OPS.contains(&op.as_str()) || super::botops::OPS.contains(&op.as_str()) {
+    if super::arenas::answers(&op) || super::botops::OPS.contains(&op.as_str()) {
         let ran = handle.run(move |z| {
             let (res, events) = if super::botops::OPS.contains(&op.as_str()) {
                 crate::modules::bots::link_answer(

@@ -8,7 +8,8 @@ requests, suspend, archive, revive and transfer arenas from the site, and
 an owner may change some of their arena from there (owner writes). It
 implements the arena ownership part of the `zone-link` 0.5.0 spec of
 [subspace-extensions](https://github.com/subspace-foundation/subspace-extensions)
-(`spec/zone-link.md`, "Arena ownership"), with co-moderators from 0.10.0; why the policy is what it is is in
+(`spec/zone-link.md`, "Arena ownership"), with co-moderators from 0.10.0 and
+[arena controls](#arena-controls) from 0.16.0; why the policy is what it is is in
 [ADR 0002](adr/0002-arena-ownership.md).
 
 ## Setting it up
@@ -49,6 +50,11 @@ Templates = default
 ArchiveAfterDays = 30
 Reserved =
 CoModsMax = 5
+OwnerControls =
+InvitesMax = 50
+MessagesMax = 5
+MessageMinSecs = 300
+RestartsPerHour = 4
 ```
 
 | Key | Meaning |
@@ -60,8 +66,13 @@ CoModsMax = 5
 | `ArchiveAfterDays` | An active arena that nobody has entered for this many days, and that is empty, is archived. `0` never archives. |
 | `Reserved` | Names nobody may request, comma-separated, besides `admin`, `help`, `mod`, `pub`, `public`, `staff`, `sysop` and `zone`. |
 | `CoModsMax` | The most [co-moderators](#co-moderators) one arena may have, 0 to 16. `0`: owners name none. |
+| `OwnerControls` | The [arena controls](#arena-controls) the zone allows, comma-separated, any of `privacy`, `restart` and `messages`. Empty: none, for staff too. |
+| `InvitesMax` | The most players one arena's invite list may hold, 0 to 1000. |
+| `MessagesMax` | The most timed messages one arena may have, 0 to 16. |
+| `MessageMinSecs` | The shortest time between two sendings of one timed message, 60 to 86400 seconds. |
+| `RestartsPerHour` | The most restarts begun for one arena in any hour, 0 to 60. `0`: none. |
 
-Numbers are 0 to 65535, and `CoModsMax` 0 to 16. A value that isn't valid is replaced by its default,
+Numbers are 0 to 65535, and `CoModsMax` and the control keys as the table says. A value that isn't valid is replaced by its default,
 and the zone logs a warning under `arenaown` when it starts. The policy is
 read again for each request, so a changed `global.conf` applies once the zone
 reloads it.
@@ -124,9 +135,51 @@ A transfer removes every co-moderator: the new owner names their own. Both
 ops are `changed` events in the log, with `what` `comods`. Being a
 co-moderator doesn't count towards `PerPlayer`.
 
+## Arena controls
+
+Since zone-link 0.16.0 an arena's owner can run the arena from the site:
+who may enter it, a restart, and its greeting and timed messages. The
+operator allows each kind with `OwnerControls`. The owner may use every
+kind allowed; co-moderators of an active arena all but the privacy; staff
+with global `zonelink_arenas` every kind allowed, on any arena with a
+record. Each change is a `changed` event in the arena log, and counts
+towards the arena's `WritesPerMinute` with the owner writes.
+
+- **Privacy** (`set_arena_privacy`). `open` is the default. A `hidden` arena
+  is left out of `?arena` and of the site's arena list, but anyone who knows
+  its name gets in. An `invite` arena lets in only its owner, its
+  co-moderators, the players on its invite list (at most `InvitesMax`,
+  players the zone knows), staff with global `zonelink_arenas` or
+  `zonelink_zone`, and bots. Anyone else who asks to go there stays in the
+  arena they were in and is told it is invite only. When an arena becomes
+  invite only, or someone is taken off its list, the players who may no
+  longer be there are sent to arena `0`. The log gives how many players are
+  invited, never who.
+- **Restarts** (`restart_arena`, `cancel_restart`). A restart now sends
+  everyone out of the live arena and straight back in, as `?recyclearena`
+  does: its game starts over from its configuration (scores, flags, balls,
+  timers, module state), while its files, settings, features, bots and
+  controls stay. A restart may also be set for up to seven days ahead: the
+  arena is told a minute before and as it happens, and the log gets a
+  `restarted` event by the zone. If the arena isn't running then, the
+  restart is dropped. A record that stops being active loses its restart.
+  `RestartsPerHour` counts every `restart_arena` begun, now or later.
+- **Messages** (`set_arena_messages`). The greeting goes to each player who
+  enters, as a message only they see. Each timed message (at most
+  `MessagesMax`, each at most every `MessageMinSecs`) goes to the whole
+  arena every `every` seconds from when it was set, while someone is in the
+  arena; a time that passes with nobody there is skipped. Texts are 1–200
+  characters and are sent as arena messages, not as chat from the owner.
+
+The controls are kept in `data/arenas.json` with the records, through every
+state and a transfer. What restarts were begun, and when each timed message
+last came due, is not kept: after the zone restarts, the hourly count starts
+again and a timed message next goes out at its next time.
+
 ## Where it is kept
 
-`data/arenas.json` holds the records and the whole arena log. It is written
+`data/arenas.json` holds the records, the whole arena log and (since
+zone-link 0.16.0) the arena controls. It is written
 after every change (a few a day): to a temporary file, flushed to disk,
 renamed over the old one, and the folder flushed, so a power cut leaves
 either the old file or the new one. If it can't be read, the zone does not

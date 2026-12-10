@@ -3,8 +3,10 @@
 //! rules, the arena made from its template, the owner's group confined to
 //! their arena, archive and revive (by staff, by the owner, and by the
 //! zone after `ArchiveAfterDays`), suspend with players sent out and kept
-//! out, transfer, the log and what is saved, and catching a site up; and
-//! co-moderators (0.10.0): their group, its limits and what is kept.
+//! out, transfer, the log and what is saved, and catching a site up;
+//! co-moderators (0.10.0): their group, its limits and what is kept; and
+//! arena controls (0.16.0): invite only and hidden arenas, restarts now and
+//! later, the greeting and timed messages.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -12,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use oss_proto::Packet;
 use oss_proto::c2s::{self, GoArena, Login};
+use oss_proto::s2c::{self, S2CChat};
 use oss_proto::wire::FixedStr;
 use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::arenaown::{self, ArenaOwn};
@@ -246,6 +249,26 @@ impl T {
         .encode(&mut buf);
         self.zone.handle_packet(p, &buf);
         for _ in 0..30 {
+            self.tick();
+        }
+    }
+
+    /// The chat texts sent to `p` since last asked.
+    fn texts(&mut self, p: PlayerId) -> Vec<String> {
+        self.lo
+            .take(p)
+            .into_iter()
+            .filter(|(d, _)| d[0] == s2c::kind::CHAT)
+            .map(|(d, _)| {
+                String::from_utf8_lossy(&S2CChat::decode(&d).expect("chat").0.text).into_owned()
+            })
+            .collect()
+    }
+
+    /// Sets the time the arena ops read, then runs a second of ticks.
+    fn at(&mut self, secs: u64) {
+        self.zone.res.insert(arenaown::FixedNow(secs));
+        for _ in 0..100 {
             self.tick();
         }
     }
@@ -965,4 +988,233 @@ fn comods_max_limits_and_comods_are_kept() {
     drop(t);
     let mut again = T::open(dir);
     assert!(again.may("Bob", "duel", "cmd_comod_thing"));
+}
+
+const CONTROLS: &str = "OwnerControls = privacy, restart, messages";
+
+#[test]
+fn an_invite_only_arena_sends_out_and_keeps_out_the_uninvited() {
+    let mut t = T::new(CONTROLS);
+    t.request("b_alice", "duel");
+    let bob = t.join("Bob", "0");
+    t.go(bob, "duel");
+    let carol = t.join("Carol", "duel");
+    let c = t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "invite", "invited": ["Carol"]}),
+    );
+    assert_eq!(c["invited"], json!(["carol"]));
+    for _ in 0..30 {
+        t.tick();
+    }
+    assert_eq!(t.arena_of(bob).as_deref(), Some("0"), "sent out");
+    assert_eq!(t.arena_of(carol).as_deref(), Some("duel"), "invited, stays");
+    t.texts(bob);
+    t.go(bob, "duel");
+    assert_eq!(t.arena_of(bob).as_deref(), Some("0"), "kept where he was");
+    assert!(t.texts(bob).iter().any(|m| m.contains("invite only")));
+    // the owner and staff get in; the list shows it to them and the invited
+    let alice = t.join("Alice", "duel");
+    assert_eq!(t.arena_of(alice).as_deref(), Some("duel"));
+    let op = t.join("Zone Op", "duel");
+    assert_eq!(t.arena_of(op).as_deref(), Some("duel"));
+    assert!(!arenaown::controls::listed(&mut t.zone, bob, "duel"));
+    assert!(arenaown::controls::listed(&mut t.zone, carol, "duel"));
+    assert!(arenaown::controls::listed(&mut t.zone, op, "duel"));
+    // taken off the list while it is invite only: sent out too
+    t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "invite", "invited": []}),
+    );
+    for _ in 0..30 {
+        t.tick();
+    }
+    assert_eq!(t.arena_of(carol).as_deref(), Some("0"));
+}
+
+#[test]
+fn a_hidden_arena_is_entered_by_name_but_not_listed() {
+    let mut t = T::new(CONTROLS);
+    t.request("b_alice", "duel");
+    t.ok(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "hidden"}),
+    );
+    let bob = t.join("Bob", "duel");
+    assert_eq!(t.arena_of(bob).as_deref(), Some("duel"), "anyone gets in");
+    let carol = t.join("Carol", "0");
+    assert!(!arenaown::controls::listed(&mut t.zone, carol, "duel"));
+    let alice = t.join("Alice", "0");
+    assert!(arenaown::controls::listed(&mut t.zone, alice, "duel"));
+    // co-mods may not change the privacy; the change ops need OwnerControls
+    t.ok(
+        "b_alice",
+        "add_arena_comod",
+        json!({"name": "duel", "player": "Bob"}),
+    );
+    let e = t.err(
+        "b_bob",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "open"}),
+    );
+    assert_eq!(e["code"], "forbidden");
+    // controls are kept with the records
+    let dir = t.dir.clone();
+    t.keep = true;
+    drop(t);
+    let mut again = T::open(dir);
+    let c = again.ok("b_alice", "arena_controls", json!({"name": "duel"}));
+    assert_eq!(c["privacy"], "hidden");
+    let mut off = T::new("");
+    off.request("b_alice", "duel");
+    let e = off.err(
+        "b_alice",
+        "set_arena_privacy",
+        json!({"name": "duel", "privacy": "hidden"}),
+    );
+    assert_eq!(e["code"], "forbidden", "without OwnerControls");
+}
+
+#[test]
+fn a_restart_now_sends_everyone_back_in() {
+    let mut t = T::new(CONTROLS);
+    t.request("b_alice", "duel");
+    let bob = t.join("Bob", "duel");
+    let id = t
+        .zone
+        .players
+        .get(bob)
+        .and_then(|p| p.arena)
+        .expect("arena");
+    let (res, events) = t.op("b_alice", "restart_arena", json!({"name": "duel"}));
+    assert!(res["error"].is_null(), "{res}");
+    assert_eq!(events[0].change, Some(json!({"what": "restarted"})));
+    assert_ne!(
+        t.zone.arenas.get(id).map(|a| a.status),
+        Some(oss_server::arena::ArenaStatus::Running),
+        "taken down to be built again"
+    );
+    t.tick();
+    assert!(t.texts(bob).iter().any(|m| m.contains("restarting")));
+    // the arena reaper runs every 170 ticks
+    for _ in 0..400 {
+        t.tick();
+    }
+    assert_eq!(t.arena_of(bob).as_deref(), Some("duel"), "back in");
+    // an arena nobody is in is not running
+    let mut quiet = T::new(CONTROLS);
+    quiet.request("b_alice", "duel");
+    let e = quiet.err("b_alice", "restart_arena", json!({"name": "duel"}));
+    assert_eq!(e["code"], "not_running");
+}
+
+#[test]
+fn a_restart_set_for_later_warns_then_takes_place() {
+    let mut t = T::new(CONTROLS);
+    t.request("b_alice", "duel");
+    let bob = t.join("Bob", "duel");
+    let t0 = 2_000_000_000;
+    t.at(t0);
+    let c = t.ok(
+        "b_alice",
+        "restart_arena",
+        json!({"name": "duel", "at": t0 + 120}),
+    );
+    assert_eq!(c["restart_at"], t0 + 120);
+    t.texts(bob);
+    t.at(t0 + 30);
+    assert!(t.texts(bob).is_empty());
+    t.at(t0 + 61);
+    let warned = t.texts(bob);
+    assert!(
+        warned.iter().any(|m| m.contains("in a minute")),
+        "{warned:?}"
+    );
+    t.at(t0 + 62);
+    assert!(t.texts(bob).is_empty(), "warned once");
+    t.at(t0 + 120);
+    let log = t
+        .zone
+        .res
+        .get::<ArenaOwn>()
+        .expect("module")
+        .book()
+        .log
+        .clone();
+    let last = log.last().expect("event");
+    assert_eq!(
+        (last.by.as_deref(), last.change.clone()),
+        (None, Some(json!({"what": "restarted"})))
+    );
+    let c = t.ok("b_alice", "arena_controls", json!({"name": "duel"}));
+    assert_eq!(c["restart_at"], Value::Null);
+    for _ in 0..400 {
+        t.tick();
+    }
+    assert_eq!(t.arena_of(bob).as_deref(), Some("duel"));
+    // cancelled: nothing happens
+    t.ok(
+        "b_alice",
+        "restart_arena",
+        json!({"name": "duel", "at": t0 + 600}),
+    );
+    t.ok("b_alice", "cancel_restart", json!({"name": "duel"}));
+    let before = t
+        .zone
+        .res
+        .get::<ArenaOwn>()
+        .expect("module")
+        .book()
+        .log
+        .len();
+    t.at(t0 + 600);
+    let after = t
+        .zone
+        .res
+        .get::<ArenaOwn>()
+        .expect("module")
+        .book()
+        .log
+        .len();
+    assert_eq!(before, after);
+}
+
+#[test]
+fn the_greeting_and_timed_messages() {
+    let mut t = T::new(CONTROLS);
+    t.request("b_alice", "duel");
+    let t0 = 2_000_000_000;
+    t.at(t0);
+    t.ok(
+        "b_alice",
+        "set_arena_messages",
+        json!({"name": "duel", "greeting": "Welcome to the duel.", "timed": [{"text": "Duels at noon.", "every": 300}]}),
+    );
+    let bob = t.join("Bob", "duel");
+    assert!(t.texts(bob).iter().any(|m| m == "Welcome to the duel."));
+    t.at(t0 + 299);
+    assert!(!t.texts(bob).iter().any(|m| m == "Duels at noon."));
+    t.at(t0 + 300);
+    assert!(t.texts(bob).iter().any(|m| m == "Duels at noon."));
+    // a time that passes with no one there is skipped, not sent later
+    t.go(bob, "0");
+    t.at(t0 + 600);
+    t.go(bob, "duel");
+    t.texts(bob);
+    t.at(t0 + 650);
+    assert!(!t.texts(bob).iter().any(|m| m == "Duels at noon."));
+    t.at(t0 + 900);
+    assert!(t.texts(bob).iter().any(|m| m == "Duels at noon."));
+    let e = t.err(
+        "b_alice",
+        "set_arena_messages",
+        json!({"name": "duel", "timed": [{"text": "Spam.", "every": 60}]}),
+    );
+    assert_eq!(
+        (e["limit"].as_str(), e["index"].as_u64()),
+        (Some("message_secs"), Some(0))
+    );
 }

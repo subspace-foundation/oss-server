@@ -143,6 +143,8 @@ pub struct Policy {
     /// owner writes; [`OwnerPolicy`](super::writes::OwnerPolicy) reads and
     /// warns about it.
     pub writes_per_minute: u32,
+    /// Since 0.16.0, `OwnerControls` and the control limits.
+    pub controls: super::controls::ControlPolicy,
 }
 
 impl Default for Policy {
@@ -156,6 +158,7 @@ impl Default for Policy {
             reserved: Vec::new(),
             comods_max: 5,
             writes_per_minute: 20,
+            controls: super::controls::ControlPolicy::default(),
         }
     }
 }
@@ -230,6 +233,7 @@ impl Policy {
         };
         let templates = names("Templates", &d.templates);
         let reserved = names("Reserved", &[]);
+        let controls = super::controls::ControlPolicy::from_settings(&get, &mut warn);
         (
             Self {
                 mode,
@@ -240,6 +244,7 @@ impl Policy {
                 reserved,
                 comods_max,
                 writes_per_minute,
+                controls,
             },
             warn,
         )
@@ -255,7 +260,7 @@ impl Policy {
         };
         list.sort();
         list.dedup();
-        json!({
+        let mut out = json!({
             "mode": if self.mode == Mode::Auto { "auto" } else { "approve" },
             "per_player": self.per_player,
             "per_day": self.per_day,
@@ -264,7 +269,9 @@ impl Policy {
             "owner_may": if owner_listed { "listed" } else { "none" },
             "owner_list": list,
             "comods_max": self.comods_max,
-        })
+        });
+        self.controls.report(&mut out);
+        out
     }
 }
 
@@ -441,6 +448,10 @@ pub const CHANGES: &[&str] = &[
     "feature_removed",
     "bots",
     "comods",
+    "privacy",
+    "restart",
+    "restarted",
+    "messages",
 ];
 
 /// A `changed` event's `what`: since 0.6.0 open, any string of 1–32
@@ -485,6 +496,10 @@ pub struct Book {
     pub records: BTreeMap<String, Record>,
     /// Every event, oldest first.
     pub log: Vec<Event>,
+    /// Since 0.16.0, the arenas' controls by name; an arena with none has
+    /// those of a new arena.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub controls: BTreeMap<String, super::controls::Controls>,
 }
 
 impl Book {
@@ -536,8 +551,16 @@ impl Book {
     }
 
     /// Appends a `changed` event by `by` with `change`.
-    fn append_change(&mut self, at: u64, name: &str, by: &str, change: Value) {
+    pub(super) fn append_change(&mut self, at: u64, name: &str, by: &str, change: Value) {
         self.append(at, name, Kind::Changed, Some(by), None);
+        if let Some(e) = self.log.last_mut() {
+            e.change = Some(change);
+        }
+    }
+
+    /// Appends a `changed` event the zone made on its own (`by` null).
+    pub(super) fn append_by_zone(&mut self, at: u64, name: &str, change: Value) {
+        self.append(at, name, Kind::Changed, None, None);
         if let Some(e) = self.log.last_mut() {
             e.change = Some(change);
         }
@@ -552,6 +575,7 @@ impl Book {
         }
         r.state = State::Archived;
         self.append(at, name, Kind::Archived, None, None);
+        self.drop_stopped_restarts();
         self.log.last().cloned()
     }
 
@@ -612,6 +636,36 @@ pub trait ArenaWorld {
     /// are sent elsewhere.
     fn close(&mut self, name: &str) {
         let _ = name;
+    }
+    /// Since 0.16.0: whether the arena is live.
+    fn arena_live(&mut self, arena: &str) -> bool {
+        let _ = arena;
+        false
+    }
+    /// When `restart_arena` ops were begun for the arena
+    /// (`RestartsPerHour`), in seconds.
+    fn restarts(&mut self, arena: &str) -> Vec<u64> {
+        let _ = arena;
+        Vec::new()
+    }
+    /// A `restart_arena` was begun for the arena now.
+    fn begin_restart(&mut self, arena: &str, at: u64) {
+        let _ = (arena, at);
+    }
+    /// Restarts the live arena now; an error leaves it as it was.
+    fn restart(&mut self, arena: &str) -> Result<(), ErrorObj> {
+        let _ = arena;
+        Ok(())
+    }
+    /// A control op changed the arena's controls from `old` to `new`: the
+    /// zone carries out what that means (players sent out, messages).
+    fn controls_changed(
+        &mut self,
+        arena: &str,
+        old: &super::controls::Controls,
+        new: &super::controls::Controls,
+    ) {
+        let _ = (arena, old, new);
     }
 }
 
@@ -747,6 +801,20 @@ pub fn answer(
         },
         events: Vec::new(),
     };
+    if super::controls::OPS.contains(&op) {
+        return super::controls::answer(
+            book,
+            world,
+            &policy.controls,
+            policy.writes_per_minute,
+            scopes,
+            in_flight,
+            id,
+            op,
+            binding,
+            args,
+        );
+    }
     if !OPS.contains(&op) {
         return fail("unknown_op", "This zone does not offer that operation.");
     }
@@ -1070,6 +1138,7 @@ pub fn answer(
             record(book, &name)
         }
     };
+    book.drop_stopped_restarts();
     Answer {
         res: Frame::Res {
             id: id.to_owned(),
@@ -1081,6 +1150,12 @@ pub fn answer(
         },
         events: book.log[start..].to_vec(),
     }
+}
+
+/// Whether the arena module answers `op`: an arena op or (0.16.0) a
+/// control op.
+pub fn answers(op: &str) -> bool {
+    OPS.contains(&op) || super::controls::OPS.contains(&op)
 }
 
 /// What a zone sends after `ready_text`: the caught-up frames, or the

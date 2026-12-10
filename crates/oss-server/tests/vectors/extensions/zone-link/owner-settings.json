@@ -13068,7 +13068,12 @@
               "arena_content",
               "install_arena_feature",
               "set_arena_feature_settings",
-              "remove_arena_feature"
+              "remove_arena_feature",
+              "arena_controls",
+              "set_arena_privacy",
+              "restart_arena",
+              "cancel_restart",
+              "set_arena_messages"
             ],
             "scopes": [
               "read",
@@ -13143,7 +13148,12 @@
                 "https://maps.example.org"
               ],
               "features_max": 5,
-              "comods_max": 5
+              "comods_max": 5,
+              "owner_controls": [],
+              "invites_max": 50,
+              "messages_max": 5,
+              "message_min_secs": 300,
+              "restarts_per_hour": 4
             }
           }
         }

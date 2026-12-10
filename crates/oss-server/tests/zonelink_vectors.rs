@@ -5,6 +5,7 @@ use oss_server::modules::zonelink::arenas::{self, ArenaWorld, Book, Policy, Reco
 use oss_server::modules::zonelink::botops::{
     self, Applied, BotArena, BotEntry, BotLimits, BotWorld, SensesPolicy, Skills,
 };
+use oss_server::modules::zonelink::controls::{self, Controls};
 use oss_server::modules::zonelink::ops::{self, ArenaSummary, FileData, MapFile, ZoneView};
 use oss_server::modules::zonelink::proto::{self, ErrorObj, Frame, Software};
 use oss_server::modules::zonelink::writes::{
@@ -23,6 +24,7 @@ fn load(name: &str) -> Vec<Value> {
         "bots" => include_str!("vectors/extensions/zone-link/bots.json"),
         "comods" => include_str!("vectors/extensions/zone-link/comods.json"),
         "owner-settings" => include_str!("vectors/extensions/zone-link/owner-settings.json"),
+        "arena-controls" => include_str!("vectors/extensions/zone-link/arena-controls.json"),
         _ => include_str!("vectors/extensions/zone-link/answer.json"),
     };
     let v: Value = serde_json::from_str(text).expect("json");
@@ -170,6 +172,12 @@ fn policy(i: &Value) -> Policy {
         "Reserved" => get("reserved"),
         "CoModsMax" => get("comods_max"),
         "WritesPerMinute" => get("writes_per_minute"),
+        // zone-link 0.16.0
+        "OwnerControls" => get("owner_controls"),
+        "InvitesMax" => get("invites_max"),
+        "MessagesMax" => get("messages_max"),
+        "MessageMinSecs" => get("message_min_secs"),
+        "RestartsPerHour" => get("restarts_per_hour"),
         _ => None,
     });
     policy
@@ -178,9 +186,22 @@ fn policy(i: &Value) -> Policy {
 fn book(i: &Value) -> Book {
     let records: Vec<Record> =
         serde_json::from_value(i.get("records").cloned().unwrap_or(json!([]))).expect("records");
+    // zone-link 0.16.0: each arena's controls
+    let controls = i["zone"]["arenas"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a.get("controls").is_some())
+        .map(|a| {
+            let name = a["name"].as_str().expect("name").to_ascii_lowercase();
+            let c: Controls = serde_json::from_value(a["controls"].clone()).expect("controls");
+            (name, c)
+        })
+        .collect();
     Book {
         records: records.into_iter().map(|r| (r.name.clone(), r)).collect(),
         log: serde_json::from_value(i.get("log").cloned().unwrap_or(json!([]))).expect("log"),
+        controls,
     }
 }
 
@@ -240,6 +261,15 @@ impl ZoneView for Model<'_> {
         let mut v = policy(i).report(listed, &ids);
         owner_policy(i).report(&mut v);
         Some(v)
+    }
+    fn helps_active(&mut self, player: &str, arena: &str) -> bool {
+        book(self.0)
+            .records
+            .get(arena)
+            .is_some_and(|r| r.comod_active(player))
+    }
+    fn listed_for(&mut self, player: &str, arena: &str) -> bool {
+        controls::listed_for(&book(self.0), arena, player)
     }
     fn owns_active(&mut self, player: &str, arena: &str) -> bool {
         self.0["records"].as_array().is_some_and(|r| {
@@ -443,6 +473,12 @@ impl ArenaWorld for OwnerModel<'_> {
     }
     fn begin(&mut self, arena: &str, at: u64) {
         self.begun.entry(arena.to_owned()).or_default().push(at);
+    }
+    fn arena_live(&mut self, arena: &str) -> bool {
+        self.m.arena(arena).is_some_and(|a| a["live"] == true)
+    }
+    fn restarts(&mut self, arena: &str) -> Vec<u64> {
+        serde_json::from_value(self.m.0["restarts"][arena].clone()).unwrap_or_default()
     }
 }
 
@@ -986,6 +1022,11 @@ fn bots_vectors() {
 /// limit: `{"frames", "after": {"records", "events"}}`, `changed` frames only
 /// when the site reads them.
 fn arena_answer(i: &Value) -> Value {
+    arena_run(i).0
+}
+
+/// [`arena_answer`], with the book afterwards.
+fn arena_run(i: &Value) -> (Value, Book) {
     let (id, op, binding, args) = req(i);
     let scopes: Vec<String> = serde_json::from_value(i["scopes"].clone()).expect("scopes");
     let in_flight = i["in_flight"].as_u64().unwrap_or(0) as usize;
@@ -1014,10 +1055,11 @@ fn arena_answer(i: &Value) -> Value {
             .map(|e| serde_json::to_value(b.frame(e)).expect("value")),
     );
     let records: Vec<&Record> = b.records.values().collect();
-    json!({
+    let v = json!({
         "frames": frames,
         "after": { "records": records, "events": answer.events },
-    })
+    });
+    (v, b)
 }
 
 /// The co-moderator vectors: the two ops, the ops a co-mod may and may not
@@ -1110,4 +1152,76 @@ fn comod_vectors() {
         failed.join("\n")
     );
     assert_eq!(ran, 52 - 1, "the feature settings case runs elsewhere");
+}
+
+/// A control op as the harness runs it (zone-link 0.16.0):
+/// `{"frames", "after": {"records", "events", "controls"}}`, `controls`
+/// what `arena_controls` would answer afterwards, or `null` after an error
+/// of steps 1 to 5 of authorizing.
+fn control_answer(i: &Value) -> Value {
+    let (mut v, b) = arena_run(i);
+    let early = [
+        "unknown_op",
+        "scope_denied",
+        "unknown_binding",
+        "bad_request",
+        "not_found",
+    ];
+    let code = v["frames"][0]["error"]["code"].as_str().unwrap_or_default();
+    v["after"]["controls"] = if early.contains(&code) {
+        Value::Null
+    } else {
+        let name = i["request"]["args"]["name"]
+            .as_str()
+            .expect("name")
+            .to_ascii_lowercase();
+        b.controls(&name).shown(&name)
+    };
+    v
+}
+
+/// The arena control vectors (zone-link 0.16.0): the five ops, who may use
+/// them, `OwnerControls` and the limits, and `list_arenas` leaving out
+/// hidden and invite-only arenas.
+#[test]
+fn arena_control_vectors() {
+    let cases = load("arena-controls");
+    assert_eq!(cases.len(), 67);
+    let mut failed = Vec::new();
+    for c in &cases {
+        let i = &c["input"];
+        let op = i["request"]["op"].as_str().unwrap_or_default();
+        let got = if controls::OPS.contains(&op) {
+            control_answer(i)
+        } else {
+            let (id, op, binding, args) = req(i);
+            let scopes: Vec<String> = serde_json::from_value(i["scopes"].clone()).expect("scopes");
+            let software: Software =
+                serde_json::from_value(i["zone"]["software"].clone()).expect("software");
+            let mut res = ops::answer(
+                &mut Model(i),
+                &software,
+                &scopes,
+                0,
+                &id,
+                &op,
+                &binding,
+                &args,
+            );
+            blank(&mut res);
+            serde_json::to_value(res).expect("value")
+        };
+        if !matches(c, &Ok(got.clone())) {
+            failed.push(format!(
+                "{}\n  got: {got}\n  want: {}",
+                c["id"], c["expect"]
+            ));
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} failed:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
 }

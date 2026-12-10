@@ -1435,7 +1435,8 @@ fn on_ship_freq(zone: &mut Zone, ev: &ShipFreqChange) {
 /// A destroyed arena takes its bots (waiting ones too) and its match sizes
 /// with it: a later arena of the same name is a new one.
 fn on_arena(zone: &mut Zone, ev: &ArenaAction) {
-    if ev.action == ArenaActionKind::Destroy {
+    // an arena restarting (recycled) keeps its bots: they enter it again
+    if ev.action == ArenaActionKind::Destroy && !super::arenaman::resurrecting(zone, ev.arena) {
         let _ = remove_where(zone, true, |b| b.arena == ev.arena);
         let b = bots(zone);
         b.matches.retain(|(a, _)| *a != ev.arena);
