@@ -581,9 +581,14 @@ struct OwnerWrite {
 }
 
 impl OwnerWrite {
-    /// Runs it; the `res` (its events are published on the game thread,
-    /// after the `res` is queued).
-    async fn run(self) -> Frame {
+    /// Runs it, sending the `res` on `out`: from the game thread when the
+    /// write took its turn there, so its events, published right after,
+    /// follow it.
+    async fn run(self, out: mpsc::UnboundedSender<Frame>, flight: Arc<AtomicUsize>) {
+        let done = |res: Frame| {
+            flight.fetch_sub(1, Ordering::SeqCst);
+            let _ = out.send(res);
+        };
         use super::writes::{self, Begun};
         let gone = |id: &str| Frame::Res {
             id: id.to_owned(),
@@ -625,12 +630,12 @@ impl OwnerWrite {
         })
         .await
         else {
-            return gone(&id);
+            return done(gone(&id));
         };
         let plan = match begun {
             Begun::Done(res) => {
                 log(&res);
-                return res;
+                return done(res);
             }
             Begun::Go(plan) => plan,
         };
@@ -697,19 +702,22 @@ impl OwnerWrite {
                 }
             }
         };
-        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (finished, finished_rx) = tokio::sync::oneshot::channel::<()>();
+        let (out2, flight2) = (out.clone(), flight.clone());
         let ran = handle.run(move |z| {
             let (res, events) =
                 crate::modules::arenaown::finish_write(z, &bindings, &plan, fetched, staged);
             log(&res);
             // the res first, then its events (spec: ordering)
-            let _ = tx.send(res);
+            flight2.fetch_sub(1, Ordering::SeqCst);
+            let _ = out2.send(res);
             crate::modules::arenaown::publish(z, &events);
+            let _ = finished.send(());
         });
-        if !ran {
-            return gone(&id);
+        if !ran || finished_rx.await.is_err() {
+            // the zone stopped before the write's turn
+            done(gone(&id));
         }
-        rx.await.unwrap_or_else(|_| gone(&id))
     }
 }
 
@@ -779,11 +787,7 @@ fn dispatch(
             binding,
             args,
         };
-        tokio::spawn(async move {
-            let res = w.run().await;
-            flight.fetch_sub(1, Ordering::SeqCst);
-            let _ = tx.send(res);
-        });
+        tokio::spawn(w.run(tx, flight));
         return;
     }
     if super::arenas::OPS.contains(&op.as_str()) {
