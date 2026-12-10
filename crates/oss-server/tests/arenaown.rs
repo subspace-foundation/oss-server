@@ -1,0 +1,787 @@
+//! Owned arenas in a real zone (module `arenaown`, zone-link 0.3.0 and
+//! 0.3.1): requests within and past the limits, approve mode, the name
+//! rules, the arena made from its template, the owner's group confined to
+//! their arena, archive and revive (by staff, by the owner, and by the
+//! zone after `ArchiveAfterDays`), suspend with players sent out and kept
+//! out, transfer, the log and what is saved, and catching a site up.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use oss_proto::Packet;
+use oss_proto::c2s::{self, GoArena, Login};
+use oss_proto::wire::FixedStr;
+use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::arenaown::{self, ArenaOwn};
+use oss_server::modules::capman::Capabilities;
+use oss_server::modules::core as core_mod;
+use oss_server::modules::zonelink::arenas::{Event, MAX_CATCH_UP};
+use oss_server::modules::zonelink::proto::Frame;
+use oss_server::net::Loopback;
+use oss_server::player::{ClientKind, PlayerId};
+use oss_server::runtime::ServerBuilder;
+use oss_server::time::Ticks;
+use oss_server::zone::Zone;
+use serde_json::{Map, Value, json};
+use tokio::sync::mpsc;
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// A zone on disk with `arenas` (extra `[Arenas]` lines) and the module.
+struct T {
+    zone: Zone,
+    dir: PathBuf,
+    lo: Loopback,
+    t: u64,
+    bindings: BTreeMap<String, String>,
+    n: u32,
+    /// Leave the folder when dropped (a restart).
+    keep: bool,
+}
+
+impl Drop for T {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
+fn write(dir: &std::path::Path, p: &str, data: &[u8]) {
+    let p = dir.join(p);
+    std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+    std::fs::write(p, data).expect("write");
+}
+
+fn zone_dir(arenas: &str) -> PathBuf {
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("arenaown-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let w = |p: &str, data: &[u8]| write(&dir, p, data);
+    w(
+        "conf/global.conf",
+        format!("[Directory]\nName = Invented Zone\n[Arenas]\n{arenas}\n").as_bytes(),
+    );
+    w(
+        "conf/groupdef.conf",
+        b"[default]\ncmd_go\n[arenaowner]\ncmd_go\ncmd_owner_thing\n[sysop]\ncmd_go\nzonelink_arenas\n[mod]\ncmd_go\ncmd_mod_thing\n",
+    );
+    w(
+        "conf/staff.conf",
+        b"[(global)]\nzone op = sysop\n[helper]\nhelpful = mod\n",
+    );
+    // Alice signs in with a password, so the zone gives her her groups
+    w(
+        "conf/passwd.conf",
+        format!(
+            "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n[users]\nAlice = {}\n",
+            oss_server::modules::auth_file::hash_password("Alice", "x")
+        )
+        .as_bytes(),
+    );
+    w("arenas/(default)/arena.conf", b"[Lua]\nModules =\n");
+    w("arenas/taken/arena.conf", b"[Lua]\nModules =\n");
+    w(
+        "arena-templates/default/arena.conf",
+        b"; the default template\n[Lua]\nModules =\n",
+    );
+    w(
+        "arena-templates/default/notes/readme.txt",
+        b"kept as it is\n",
+    );
+    w(
+        "arena-templates/race/arena.conf",
+        b"; the race template\n[Lua]\nModules =\n",
+    );
+    dir
+}
+
+impl T {
+    fn new(arenas: &str) -> T {
+        Self::open(zone_dir(arenas))
+    }
+
+    fn open(dir: PathBuf) -> T {
+        let modules: Vec<&str> = DEFAULT_MODULES
+            .iter()
+            .copied()
+            .chain(["arenaown"])
+            .collect();
+        let zone = ServerBuilder::new(&dir)
+            .modules(modules)
+            .build_zone()
+            .expect("zone");
+        let bindings = [
+            ("b_op", "Zone Op"),
+            ("b_alice", "Alice"),
+            ("b_bob", "Bob"),
+            ("b_carol", "Carol"),
+            ("b_helpful", "Helpful"),
+        ]
+        .into_iter()
+        .map(|(b, n)| (b.to_owned(), n.to_owned()))
+        .collect();
+        T {
+            zone,
+            dir,
+            lo: Loopback::default(),
+            t: 0,
+            bindings,
+            n: 0,
+            keep: false,
+        }
+    }
+
+    /// An arena op from a binding: the `res` as JSON, and its events.
+    fn op(&mut self, binding: &str, op: &str, args: Value) -> (Value, Vec<Event>) {
+        self.n += 1;
+        let args: Map<String, Value> = serde_json::from_value(args).expect("args");
+        let scopes = ["read".to_owned(), "arenas".to_owned()];
+        let (res, events) = arenaown::answer(
+            &mut self.zone,
+            &self.bindings,
+            &scopes,
+            0,
+            &format!("r{}", self.n),
+            op,
+            binding,
+            &args,
+        );
+        arenaown::publish(&mut self.zone, &events);
+        (serde_json::to_value(res).expect("res"), events)
+    }
+
+    /// The `ok` of an op that must succeed.
+    fn ok(&mut self, binding: &str, op: &str, args: Value) -> Value {
+        let (res, _) = self.op(binding, op, args);
+        assert!(res["error"].is_null(), "{op}: {res}");
+        res["ok"].clone()
+    }
+
+    /// The error code of an op that must fail, and the error.
+    fn err(&mut self, binding: &str, op: &str, args: Value) -> Value {
+        let (res, events) = self.op(binding, op, args);
+        assert!(events.is_empty(), "a refusal appends nothing");
+        assert!(!res["error"].is_null(), "{op}: {res}");
+        res["error"].clone()
+    }
+
+    fn request(&mut self, binding: &str, name: &str) -> Value {
+        self.ok(
+            binding,
+            "request_arena",
+            json!({"name": name, "pitch": "a place to duel"}),
+        )
+    }
+
+    fn state(&self, name: &str) -> Option<String> {
+        let s = self.zone.res.get::<ArenaOwn>().expect("module");
+        s.book().records.get(name).map(|r| {
+            serde_json::to_value(r.state)
+                .expect("state")
+                .as_str()
+                .expect("s")
+                .to_owned()
+        })
+    }
+
+    fn may(&mut self, player: &str, arena: &str, cap: &str) -> bool {
+        let cm = self.zone.iface::<dyn Capabilities>().expect("capman");
+        cm.has_capability_by_name_in_arena(&mut self.zone, player, arena, cap)
+    }
+
+    fn tick(&mut self) {
+        self.t += 1;
+        self.zone.set_now(Ticks(self.t));
+        oss_server::timers::run_due(&mut self.zone);
+        self.lo.collect(&mut self.zone);
+    }
+
+    /// Logs `name` in and sends them to `arena`.
+    fn join(&mut self, name: &str, arena: &str) -> PlayerId {
+        let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
+        let mut buf = Vec::new();
+        Login {
+            kind: c2s::kind::LOGIN,
+            flags: 0,
+            name: FixedStr::new(name.as_bytes()),
+            password: FixedStr::new(b"x"),
+            machine_id: 1,
+            connect_type: 4,
+            timezone_bias: 0,
+            unknown1: 0,
+            client_version: 134,
+            field444: 444,
+            bound_ip: 0,
+            permission_id: 1,
+            server_ip: 0,
+            bound_port: 0,
+            redirect_id: 0,
+            using_proxy: 0,
+            unused: 0,
+            cont_id: None,
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        for _ in 0..10 {
+            self.tick();
+        }
+        self.go(p, arena);
+        p
+    }
+
+    fn go(&mut self, p: PlayerId, arena: &str) {
+        let mut buf = Vec::new();
+        GoArena {
+            ship: 8,
+            x_res: 1024,
+            y_res: 768,
+            arena_type: c2s::arena_type::NAMED,
+            arena: FixedStr::new(arena.as_bytes()),
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        for _ in 0..30 {
+            self.tick();
+        }
+    }
+
+    /// The name of the arena `p` is in.
+    fn arena_of(&self, p: PlayerId) -> Option<String> {
+        let a = self.zone.players.get(p)?.arena?;
+        self.zone.arenas.get(a).map(|a| a.name.clone())
+    }
+}
+
+fn kinds(events: &[Event]) -> Vec<String> {
+    events
+        .iter()
+        .map(|e| {
+            serde_json::to_value(e.kind)
+                .expect("kind")
+                .as_str()
+                .expect("s")
+                .to_owned()
+        })
+        .collect()
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("time")
+        .as_secs()
+}
+
+#[test]
+fn a_request_within_the_limits_is_approved_and_made_from_its_template() {
+    let mut t = T::new("Templates = default, race");
+    let (res, events) = t.op(
+        "b_alice",
+        "request_arena",
+        json!({"name": "duel-x", "pitch": "a place to duel"}),
+    );
+    assert_eq!(
+        res["ok"]["arena"],
+        json!({"name": "duel-x", "owner": "alice", "state": "active", "template": "default",
+               "pitch": "a place to duel", "reason": null})
+    );
+    assert_eq!(kinds(&events), ["requested", "approved", "created"]);
+    assert_eq!(events[0].by.as_deref(), Some("alice"));
+    assert_eq!(events[1].by, None, "the zone approved it");
+    assert_eq!(events.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2, 3]);
+    // the template's files, folders included
+    let made = t.dir.join("arenas/duel-x");
+    assert_eq!(
+        std::fs::read_to_string(made.join("arena.conf")).expect("conf"),
+        "; the default template\n[Lua]\nModules =\n"
+    );
+    assert!(made.join("notes/readme.txt").is_file());
+    assert!(
+        !t.dir.join("arenas/.duel-x.making").exists(),
+        "nothing half-made is left"
+    );
+    // another template
+    let race = t.ok(
+        "b_bob",
+        "request_arena",
+        json!({"name": "racing", "pitch": "laps", "template": "race"}),
+    );
+    assert_eq!(race["arena"]["template"], "race");
+    let conf = std::fs::read_to_string(t.dir.join("arenas/racing/arena.conf")).expect("conf");
+    assert!(conf.starts_with("; the race template"), "{conf}");
+}
+
+#[test]
+fn requests_past_the_limits_are_refused() {
+    let mut t = T::new("PerDay = 2");
+    t.request("b_alice", "duel");
+    let e = t.err(
+        "b_alice",
+        "request_arena",
+        json!({"name": "other", "pitch": "two"}),
+    );
+    assert_eq!(
+        (e["code"].as_str(), e["limit"].as_str()),
+        (Some("limit_reached"), Some("per_player"))
+    );
+    t.request("b_bob", "racing");
+    let e = t.err(
+        "b_carol",
+        "request_arena",
+        json!({"name": "third", "pitch": "three"}),
+    );
+    assert_eq!(
+        (e["code"].as_str(), e["limit"].as_str()),
+        (Some("limit_reached"), Some("per_day"))
+    );
+    assert!(!t.dir.join("arenas/third").exists());
+}
+
+#[test]
+fn in_approve_mode_staff_decide() {
+    let mut t = T::new("Mode = approve");
+    let r = t.request("b_alice", "duel");
+    assert_eq!(r["arena"]["state"], "requested");
+    assert!(
+        !t.dir.join("arenas/duel").exists(),
+        "nothing is made before approval"
+    );
+    // only staff approve
+    assert_eq!(
+        t.err("b_alice", "approve_arena", json!({"name": "duel"}))["code"],
+        "forbidden"
+    );
+    let (res, events) = t.op("b_op", "approve_arena", json!({"name": "duel"}));
+    assert_eq!(res["ok"]["arena"]["state"], "active");
+    assert_eq!(kinds(&events), ["approved", "created"]);
+    assert_eq!(events[0].by.as_deref(), Some("zone op"));
+    assert!(t.dir.join("arenas/duel/arena.conf").is_file());
+    // a decline, then a new request replaces the declined record
+    t.request("b_bob", "racing");
+    let (res, events) = t.op(
+        "b_op",
+        "decline_arena",
+        json!({"name": "racing", "reason": "too close to an event name"}),
+    );
+    assert_eq!(res["ok"]["arena"]["reason"], "too close to an event name");
+    assert_eq!(
+        events[0].reason.as_deref(),
+        Some("too close to an event name")
+    );
+    let again = t.request("b_carol", "racing");
+    assert_eq!(again["arena"]["owner"], "carol");
+    assert_eq!(again["arena"]["state"], "requested");
+    assert_eq!(again["arena"]["reason"], Value::Null);
+}
+
+#[test]
+fn names_follow_the_rules() {
+    let mut t = T::new("Reserved = events");
+    for (name, code) in [
+        ("duel7", "name_refused"),
+        ("duel-", "name_refused"),
+        ("du--el", "name_refused"),
+        ("7duel", "name_refused"),
+        ("adm1n", "name_refused"),
+        ("p-ub", "name_refused"),
+        ("event5", "name_refused"),
+        ("taken", "name_taken"),
+        ("t-aken", "name_taken"),
+    ] {
+        let e = t.err(
+            "b_alice",
+            "request_arena",
+            json!({"name": name, "pitch": "x"}),
+        );
+        assert_eq!(e["code"], code, "{name}");
+    }
+    assert_eq!(
+        t.err(
+            "b_alice",
+            "request_arena",
+            json!({"name": "has space", "pitch": "x"})
+        )["code"],
+        "bad_request"
+    );
+    // upper case is lowered; a look-alike of an owned arena is taken
+    assert_eq!(t.request("b_alice", "Duel")["arena"]["name"], "duel");
+    assert_eq!(
+        t.err(
+            "b_bob",
+            "request_arena",
+            json!({"name": "du-el", "pitch": "x"})
+        )["code"],
+        "name_taken"
+    );
+}
+
+#[test]
+fn an_owner_has_their_group_in_their_arena_only() {
+    let mut t = T::new("");
+    t.request("b_alice", "duel");
+    t.request("b_helpful", "helper");
+    assert!(t.may("Alice", "duel", "cmd_owner_thing"));
+    assert!(!t.may("Alice", "taken", "cmd_owner_thing"), "another arena");
+    assert!(!t.may("Bob", "duel", "cmd_owner_thing"), "another player");
+    assert!(
+        !t.may("Alice", "duel", "zonelink_arenas"),
+        "never the staff caps"
+    );
+    let cm = t.zone.iface::<dyn Capabilities>().expect("capman");
+    assert!(!cm.has_capability_by_name(&mut t.zone, "Alice", "cmd_owner_thing"));
+    // the staff list's group in that arena comes first
+    assert!(t.may("Helpful", "helper", "cmd_mod_thing"));
+    assert!(!t.may("Helpful", "helper", "cmd_owner_thing"));
+    // a suspended owner has no group there
+    t.ok(
+        "b_op",
+        "suspend_arena",
+        json!({"name": "duel", "reason": "a rude map"}),
+    );
+    assert!(!t.may("Alice", "duel", "cmd_owner_thing"));
+    // the group when they are in the arena
+    t.ok("b_op", "revive_arena", json!({"name": "duel"}));
+    let alice = t.join("Alice", "duel");
+    assert_eq!(t.arena_of(alice).as_deref(), Some("duel"));
+    let cm = t.zone.iface::<dyn Capabilities>().expect("capman");
+    assert!(cm.has_capability(&mut t.zone, alice, "cmd_owner_thing"));
+    t.go(alice, "taken");
+    let cm = t.zone.iface::<dyn Capabilities>().expect("capman");
+    assert!(!cm.has_capability(&mut t.zone, alice, "cmd_owner_thing"));
+}
+
+#[test]
+fn archive_and_revive() {
+    let mut t = T::new("");
+    t.request("b_alice", "duel");
+    // the owner may not archive, staff may; an occupied arena is not archived
+    assert_eq!(
+        t.err("b_alice", "archive_arena", json!({"name": "duel"}))["code"],
+        "forbidden"
+    );
+    let bob = t.join("Bob", "duel");
+    assert_eq!(
+        t.err("b_op", "archive_arena", json!({"name": "duel"}))["code"],
+        "occupied"
+    );
+    t.go(bob, "taken");
+    let (res, events) = t.op("b_op", "archive_arena", json!({"name": "duel"}));
+    assert_eq!(res["ok"]["arena"]["state"], "archived");
+    assert_eq!(kinds(&events), ["archived"]);
+    assert!(
+        t.dir.join("arenas/duel/arena.conf").is_file(),
+        "files are kept"
+    );
+    // nobody enters an archived arena
+    t.go(bob, "duel");
+    assert_ne!(t.arena_of(bob).as_deref(), Some("duel"));
+    // its owner revives it
+    let (res, events) = t.op("b_alice", "revive_arena", json!({"name": "duel"}));
+    assert_eq!(res["ok"]["arena"]["state"], "active");
+    assert_eq!(events[0].by.as_deref(), Some("alice"));
+    t.go(bob, "duel");
+    assert_eq!(t.arena_of(bob).as_deref(), Some("duel"));
+}
+
+#[test]
+fn the_zone_archives_an_arena_nobody_enters() {
+    let mut t = T::new("ArchiveAfterDays = 2");
+    t.request("b_alice", "duel");
+    t.request("b_bob", "racing");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    arenaown::subscribe(&mut t.zone, tx, None).expect("sub");
+    let day = 86_400;
+    arenaown::sweep(&mut t.zone, now() + day);
+    assert_eq!(t.state("duel").as_deref(), Some("active"), "not yet");
+    // someone in racing keeps it open
+    let p = t.join("Carol", "racing");
+    assert_eq!(t.arena_of(p).as_deref(), Some("racing"));
+    arenaown::sweep(&mut t.zone, now() + 3 * day);
+    assert_eq!(t.state("duel").as_deref(), Some("archived"));
+    assert_eq!(t.state("racing").as_deref(), Some("active"));
+    let Ok(Frame::ArenaEvent { event, record }) = rx.try_recv() else {
+        panic!("an arena_event");
+    };
+    assert_eq!(kinds(std::slice::from_ref(&event)), ["archived"]);
+    assert_eq!(event.by, None, "the zone did it");
+    assert_eq!(
+        record.expect("record").state,
+        oss_server::modules::zonelink::arenas::State::Archived
+    );
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn a_suspended_arena_sends_its_players_out_and_keeps_them_out() {
+    let mut t = T::new("");
+    t.request("b_alice", "duel");
+    let bob = t.join("Bob", "duel");
+    assert_eq!(t.arena_of(bob).as_deref(), Some("duel"));
+    assert_eq!(
+        t.err(
+            "b_alice",
+            "suspend_arena",
+            json!({"name": "duel", "reason": "x"})
+        )["code"],
+        "forbidden"
+    );
+    let (res, events) = t.op(
+        "b_op",
+        "suspend_arena",
+        json!({"name": "duel", "reason": "a rude map"}),
+    );
+    assert_eq!(res["ok"]["arena"]["reason"], "a rude map");
+    assert_eq!(events[0].reason.as_deref(), Some("a rude map"));
+    for _ in 0..30 {
+        t.tick();
+    }
+    assert_eq!(
+        t.arena_of(bob).as_deref(),
+        Some("0"),
+        "sent to the default arena"
+    );
+    t.go(bob, "duel");
+    assert_ne!(t.arena_of(bob).as_deref(), Some("duel"), "kept out");
+    // the owner may not revive a suspended arena; staff may
+    assert_eq!(
+        t.err("b_alice", "revive_arena", json!({"name": "duel"}))["code"],
+        "forbidden"
+    );
+    let r = t.ok("b_op", "revive_arena", json!({"name": "duel"}));
+    assert_eq!(r["arena"]["reason"], Value::Null);
+    assert!(t.dir.join("arenas/duel/arena.conf").is_file());
+}
+
+#[test]
+fn transfer() {
+    let mut t = T::new("");
+    t.request("b_alice", "duel");
+    t.request("b_bob", "racing");
+    assert_eq!(
+        t.err(
+            "b_alice",
+            "transfer_arena",
+            json!({"name": "duel", "to": "Carol"})
+        )["code"],
+        "forbidden"
+    );
+    assert_eq!(
+        t.err(
+            "b_op",
+            "transfer_arena",
+            json!({"name": "duel", "to": "Nobody Known"})
+        )["code"],
+        "unknown_player"
+    );
+    let e = t.err(
+        "b_op",
+        "transfer_arena",
+        json!({"name": "duel", "to": "Bob"}),
+    );
+    assert_eq!(
+        (e["code"].as_str(), e["limit"].as_str()),
+        (Some("limit_reached"), Some("per_player"))
+    );
+    assert_eq!(
+        t.err(
+            "b_op",
+            "transfer_arena",
+            json!({"name": "duel", "to": "alice"})
+        )["code"],
+        "wrong_state",
+        "already theirs"
+    );
+    let (res, events) = t.op(
+        "b_op",
+        "transfer_arena",
+        json!({"name": "duel", "to": "Carol"}),
+    );
+    assert_eq!(res["ok"]["arena"]["owner"], "carol");
+    assert_eq!(events[0].owner, "carol", "the owner after the event");
+    assert!(t.may("Carol", "duel", "cmd_owner_thing"));
+    assert!(!t.may("Alice", "duel", "cmd_owner_thing"));
+}
+
+#[test]
+fn the_log_lists_and_is_kept() {
+    let mut t = T::new("");
+    t.request("b_alice", "duel");
+    t.ok(
+        "b_op",
+        "suspend_arena",
+        json!({"name": "duel", "reason": "a rude map"}),
+    );
+    t.request("b_bob", "racing");
+    let all = t.ok("b_carol", "arena_log", json!({}));
+    let seqs: Vec<u64> = all["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .map(|e| e["seq"].as_u64().expect("seq"))
+        .collect();
+    assert_eq!(seqs, [1, 2, 3, 4, 5, 6, 7]);
+    let duel = t.ok("b_carol", "arena_log", json!({"name": "duel", "after": 2}));
+    let kinds: Vec<&str> = duel["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .map(|e| e["kind"].as_str().expect("kind"))
+        .collect();
+    assert_eq!(kinds, ["created", "suspended"]);
+    let mine = t.ok("b_alice", "list_my_arenas", json!({}));
+    assert_eq!(mine["arenas"][0]["state"], "suspended");
+    assert_eq!(
+        t.ok("b_bob", "arena_status", json!({"name": "duel"}))["arena"]["reason"],
+        "a rude map"
+    );
+    // the records and the log survive a restart
+    let dir = t.dir.clone();
+    let book = t.zone.res.get::<ArenaOwn>().expect("module").book().clone();
+    t.keep = true;
+    drop(t);
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("data/arenas.json")).expect("saved"))
+            .expect("json");
+    assert_eq!(saved["log"].as_array().map(Vec::len), Some(7));
+    let again = T::open(dir);
+    assert_eq!(
+        again.zone.res.get::<ArenaOwn>().expect("module").book(),
+        &book
+    );
+}
+
+#[test]
+fn a_damaged_store_stops_the_zone_rather_than_losing_records() {
+    let dir = zone_dir("");
+    write(&dir, "data/arenas.json", b"{\"records\": [}");
+    let modules: Vec<&str> = DEFAULT_MODULES
+        .iter()
+        .copied()
+        .chain(["arenaown"])
+        .collect();
+    let built = ServerBuilder::new(&dir).modules(modules).build_zone();
+    assert!(
+        built.is_err(),
+        "the zone does not start without its records"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("data/arenas.json")).expect("kept"),
+        b"{\"records\": [}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- catching up (0.3.1) --------------------------------------------------------
+
+fn seqs(rx: &mut mpsc::UnboundedReceiver<Frame>) -> Vec<u64> {
+    let mut out = Vec::new();
+    while let Ok(f) = rx.try_recv() {
+        let Frame::ArenaEvent { event, .. } = f else {
+            panic!("only arena_event frames");
+        };
+        out.push(event.seq);
+    }
+    out
+}
+
+#[test]
+fn a_reconnect_catches_up_exactly_the_missed_events() {
+    let mut t = T::new("PerPlayer = 3");
+    t.request("b_alice", "duel");
+    t.request("b_bob", "racing");
+    // a site that has 1..=3
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    arenaown::subscribe(&mut t.zone, tx, Some(3)).expect("sub");
+    assert_eq!(seqs(&mut rx), [4, 5, 6]);
+    // later events come once each, in order
+    t.request("b_carol", "third");
+    assert_eq!(seqs(&mut rx), [7, 8, 9]);
+    // with no arena_after, no catch-up
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    arenaown::subscribe(&mut t.zone, tx, None).expect("sub");
+    assert_eq!(seqs(&mut rx), Vec::<u64>::new());
+    t.ok(
+        "b_op",
+        "suspend_arena",
+        json!({"name": "duel", "reason": "x"}),
+    );
+    assert_eq!(seqs(&mut rx), [10]);
+    // after everything there is, nothing
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    arenaown::subscribe(&mut t.zone, tx, Some(10)).expect("sub");
+    assert_eq!(seqs(&mut rx), Vec::<u64>::new());
+}
+
+#[test]
+fn catching_up_sends_at_most_2000_and_an_event_during_it_once_after_them() {
+    let mut t = T::new("PerPlayer = 3");
+    t.request("b_alice", "duel");
+    // a long log: suspend and revive, again and again
+    while t.zone.res.get::<ArenaOwn>().expect("m").book().log.len() < MAX_CATCH_UP + 100 {
+        t.ok(
+            "b_op",
+            "suspend_arena",
+            json!({"name": "duel", "reason": "x"}),
+        );
+        t.ok("b_op", "revive_arena", json!({"name": "duel"}));
+    }
+    let last = t.zone.res.get::<ArenaOwn>().expect("m").book().log.len() as u64;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    arenaown::subscribe(&mut t.zone, tx, Some(0)).expect("sub");
+    // an event appended while the site still reads the catch-up
+    t.ok(
+        "b_op",
+        "suspend_arena",
+        json!({"name": "duel", "reason": "y"}),
+    );
+    let got = seqs(&mut rx);
+    assert_eq!(got.len(), MAX_CATCH_UP + 1);
+    assert_eq!(
+        got[..MAX_CATCH_UP],
+        (1..=MAX_CATCH_UP as u64).collect::<Vec<_>>()[..]
+    );
+    assert_eq!(
+        got[MAX_CATCH_UP],
+        last + 1,
+        "the new event, after the others"
+    );
+    // the site reads the rest with arena_log
+    let rest = t.ok("b_op", "arena_log", json!({"after": MAX_CATCH_UP}));
+    assert_eq!(
+        rest["events"][0]["seq"].as_u64(),
+        Some(MAX_CATCH_UP as u64 + 1)
+    );
+}
+
+#[test]
+fn an_event_carries_the_record_as_it_is_after_a_decline_and_a_new_request() {
+    let mut t = T::new("Mode = approve");
+    t.request("b_alice", "duel");
+    t.ok(
+        "b_op",
+        "decline_arena",
+        json!({"name": "duel", "reason": "no"}),
+    );
+    t.request("b_bob", "duel");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    arenaown::subscribe(&mut t.zone, tx, Some(0)).expect("sub");
+    let mut frames = Vec::new();
+    while let Ok(f) = rx.try_recv() {
+        frames.push(serde_json::to_value(f).expect("frame"));
+    }
+    assert_eq!(frames.len(), 3);
+    // the declined request's events carry the record as it is now: Bob's
+    assert_eq!(frames[0]["event"]["owner"], "alice");
+    assert_eq!(frames[1]["event"]["kind"], "declined");
+    for f in &frames {
+        assert_eq!(f["type"], "arena_event");
+        assert_eq!(
+            f["record"],
+            json!({"name": "duel", "owner": "bob", "state": "requested", "template": "default",
+                   "pitch": "a place to duel", "reason": null})
+        );
+    }
+}
