@@ -1,8 +1,9 @@
 # Escort
 
 An example game mode for the server's [Lua modules](../../../docs/lua.md),
-written against lua-server-api 0.4.0 and drawn by the game HUD pack
-`foundation.escort-hud`.
+written against lua-server-api 0.8.0 and drawn by the game HUD pack
+`foundation.escort-hud`. It runs on its own, round after round, or as a
+[matchmaking](../../../docs/matchmaking.md) game mode (below).
 
 One team escorts a **beacon** along a fixed route; the other team holds it
 off. The beacon only moves while attackers stay with it, so the round is a
@@ -65,6 +66,55 @@ second a module may take, leaving room for the HUD and for respawns; a
 player the limit still turns away is tried again a moment later. In a big
 arena this takes a few seconds, and the setup doesn't end before everyone
 has been moved, however short `SetupSecs` is.
+
+## Matchmaking
+
+In a zone that runs `matchmaking`, Escort can be a game mode: set
+`MatchType` in its arena, and it plays that match type through `mm.play`, so
+a queue whose `Mode` names it makes Escort rounds for its matches. It is
+empty by default, so loading matchmaking for other queues changes nothing
+here. Give the queue an arena of its own, and let it hold one match at a
+time: with the queue's `FreqBase` at 100, `Team:MaxFrequency = 102` leaves
+room for one match's two frequencies, and the next match waits.
+
+```ini
+; global.conf
+[Matchmaking]
+Queues = escort-5v5
+
+[Queue.escort-5v5]
+Teams = 2
+TeamSize = 5
+Arena = escort
+Mode = escort
+TimeLimitSeconds = 900
+FreqBase = 100
+
+; arenas/escort/arena.conf
+[escort]
+MatchType = escort
+
+[Team]
+MaxFrequency = 102
+```
+
+- Between matches Escort waits: no round runs, and `?escort` says so.
+- A match is one round on the match's teams: the first team escorts, the
+  second holds. Matchmaking has put everyone on their team and in a ship;
+  the round starts with its setup as usual. `SwapSides` and `TeamA`/`TeamB`
+  don't apply.
+- Each checkpoint reached is the attackers' match score.
+- The round's winner ends the match with `mm.finish`, so a rated queue
+  rates it. It is the round's first action, and if the action quota turns
+  it away it is tried again every step until it is taken. If the queue's
+  time limit runs out first, the defenders win it, as `time_limit`.
+- The HUD's scores are the two sides' round wins, by their match
+  frequencies.
+- A match the zone ends (a forfeit, staff cancelling it) stops the round.
+- A match Escort can't play ends at once, unrated: one in another arena, one
+  with other than two teams, or a second match while a round is played.
+- A match type is zone-wide, so in a second arena running Escort, or with
+  `MatchType` empty, rounds run on their own as without matchmaking.
 
 ## Commands
 

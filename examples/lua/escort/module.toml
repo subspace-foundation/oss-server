@@ -1,9 +1,10 @@
 id = "escort"
 name = "Escort"
-version = "0.1.0"
-api = "0.4.0"
+version = "0.2.0"
+api = "0.8.0"
 summary = "Attackers escort a beacon along a route through checkpoints; defenders hold it off until time runs out."
 hud = "foundation.escort-hud"
+uses = ["matchmaking"]
 
 # ---- Map ----
 
@@ -229,6 +230,17 @@ group = "Scoring"
 min = 0
 max = 100000
 default = 500
+
+# ---- Matchmaking ----
+
+[[setting]]
+key = "MatchType"
+type = "text"
+label = "Match type"
+help = "A matchmaking match type, such as escort: a queue whose Mode names it gets one round per match. Empty (the default) or no matchmaking: rounds run on their own."
+group = "Matchmaking"
+max = 16
+default = ""
 
 # ---- Sounds (classic clients) ----
 
