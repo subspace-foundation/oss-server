@@ -1,8 +1,8 @@
 //! Feature bundles (extension spec page `feature-bundle` 0.4.0): the
 //! manifest `feature.toml` with its `[owner]` table, the archive checks,
 //! signatures, resolving a bundle against the zone, and moving settings from
-//! one version to the next. Pack-only bundles (0.3.0) are not taken yet: a
-//! bundle with no module still needs a native server half.
+//! one version to the next. A bundle with no module needs a pack (a
+//! pack-only bundle, 0.3.0) or a native server half.
 //!
 //! The codes and messages are the spec's, word for word. The spec's
 //! conformance vectors run against [`parse_feature`], [`check_feature`],
@@ -1345,11 +1345,12 @@ pub fn check_files(
             format!("{other} is in pack/, but feature.toml does not name it as the bundle's pack."),
         ));
     }
-    if feature.module.is_none() && feature.requires.server.is_empty() {
+    // a pack-only bundle (feature-bundle 0.3.0) is only its pack
+    if feature.module.is_none() && feature.pack.is_none() && feature.requires.server.is_empty() {
         return Err(Problem::new(
             "no_server_half",
             Some("requires.server"),
-            "The bundle has no module, so [requires] server must name the capability that is its server half.".into(),
+            "The bundle has no module and no pack, so [requires] server must name the capability that is its server half.".into(),
         ));
     }
     let module = match &feature.module {

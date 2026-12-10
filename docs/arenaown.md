@@ -261,7 +261,5 @@ unchanged.
 - **The arena of a suspended or archived record still loads** for a moment
   when someone asks for it by name: nobody is let in, and the empty arena
   closes as any empty arena does.
-- **Pack-only feature bundles** are not supported yet, so the zone-link
-  vectors that install one are skipped by name.
 - **A text setting keeps no spaces at its ends**: the configuration reader
   trims them, as for any setting.

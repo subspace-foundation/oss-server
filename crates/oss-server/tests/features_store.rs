@@ -70,6 +70,8 @@ struct Spec<'a> {
     uses: &'a str,
     pack: bool,
     pack_id: &'a str,
+    /// Has a module; without one (and with a pack) it is a pack-only bundle.
+    module: bool,
 }
 
 impl Default for Spec<'_> {
@@ -83,6 +85,7 @@ impl Default for Spec<'_> {
             uses: "",
             pack: false,
             pack_id: PACK,
+            module: true,
         }
     }
 }
@@ -104,24 +107,33 @@ fn bundle(s: &Spec<'_>) -> Bundle {
             pack_archive::hex(&pack_archive::sha256(z))
         )
     });
-    let feature = format!(
-        "id = \"{ID}\"\nversion = \"{v}\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n{pack_line}\n[requires]\nserver_api = \">=0.4\"\n{rs}\n[uses]\nstore = \"module\"\n{uses}\n{mig}",
-        v = s.version,
-        uses = s.uses,
-        rs = s.requires_server,
-        mig = s.migrate,
-    );
+    let feature = if s.module {
+        format!(
+            "id = \"{ID}\"\nversion = \"{v}\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n{pack_line}\n[requires]\nserver_api = \">=0.4\"\n{rs}\n[uses]\nstore = \"module\"\n{uses}\n{mig}",
+            v = s.version,
+            uses = s.uses,
+            rs = s.requires_server,
+            mig = s.migrate,
+        )
+    } else {
+        format!(
+            "id = \"{ID}\"\nversion = \"{v}\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon.\"\nlicense = \"MIT\"\n{pack_line}",
+            v = s.version,
+        )
+    };
     let module = format!(
         "id = \"{MODULE}\"\nname = \"Beacon run\"\nversion = \"{}\"\napi = \"0.4.0\"\nsummary = \"Carry the beacon.\"\n\n{}",
         s.version, s.settings
     );
     let pack_path = format!("pack/{}-{}.zip", s.pack_id, s.version);
-    let mut files: Vec<(&str, &[u8])> = vec![
-        ("feature.toml", feature.as_bytes()),
-        ("server/module.toml", module.as_bytes()),
-        ("server/main.lua", s.main.as_bytes()),
-        ("server/scripts/util.lua", b"return {}"),
-    ];
+    let mut files: Vec<(&str, &[u8])> = vec![("feature.toml", feature.as_bytes())];
+    if s.module {
+        files.extend([
+            ("server/module.toml", module.as_bytes()),
+            ("server/main.lua", s.main.as_bytes()),
+            ("server/scripts/util.lua", b"return {}".as_slice()),
+        ]);
+    }
     if let Some(z) = &pack {
         files.push((&pack_path, z));
     }
@@ -1979,4 +1991,122 @@ fn an_arenas_owner_features_come_in_the_order_first_installed() {
         .map(|(r, _)| r.id)
         .collect();
     assert_eq!(ids, ["example.zeta", "example.alpha"]);
+}
+
+// ---- pack-only bundles (feature-bundle 0.3.0) ---------------------------------
+
+fn pack_only(version: &str) -> Bundle {
+    bundle(&Spec {
+        version,
+        pack: true,
+        module: false,
+        ..Spec::default()
+    })
+}
+
+#[test]
+fn a_pack_only_bundle_installs_updates_and_removes_only_its_pack() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("zone-op", "turf");
+    let before = tree(&dir.0);
+    let mut req = install_req(pack_only("0.1.0"), "0.1.0");
+    req.settings.clear();
+    req.pack_required = true;
+    h.install(req).expect("installed");
+    let turf = read(&dir, "arenas/turf/arena.conf");
+    assert!(
+        turf.contains(&format!("Packs:Required = {PACK} 0.1.0\n")),
+        "listed as the install asked: {turf}"
+    );
+    assert!(dir.0.join(format!("packs/{PACK}-0.1.0.zip")).is_file());
+    assert!(!turf.contains(MODULE), "nothing runs: {turf}");
+    let status = h.chat(p, "?luastatus");
+    assert!(!status.iter().any(|t| t.starts_with(MODULE)), "{status:?}");
+    // a setting is unknown: it has no module
+    let mut bad = update_req("0.2.0");
+    bad.bundle = pack_only("0.2.0");
+    bad.settings = BTreeMap::from([("RoundSecs".into(), Some("240".into()))]);
+    assert_eq!(h.update(bad).expect_err("no settings").code, "bad_settings");
+
+    let mut up = update_req("0.2.0");
+    up.bundle = pack_only("0.2.0");
+    h.update(up).expect("updated");
+    let turf = read(&dir, "arenas/turf/arena.conf");
+    assert!(
+        turf.contains(&format!("Packs:Required = {PACK} 0.2.0\n")) && !turf.contains("0.1.0"),
+        "the new pack in place of the old, Required as before: {turf}"
+    );
+    assert!(dir.0.join(format!("packs/{PACK}-0.2.0.zip")).is_file());
+
+    h.remove(Remove {
+        id: ID.into(),
+        delete_data: false,
+        confirm: None,
+    })
+    .expect("removed");
+    let mut after = tree(&dir.0);
+    after.remove(&format!("packs/{PACK}-0.1.0.zip"));
+    after.remove(&format!("packs/{PACK}-0.2.0.zip"));
+    assert_eq!(
+        after, before,
+        "unlisted everywhere; archives stay until restart"
+    );
+}
+
+#[test]
+fn a_pack_only_feature_installs_zone_wide_and_an_update_may_add_a_module_but_not_drop_one() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    h.join("zone-op", "turf");
+    let mut req = install_req(pack_only("0.1.0"), "0.1.0");
+    req.settings.clear();
+    req.scope = Scope::Zone;
+    h.install(req).expect("installed");
+    let default = read(&dir, "arenas/(default)/arena.conf");
+    assert!(
+        default.contains(&format!("Packs:Optional = {PACK} 0.1.0\n")),
+        "{default}"
+    );
+    // no module id to keep: the update to a version with a module is checked
+    // as an install is
+    h.update(update_req("0.2.0")).expect("a module added");
+    assert!(read(&dir, "arenas/(default)/arena.conf").contains("Lua:Modules = beacon_run\n"));
+    // and back to pack-only drops the module: module_changed
+    let mut back = update_req("0.3.0");
+    back.bundle = pack_only("0.3.0");
+    let e = h.update(back).expect_err("module dropped");
+    assert_eq!((e.code, e.stage), ("unmet", Some("checking")));
+    assert_eq!(e.detail.unmet[0].kind, "module_changed");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pack_only_install_that_fails_to_place_its_pack_is_rolled_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    h.join("zone-op", "turf");
+    let packs = dir.0.join("packs");
+    std::fs::create_dir_all(&packs).expect("mkdir");
+    let before = tree(&dir.0);
+    let mode = |m: u32| {
+        std::fs::set_permissions(&packs, std::fs::Permissions::from_mode(m)).expect("chmod");
+    };
+    mode(0o555);
+    let mut req = install_req(pack_only("0.1.0"), "0.1.0");
+    req.settings.clear();
+    let got = h.install(req);
+    mode(0o755);
+    let e = got.expect_err("the pack can't be put in the zone");
+    assert_eq!(e.stage, Some("installing"), "{e:?}");
+    assert!(e.rolled_back, "{e:?}");
+    let mut after = tree(&dir.0);
+    after.remove(&format!("packs/{PACK}-0.1.0.zip"));
+    assert_eq!(after, before, "nothing listed, nothing recorded");
+    assert!(
+        !store::read_records(&paths(&dir))
+            .expect("records")
+            .contains_key(ID)
+    );
 }

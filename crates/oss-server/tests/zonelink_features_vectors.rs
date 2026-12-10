@@ -112,18 +112,6 @@ impl Drop for TempDir {
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-/// features.json's pack-only bundles (feature-bundle 0.3.0), which this
-/// server does not take yet (oss-server#185).
-const PACK_ONLY: &[&str] = &[
-    "install-pack-only-zone",
-    "check-pack-only",
-    "install-pack-only-settings",
-    "update-pack-only",
-    "configure-pack-only",
-    "log-pack-only",
-    "remove-pack-only",
-];
-
 /// What the case expects.
 fn wanted(c: &Value) -> Value {
     c["expect"]["ok"].clone()
@@ -1153,7 +1141,7 @@ fn run_all(cases: Vec<Value>, count: usize) {
     let mut failed = Vec::new();
     for c in &cases {
         let id = c["id"].as_str().unwrap_or("?").to_owned();
-        if only.as_ref().is_some_and(|o| *o != id) || PACK_ONLY.contains(&id.as_str()) {
+        if only.as_ref().is_some_and(|o| *o != id) {
             continue;
         }
         let want = wanted(c);
