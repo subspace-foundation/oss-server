@@ -96,6 +96,8 @@ struct Sub {
     tx: mpsc::UnboundedSender<Frame>,
     /// The highest `seq` sent on it.
     last: u64,
+    /// The site reads `changed` events (`ready.arena_changes`).
+    changes: bool,
 }
 
 /// Writes [`Seen`] on its own thread, the newest copy only; finishes the
@@ -542,7 +544,7 @@ pub fn publish(zone: &mut Zone, events: &[Event]) {
     let ArenaOwn { book, subs, .. } = s;
     subs.retain_mut(|sub| {
         for e in events {
-            if e.seq <= sub.last {
+            if e.seq <= sub.last || (e.is_change() && !sub.changes) {
                 continue;
             }
             if sub.tx.send(book.frame(e)).is_err() {
@@ -562,6 +564,7 @@ pub fn subscribe(
     zone: &mut Zone,
     tx: mpsc::UnboundedSender<Frame>,
     after: Option<u64>,
+    changes: bool,
 ) -> Option<u64> {
     let s = zone.res.get_mut::<ArenaOwn>()?;
     // a site ahead of this zone's log (a restored store) still gets what
@@ -569,7 +572,7 @@ pub fn subscribe(
     let newest = s.book.log.last().map_or(0, |e| e.seq);
     let mut last = after.unwrap_or(0).min(newest);
     if let Some(after) = after {
-        for f in s.book.catch_up(after) {
+        for f in s.book.catch_up(after, changes) {
             if let Frame::ArenaEvent { event, .. } = &f {
                 last = last.max(event.seq);
             }
@@ -578,7 +581,12 @@ pub fn subscribe(
     }
     s.next_sub += 1;
     let id = s.next_sub;
-    s.subs.push(Sub { id, tx, last });
+    s.subs.push(Sub {
+        id,
+        tx,
+        last,
+        changes,
+    });
     Some(id)
 }
 

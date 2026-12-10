@@ -119,6 +119,13 @@ pub enum Frame {
             deserialize_with = "present_u64"
         )]
         arena_after: Option<u64>,
+        /// Since 0.4.0: whether the site reads `changed` events.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_bool"
+        )]
+        arena_changes: Option<bool>,
     },
     Bind {
         #[serde(rename = "ref")]
@@ -191,6 +198,11 @@ const TYPES: &[&str] = &[
     "revoked",
     "error",
 ];
+
+/// An optional member that, when present, is `true` or `false`.
+fn present_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(d).map(Some)
+}
 
 /// An optional member that, when present, is a whole number (`null` is not
 /// one).
@@ -274,6 +286,7 @@ impl Frame {
             Frame::Ready {
                 zone_id,
                 arena_after,
+                ..
             } => is_identifier(zone_id) && arena_after.is_none_or(|n| n <= MAX_SAFE_INTEGER),
             Frame::Bind {
                 reference,
@@ -354,7 +367,13 @@ pub fn parse_frame(text: &str, max_bytes: usize) -> Result<Frame, FrameError> {
     if !TYPES.contains(&ty) {
         return Err(FrameError::UnknownType);
     }
-    let f: Frame = serde_json::from_value(v).map_err(|_| FrameError::Malformed)?;
+    let mut f: Frame = serde_json::from_value(v).map_err(|_| FrameError::Malformed)?;
+    // only a `changed` event carries `change`; any other kind's is ignored
+    if let Frame::ArenaEvent { event, .. } = &mut f
+        && event.kind != super::arenas::Kind::Changed
+    {
+        event.change = None;
+    }
     if f.valid() {
         Ok(f)
     } else {

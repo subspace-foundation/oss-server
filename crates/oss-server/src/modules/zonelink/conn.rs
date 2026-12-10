@@ -291,6 +291,7 @@ async fn session(
     }
     // ---- handshake
     let mut arena_after = None;
+    let mut arena_changes = false;
     let ready = timeout(HANDSHAKE, async {
         loop {
             match next_frame(&mut ws).await? {
@@ -307,8 +308,9 @@ async fn session(
                 Frame::Ready {
                     zone_id,
                     arena_after,
+                    arena_changes,
                 } if stored.as_ref().is_some_and(|s| s.zone_id == zone_id) => {
-                    return Ok(Err(arena_after));
+                    return Ok(Err((arena_after, arena_changes == Some(true))));
                 }
                 Frame::Welcome {
                     zone_id,
@@ -383,7 +385,10 @@ async fn session(
                 );
             }
         }
-        Ok(Err(after)) => arena_after = after,
+        Ok(Err((after, changes))) => {
+            arena_after = after;
+            arena_changes = changes;
+        }
     }
     set_status(shared, Status::Ready);
     *ready_at = Some(Instant::now());
@@ -394,7 +399,7 @@ async fn session(
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Frame>();
     // the arena log: caught up after `arena_after`, then each event as it
     // is appended, on the same channel as the res frames (spec: ordering)
-    let _events = Subscription::start(handle, &out_tx, arena_after);
+    let _events = Subscription::start(handle, &out_tx, arena_after, arena_changes);
     let mut pending_binds: std::collections::HashMap<String, (PlayerId, String)> =
         Default::default();
     let mut next_ref = 0u64;
@@ -523,14 +528,19 @@ struct Subscription {
 }
 
 impl Subscription {
-    fn start(handle: &ZoneHandle, out: &mpsc::UnboundedSender<Frame>, after: Option<u64>) -> Self {
+    fn start(
+        handle: &ZoneHandle,
+        out: &mpsc::UnboundedSender<Frame>,
+        after: Option<u64>,
+        changes: bool,
+    ) -> Self {
         let id: Arc<Mutex<Option<u64>>> = Arc::default();
         let (slot, tx) = (id.clone(), out.clone());
         handle.run(move |z| {
             *slot
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                crate::modules::arenaown::subscribe(z, tx, after);
+                crate::modules::arenaown::subscribe(z, tx, after, changes);
         });
         Self {
             handle: handle.clone(),

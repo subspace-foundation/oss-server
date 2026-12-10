@@ -493,7 +493,7 @@ fn the_zone_archives_an_arena_nobody_enters() {
     t.request("b_alice", "duel");
     t.request("b_bob", "racing");
     let (tx, mut rx) = mpsc::unbounded_channel();
-    arenaown::subscribe(&mut t.zone, tx, None).expect("sub");
+    arenaown::subscribe(&mut t.zone, tx, None, false).expect("sub");
     let day = 86_400;
     arenaown::sweep(&mut t.zone, now() + day);
     assert_eq!(t.state("duel").as_deref(), Some("active"), "not yet");
@@ -750,14 +750,14 @@ fn a_reconnect_catches_up_exactly_the_missed_events() {
     t.request("b_bob", "racing");
     // a site that has 1..=3
     let (tx, mut rx) = mpsc::unbounded_channel();
-    arenaown::subscribe(&mut t.zone, tx, Some(3)).expect("sub");
+    arenaown::subscribe(&mut t.zone, tx, Some(3), false).expect("sub");
     assert_eq!(seqs(&mut rx), [4, 5, 6]);
     // later events come once each, in order
     t.request("b_carol", "third");
     assert_eq!(seqs(&mut rx), [7, 8, 9]);
     // with no arena_after, no catch-up
     let (tx, mut rx) = mpsc::unbounded_channel();
-    arenaown::subscribe(&mut t.zone, tx, None).expect("sub");
+    arenaown::subscribe(&mut t.zone, tx, None, false).expect("sub");
     assert_eq!(seqs(&mut rx), Vec::<u64>::new());
     t.ok(
         "b_op",
@@ -767,12 +767,12 @@ fn a_reconnect_catches_up_exactly_the_missed_events() {
     assert_eq!(seqs(&mut rx), [10]);
     // after everything there is, nothing
     let (tx, mut rx) = mpsc::unbounded_channel();
-    arenaown::subscribe(&mut t.zone, tx, Some(10)).expect("sub");
+    arenaown::subscribe(&mut t.zone, tx, Some(10), false).expect("sub");
     assert_eq!(seqs(&mut rx), Vec::<u64>::new());
     // a site ahead of the zone (its store restored from a backup) still
     // gets what comes next
     let (tx, mut rx) = mpsc::unbounded_channel();
-    arenaown::subscribe(&mut t.zone, tx, Some(50)).expect("sub");
+    arenaown::subscribe(&mut t.zone, tx, Some(50), false).expect("sub");
     t.ok("b_op", "revive_arena", json!({"name": "duel"}));
     assert_eq!(seqs(&mut rx), [11]);
 }
@@ -792,7 +792,7 @@ fn catching_up_sends_at_most_2000_and_an_event_during_it_once_after_them() {
     }
     let last = t.zone.res.get::<ArenaOwn>().expect("m").book().log.len() as u64;
     let (tx, mut rx) = mpsc::unbounded_channel();
-    arenaown::subscribe(&mut t.zone, tx, Some(0)).expect("sub");
+    arenaown::subscribe(&mut t.zone, tx, Some(0), false).expect("sub");
     // an event appended while the site still reads the catch-up
     t.ok(
         "b_op",
@@ -829,7 +829,7 @@ fn an_event_carries_the_record_as_it_is_after_a_decline_and_a_new_request() {
     );
     t.request("b_bob", "duel");
     let (tx, mut rx) = mpsc::unbounded_channel();
-    arenaown::subscribe(&mut t.zone, tx, Some(0)).expect("sub");
+    arenaown::subscribe(&mut t.zone, tx, Some(0), false).expect("sub");
     let mut frames = Vec::new();
     while let Ok(f) = rx.try_recv() {
         frames.push(serde_json::to_value(f).expect("frame"));

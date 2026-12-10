@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "zone-link",
-  "spec_version": "0.3.0",
+  "spec_version": "0.4.0",
   "description": "A zone's answer to one request.",
   "cases": [
     {
@@ -179,7 +179,13 @@
               "suspend_arena",
               "archive_arena",
               "revive_arena",
-              "transfer_arena"
+              "transfer_arena",
+              "set_arena_settings",
+              "set_arena_map",
+              "add_arena_file",
+              "remove_arena_file",
+              "set_arena_pack",
+              "arena_content"
             ],
             "scopes": [
               "read"
@@ -4085,7 +4091,13 @@
               "suspend_arena",
               "archive_arena",
               "revive_arena",
-              "transfer_arena"
+              "transfer_arena",
+              "set_arena_settings",
+              "set_arena_map",
+              "add_arena_file",
+              "remove_arena_file",
+              "set_arena_pack",
+              "arena_content"
             ],
             "scopes": [
               "read"
@@ -4613,7 +4625,13 @@
               "suspend_arena",
               "archive_arena",
               "revive_arena",
-              "transfer_arena"
+              "transfer_arena",
+              "set_arena_settings",
+              "set_arena_map",
+              "add_arena_file",
+              "remove_arena_file",
+              "set_arena_pack",
+              "arena_content"
             ],
             "scopes": [
               "read",
@@ -4831,7 +4849,13 @@
               "suspend_arena",
               "archive_arena",
               "revive_arena",
-              "transfer_arena"
+              "transfer_arena",
+              "set_arena_settings",
+              "set_arena_map",
+              "add_arena_file",
+              "remove_arena_file",
+              "set_arena_pack",
+              "arena_content"
             ],
             "scopes": [
               "read"
