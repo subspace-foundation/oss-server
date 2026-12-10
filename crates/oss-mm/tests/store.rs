@@ -210,6 +210,43 @@ fn batches_are_all_or_none_in_sqlite() {
     batches_and_snapshots(&mut SqliteStore::open_in_memory().expect("open"));
 }
 
+/// A file store commits to a write-ahead log: no rollback journal is made
+/// and deleted beside the file for each commit (which, on Windows, fails
+/// while another process still has the new journal open). A file written
+/// in the old mode is moved to it when opened.
+#[test]
+fn a_file_store_writes_ahead_and_makes_no_journal_per_commit() {
+    let dir = temp_dir();
+    let path = dir.0.join("old.db");
+    {
+        let old = rusqlite::Connection::open(&path).expect("open");
+        let mode: String = old
+            .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))
+            .expect("mode");
+        assert_eq!(mode, "delete");
+    }
+    let mut s = SqliteStore::open(&path).expect("open");
+    assert_eq!(s.journal_mode().expect("mode"), "wal");
+    for i in 0..3 {
+        s.apply_batch(&[Write::Rating(rating("ace", "s0", 25.0 + f64::from(i), i))])
+            .expect("batch");
+        assert!(
+            !dir.0.join("old.db-journal").exists(),
+            "no rollback journal after commit {i}"
+        );
+    }
+    drop(s);
+    let again = SqliteStore::open(&path).expect("open");
+    assert_eq!(again.journal_mode().expect("mode"), "wal");
+    assert_eq!(
+        SqliteStore::open_in_memory()
+            .expect("open")
+            .journal_mode()
+            .expect("mode"),
+        "memory"
+    );
+}
+
 #[test]
 fn a_batch_whose_commit_fails_is_undone_and_leaves_no_transaction_open() {
     let dir = temp_dir();
@@ -217,17 +254,16 @@ fn a_batch_whose_commit_fails_is_undone_and_leaves_no_transaction_open() {
     let mut s = SqliteStore::open(&path).expect("open");
     s.set_busy_timeout(Duration::from_millis(50))
         .expect("timeout");
-    // a reader in a transaction keeps the commit from taking the file
+    // another connection holding the write lock keeps the batch from
+    // writing (in WAL mode a reader alone wouldn't)
     let reader = rusqlite::Connection::open(&path).expect("open");
-    reader
-        .execute_batch("BEGIN; SELECT COUNT(*) FROM rating;")
-        .expect("read");
+    reader.execute_batch("BEGIN IMMEDIATE;").expect("lock");
     let err = s
         .apply_batch(&[
             Write::Rating(rating("ace", "s0", 27.0, 3)),
             Write::Match(a_match(3)),
         ])
-        .expect_err("the commit is busy");
+        .expect_err("the batch is busy");
     assert!(err.transient, "{err}");
     reader.execute_batch("COMMIT").expect("end");
     // the next batch commits on its own: it isn't nested in the failed one
@@ -250,9 +286,7 @@ fn a_batch_whose_commit_fails_is_undone_and_leaves_no_transaction_open() {
     assert_eq!(matches, 0);
     // and the writer retries a busy batch until it commits
     let reader = rusqlite::Connection::open(&path).expect("open");
-    reader
-        .execute_batch("BEGIN; SELECT COUNT(*) FROM rating;")
-        .expect("read");
+    reader.execute_batch("BEGIN IMMEDIATE;").expect("lock");
     let (w, reports) = writer(Box::new(s));
     w.write(Write::Batch(vec![Write::Match(a_match(4))]))
         .expect("queued");

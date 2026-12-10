@@ -145,6 +145,12 @@ impl H {
     }
 
     fn with(global: &str) -> Self {
+        // the store's thread reports a write that fails and is retried; a
+        // read that waits long is then explained in the output
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter("matchmaking=warn")
+            .with_test_writer()
+            .try_init();
         let dir = temp_zone(global);
         let (zone, log) = build(&dir);
         let mut h = Self {

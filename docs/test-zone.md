@@ -289,8 +289,9 @@ lines.
 - **A match falling through:** a player who doesn't `?ready` in time cancels the match, the
   others go back to the queue, and that player is held 3 minutes.
 
-Ratings, matches and holds are kept in `data/matchmaking.db`. Stop the zone and move the
-file aside to start them afresh.
+Ratings, matches and holds are kept in `data/matchmaking.db`, with its write-ahead log
+beside it (`matchmaking.db-wal` and `matchmaking.db-shm`). Stop the zone and move the three
+files aside to start them afresh.
 
 ## Remove it
 
