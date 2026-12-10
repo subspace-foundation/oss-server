@@ -465,6 +465,12 @@ pub trait OwnerWorld: ArenaWorld {
     fn content(&mut self, arena: &str) -> Option<Content>;
     /// The SHA-256 (hex) of the archive the zone serves under this name.
     fn served_pack(&mut self, archive: &str) -> Option<String>;
+    /// Whether the zone serves a pack with this id that isn't this
+    /// arena's owner pack (its catalog, or another arena's owner pack).
+    fn pack_clash(&mut self, arena: &str, pack_id: &str) -> bool {
+        let _ = (arena, pack_id);
+        false
+    }
     /// When owner writes were begun for the arena, in seconds.
     fn begun(&mut self, arena: &str) -> Vec<u64>;
     /// A write was begun for the arena now.
@@ -1172,6 +1178,7 @@ pub fn finish(
             };
             // 5. no clash with the arena's other packs or what the zone serves
             if content.packs.contains(&p.id)
+                || world.pack_clash(&name, &p.id)
                 || world
                     .served_pack(&p.archive())
                     .is_some_and(|s| s != p.sha256)

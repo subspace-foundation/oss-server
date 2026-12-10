@@ -164,6 +164,9 @@ pub struct ArenaOwn {
     begun: BTreeMap<String, Vec<u64>>,
     /// Arenas with a map waiting for them to empty.
     pending: BTreeSet<String>,
+    /// The active arenas' owner packs were given to the catalog (once
+    /// every module had loaded).
+    packs_served: bool,
 }
 
 impl ArenaOwn {
@@ -525,6 +528,7 @@ pub fn answer(
         }
     }
     regroup(zone, &a.events);
+    sync_packs(zone, &a.events);
     (a.res, a.events)
 }
 
@@ -625,6 +629,39 @@ pub fn finish_write(
         }
     }
     (a.res, a.events)
+}
+
+/// Gives the catalog the owner packs of the active arenas, once, after
+/// every module has loaded.
+fn serve_packs_once(zone: &mut Zone) {
+    let Some(s) = zone.res.get_mut::<ArenaOwn>() else {
+        return;
+    };
+    if std::mem::replace(&mut s.packs_served, true) {
+        return;
+    }
+    let active: Vec<String> = s
+        .book
+        .records
+        .values()
+        .filter(|r| r.state == State::Active)
+        .map(|r| r.name.clone())
+        .collect();
+    for name in active {
+        owner::sync_pack(zone, &name, true);
+    }
+}
+
+/// An arena that closes (archived, suspended) stops serving its owner
+/// pack; one that is revived serves it again.
+fn sync_packs(zone: &mut Zone, events: &[Event]) {
+    for e in events {
+        match e.kind {
+            Kind::Archived | Kind::Suspended => owner::sync_pack(zone, &e.arena, false),
+            Kind::Revived => owner::sync_pack(zone, &e.arena, true),
+            _ => {}
+        }
+    }
 }
 
 /// Works the group out again for everyone in the arenas these events
@@ -765,6 +802,7 @@ pub fn sweep(zone: &mut Zone, at: u64) {
         }
     }
     regroup(zone, &events);
+    sync_packs(zone, &events);
     publish(zone, &events);
 }
 
@@ -807,6 +845,7 @@ impl Module for ArenaOwnModule {
             next_sub: 0,
             begun: BTreeMap::new(),
             pending: BTreeSet::new(),
+            packs_served: false,
         });
         let (_, warnings) = owner_policy(zone);
         for w in warnings {
@@ -834,6 +873,7 @@ impl Module for ArenaOwnModule {
         }
         // a pending map goes in once its arena is empty
         zone.set_timer(me, PENDING_CHECK, PENDING_CHECK, |z| {
+            serve_packs_once(z);
             for name in owner::pending(z) {
                 if owner::apply_pending(z, &name)
                     && let Some(s) = z.res.get_mut::<ArenaOwn>()

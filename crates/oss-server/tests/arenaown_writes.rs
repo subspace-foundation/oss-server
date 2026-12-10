@@ -98,7 +98,7 @@ impl T {
         );
         w("arena-templates/default/base.lvz", &lvz("a.bm2", b"base"));
         let zone = ServerBuilder::new(&dir)
-            .modules(DEFAULT_MODULES.iter().copied().chain(["arenaown"]))
+            .modules(DEFAULT_MODULES.iter().copied().chain(["extension", "arenaown"]))
             .build_zone()
             .expect("zone");
         let bindings = [("b_op", "Zone Op"), ("b_alice", "Alice"), ("b_bob", "Bob")]
@@ -663,4 +663,203 @@ fn writes_that_fetched_together_are_checked_again_in_their_turn() {
         t.staged_left().is_empty(),
         "the refused write's file is gone"
     );
+}
+
+fn fixture(name: &str) -> Vec<u8> {
+    std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/vectors/extensions/fixtures/zone-link")
+            .join(name),
+    )
+    .expect("fixture")
+}
+
+/// A second cosmetic pack, `example.owner-glow`.
+fn glow() -> Vec<u8> {
+    let skin = fixture("example.owner-skin-1.0.0.zip");
+    let mut a = zip_file(&skin, "assets/banner.png");
+    a.push(b'!');
+    let manifest = format!(
+        "pack_id = \"example.owner-glow\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Glow\"\ndescription = \"A glow.\"\ncosmetic = true\n\n[files]\n\"assets/banner.png\" = \"{}\"\n",
+        sha(&a)
+    );
+    pack_archive::stored_zip(&[
+        ("manifest.toml", manifest.as_bytes()),
+        ("assets/banner.png", &a),
+    ])
+}
+
+/// A stored file of a zip (the fixtures store their files).
+fn zip_file(zip: &[u8], name: &str) -> Vec<u8> {
+    let mut at = 0;
+    while at + 30 <= zip.len() && zip[at..].starts_with(b"PK\x03\x04") {
+        let u16_at = |i: usize| usize::from(u16::from_le_bytes([zip[i], zip[i + 1]]));
+        let size = u32::from_le_bytes(zip[at + 18..at + 22].try_into().expect("4")) as usize;
+        let (n, x) = (u16_at(at + 26), u16_at(at + 28));
+        let start = at + 30 + n + x;
+        if &zip[at + 30..at + 30 + n] == name.as_bytes() {
+            return zip[start..start + size].to_vec();
+        }
+        at = start + size;
+    }
+    panic!("{name} not in the zip");
+}
+
+fn pack_args(arena: &str, zip: &[u8]) -> Value {
+    json!({"name": arena, "url": "https://files.example/p.zip", "sha256": sha(zip)})
+}
+
+fn served(t: &T, zip: &[u8]) -> bool {
+    oss_server::modules::extension::read_pack_archive(&t.zone, &pack_archive::sha256(zip)).is_some()
+}
+
+fn skin_ref() -> oss_server::modules::extension::PackRef {
+    oss_server::modules::extension::PackRef {
+        pack_id: "example.owner-skin".into(),
+        version: "1.0.0".into(),
+    }
+}
+
+#[test]
+fn an_owner_pack_is_served_for_its_own_arena_only() {
+    let mut t = T::new("");
+    let skin = fixture("example.owner-skin-1.0.0.zip");
+    t.ok(
+        "b_alice",
+        "set_arena_pack",
+        pack_args("duel", &skin),
+        Some(&skin),
+    );
+    assert!(served(&t, &skin));
+    use oss_server::modules::extension::may_list;
+    assert!(may_list(&t.zone, "duel", &skin_ref()));
+    assert!(
+        !may_list(&t.zone, "race", &skin_ref()),
+        "another arena can't list it"
+    );
+    // another owner's arena can't take the same pack id
+    let args: Map<String, Value> =
+        serde_json::from_value(json!({"name": "race", "pitch": "fast laps"})).expect("args");
+    let scopes = ["read".to_owned(), "arenas".to_owned()];
+    let (res, _) = arenaown::answer(
+        &mut t.zone,
+        &t.bindings,
+        &scopes,
+        0,
+        "r9",
+        "request_arena",
+        "b_bob",
+        &args,
+    );
+    assert!(serde_json::to_value(res).expect("res")["error"].is_null());
+    let mut args = pack_args("race", &skin);
+    args["name"] = json!("race");
+    assert_eq!(
+        t.err("b_bob", "set_arena_pack", args, Some(&skin)),
+        "pack_conflict"
+    );
+}
+
+#[test]
+fn an_owner_pack_is_never_required() {
+    let mut t = T::new("");
+    let skin = fixture("example.owner-skin-1.0.0.zip");
+    t.ok(
+        "b_alice",
+        "set_arena_pack",
+        pack_args("duel", &skin),
+        Some(&skin),
+    );
+    // the arena itself asks for it as Required: it holds no one out
+    let conf = t.dir.join("arenas/duel/arena.conf");
+    let mut text = std::fs::read_to_string(&conf).expect("conf");
+    text = text.replace(
+        "#include owner.conf",
+        "[Packs]\nRequired = example.owner-skin 1.0.0\n#include owner.conf",
+    );
+    std::fs::write(&conf, text).expect("write");
+    oss_server::modules::arenaman::reload_config(&mut t.zone);
+    let p = t.join("Alice", "duel");
+    let a = t.zone.players.get(p).and_then(|p| p.arena);
+    let name = a.and_then(|a| t.zone.arenas.get(a)).map(|a| a.name.clone());
+    assert_eq!(
+        name.as_deref(),
+        Some("duel"),
+        "a client without the pack got in"
+    );
+}
+
+#[test]
+fn an_owner_pack_can_t_take_a_catalog_pack_s_id() {
+    let mut t = T::new("");
+    // the zone's own catalog serves example.owner-skin
+    let skin = fixture("example.owner-skin-1.0.0.zip");
+    write(&t.dir, "packs/example.owner-skin-1.0.0.zip", &skin);
+    let g = t.dir.join("conf/global.conf");
+    let text = std::fs::read_to_string(&g).expect("global");
+    std::fs::write(
+        &g,
+        format!("{text}[Packs]\nOptional = example.owner-skin 1.0.0\n"),
+    )
+    .expect("w");
+    let zone = ServerBuilder::new(&t.dir)
+        .modules(DEFAULT_MODULES.iter().copied().chain(["extension", "arenaown"]))
+        .build_zone()
+        .expect("zone");
+    t.zone = zone;
+    assert_eq!(
+        t.err(
+            "b_alice",
+            "set_arena_pack",
+            pack_args("duel", &skin),
+            Some(&skin)
+        ),
+        "pack_conflict"
+    );
+}
+
+#[test]
+fn an_owner_pack_goes_when_replaced_or_archived() {
+    let mut t = T::new("");
+    let skin = fixture("example.owner-skin-1.0.0.zip");
+    let glow = glow();
+    t.ok(
+        "b_alice",
+        "set_arena_pack",
+        pack_args("duel", &skin),
+        Some(&skin),
+    );
+    t.ok(
+        "b_alice",
+        "set_arena_pack",
+        pack_args("duel", &glow),
+        Some(&glow),
+    );
+    assert!(
+        !served(&t, &skin),
+        "the replaced pack is out of the catalog"
+    );
+    assert!(served(&t, &glow));
+    assert!(
+        t.file("packs/example.owner-skin-1.0.0.zip").is_none(),
+        "and its archive"
+    );
+    assert_eq!(
+        t.setting("Packs", "Optional").as_deref(),
+        Some("example.owner-glow 1.0.0")
+    );
+    // archived: out of the catalog, the archive kept; revived: back
+    let scopes = ["read".to_owned(), "arenas".to_owned()];
+    let args: Map<String, Value> = serde_json::from_value(json!({"name": "duel"})).expect("args");
+    for (op, served_after) in [("archive_arena", false), ("revive_arena", true)] {
+        let (res, events) =
+            arenaown::answer(&mut t.zone, &t.bindings, &scopes, 0, op, op, "b_op", &args);
+        assert!(
+            serde_json::to_value(res).expect("res")["error"].is_null(),
+            "{op}"
+        );
+        arenaown::publish(&mut t.zone, &events);
+        assert_eq!(served(&t, &glow), served_after, "{op}");
+    }
+    assert!(t.file("packs/example.owner-glow-1.0.0.zip").is_some());
 }

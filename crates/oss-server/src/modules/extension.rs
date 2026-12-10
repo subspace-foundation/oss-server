@@ -316,6 +316,10 @@ struct Catalog {
     packs: Vec<(Arc<ZonePack>, bool)>,
     /// Listed packs that failed their checks: id, version and why.
     failed: Vec<(String, String, String)>,
+    /// Owner packs (`arenaown`, zone-link 0.4.0), each with the base name
+    /// of the one arena that may list it: cosmetic, never required, and
+    /// never sharing a pack id with a catalog pack or another owner pack.
+    owner: Vec<(String, Arc<ZonePack>)>,
 }
 
 /// The catalog's pack for an arena's `[Packs]` entry.
@@ -327,6 +331,133 @@ fn catalog_pack(zone: &Zone, r: &PackRef) -> Option<Arc<ZonePack>> {
             .find(|(p, _)| p.pack_id == r.pack_id && p.version == version)
             .map(|(p, _)| p.clone())
     })
+}
+
+/// The owner pack of the arena of base name `arena`, if `r` names it.
+fn owner_pack(zone: &Zone, arena: &str, r: &PackRef) -> Option<Arc<ZonePack>> {
+    let version = parse_version(&r.version)?;
+    zone.res.get::<Catalog>().and_then(|c| {
+        c.owner
+            .iter()
+            .find(|(a, p)| {
+                a.eq_ignore_ascii_case(arena) && p.pack_id == r.pack_id && p.version == version
+            })
+            .map(|(_, p)| p.clone())
+    })
+}
+
+/// Whether the arena of base name `arena` may list `r`: a catalog pack, or
+/// that arena's own owner pack (never another arena's).
+pub fn may_list(zone: &Zone, arena: &str, r: &PackRef) -> bool {
+    catalog_pack(zone, r).is_some() || owner_pack(zone, arena, r).is_some()
+}
+
+/// Why an owner pack with this id can't be served for `arena`: the zone's
+/// catalog, its global `[Packs]`, or another arena's owner pack has the id.
+pub fn owner_pack_clash(zone: &Zone, arena: &str, pack_id: &str) -> Option<String> {
+    let c = zone.res.get::<Catalog>()?;
+    if c.packs.iter().any(|(p, _)| p.pack_id == pack_id) {
+        return Some(format!("the zone's catalog already serves {pack_id}"));
+    }
+    let listed = read_setting(zone.cfg.global()).is_ok_and(|s| {
+        s.required
+            .iter()
+            .chain(s.optional.iter())
+            .any(|r| r.pack_id == pack_id)
+    });
+    if listed || c.failed.iter().any(|(id, _, _)| id == pack_id) {
+        return Some(format!("global [Packs] lists {pack_id}"));
+    }
+    if c.owner
+        .iter()
+        .any(|(a, p)| !a.eq_ignore_ascii_case(arena) && p.pack_id == pack_id)
+    {
+        return Some(format!("another arena's owner pack is {pack_id}"));
+    }
+    None
+}
+
+/// Puts the owner pack `pack` (an archive already in the pack folder) in
+/// the catalog for the arena of base name `arena` alone, replacing the
+/// arena's earlier one, or with `None` takes the arena's owner pack out.
+/// The pack must pass the pack checks, be cosmetic, and not clash
+/// ([`owner_pack_clash`]). New packs are announced to `pack_list` sessions;
+/// a session that was offered a pack since taken out may still fetch it.
+/// Returns the pack taken out, if any. Without this module loaded nothing
+/// is served and nothing is refused.
+pub fn set_owner_pack(
+    zone: &mut Zone,
+    arena: &str,
+    pack: Option<&PackRef>,
+) -> Result<Option<PackRef>, String> {
+    if zone.res.get::<Catalog>().is_none() {
+        return Ok(None);
+    }
+    let made = match pack {
+        None => None,
+        Some(r) => {
+            if let Some(why) = owner_pack_clash(zone, arena, &r.pack_id) {
+                return Err(why);
+            }
+            let version = parse_version(&r.version).ok_or("not a version")?;
+            let dir = zone.res.get_or_default::<Catalog>().dir.clone();
+            let path = dir.join(format!("{}-{}.zip", r.pack_id, r.version));
+            let zip = zone
+                .cfg
+                .source()
+                .read(&path)
+                .ok_or("the pack archive is not in the zone's pack folder")?;
+            let checked = pack_archive::check_listed(&zip, &r.pack_id, &r.version)
+                .map_err(|e| e.to_string())?;
+            if !checked.manifest.cosmetic {
+                return Err("an owner pack must be cosmetic".into());
+            }
+            let sha256 = checked.archive_sha256;
+            let blob = Frame {
+                pack_idx: ext::CONTROL,
+                long: true,
+                message: Message::PackBlob { sha256, zip },
+            }
+            .encode(Via::Sized)
+            .map_err(|e| e.to_string())?;
+            Some(Arc::new(ZonePack {
+                pack_id: r.pack_id.clone(),
+                version,
+                sha256,
+                cosmetic: true,
+                blob: Arc::from(blob),
+            }))
+        }
+    };
+    let c = zone.res.get_or_default::<Catalog>();
+    let old = c
+        .owner
+        .iter()
+        .position(|(a, _)| a.eq_ignore_ascii_case(arena))
+        .map(|i| c.owner.remove(i).1);
+    let added = made.is_some();
+    if let Some(p) = made {
+        tracing::info!(target: "extension", arena = %arena, pack = %p.pack_id, "owner pack served");
+        c.owner.push((arena.to_ascii_lowercase(), p));
+    }
+    if added {
+        announce_catalogue(zone);
+    }
+    Ok(old.map(|p| {
+        let [a, b, d] = p.version;
+        PackRef {
+            pack_id: p.pack_id.clone(),
+            version: format!("{a}.{b}.{d}"),
+        }
+    }))
+}
+
+/// The owner packs, as catalog entries (never required).
+fn owner_packs(zone: &Zone) -> Vec<(Arc<ZonePack>, bool)> {
+    zone.res
+        .get::<Catalog>()
+        .map(|c| c.owner.iter().map(|(_, p)| (p.clone(), false)).collect())
+        .unwrap_or_default()
 }
 
 /// Reads `<dir>/<id>-<version>.zip` and runs the pack format's checks on it
@@ -768,13 +899,21 @@ fn on_arena(zone: &mut Zone, arena: ArenaId, kind: ArenaActionKind) {
     match kind {
         ArenaActionKind::Create | ArenaActionKind::ConfChanged => {
             refresh_catalog(zone);
-            let Some(cfg) = zone.arenas.get(arena).map(|a| a.cfg.clone()) else {
+            let Some((cfg, base)) = zone
+                .arenas
+                .get(arena)
+                .map(|a| (a.cfg.clone(), a.basename.clone()))
+            else {
                 return;
             };
             let mut needs = ArenaPacks::default();
             match read_setting(&cfg) {
                 Ok(setting) => {
                     for r in &setting.required {
+                        if owner_pack(zone, &base, r).is_some() {
+                            tracing::warn!(target: "extension", arena = arena.0, pack = %r.pack_id, version = %r.version, "an owner pack is never required; offered as optional");
+                            continue;
+                        }
                         match catalog_pack(zone, r) {
                             Some(p) if p.cosmetic => {
                                 tracing::warn!(target: "extension", arena = arena.0, pack = %r.pack_id, version = %r.version, "required pack is cosmetic; it holds no one out of the arena");
@@ -794,7 +933,7 @@ fn on_arena(zone: &mut Zone, arena: ArenaId, kind: ArenaActionKind) {
                         }
                     }
                     for r in &setting.optional {
-                        if catalog_pack(zone, r).is_none() {
+                        if !may_list(zone, &base, r) {
                             match failed_pack(zone, r) {
                                 Some(why) => {
                                     tracing::warn!(target: "extension", arena = arena.0, pack = %r.pack_id, version = %r.version, "optional pack failed its checks; skipped: {why}")
@@ -849,6 +988,7 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         .get::<Catalog>()
         .map(|c| c.packs.clone())
         .unwrap_or_default();
+    packs.extend(owner_packs(zone));
     // required first, so they survive if the list has to be cut to fit
     packs.sort_by_key(|(_, required)| !required);
     // positions_ext, position_rate, max_datagram and compress are implemented here;
@@ -1029,10 +1169,11 @@ pub fn announce_catalogue(zone: &mut Zone) -> usize {
     };
     // only what global [Packs] lists now: the catalog keeps packs a rollback
     // took off the list
-    let catalog: Vec<(Arc<ZonePack>, bool)> = catalog
+    let mut catalog: Vec<(Arc<ZonePack>, bool)> = catalog
         .into_iter()
         .filter(|(p, _)| listed_now(zone, p))
         .collect();
+    catalog.extend(owner_packs(zone));
     let mut told = 0;
     for player in zone.players.ids() {
         let Some(s) = zone
@@ -1462,7 +1603,12 @@ pub fn held_pack_sha256(zone: &Zone, player: PlayerId, pack_id: &str) -> Option<
 /// reads it this way, and caches what it makes of it by hash.
 pub fn read_pack_archive(zone: &Zone, sha256: &[u8; 32]) -> Option<Vec<u8>> {
     let c = zone.res.get::<Catalog>()?;
-    let (p, _) = c.packs.iter().find(|(p, _)| p.sha256 == *sha256)?;
+    let p = c
+        .packs
+        .iter()
+        .map(|(p, _)| p)
+        .chain(c.owner.iter().map(|(_, p)| p))
+        .find(|p| p.sha256 == *sha256)?;
     let [a, b, d] = p.version;
     let path = c.dir.join(format!("{}-{a}.{b}.{d}.zip", p.pack_id));
     let zip = zone.cfg.source().read(&path)?;
@@ -1527,6 +1673,7 @@ impl Module for ExtensionModule {
             .0,
             packs: Vec::new(),
             failed: Vec::new(),
+            owner: Vec::new(),
         });
         match read_setting(&global) {
             Ok(setting) => {

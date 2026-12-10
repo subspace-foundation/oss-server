@@ -163,8 +163,22 @@ In the arena's folder the zone keeps:
   waiting for the arena to empty.
 
 An owner pack is written to the zone's pack folder (`[Packs] Directory`,
-default `packs/`) as `<pack_id>-<version>.zip`, and stays there when the
-owner takes it off, like any pack the zone has served.
+default `packs/`) as `<pack_id>-<version>.zip`, and the `extension` module
+serves it, by pack id and version, for that one arena:
+
+- only its own arena may list it; another arena listing it gets the same
+  warning as for a pack the zone doesn't serve;
+- it is always optional, even if the arena's `[Packs] Required` names it;
+- its pack id may not be one the zone's catalog serves or `global.conf`
+  lists, nor another arena's owner pack: such a write is refused
+  (`pack_conflict`);
+- a pack that replaces it, or taking it off, takes the old one out of the
+  catalog and deletes its archive. When the arena is archived or suspended
+  the pack leaves the catalog but its archive stays, and a revive serves it
+  again.
+
+A player whose client was already offered a pack since taken out may still
+fetch it in that session, as with any pack the zone stops listing.
 
 ### How a write is checked
 
@@ -199,10 +213,5 @@ which only sites that ask for them (`ready.arena_changes`) are sent.
 - **The arena of a suspended or archived record still loads** for a moment
   when someone asks for it by name: nobody is let in, and the empty arena
   closes as any empty arena does.
-- **An owner pack is not offered to players yet.** It is checked, stored in
-  the pack folder and listed in the arena's `[Packs] Optional`, but the
-  zone's pack catalogue takes only the packs `global.conf` lists, so it logs
-  the owner pack as skipped. Serving it needs a change to the `extension`
-  module.
 - **A text setting keeps no spaces at its ends**: the configuration reader
   trims them, as for any setting.
