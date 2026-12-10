@@ -45,6 +45,10 @@ InviteSeconds = 60       ; until a group invite lapses
 MaxGroupSize = 8         ; 1–8
 SubPrioritySeconds = 10  ; an open slot goes to the queue's searchers first
 Pack = example.matchmaking ; the matchmaking pack the module serves
+RatingGap = 100          ; the widest gap between teams' average ratings, at first
+RatingGapPerSecond = 2   ; how much that widens per second the oldest has waited
+MonthlySeasons = 2v2     ; rating groups that start a new season each month (none by default)
+Database = data/matchmaking.db ; ratings, matches and holds, relative to the zone
 
 [Queue.2v2]
 Description = Two on two.   ; up to 32 bytes
@@ -68,7 +72,7 @@ A queue name is 1–16 bytes. A queue with a bad setting is skipped, with a warn
 - A `FreqBase` whose first block would hold 8025, or run past 9999, is refused.
 - The game's frequency balancer doesn't know about matches. With `Team:MaxPerTeam` set and every public team full, it puts new players on the frequencies just above the public teams. Keep `FreqBase` well above them (the default 100 is), or such a player lands on a match's frequency and is sent to spectator.
 
-**Teams:** for now teams are picked first come, first served. A player in a match (a sub, say) keeps their place in other queues but isn't picked until they're free. Each group is kept on one team, and solo players fill the rest. Rating-balanced matching, holds and ratings are added separately; until then nobody is held and everyone counts as 500.
+**Teams:** see [Teams, ratings and holds](#teams-ratings-and-holds). A player in a match (a sub, say) keeps their place in other queues but isn't picked until they're free.
 
 **Game modes:** the built-in `team_versus` is the default.
 - **Lives:** each player starts with the queue's `Lives` (default 3; 0 for no limit), and each death in the match costs one.
@@ -76,6 +80,33 @@ A queue name is 1–16 bytes. A queue with a bad setting is skipped, with a warn
 - **Score:** an enemy kill scores a point for the killer's team. A team kill costs a life but scores nothing. Kills from or of anyone outside the match don't count.
 - **Winning:** the last team with a player still alive wins. If the time limit runs out first, the highest score wins. Level scores at the top are a draw that isn't rated.
 - **Subs:** a sub takes over the lives left in the slot. A Lua mode plays a queue through `mm.play`. If a queue's `Mode` isn't loaded, joins are refused, with a message saying so.
+
+## Teams, ratings and holds
+
+**Picking teams:** the module takes the longest-waiting entries (solo players and groups) that fill every team exactly.
+- It splits them into teams so the gap between the strongest and weakest team's average rating is as small as it can be, keeping each group on one team.
+- It makes the match only if that gap is within `RatingGap`, plus `RatingGapPerSecond` for each second the oldest entry has waited. Until then they keep searching, and the allowed gap widens.
+- A player with no rating to show yet counts as 500.
+- The search is bounded: every queue together searches at most about a millisecond a tick, and a queue that finds the time spent tries again on the next.
+- **Wait estimate:** the average of the queue's last 10 waits; none until there is one.
+
+**Ratings:** OpenSkill ratings, kept per rating group (a queue's `RatingGroup`).
+- Updated when a rated match ends: a win, or a time limit the mode breaks. Draws, forfeits and cancelled matches aren't rated.
+- **Displayed rating:** 500-based, at least 100. It is shown once a player has played 5 matches in the season; until then, `?mm rating` shows how many of the 5 they've played.
+- **Decay:** a player's uncertainty grows with the time since their last rated match, which lowers the displayed rating; their mean stays.
+- **Seasons:** off unless the group is in `MonthlySeasons`, which starts a new season on the first of each month (UTC). Staff start one by hand with `?mm season new <group>`. A new season keeps each player's mean, raises their uncertainty and starts their 5 placement matches again.
+- **Substitutes:** each slot counts once in its team's strength, as the time-weighted mix of the players who held it. A player who played a share of the match counts for that share of their mean and of their variance, so their rating changes by that share of a full match's change. Under 1% of the match, it doesn't change.
+
+**Holds:** a held player can't search, and `?next` tells them how long is left.
+- **A match falling through before play** (not arriving or not readying in time, or leaving): 3 minutes.
+- **Leaving during play** for good (not returning in time): 5 minutes, then 15, then 60 for each further leave within 24 hours.
+- **No hold** for leaving once the match's outcome is decided, or for a player who used `?requestsub` and was replaced.
+- Staff end a player's holds with `?mm hold clear <name>`. They stay on record and still count toward the next leave's hold.
+
+**The store:** ratings, matches and holds are kept in `Database`, an SQLite file, so they last through a restart.
+- It is read once when the module loads; after that the game loop works from memory, and a separate thread writes. A match and its players' ratings are written in one transaction.
+- **If the store falls behind,** writes wait in memory and are handed over each second. At most 100,000 wait; past that the oldest are dropped. A warning is logged at most once a minute.
+- **If it can't be opened or read,** ratings and holds are kept in memory only, with an error in the log, so a stored file is never overwritten with empty ratings.
 
 ## Commands
 
@@ -94,6 +125,9 @@ A queue name is 1–16 bytes. A queue with a bad setting is skipped, with a warn
 | `?requestsub` | Offers your slot to a substitute; you play on until one takes it. |
 | `?mm [queues]` | Staff: each queue's size, arena, mode, searchers and matches. |
 | `?mm cancel <match>` | Staff: ends a match, unrated. |
+| `?mm rating <name> [<group>]` | Staff: a player's rating in one rating group, or in every queue's: season, displayed rating or placement, mean, uncertainty and matches. |
+| `?mm season new <group>` | Staff: starts a new season in a rating group. |
+| `?mm hold clear <name>` | Staff: ends a player's holds. |
 
 Other modules may add `?mm` subcommands; `?mm` with an unknown one lists them all.
 
@@ -131,7 +165,7 @@ The module's interfaces live in `oss_server::modules::matchmaking`. Each one can
   - `time_up` when the time limit runs out, where it may call `lifecycle::finish` to break a tie.
   - `ended` at the end.
 - **Reporting from a mode:** `lifecycle::set_score`, `lifecycle::set_lives` and `lifecycle::finish`.
-- **`Ratings` and `Holds`** supply ratings and holds. Set them with `set_ratings` and `set_holds`.
-- **`Matcher`** picks the teams from a queue's free entries, given the queue's name, and may estimate the wait for `QueueView::est_wait`. Set it with `set_matcher`.
+- **`Ratings` and `Holds`** supply ratings and holds; the defaults are the stored ones above. Replace them with `set_ratings` and `set_holds`.
+- **`Matcher`** picks the teams from a queue's free entries, given the queue's name, and may estimate the wait for `QueueView::est_wait`. The default balances ratings, as above; `matcher::FirstCome` picks first come, first served. Set one with `set_matcher`.
 - **`Events`** is told what a client should see: queue, group and match changes, ends and open slots. Add a listener with `add_events`, or `add_events_once` to add one only once per load of the module. Its `quiet` leaves out the module's own chat lines for a player who sees the same another way, such as a matchmaking pack; replies to their commands are still sent.
 - **`register_mm_command`** adds a `?mm` subcommand.
