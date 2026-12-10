@@ -5,6 +5,7 @@
 use oss_proto::ext::settings::{Status, Store};
 use serde_json::{Value, json};
 
+use oss_server::modules::features::bundle::PackChoice;
 use oss_server::modules::packsettings;
 
 fn unhex(s: &str) -> Vec<u8> {
@@ -46,11 +47,28 @@ fn run(i: &Value) -> Value {
             .collect(),
     };
     let w = &i["write"];
-    let choices: Vec<String> = i["choices"]
+    // a key alone is a layout choice; since 0.3.0 `{ key, type, max }` too
+    let choices: Vec<(String, usize)> = i["choices"]
         .as_array()
         .into_iter()
         .flatten()
-        .map(|c| c.as_str().expect("choice").to_owned())
+        .map(|c| {
+            let (key, choice) = match c.as_str() {
+                Some(k) => (k, PackChoice::Layout),
+                None => {
+                    let k = c["key"].as_str().expect("key");
+                    match c["type"].as_str().expect("type") {
+                        "point" => (k, PackChoice::Point),
+                        "path" => {
+                            let max = c["max"].as_u64().unwrap_or(64) as usize;
+                            (k, PackChoice::Path { min: 2, max })
+                        }
+                        t => panic!("choice type {t}"),
+                    }
+                }
+            };
+            (key.to_owned(), choice.room(key))
+        })
         .collect();
     let s = packsettings::apply_zone_write(
         &mut store,
@@ -77,7 +95,7 @@ fn zone_key_vectors() {
     .expect("zone-keys.json");
     let file: Value = serde_json::from_str(&text).expect("json");
     let cases = file["cases"].as_array().expect("cases");
-    assert_eq!(cases.len(), 14);
+    assert_eq!(cases.len(), 20);
     let mut failed = Vec::new();
     for c in cases {
         assert_eq!(c["op"], "apply_write");

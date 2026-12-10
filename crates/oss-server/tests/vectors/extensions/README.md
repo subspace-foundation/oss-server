@@ -164,3 +164,13 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   refused for a `max` above its own; `tests/features_vectors.rs` runs them and
   checks the case count. Zone-link 0.13.0's rectangles in stages have no
   zone-link vectors; `lua::map`'s tests and `tests/lua_escort.rs` cover them.
+- `feature-bundle/pack-settings.json` with `fixtures/feature-bundle/pc-map-*.feature.zip`,
+  `pack-settings/zone-keys.json`, and `zone-link/pack-choices.json` with
+  `fixtures/zone-link/course-race-1.0.0.feature.zip` (copied at commit
+  `a997ed743c8ef47da9ad91a82f0db0dd266bc970`, feature-bundle 0.7.1,
+  pack-settings 0.3.0 and zone-link 0.16.1): `point` and `path` pack choices,
+  through `oss_server::modules::features::{bundle, ops, store}` and
+  `oss_server::modules::packsettings::apply_zone_write`, each with its own room
+  in the pack's store; `tests/features_vectors.rs`,
+  `tests/packsettings_zone_keys.rs` and `tests/zonelink_features_vectors.rs`
+  run them and check the case counts.

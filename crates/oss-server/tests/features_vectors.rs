@@ -5,7 +5,9 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use oss_server::modules::features::bundle::{self, Feature, OwnerNum, Problem, ZoneView};
+use oss_server::modules::features::bundle::{
+    self, Feature, OwnerNum, PackChoice, Problem, ZoneView,
+};
 use oss_server::modules::pack_archive;
 use serde_json::{Value, json};
 
@@ -86,7 +88,12 @@ fn feature_json(f: &Feature) -> Value {
             json!({ "settings": settings })
         }),
         "pack_settings": f.pack_settings.iter().map(|(k, c)| {
-            (k.clone(), json!({ "type": c.kind(), "from": c.source() }))
+            let e = match c {
+                PackChoice::Layout => json!({ "type": c.kind(), "from": c.source() }),
+                PackChoice::Point => json!({ "type": c.kind() }),
+                PackChoice::Path { min, max } => json!({ "type": c.kind(), "min": min, "max": max }),
+            };
+            (k.clone(), e)
         }).collect::<serde_json::Map<String, Value>>(),
     })
 }
@@ -184,7 +191,7 @@ fn owner_vectors() {
 
 #[test]
 fn pack_settings_vectors() {
-    run_bundle_cases("pack-settings.json", 27);
+    run_bundle_cases("pack-settings.json", 51);
 }
 
 fn check_case(c: &Value, fixtures: &std::path::Path) -> Value {
