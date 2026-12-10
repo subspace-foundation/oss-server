@@ -95,6 +95,7 @@ local G = {
   round = 0,
   phase = 'setup', -- setup, playing, overtime, over; waiting between matches
   match = nil, -- with matchmaking, the match this round is played for
+  finish = nil, -- the match's result, until mm.finish takes it: { winner, reason }
   attack = S.team_a,
   defend = S.team_b,
   wins = {},
@@ -141,9 +142,10 @@ local OBJECTIVE = {
 }
 
 local function show(now)
+  -- the two sides playing now: the settings' teams, or a match's
   local scores = {}
-  scores[S.team_a] = G.wins[S.team_a] or 0
-  scores[S.team_b] = G.wins[S.team_b] or 0
+  scores[G.attack] = G.wins[G.attack] or 0
+  scores[G.defend] = G.wins[G.defend] or 0
   local phase = ({ waiting = 'warmup', setup = 'warmup', playing = 'playing', overtime = 'playing',
     over = 'over' })[G.phase]
   hud.state({
@@ -285,7 +287,24 @@ local function in_ships(freq)
   return out
 end
 
+-- Ends the match with its result, first thing, while the action quota has
+-- room: a call it refuses (it returns false) is tried again each step until
+-- one takes it, so no player is left in a match that has no round.
+local function finish_match()
+  if not G.finish then
+    return
+  end
+  if mm.finish(G.match, G.finish.winner, G.finish.reason) then
+    G.match, G.finish = nil, nil
+  end
+end
+
 local function end_round(winner, why, now, reason)
+  if G.match then
+    -- the round is the match: matchmaking rates it and frees the players
+    G.finish = { winner = winner, reason = reason or 'decided' }
+    finish_match()
+  end
   G.phase = 'over'
   G.phase_ends = now + S.over_ms
   G.state = 'idle'
@@ -297,12 +316,6 @@ local function end_round(winner, why, now, reason)
     end
   end
   tell(team(winner) .. ' wins round ' .. G.round .. ': ' .. why, S.sound_win, 'win', winner)
-  if G.match then
-    -- the round is the match: matchmaking rates it and frees the players
-    local id = G.match
-    G.match = nil
-    mm.finish(id, winner, reason or 'decided')
-  end
   show(now)
   show_beacon()
 end
@@ -388,6 +401,9 @@ local function step()
   local now = server.now()
   local dt = (now - G.last_step) / 1000
   G.last_step = now
+  if G.finish then
+    finish_match()
+  end
   drain()
   if G.phase == 'waiting' then
     return
@@ -542,9 +558,14 @@ end)
 -- ships; Escort reports checkpoints as the attackers' score and the round's
 -- winner with mm.finish.
 local function play_match(m)
-  if G.match then
-    -- one round at a time: an error ends a second match at once, as a
-    -- draw that isn't rated
+  -- an error ends a match at once, as a draw that isn't rated: one Escort
+  -- can't play (rather than a round that hands the defenders a win)
+  if m.arena ~= server.arena() then
+    error('escort: the match is in ' .. m.arena .. ', not here')
+  elseif #m.teams ~= 2 then
+    error('escort: a match needs two teams, not ' .. #m.teams)
+  elseif G.match then
+    -- one round at a time
     error('escort: a round is being played here already')
   end
   G.match = m.id
@@ -558,8 +579,9 @@ local function match_over(id, winner, reason)
   if id ~= G.match then
     return
   end
-  -- the zone ended it (a forfeit, staff): the round stops
-  G.match = nil
+  -- the zone ended it (a forfeit, staff), or a result Escort was still
+  -- trying to report: the round stops
+  G.match, G.finish = nil, nil
   G.phase, G.state = 'waiting', 'idle'
   server.arena_message('Escort match over (' .. reason .. ')')
   show(server.now())
@@ -571,7 +593,7 @@ if mm and S.match_type ~= '' then
     on_start = play_match,
     -- the queue's time limit: the defenders held out
     on_time_up = function(id)
-      if id == G.match then
+      if id == G.match and not G.finish then
         end_round(G.defend, 'time is up', server.now(), 'time_limit')
       end
     end,

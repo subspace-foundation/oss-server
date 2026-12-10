@@ -237,10 +237,10 @@ default = 500
 key = "MatchType"
 type = "text"
 label = "Match type"
-help = "The match type Escort plays for matchmaking: a queue whose Mode names it gets an Escort round for each match. Empty, or a zone without matchmaking: rounds run on their own, one after another."
+help = "A matchmaking match type, such as escort: a queue whose Mode names it gets one round per match. Empty (the default) or no matchmaking: rounds run on their own."
 group = "Matchmaking"
 max = 16
-default = "escort"
+default = ""
 
 # ---- Sounds (classic clients) ----
 

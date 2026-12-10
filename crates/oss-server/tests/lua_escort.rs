@@ -79,6 +79,11 @@ fn zone(extra: &str) -> TempDir {
 
 /// [`zone`], with `global` added to the zone's global configuration.
 fn zone_with(extra: &str, global: &str) -> TempDir {
+    zone_running(extra, global, MAIN)
+}
+
+/// [`zone_with`], running `main` as the module's `main.lua`.
+fn zone_running(extra: &str, global: &str, main: &str) -> TempDir {
     let n = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("oss-escort-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -108,7 +113,7 @@ fn zone_with(extra: &str, global: &str) -> TempDir {
         ("arenas/(default)/arena.conf".into(), arena.into_bytes()),
         ("maps/escort.lvl".into(), MAP.to_vec()),
         (format!("packs/{HUD_PACK}-1.0.0.zip"), HUD_ARCHIVE.to_vec()),
-        ("lua/escort/main.lua".into(), MAIN.as_bytes().to_vec()),
+        ("lua/escort/main.lua".into(), main.as_bytes().to_vec()),
         (
             "lua/escort/module.toml".into(),
             MANIFEST.as_bytes().to_vec(),
@@ -807,6 +812,9 @@ impl mm::Ratings for Results {
     }
 }
 
+/// The arena's Escort plays the match type `escort`.
+const MATCHED: &str = "MatchType = escort\n";
+
 /// An `escort-5v5` queue (one a side here) whose mode is Escort's type.
 const QUEUE: &str = "[Matchmaking]\nQueues = escort-5v5\nArriveSeconds = 10\n\
 ReadySeconds = 10\nCountdownSeconds = 2\nReturnSeconds = 5\nSubPrioritySeconds = 0\n\
@@ -847,7 +855,7 @@ fn matched(
 /// teams, the first escorting, and the round's winner ends the match.
 #[test]
 fn a_matched_round_runs_to_match_end() {
-    let dir = zone_with("", QUEUE);
+    let dir = zone_with(MATCHED, QUEUE);
     let mut h = H::with(&dir, &["matchmaking"]);
     let results = std::sync::Arc::default();
     mm::set_ratings(
@@ -898,7 +906,7 @@ fn a_matched_round_runs_to_match_end() {
 #[test]
 fn the_queues_time_limit_is_a_defenders_win() {
     let dir = zone_with(
-        "",
+        MATCHED,
         &QUEUE.replace("TimeLimitSeconds = 120", "TimeLimitSeconds = 8"),
     );
     let mut h = H::with(&dir, &["matchmaking"]);
@@ -928,4 +936,155 @@ fn the_queues_time_limit_is_a_defenders_win() {
     );
     assert_ne!(attack, defend);
     h.assert_running(a);
+}
+
+type Recorded = std::sync::Arc<std::sync::Mutex<Vec<mm::MatchResult>>>;
+
+/// A zone with Escort playing `escort`, `arena` added to the arena's
+/// configuration, `queue` as the matchmaking configuration and `main` as the
+/// module: the harness, and the results recorded for ratings.
+fn matched_zone(arena: &str, queue: &str, main: &str) -> (TempDir, H, Recorded) {
+    let dir = zone_running(&format!("{MATCHED}{arena}"), queue, main);
+    let mut h = H::with(&dir, &["matchmaking"]);
+    let results = Recorded::default();
+    mm::set_ratings(
+        &mut h.zone,
+        std::sync::Arc::new(Results(std::sync::Arc::clone(&results))),
+    );
+    (dir, h, results)
+}
+
+/// Players join, queue and ready together.
+fn queue_all(h: &mut H, names: &[&str]) -> Vec<PlayerId> {
+    let ps: Vec<PlayerId> = names.iter().map(|n| h.join(n, false, None)).collect();
+    for &p in &ps {
+        h.command(p, "?next escort-5v5");
+    }
+    h.tick(100);
+    for &p in &ps {
+        h.command(p, "?ready");
+    }
+    h.tick(300);
+    ps
+}
+
+/// The module's prints so far.
+fn prints(h: &H, p: PlayerId) -> Vec<String> {
+    let arena = h.zone.players.get(p).and_then(|x| x.arena).expect("arena");
+    oss_server::lua::host::module_log(&h.zone, arena, "escort")
+        .into_iter()
+        .map(|l| l.text)
+        .collect()
+}
+
+/// `mm.finish` turned away (as over the action quota) is tried again until
+/// it is taken: the match still ends, with the round's result.
+#[test]
+fn a_refused_finish_is_tried_again() {
+    let refuse = format!(
+        "local real, refused = mm.finish, 0
+mm.finish = function(...)
+  if refused < 3 then refused = refused + 1 print('finish refused') return false end
+  return real(...)
+end
+{MAIN}"
+    );
+    let (_dir, mut h, results) = matched_zone("", QUEUE, &refuse);
+    let eye = h.join("eye-tester", true, None);
+    let a = h.join("alpha-tester", false, None);
+    let b = h.join("beta-tester", false, None);
+    let mut v = View::default();
+    let (id, attack, att) = matched(&mut h, eye, &mut v, a, b);
+    play_until(&mut h, eye, &mut v, &[att], 60_000, |v| {
+        v.said(&format!("Team {attack} wins round 1"))
+    });
+    play(&mut h, eye, &mut v, &[], 1000);
+    assert!(
+        lifecycle::view(&mut h.zone, id).is_none(),
+        "the match ended"
+    );
+    let n = prints(&h, a)
+        .iter()
+        .filter(|t| *t == "finish refused")
+        .count();
+    assert_eq!(n, 3);
+    let r = results.lock().expect("results").clone();
+    assert_eq!(r.len(), 1);
+    assert!(r[0].rated);
+    assert_eq!(r[0].winner, Some(attack));
+}
+
+/// A match the zone ends (staff cancel it) stops the round: Escort waits
+/// for the next match, and nothing is left running.
+#[test]
+fn a_match_the_zone_ends_stops_the_round() {
+    let (_dir, mut h, _results) = matched_zone("", QUEUE, MAIN);
+    let eye = h.join("eye-tester", true, None);
+    let a = h.join("alpha-tester", false, None);
+    let b = h.join("beta-tester", false, None);
+    let mut v = View::default();
+    let (id, _, att) = matched(&mut h, eye, &mut v, a, b);
+    play(&mut h, eye, &mut v, &[att], 2000);
+    assert!(lifecycle::cancel(&mut h.zone, id));
+    play(&mut h, eye, &mut v, &[att], 1000);
+    assert!(v.said("Escort match over (cancelled)"), "{:?}", v.chat);
+    let st = h.status(eye);
+    assert!(st.contains("waiting for a match"), "{st}");
+    // the beacon stays put: no round runs
+    let before = v.progress();
+    play(&mut h, eye, &mut v, &[att], 3000);
+    assert_eq!(v.progress(), before);
+    h.assert_running(a);
+}
+
+const FOUR: [&str; 4] = [
+    "alpha-tester",
+    "beta-tester",
+    "gamma-tester",
+    "delta-tester",
+];
+
+/// Four players queue at once: the second match can't be played in the
+/// arena while the first is, and ends at once, unrated.
+#[test]
+fn a_second_match_at_once_ends_unrated() {
+    let (_dir, mut h, results) = matched_zone("", QUEUE, MAIN);
+    let eye = h.join("eye-tester", true, None);
+    queue_all(&mut h, &FOUR);
+    assert_eq!(
+        lifecycle::matches(&mut h.zone).len(),
+        1,
+        "one match plays on"
+    );
+    let r = results.lock().expect("results").clone();
+    assert_eq!(r.len(), 1, "{r:?}");
+    assert!(!r[0].rated);
+    assert_eq!(r[0].reason, mm::EndReason::Cancelled);
+    let st = h.status(eye);
+    assert!(st.starts_with("Round 1 ("), "{st}");
+}
+
+/// With one block of frequencies (`Team:MaxFrequency` just above the
+/// queue's `FreqBase`), the arena has one match at a time: the second waits.
+#[test]
+fn one_block_of_frequencies_keeps_one_match_at_a_time() {
+    let (_dir, mut h, results) = matched_zone("[Team]\nMaxFrequency = 102\n", QUEUE, MAIN);
+    queue_all(&mut h, &FOUR);
+    assert_eq!(lifecycle::matches(&mut h.zone).len(), 1, "one match");
+    assert!(results.lock().expect("results").is_empty(), "none ended");
+}
+
+/// A queue whose matches Escort can't play (three teams) ends each at once,
+/// unrated, rather than playing a round on two of them.
+#[test]
+fn a_match_escort_cant_play_ends_unrated() {
+    let (_dir, mut h, results) = matched_zone("", &QUEUE.replace("Teams = 2", "Teams = 3"), MAIN);
+    let ps = queue_all(&mut h, &FOUR[..3]);
+    assert!(lifecycle::matches(&mut h.zone).is_empty());
+    let r = results.lock().expect("results").clone();
+    assert_eq!(r.len(), 1);
+    assert!(!r[0].rated);
+    assert_eq!(r[0].reason, mm::EndReason::Cancelled);
+    let st = h.status(ps[0]);
+    assert!(st.contains("waiting for a match"), "{st}");
 }
