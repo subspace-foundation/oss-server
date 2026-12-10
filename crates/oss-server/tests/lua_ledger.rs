@@ -107,6 +107,10 @@ on('chat.message', function(p, kind, text)
     ledger.transact({ { op = 'credit', pid = id, amounts = { money = 5 } },
       { op = 'give', pid = id, key = 'cell', count = 1 } }, 'test c')
     error('after the changes')
+  elseif op == 'paysend' then
+    -- a credit with a notice, then a send: the REWARD comes at the run's end
+    wallet.credit(id, { money = 10 }, 'test pay', { kind = 'kill', text = 'late' })
+    server.send(id, 'after')
   elseif op == 'large' then
     say(id, server.send_large(id, string.rep('z', n)))
   elseif op == 'nest' then
@@ -656,4 +660,22 @@ fn a_large_send_reaches_the_pack_holder_whole_within_the_budget() {
     // a second later the window has rolled
     h.tick(110);
     assert_eq!(h.ask(p, "large 200000"), ["true"]);
+}
+
+#[test]
+fn rewards_come_at_the_end_of_the_run_before_the_inventory() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true);
+    let got = h.say(p, "paysend");
+    let order: Vec<&str> = got
+        .iter()
+        .filter_map(|g| match g {
+            Got::Data(d) if d.as_slice() == b"after" => Some("data"),
+            Got::Shop(ShopMessage::Reward(_)) => Some("reward"),
+            Got::Shop(ShopMessage::Inventory(_)) => Some("inventory"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, ["data", "reward", "inventory"], "{got:?}");
 }

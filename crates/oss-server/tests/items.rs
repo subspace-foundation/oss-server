@@ -1427,3 +1427,82 @@ fn an_arena_with_the_shop_on_still_lists_its_commands() {
     h.command(p, "?shop");
     assert!(h.take(p).chat.iter().any(|l| l == "Hull:"));
 }
+
+fn rewrite(dir: &TempDir, path: &str, data: &str) {
+    // the timestamp must move even on coarse file systems
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(dir.0.join(path), data).expect("write");
+}
+
+#[test]
+fn a_reload_turns_the_native_shop_off_and_on_again() {
+    use oss_server::modules::arenaman;
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", false, None);
+    h.take(p);
+    h.command(p, "?buy cell");
+    assert!(h.take(p).chat.iter().any(|l| l.contains("Bought")));
+    assert_eq!(h.money(p), 700);
+
+    // 1 -> 0: no native trade, by command or by the pack
+    rewrite(
+        &dir,
+        "arenas/(default)/arena.conf",
+        &format!("{ARENA}[Items]\nShop = 0\n"),
+    );
+    assert!(arenaman::reload_config(&mut h.zone) > 0);
+    h.tick(1);
+    h.take(p);
+    for c in [
+        "?buy cell",
+        "?sell cell",
+        "?use cell",
+        "?shop",
+        "?iteminfo cell",
+        "?shipitems",
+    ] {
+        h.command(p, c);
+    }
+    let got = h.take(p);
+    assert!(
+        got.chat
+            .iter()
+            .all(|l| !l.contains("Bought") && !l.contains("Sold") && !l.contains("Test Cell")),
+        "{:?}",
+        got.chat
+    );
+    assert_eq!(h.money(p), 700);
+    assert_eq!(items::hull(&h.zone, p, 0).len(), 1);
+    h.command(p, "?money");
+    assert_eq!(h.take(p).chat, vec!["You have 700.".to_string()]);
+
+    // 0 -> 1: the shop answers again
+    rewrite(&dir, "arenas/(default)/arena.conf", ARENA);
+    assert!(arenaman::reload_config(&mut h.zone) > 0);
+    h.tick(1);
+    h.take(p);
+    h.command(p, "?sell cell");
+    assert!(
+        h.take(p).chat.iter().any(|l| l.contains("Sold")),
+        "selling again"
+    );
+    assert_eq!(h.money(p), 850);
+}
+
+#[test]
+fn a_ship_change_sends_no_cooldowns_where_the_shop_is_off() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let p = h.join("alpha-pilot", true, Some("ledger"));
+    h.take(p);
+    h.ship(p, 1);
+    let got = h.take(p);
+    assert!(
+        got.shop
+            .iter()
+            .all(|m| matches!(m, ShopMessage::Inventory(_))),
+        "{:?}",
+        got.shop
+    );
+}

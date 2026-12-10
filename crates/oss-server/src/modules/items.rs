@@ -115,6 +115,7 @@ use oss_proto::ext::shop::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::arenaman::{ArenaAction, ArenaActionKind};
 use crate::arena::ArenaId;
 use crate::clientset::{OverrideKey, names::SHIP_NAMES};
 use crate::commands::Invocation;
@@ -885,24 +886,12 @@ impl Store for Accounts {
     }
 
     fn commit(&mut self, c: &Commit) -> Result<(), String> {
-        self.store(std::slice::from_ref(c), None)
+        self.store(std::slice::from_ref(c), false).map(|_| ())
     }
 
     fn commit_all(&mut self, cs: &[Commit]) -> Result<i64, String> {
-        let txn = {
-            let db = self
-                .db
-                .lock()
-                .map_err(|_| "the database lock is poisoned")?;
-            db.query_row(
-                "SELECT COALESCE(MAX(txn), 0) + 1 FROM items_ledger",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .map_err(|e| e.to_string())?
-        };
-        self.store(cs, Some(txn))?;
-        Ok(txn)
+        self.store(cs, true)?
+            .ok_or_else(|| "no transaction id".into())
     }
 }
 
@@ -981,8 +970,9 @@ impl Accounts {
     /// Stores `cs` in order, all of them in one database transaction or
     /// none, then applies them to the accounts and counts them in the
     /// windows. Each change is worked out against the account the earlier
-    /// ones leave.
-    fn store(&mut self, cs: &[Commit], txn: Option<i64>) -> Result<(), String> {
+    /// ones leave. With `as_txn`, the rows share a new `txn` id, taken
+    /// inside the same database transaction; it is returned.
+    fn store(&mut self, cs: &[Commit], as_txn: bool) -> Result<Option<i64>, String> {
         let mut after: HashMap<PlayerId, Account> = HashMap::new();
         let mut plans = Vec::with_capacity(cs.len());
         for c in cs {
@@ -995,13 +985,22 @@ impl Accounts {
             after.insert(player, p.after.clone());
             plans.push(p);
         }
-        {
+        let txn = {
             let db = self
                 .db
                 .lock()
                 .map_err(|_| "the database lock is poisoned")?;
-            let write_all = || -> rusqlite::Result<()> {
+            let write_all = || -> rusqlite::Result<Option<i64>> {
                 let tx = db.unchecked_transaction()?;
+                let txn = if as_txn {
+                    Some(tx.query_row(
+                        "SELECT COALESCE(MAX(txn), 0) + 1 FROM items_ledger",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )?)
+                } else {
+                    None
+                };
                 for (c, p) in cs.iter().zip(&plans) {
                     write_in(
                         &tx,
@@ -1022,10 +1021,11 @@ impl Accounts {
                         },
                     )?;
                 }
-                tx.commit()
+                tx.commit()?;
+                Ok(txn)
             };
-            write_all().map_err(|e| e.to_string())?;
-        }
+            write_all().map_err(|e| e.to_string())?
+        };
         for (c, p) in cs.iter().zip(plans) {
             let mv = Move {
                 at: c.at,
@@ -1046,7 +1046,7 @@ impl Accounts {
         for (player, acc) in after {
             self.accounts.insert(player, acc);
         }
-        Ok(())
+        Ok(txn)
     }
 }
 
@@ -1964,6 +1964,9 @@ fn on_player_action(zone: &mut Zone, ev: &PlayerAction) {
 fn on_ship_change(zone: &mut Zone, ev: &ShipFreqChange) {
     if ev.ship_change && runs_in(zone, ev.arena) {
         send_inventory(zone, ev.player);
+        if !shop_on(zone, ev.arena) {
+            return;
+        }
         if let Some(pack) = holds_pack(zone, ev.player) {
             send_cooldowns(zone, ev.player, &pack);
         }
@@ -1971,6 +1974,12 @@ fn on_ship_change(zone: &mut Zone, ev: &ShipFreqChange) {
 }
 
 // ---- chat commands ----------------------------------------------------------------
+
+/// The native shop answers in the arena a command was typed in: a reload
+/// may have set `Items:Shop = 0` since the command was added.
+fn native_shop(zone: &Zone, inv: &Invocation<'_>) -> bool {
+    inv.arena.is_some_and(|a| shop_on(zone, a))
+}
 
 /// The item a player typed: its id, or its name (case-insensitive, whole or
 /// a part only one item's name contains).
@@ -2013,6 +2022,9 @@ fn item_and_count(catalog: &Catalog, params: &str) -> Option<(u16, u16)> {
 }
 
 fn c_trade(zone: &mut Zone, inv: &Invocation<'_>, buy: bool) {
+    if !native_shop(zone, inv) {
+        return;
+    }
     let me = inv.sender;
     let Some(arena) = inv.arena else { return };
     let Some(catalog) = shop(zone).map(|s| s.catalog.clone()) else {
@@ -2077,6 +2089,9 @@ fn c_trade(zone: &mut Zone, inv: &Invocation<'_>, buy: bool) {
 }
 
 fn c_use(zone: &mut Zone, inv: &Invocation<'_>) {
+    if !native_shop(zone, inv) {
+        return;
+    }
     let me = inv.sender;
     let Some(arena) = inv.arena else { return };
     let Some(catalog) = shop(zone).map(|s| s.catalog.clone()) else {
@@ -2136,6 +2151,9 @@ fn props_text(props: &[Prop]) -> String {
 }
 
 fn c_shop(zone: &mut Zone, inv: &Invocation<'_>) {
+    if !native_shop(zone, inv) {
+        return;
+    }
     let me = inv.sender;
     let Some(catalog) = shop(zone).map(|s| s.catalog.clone()) else {
         return;
@@ -2188,6 +2206,9 @@ fn c_money(zone: &mut Zone, inv: &Invocation<'_>) {
 }
 
 fn c_iteminfo(zone: &mut Zone, inv: &Invocation<'_>) {
+    if !native_shop(zone, inv) {
+        return;
+    }
     let me = inv.sender;
     let Some(catalog) = shop(zone).map(|s| s.catalog.clone()) else {
         return;
@@ -2221,6 +2242,9 @@ fn c_iteminfo(zone: &mut Zone, inv: &Invocation<'_>) {
 }
 
 fn c_shipitems(zone: &mut Zone, inv: &Invocation<'_>) {
+    if !native_shop(zone, inv) {
+        return;
+    }
     let me = inv.sender;
     let Some(catalog) = shop(zone).map(|s| s.catalog.clone()) else {
         return;
@@ -2320,6 +2344,11 @@ impl Module for ItemsModule {
         zone.on::<Kill>(me, Scope::Global, abilities::on_kill);
         zone.on::<ShipFreqChange>(me, Scope::Global, abilities::on_ship_change);
         zone.on::<ExtensionData>(me, Scope::Global, on_data);
+        zone.on::<ArenaAction>(me, Scope::Global, move |z, ev| {
+            if ev.action == ArenaActionKind::ConfChanged && runs_in(z, ev.arena) {
+                add_commands(z, me, ev.arena);
+            }
+        });
         // Players already logged in (the module loaded late) get wallets now.
         for id in zone.players.ids() {
             if zone.players.get(id).is_some_and(|p| p.arena.is_some()) {
@@ -2342,6 +2371,17 @@ impl Module for ItemsModule {
     }
 
     fn attach(&self, zone: &mut Zone, me: Owner, arena: ArenaId) -> Result<(), ModuleError> {
+        add_commands(zone, me, arena);
+        Ok(())
+    }
+}
+
+/// The arena's commands: `?money`, and the shop's unless it sets
+/// `Items:Shop = 0`. Run on attaching and again when the arena's settings
+/// change, so a reload turns the shop's commands on or off.
+fn add_commands(zone: &mut Zone, me: Owner, arena: ArenaId) {
+    zone.commands.remove_owner_in_arena(me, arena);
+    {
         zone.add_command(
             me,
             "money",
@@ -2350,7 +2390,7 @@ impl Module for ItemsModule {
             c_money,
         );
         if !shop_on(zone, arena) {
-            return Ok(());
+            return;
         }
         zone.add_command(
             me,
@@ -2400,7 +2440,6 @@ impl Module for ItemsModule {
             Some("Module: items\nTargets: none\nArgs: none\nLists what your current ship's hull holds.\n"),
             c_shipitems,
         );
-        Ok(())
     }
 }
 

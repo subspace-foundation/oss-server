@@ -954,6 +954,9 @@ fn apply(zone: &mut Zone, mut d: Done) {
     // players the run's ledger changes reached, in order, and whether their
     // items changed: told once when the run is over (0.7.0), errors or not
     let mut told: Vec<(PlayerId, bool)> = Vec::new();
+    // REWARDs, in the order of their changes, sent at the end of the run
+    // just before the INVENTORYs (0.7.0)
+    let mut rewards: Vec<(PlayerId, super::ledger::Change, items::Notice)> = Vec::new();
     let mut changed = |p: PlayerId, items: bool| match told.iter_mut().find(|(q, _)| *q == p) {
         Some((_, i)) => *i |= items,
         None => told.push((p, items)),
@@ -1039,8 +1042,9 @@ fn apply(zone: &mut Zone, mut d: Done) {
             } => {
                 let n = notice.map(|n| items::Notice::new(n.reason(), n.text));
                 if let Some(p) = here(zone, d.arena, pid) {
-                    let change = super::ledger::Change::Wallet { money, exp };
-                    items::ledger_reward(zone, p, &change, n.as_ref());
+                    if let Some(n) = n {
+                        rewards.push((p, super::ledger::Change::Wallet { money, exp }, n));
+                    }
                     changed(p, false);
                 }
             }
@@ -1051,6 +1055,9 @@ fn apply(zone: &mut Zone, mut d: Done) {
             }
             out => game_action(zone, d.arena, &d.module, out),
         }
+    }
+    for (p, change, n) in rewards {
+        items::ledger_reward(zone, p, &change, Some(&n));
     }
     for (p, items_changed) in told {
         items::ledger_settle(zone, p, items_changed);
