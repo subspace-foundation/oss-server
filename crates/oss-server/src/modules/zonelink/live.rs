@@ -232,7 +232,11 @@ impl ZoneView for LiveZone<'_> {
         self.zone.res.get::<crate::modules::arenaown::ArenaOwn>()?;
         let (policy, _) = crate::modules::arenaown::policy(self.zone);
         let (listed, list) = self.owner_may();
-        Some(policy.report(listed, &list))
+        let mut v = policy.report(listed, &list);
+        crate::modules::arenaown::owner_policy(self.zone)
+            .0
+            .report(&mut v);
+        Some(v)
     }
 
     fn owner_may(&mut self) -> (bool, Vec<String>) {

@@ -826,12 +826,18 @@ fn feature_vectors() {
 }
 
 /// The arena owners' feature ops (zone-link 0.3.0, `OwnerMay = listed`):
-/// the `arenas` cases with installed features or a fetch.
+/// the `arenas` cases with installed features or a fetch, but for the
+/// owner writes.
 #[test]
 fn owner_feature_vectors() {
     let cases: Vec<Value> = load("arenas")
         .into_iter()
         .filter(|c| c["input"].get("installed").is_some() || c["input"].get("fetch").is_some())
+        // the owner writes' fetches run in zonelink_vectors
+        .filter(|c| {
+            !oss_server::modules::zonelink::writes::OPS
+                .contains(&c["input"]["request"]["op"].as_str().unwrap_or_default())
+        })
         .collect();
     run_all(cases, 12);
 }

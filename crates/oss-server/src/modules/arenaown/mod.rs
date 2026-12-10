@@ -21,6 +21,8 @@
 //! The records and the whole log are kept in `data/arenas.json`; what the
 //! zone has seen of players, in `data/arenas-seen.json`.
 
+pub mod owner;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -37,6 +39,7 @@ use crate::modules::zonelink::arenas::{
     self, ArenaWorld, Book, Event, Kind, Policy, Record, State,
 };
 use crate::modules::zonelink::proto::{ErrorObj, Frame};
+use crate::modules::zonelink::writes::{self, Begun, Fetched, OwnerPolicy, Plan};
 use crate::player::PlayerId;
 use crate::registry::{Owner, Scope};
 use crate::zone::Zone;
@@ -50,6 +53,8 @@ const DEFAULT_ARENA: &str = "0";
 /// How often the zone looks for arenas to archive and saves what it saw,
 /// in ticks (one minute).
 const SWEEP: u64 = 6000;
+/// How often arenas with a pending map are looked at, in ticks.
+const PENDING_CHECK: u64 = 100;
 
 /// The records and the log: written durably, on the game thread, after
 /// each change (a few a day; never trimmed).
@@ -96,6 +101,8 @@ struct Sub {
     tx: mpsc::UnboundedSender<Frame>,
     /// The highest `seq` sent on it.
     last: u64,
+    /// The site reads `changed` events (`ready.arena_changes`).
+    changes: bool,
 }
 
 /// Writes [`Seen`] on its own thread, the newest copy only; finishes the
@@ -153,6 +160,10 @@ pub struct ArenaOwn {
     seen_dirty: bool,
     subs: Vec<Sub>,
     next_sub: u64,
+    /// When owner writes were begun, by arena, within the last minute.
+    begun: BTreeMap<String, Vec<u64>>,
+    /// Arenas with a map waiting for them to empty.
+    pending: BTreeSet<String>,
 }
 
 impl ArenaOwn {
@@ -230,6 +241,13 @@ fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+/// What owners may write (`[Arenas]`, zone-link 0.4.0), and warnings for
+/// values and entries the zone ignores.
+pub fn owner_policy(zone: &Zone) -> (OwnerPolicy, Vec<String>) {
+    let g = zone.cfg.global();
+    OwnerPolicy::from_settings(|k| g.get("Arenas", k).map(str::to_owned))
 }
 
 /// The policy in `[Arenas]`, and warnings for values that aren't valid.
@@ -510,6 +528,105 @@ pub fn answer(
     (a.res, a.events)
 }
 
+/// Step 1 of an owner write, or all of `arena_content`, on the game
+/// thread: see [`writes::begin`]. With it, the arena's folder, where the
+/// fetched file is staged.
+#[allow(clippy::too_many_arguments)]
+pub fn begin_write(
+    zone: &mut Zone,
+    bindings: &BTreeMap<String, String>,
+    scopes: &[String],
+    in_flight: usize,
+    id: &str,
+    op: &str,
+    binding: &str,
+    args: &Map<String, Value>,
+) -> (Begun, Option<PathBuf>) {
+    let Some(state) = zone.res.get_mut::<ArenaOwn>() else {
+        let code = if writes::OPS.contains(&op) {
+            "scope_denied"
+        } else {
+            "unknown_op"
+        };
+        return (
+            Begun::Done(Frame::Res {
+                id: id.to_owned(),
+                ok: None,
+                error: Some(ErrorObj::new(code, "This zone does not run arenaown.")),
+            }),
+            None,
+        );
+    };
+    let book = std::mem::take(&mut state.book);
+    let (policy, _) = owner_policy(zone);
+    let begun = writes::begin(
+        &book,
+        &mut owner::Live {
+            w: World { zone, bindings },
+            staged: None,
+        },
+        &policy,
+        scopes,
+        in_flight,
+        id,
+        op,
+        binding,
+        args,
+    );
+    if let Some(s) = zone.res.get_mut::<ArenaOwn>() {
+        s.book = book;
+    }
+    let dir = match &begun {
+        Begun::Go(plan) => owner::arena_dir(zone, &plan.arena),
+        Begun::Done(_) => None,
+    };
+    (begun, dir)
+}
+
+/// Step 3 of an owner write, in its turn on the game thread: see
+/// [`writes::finish`]. `staged` is the fetched file, written to the
+/// arena's folder; it is removed if the write doesn't take it.
+pub fn finish_write(
+    zone: &mut Zone,
+    bindings: &BTreeMap<String, String>,
+    plan: &Plan,
+    fetched: Fetched,
+    staged: Option<PathBuf>,
+) -> (Frame, Vec<Event>) {
+    let Some(state) = zone.res.get_mut::<ArenaOwn>() else {
+        if let Some(p) = staged {
+            let _ = std::fs::remove_file(p);
+        }
+        return (
+            Frame::Res {
+                id: plan.id.clone(),
+                ok: None,
+                error: Some(ErrorObj::new(
+                    "internal",
+                    "This zone stopped running arenaown.",
+                )),
+            },
+            Vec::new(),
+        );
+    };
+    let mut book = std::mem::take(&mut state.book);
+    let mut live = owner::Live {
+        w: World { zone, bindings },
+        staged,
+    };
+    let a = writes::finish(&mut book, &mut live, plan, fetched);
+    if let Some(p) = live.staged.take() {
+        let _ = std::fs::remove_file(p);
+    }
+    if let Some(s) = zone.res.get_mut::<ArenaOwn>() {
+        s.book = book;
+        if !a.events.is_empty() {
+            s.save_book();
+        }
+    }
+    (a.res, a.events)
+}
+
 /// Works the group out again for everyone in the arenas these events
 /// changed: an owner who lost an arena loses `arenaowner` there, and one
 /// who gained it (or got it back) gets it, without leaving.
@@ -542,7 +659,7 @@ pub fn publish(zone: &mut Zone, events: &[Event]) {
     let ArenaOwn { book, subs, .. } = s;
     subs.retain_mut(|sub| {
         for e in events {
-            if e.seq <= sub.last {
+            if e.seq <= sub.last || (e.is_change() && !sub.changes) {
                 continue;
             }
             if sub.tx.send(book.frame(e)).is_err() {
@@ -562,6 +679,7 @@ pub fn subscribe(
     zone: &mut Zone,
     tx: mpsc::UnboundedSender<Frame>,
     after: Option<u64>,
+    changes: bool,
 ) -> Option<u64> {
     let s = zone.res.get_mut::<ArenaOwn>()?;
     // a site ahead of this zone's log (a restored store) still gets what
@@ -569,7 +687,7 @@ pub fn subscribe(
     let newest = s.book.log.last().map_or(0, |e| e.seq);
     let mut last = after.unwrap_or(0).min(newest);
     if let Some(after) = after {
-        for f in s.book.catch_up(after) {
+        for f in s.book.catch_up(after, changes) {
             if let Frame::ArenaEvent { event, .. } = &f {
                 last = last.max(event.seq);
             }
@@ -578,7 +696,12 @@ pub fn subscribe(
     }
     s.next_sub += 1;
     let id = s.next_sub;
-    s.subs.push(Sub { id, tx, last });
+    s.subs.push(Sub {
+        id,
+        tx,
+        last,
+        changes,
+    });
     Some(id)
 }
 
@@ -682,6 +805,43 @@ impl Module for ArenaOwnModule {
             seen_dirty: false,
             subs: Vec::new(),
             next_sub: 0,
+            begun: BTreeMap::new(),
+            pending: BTreeSet::new(),
+        });
+        let (_, warnings) = owner_policy(zone);
+        for w in warnings {
+            tracing::warn!(target: "arenaown", "{w}");
+        }
+        let names: Vec<String> = zone
+            .res
+            .get::<ArenaOwn>()
+            .map(|s| s.book.records.keys().cloned().collect())
+            .unwrap_or_default();
+        // staging files of writes the zone stopped in the middle of
+        for n in &names {
+            if let Some(d) = owner::arena_dir(zone, n) {
+                owner::clear_staged(&d);
+            }
+        }
+        let waiting: BTreeSet<String> = names
+            .into_iter()
+            .filter(|n| {
+                owner::arena_dir(zone, n).is_some_and(|d| owner::load(&d).pending_map.is_some())
+            })
+            .collect();
+        if let Some(s) = zone.res.get_mut::<ArenaOwn>() {
+            s.pending = waiting;
+        }
+        // a pending map goes in once its arena is empty
+        zone.set_timer(me, PENDING_CHECK, PENDING_CHECK, |z| {
+            for name in owner::pending(z) {
+                if owner::apply_pending(z, &name)
+                    && let Some(s) = z.res.get_mut::<ArenaOwn>()
+                {
+                    s.pending.remove(&name);
+                }
+            }
+            true
         });
         zone.on::<PlayerAction>(me, Scope::Global, |z, ev| match ev.action {
             Action::PreEnterArena => {

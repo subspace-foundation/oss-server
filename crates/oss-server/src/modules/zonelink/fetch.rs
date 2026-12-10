@@ -1,8 +1,9 @@
 //! Fetching a feature bundle for `install_feature`, `update_feature` and
-//! `check_feature` (zone-link, Sources): HTTPS GET with the TLS certificate
-//! checked against the web PKI, at most [`MAX_REDIRECTS`] redirects, each
-//! to a listed origin, status 200 only, within [`TIMEOUT`] and
-//! [`MAX_BYTES`].
+//! `check_feature`, and an owner's file for the owner writes (zone-link,
+//! Sources): HTTPS GET with the TLS certificate checked against the web
+//! PKI, at most [`MAX_REDIRECTS`] redirects, each to a listed origin,
+//! status 200 only, within a time and a size ([`Limits`]). A body over the
+//! size is refused as it is read, never held whole.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -21,6 +22,22 @@ pub const TIMEOUT: Duration = Duration::from_secs(60);
 pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 /// Largest response head.
 const MAX_HEAD: usize = 16 * 1024;
+
+/// How long a fetch may take, redirects included, and the most bytes it
+/// reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub max_bytes: usize,
+    pub timeout: Duration,
+}
+
+impl Limits {
+    /// A feature bundle's.
+    pub const BUNDLE: Limits = Limits {
+        max_bytes: MAX_BYTES,
+        timeout: TIMEOUT,
+    };
+}
 
 /// Why a fetch failed: `source_denied` or `fetch_failed`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,9 +67,23 @@ impl FetchError {
 /// A fetch in progress.
 pub type Fetching = Pin<Box<dyn Future<Output = Result<Vec<u8>, FetchError>> + Send>>;
 
-/// Fetches a bundle from one of `sources`.
+/// Fetches a bundle or a file from one of `sources`.
 pub trait Fetch: Send + Sync {
+    /// Within [`Limits::BUNDLE`].
     fn fetch(&self, url: String, sources: Vec<String>) -> Fetching;
+
+    /// Within `limits`. A fetcher that can't stop reading early is checked
+    /// after the fact.
+    fn fetch_limited(&self, url: String, sources: Vec<String>, limits: Limits) -> Fetching {
+        let f = self.fetch(url, sources);
+        Box::pin(async move {
+            match tokio::time::timeout(limits.timeout, f).await {
+                Err(_) => Err(too_slow(limits)),
+                Ok(Ok(b)) if b.len() > limits.max_bytes => Err(too_big(limits)),
+                Ok(r) => r,
+            }
+        })
+    }
 }
 
 /// The fetcher the zone uses: HTTPS to the web.
@@ -60,33 +91,79 @@ pub struct Https;
 
 impl Fetch for Https {
     fn fetch(&self, url: String, sources: Vec<String>) -> Fetching {
+        self.fetch_limited(url, sources, Limits::BUNDLE)
+    }
+
+    fn fetch_limited(&self, url: String, sources: Vec<String>, limits: Limits) -> Fetching {
         Box::pin(async move {
-            tokio::time::timeout(TIMEOUT, follow(&url, &sources))
-                .await
-                .unwrap_or_else(|_| Err(FetchError::failed("The fetch took over 60 seconds.")))
+            let tls = match super::conn::tls() {
+                Ok(c) => tokio_rustls::TlsConnector::from(Arc::new(c)),
+                Err(e) => return Err(FetchError::failed(e)),
+            };
+            let connect = move |host: String, port: u16| {
+                let tls = tls.clone();
+                async move {
+                    let tcp = tokio::net::TcpStream::connect((host.as_str(), port))
+                        .await
+                        .map_err(|e| FetchError::failed(format!("can't connect to {host}: {e}")))?;
+                    let name = rustls::pki_types::ServerName::try_from(host.clone())
+                        .map_err(|_| FetchError::failed(format!("{host} is not a host name")))?;
+                    tls.connect(name, tcp)
+                        .await
+                        .map_err(|e| FetchError::failed(format!("TLS with {host} failed: {e}")))
+                }
+            };
+            limited(&url, &sources, limits, connect).await
         })
     }
 }
 
-async fn follow(url: &str, sources: &[String]) -> Result<Vec<u8>, FetchError> {
-    let tls =
-        tokio_rustls::TlsConnector::from(Arc::new(super::conn::tls().map_err(FetchError::failed)?));
+/// A fetch through `connect` (host, port → a stream), within `limits`.
+async fn limited<C, F, S>(
+    url: &str,
+    sources: &[String],
+    limits: Limits,
+    connect: C,
+) -> Result<Vec<u8>, FetchError>
+where
+    C: Fn(String, u16) -> F,
+    F: Future<Output = Result<S, FetchError>>,
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    tokio::time::timeout(
+        limits.timeout,
+        follow(url, sources, limits.max_bytes, connect),
+    )
+    .await
+    .unwrap_or_else(|_| Err(too_slow(limits)))
+}
+
+fn too_slow(limits: Limits) -> FetchError {
+    FetchError::failed(format!(
+        "The fetch took over {} seconds.",
+        limits.timeout.as_secs()
+    ))
+}
+
+async fn follow<C, F, S>(
+    url: &str,
+    sources: &[String],
+    max: usize,
+    connect: C,
+) -> Result<Vec<u8>, FetchError>
+where
+    C: Fn(String, u16) -> F,
+    F: Future<Output = Result<S, FetchError>>,
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let mut url = url.to_owned();
     for _ in 0..=MAX_REDIRECTS {
         if !allowed(&url, sources) {
             return Err(FetchError::denied(&url));
         }
         let (host, port, target) = split(&url).ok_or_else(|| FetchError::denied(&url))?;
-        let tcp = tokio::net::TcpStream::connect((host.as_str(), port))
-            .await
-            .map_err(|e| FetchError::failed(format!("can't connect to {host}: {e}")))?;
-        let name = rustls::pki_types::ServerName::try_from(host.clone())
-            .map_err(|_| FetchError::denied(&url))?;
-        let stream = tls
-            .connect(name, tcp)
-            .await
-            .map_err(|e| FetchError::failed(format!("TLS with {host} failed: {e}")))?;
-        match get(stream, &host, port, &target).await? {
+        let stream = connect(host.clone(), port).await?;
+        match get(stream, &host, port, &target, max).await? {
             Reply::Body(b) => return Ok(b),
             Reply::Redirect(to) => {
                 url = resolve(&url, &to).ok_or_else(|| FetchError::denied(&to))?
@@ -144,6 +221,7 @@ fn resolve(base: &str, location: &str) -> Option<String> {
     None
 }
 
+#[derive(Debug)]
 enum Reply {
     Body(Vec<u8>),
     Redirect(String),
@@ -156,7 +234,9 @@ async fn get<S: AsyncRead + AsyncWrite + Unpin>(
     host: &str,
     port: u16,
     target: &str,
+    max: usize,
 ) -> Result<Reply, FetchError> {
+    let too_big = || too_big_n(max);
     let host_header = if port == 443 {
         host.to_owned()
     } else {
@@ -215,12 +295,12 @@ async fn get<S: AsyncRead + AsyncWrite + Unpin>(
         }
         _ => return Err(FetchError::failed(format!("{host} answered {status}."))),
     }
-    if len.is_some_and(|l| l > MAX_BYTES) {
+    if len.is_some_and(|l| l > max) {
         return Err(too_big());
     }
     let mut body = buf.split_off(head);
     loop {
-        if body.len() > MAX_BYTES + if chunked { 64 * 1024 } else { 0 } {
+        if body.len() > max + if chunked { 64 * 1024 } else { 0 } {
             return Err(too_big());
         }
         if !chunked && len.is_some_and(|l| body.len() >= l) {
@@ -233,7 +313,7 @@ async fn get<S: AsyncRead + AsyncWrite + Unpin>(
         body.extend_from_slice(&chunk[..n]);
     }
     let body = if chunked {
-        match dechunk(&body) {
+        match dechunk(&body, max) {
             Chunked::Body(b) => b,
             Chunked::TooBig => return Err(too_big()),
             Chunked::Bad => {
@@ -253,30 +333,38 @@ async fn get<S: AsyncRead + AsyncWrite + Unpin>(
         }
         body
     };
-    if body.len() > MAX_BYTES {
+    if body.len() > max {
         return Err(too_big());
     }
     Ok(Reply::Body(body))
 }
 
-fn too_big() -> FetchError {
-    FetchError::failed("The archive is over 8 MiB.")
+fn too_big(limits: Limits) -> FetchError {
+    too_big_n(limits.max_bytes)
+}
+
+fn too_big_n(max: usize) -> FetchError {
+    if max == MAX_BYTES {
+        FetchError::failed("The archive is over 8 MiB.")
+    } else {
+        FetchError::failed(format!("The file is over {max} bytes."))
+    }
 }
 
 /// What a chunked body holds.
 #[derive(Debug, PartialEq, Eq)]
 enum Chunked {
     Body(Vec<u8>),
-    /// Its chunks add up to more than [`MAX_BYTES`].
+    /// Its chunks add up to more than the limit.
     TooBig,
     /// Cut short or malformed.
     Bad,
 }
 
 /// A chunked body's data. A chunk size is checked against what is left of
-/// [`MAX_BYTES`] before any arithmetic on it: a size near `usize::MAX`
-/// is refused, never added to.
-fn dechunk(mut b: &[u8]) -> Chunked {
+/// `max` before any arithmetic on it: a size near `usize::MAX` is refused,
+/// never added to.
+fn dechunk(mut b: &[u8], max: usize) -> Chunked {
     let mut out = Vec::new();
     loop {
         let Some(line_end) = b.windows(2).position(|w| w == b"\r\n") else {
@@ -294,7 +382,7 @@ fn dechunk(mut b: &[u8]) -> Chunked {
             return Chunked::Body(out);
         }
         let size = match usize::try_from(size) {
-            Ok(n) if n <= MAX_BYTES - out.len() => n,
+            Ok(n) if n <= max - out.len() => n,
             _ => return Chunked::TooBig,
         };
         let Some(end) = size.checked_add(2) else {
@@ -321,13 +409,16 @@ mod tests {
             "ffffffffffffffffff",
         ] {
             let body = format!("{size}\r\nab\r\n0\r\n\r\n");
-            let got = dechunk(body.as_bytes());
+            let got = dechunk(body.as_bytes(), MAX_BYTES);
             assert!(
                 got == Chunked::TooBig || got == Chunked::Bad,
                 "{size}: {got:?}"
             );
         }
-        assert_eq!(dechunk(b"ffffffffffffffff\r\nab\r\n"), Chunked::TooBig);
+        assert_eq!(
+            dechunk(b"ffffffffffffffff\r\nab\r\n", MAX_BYTES),
+            Chunked::TooBig
+        );
         // chunks that only together go over the cap
         let half = MAX_BYTES / 2 + 1;
         let mut body = Vec::new();
@@ -337,13 +428,13 @@ mod tests {
             body.extend_from_slice(b"\r\n");
         }
         body.extend_from_slice(b"0\r\n\r\n");
-        assert_eq!(dechunk(&body), Chunked::TooBig);
+        assert_eq!(dechunk(&body, MAX_BYTES), Chunked::TooBig);
         assert_eq!(
-            dechunk(b"2\r\nab\r\n1;x=y\r\nc\r\n0\r\n\r\n"),
+            dechunk(b"2\r\nab\r\n1;x=y\r\nc\r\n0\r\n\r\n", MAX_BYTES),
             Chunked::Body(b"abc".to_vec())
         );
-        assert_eq!(dechunk(b"2\r\nab"), Chunked::Bad);
-        assert_eq!(dechunk(b"zz\r\n"), Chunked::Bad);
+        assert_eq!(dechunk(b"2\r\nab", MAX_BYTES), Chunked::Bad);
+        assert_eq!(dechunk(b"zz\r\n", MAX_BYTES), Chunked::Bad);
     }
 
     #[tokio::test]
@@ -352,7 +443,7 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nab\r\n0\r\n\r\n",
         )
         .await;
-        let e = r.err().expect("refused");
+        let e = r.expect_err("refused");
         assert_eq!(e.code, "fetch_failed");
         assert!(e.message.contains("8 MiB"), "{}", e.message);
     }
@@ -366,7 +457,7 @@ mod tests {
             drop(b);
             String::from_utf8_lossy(&req[..n]).into_owned()
         });
-        let r = get(a, "bundles.example", 443, "/a/b.zip").await;
+        let r = get(a, "bundles.example", 443, "/a/b.zip", MAX_BYTES).await;
         (r, server.await.unwrap())
     }
 
@@ -447,5 +538,206 @@ mod tests {
             )
             .await;
         assert_eq!(r.err().map(|e| e.code), Some("source_denied"));
+    }
+
+    /// A local test server: answers each connection with what `reply`
+    /// writes, and tells which hosts were asked for.
+    async fn server<R, Fut>(reply: R) -> std::net::SocketAddr
+    where
+        R: Fn(tokio::net::TcpStream) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let reply = Arc::new(reply);
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = l.accept().await {
+                let reply = reply.clone();
+                tokio::spawn(async move {
+                    let mut req = vec![0u8; 4096];
+                    let _ = c.read(&mut req).await;
+                    reply(c).await;
+                });
+            }
+        });
+        addr
+    }
+
+    /// Every host reaches the local server, in plain TCP; the hosts dialled
+    /// are kept.
+    fn to_local(
+        addr: std::net::SocketAddr,
+        dialled: Arc<std::sync::Mutex<Vec<String>>>,
+    ) -> impl Fn(
+        String,
+        u16,
+    )
+        -> Pin<Box<dyn Future<Output = Result<tokio::net::TcpStream, FetchError>> + Send>> {
+        move |host, _port| {
+            dialled.lock().unwrap().push(host);
+            Box::pin(async move {
+                tokio::net::TcpStream::connect(addr)
+                    .await
+                    .map_err(|e| FetchError::failed(e.to_string()))
+            })
+        }
+    }
+
+    fn limits(max_bytes: usize, secs: u64) -> Limits {
+        Limits {
+            max_bytes,
+            timeout: Duration::from_secs(secs),
+        }
+    }
+
+    const SRC: &str = "https://files.example";
+
+    #[tokio::test]
+    async fn a_body_over_the_limit_is_refused_while_it_is_read() {
+        // a server that would send 256 MiB, with no Content-Length
+        let addr = server(|mut c| async move {
+            let _ = c.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await;
+            let chunk = vec![b'x'; 64 * 1024];
+            for _ in 0..4096 {
+                if c.write_all(&chunk).await.is_err() {
+                    return;
+                }
+            }
+        })
+        .await;
+        let d = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let start = std::time::Instant::now();
+        let r = limited(
+            "https://files.example/a.lvz",
+            &[SRC.into()],
+            limits(1000, 30),
+            to_local(addr, d.clone()),
+        )
+        .await;
+        let e = r.expect_err("refused");
+        assert_eq!(e.code, "fetch_failed");
+        assert!(e.message.contains("1000 bytes"), "{}", e.message);
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "it stopped reading"
+        );
+        // a Content-Length over the limit is refused before the body
+        let addr = server(|mut c| async move {
+            let _ = c
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n")
+                .await;
+        })
+        .await;
+        let r = limited(
+            "https://files.example/a.lvz",
+            &[SRC.into()],
+            limits(1000, 30),
+            to_local(addr, d.clone()),
+        )
+        .await;
+        assert_eq!(r.err().map(|e| e.code), Some("fetch_failed"));
+        // at the limit is fine
+        let addr = server(|mut c| async move {
+            let _ = c
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabcd")
+                .await;
+        })
+        .await;
+        let r = limited(
+            "https://files.example/a.lvz",
+            &[SRC.into()],
+            limits(4, 30),
+            to_local(addr, d),
+        )
+        .await;
+        assert_eq!(r.ok(), Some(b"abcd".to_vec()));
+    }
+
+    #[tokio::test]
+    async fn a_slow_server_runs_out_of_time() {
+        let addr = server(|mut c| async move {
+            let _ = c
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")
+                .await;
+            for _ in 0..100 {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                if c.write_all(b"x").await.is_err() {
+                    return;
+                }
+            }
+        })
+        .await;
+        let d = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let start = std::time::Instant::now();
+        let r = limited(
+            "https://files.example/a.lvz",
+            &[SRC.into()],
+            limits(1000, 1),
+            to_local(addr, d),
+        )
+        .await;
+        let e = r.expect_err("refused");
+        assert_eq!(e.code, "fetch_failed");
+        assert!(e.message.contains("over 1 seconds"), "{}", e.message);
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[tokio::test]
+    async fn redirects_go_only_to_listed_origins() {
+        let addr = server(|mut c| async move {
+            let _ = c
+                .write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: https://elsewhere.example/a.lvz\r\n\r\n",
+                )
+                .await;
+        })
+        .await;
+        let d = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let r = limited(
+            "https://files.example/a.lvz",
+            &[SRC.into()],
+            limits(1000, 30),
+            to_local(addr, d.clone()),
+        )
+        .await;
+        assert_eq!(r.err().map(|e| e.code), Some("source_denied"));
+        assert_eq!(
+            *d.lock().unwrap(),
+            ["files.example"],
+            "never dialled elsewhere"
+        );
+        // to a listed one it follows
+        let r = limited(
+            "https://files.example/a.lvz",
+            &[SRC.into(), "https://elsewhere.example".into()],
+            limits(1000, 30),
+            to_local(addr, d.clone()),
+        )
+        .await;
+        assert!(r.is_err(), "the test server only redirects");
+        assert!(d.lock().unwrap().iter().any(|h| h == "elsewhere.example"));
+    }
+
+    #[tokio::test]
+    async fn ip_literals_and_plain_http_are_never_dialled() {
+        let d = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let addr: std::net::SocketAddr = "127.0.0.1:9".parse().unwrap();
+        for url in [
+            "https://127.0.0.1/a.lvz",
+            "https://[::1]/a.lvz",
+            "https://0x7f000001/a.lvz",
+            "http://files.example/a.lvz",
+            "https://user@files.example/a.lvz",
+        ] {
+            let r = limited(
+                url,
+                &[SRC.into()],
+                limits(1000, 30),
+                to_local(addr, d.clone()),
+            )
+            .await;
+            assert_eq!(r.err().map(|e| e.code), Some("source_denied"), "{url}");
+        }
+        assert!(d.lock().unwrap().is_empty());
     }
 }

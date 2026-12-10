@@ -12,6 +12,17 @@ use serde_json::{Map, Value, json};
 
 use super::proto::{ErrorObj, Frame};
 
+/// The ops only staff use (`zonelink_arenas`). A connection gives them
+/// their own [`MAX_IN_FLIGHT`](super::ops::MAX_IN_FLIGHT) slots.
+pub const STAFF_OPS: &[&str] = &[
+    "approve_arena",
+    "decline_arena",
+    "suspend_arena",
+    "archive_arena",
+    "revive_arena",
+    "transfer_arena",
+];
+
 /// The arena ops, in the order of the spec's headings.
 pub const OPS: &[&str] = &[
     "request_arena",
@@ -294,6 +305,8 @@ pub enum Kind {
     Archived,
     Revived,
     Transferred,
+    /// Since 0.4.0: an owner write.
+    Changed,
 }
 
 /// `Option` that must be present, as `null` or a value.
@@ -350,16 +363,37 @@ pub struct Event {
     /// For `declined` and `suspended`, the public reason.
     #[serde(deserialize_with = "nullable")]
     pub reason: Option<String>,
+    /// Since 0.4.0, for `changed` only: what the owner write changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<Value>,
 }
+
+/// What a `changed` event's `change` may say it changed.
+pub const CHANGES: &[&str] = &["settings", "map", "file_added", "file_removed", "pack"];
 
 impl Event {
     /// Whether every member is in range (`arena_event`'s `event`).
     pub fn valid(&self) -> bool {
+        let change_ok = match (self.kind, &self.change) {
+            (Kind::Changed, Some(Value::Object(c))) => c
+                .get("what")
+                .and_then(Value::as_str)
+                .is_some_and(|w| CHANGES.contains(&w)),
+            (Kind::Changed, _) => false,
+            _ => true,
+        };
         self.seq >= 1
             && is_requestable(&self.arena)
             && is_log_name(&self.owner)
             && self.by.as_deref().is_none_or(is_log_name)
             && self.reason.as_deref().is_none_or(is_short)
+            && change_ok
+    }
+
+    /// Whether it is a `changed` event, which goes only to sites that read
+    /// them.
+    pub fn is_change(&self) -> bool {
+        self.kind == Kind::Changed
     }
 }
 
@@ -416,6 +450,7 @@ impl Book {
             owner,
             by: by.map(str::to_owned),
             reason: reason.map(str::to_owned),
+            change: None,
         });
     }
 
@@ -434,10 +469,12 @@ impl Book {
     /// The frames that catch a site up after a `ready` with `after`: an
     /// `arena_event` for each event with a greater `seq`, oldest first, at
     /// most the first [`MAX_CATCH_UP`].
-    pub fn catch_up(&self, after: u64) -> Vec<Frame> {
+    /// `changed` events are among them only `with_changes`.
+    pub fn catch_up(&self, after: u64, with_changes: bool) -> Vec<Frame> {
         let start = self.log.partition_point(|e| e.seq <= after);
         self.log[start..]
             .iter()
+            .filter(|e| with_changes || !e.is_change())
             .take(MAX_CATCH_UP)
             .map(|e| self.frame(e))
             .collect()
@@ -499,7 +536,7 @@ fn takes(op: &str) -> &'static [(&'static str, bool)] {
         "request_arena" => &[("name", true), ("pitch", true), ("template", false)],
         "arena_status" | "approve_arena" | "archive_arena" | "revive_arena" => &[("name", true)],
         "list_my_arenas" => &[],
-        "arena_log" => &[("name", false), ("after", false)],
+        "arena_log" => &[("name", false), ("after", false), ("with_changes", false)],
         "decline_arena" | "suspend_arena" => &[("name", true), ("reason", true)],
         "transfer_arena" => &[("name", true), ("to", true)],
         _ => &[],
@@ -513,6 +550,7 @@ struct Args {
     reason: Option<String>,
     to: Option<String>,
     after: u64,
+    with_changes: bool,
 }
 
 fn parse_args(op: &str, policy: &Policy, args: &Map<String, Value>) -> Option<Args> {
@@ -560,6 +598,10 @@ fn parse_args(op: &str, policy: &Policy, args: &Map<String, Value>) -> Option<Ar
         None => 0,
         Some(v) => v.as_u64()?,
     };
+    let with_changes = match args.get("with_changes") {
+        None => false,
+        Some(v) => v.as_bool()?,
+    };
     Some(Args {
         name,
         pitch,
@@ -567,6 +609,7 @@ fn parse_args(op: &str, policy: &Policy, args: &Map<String, Value>) -> Option<Ar
         reason,
         to,
         after,
+        with_changes,
     })
 }
 
@@ -704,6 +747,7 @@ pub fn answer(
                 .log
                 .iter()
                 .filter(|e| e.seq > a.after && a.name.as_ref().is_none_or(|n| e.arena == *n))
+                .filter(|e| a.with_changes || !e.is_change())
                 .take(MAX_LOG_PAGE)
                 .collect();
             json!({ "events": events })
@@ -835,8 +879,9 @@ pub fn catch_up(book: &Book, ready_text: &str) -> Result<Vec<Frame>, super::prot
     match super::proto::parse_frame(ready_text, super::proto::MAX_FRAME)? {
         Frame::Ready {
             arena_after: Some(after),
+            arena_changes,
             ..
-        } => Ok(book.catch_up(after)),
+        } => Ok(book.catch_up(after, arena_changes == Some(true))),
         _ => Ok(Vec::new()),
     }
 }

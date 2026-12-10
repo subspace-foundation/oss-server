@@ -3,8 +3,12 @@
 
 use oss_server::modules::zonelink::arenas::{self, ArenaWorld, Book, Policy, Record};
 use oss_server::modules::zonelink::ops::{self, ArenaSummary, FileData, MapFile, ZoneView};
-use oss_server::modules::zonelink::proto::{self, Frame, Software};
+use oss_server::modules::zonelink::proto::{self, ErrorObj, Frame, Software};
+use oss_server::modules::zonelink::writes::{
+    self, Begun, Change, Content, FileInfo, OwnerPolicy, OwnerWorld, PackInfo,
+};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 fn load(name: &str) -> Vec<Value> {
     let text = match name {
@@ -107,23 +111,40 @@ fn file(v: &Value) -> FileData {
     }
 }
 
+/// A `policy` member as the configuration's text.
+fn policy_text(i: &Value, k: &str) -> Option<String> {
+    match &i["policy"][k] {
+        Value::Null => None,
+        Value::String(s) => Some(s.clone()),
+        Value::Array(a) => Some(
+            a.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(","),
+        ),
+        v => Some(v.to_string()),
+    }
+}
+
+/// The owner policy a case gives (zone-link 0.4.0).
+fn owner_policy(i: &Value) -> OwnerPolicy {
+    let get = |k: &str| policy_text(i, k);
+    let (policy, _) = OwnerPolicy::from_settings(|key| match key {
+        "OwnerWrites" => get("owner_writes"),
+        "OwnerSettings" => get("owner_settings"),
+        "WritesPerMinute" => get("writes_per_minute"),
+        "MapMaxBytes" => get("map_max_bytes"),
+        "FilesMax" => get("files_max"),
+        "FileMaxBytes" => get("file_max_bytes"),
+        "Sources" => get("sources"),
+        _ => None,
+    });
+    policy
+}
+
 /// The policy a case gives, each member defaulting as the spec says.
 fn policy(i: &Value) -> Policy {
-    let p = &i["policy"];
-    let get = |k: &str| -> Option<String> {
-        let v = &p[k];
-        match v {
-            Value::Null => None,
-            Value::String(s) => Some(s.clone()),
-            Value::Array(a) => Some(
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(","),
-            ),
-            v => Some(v.to_string()),
-        }
-    };
+    let get = |k: &str| policy_text(i, k);
     let (policy, _) = Policy::from_settings(|key| match key {
         "Mode" => get("mode"),
         "PerPlayer" => get("per_player"),
@@ -189,7 +210,20 @@ impl ZoneView for Model<'_> {
             .map(|l| l.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
         let (ids, _) = arenas::owner_list(Some(&list.join(",")));
-        Some(policy(i).report(listed, &ids))
+        let mut v = policy(i).report(listed, &ids);
+        owner_policy(i).report(&mut v);
+        Some(v)
+    }
+    fn owns_active(&mut self, player: &str, arena: &str) -> bool {
+        self.0["records"].as_array().is_some_and(|r| {
+            r.iter().any(|r| {
+                r["name"] == arena
+                    && r["state"] == "active"
+                    && r["owner"]
+                        .as_str()
+                        .is_some_and(|o| o.eq_ignore_ascii_case(player))
+            })
+        })
     }
     fn zone_name(&mut self) -> String {
         self.0["zone"]["name"]
@@ -252,10 +286,13 @@ impl ZoneView for Model<'_> {
         }
     }
     fn level_files(&mut self, arena: &str) -> Vec<(String, Option<Vec<u8>>)> {
-        self.arena(arena).expect("arena")["level_files"]
+        let a = self.arena(arena).expect("arena");
+        let owner = a["owner_files"].as_array().cloned().unwrap_or_default();
+        a["level_files"]
             .as_array()
             .expect("level_files")
             .iter()
+            .chain(owner.iter())
             .map(|f| {
                 let name = f["name"].as_str().expect("name").to_owned();
                 if f["missing"].as_bool() == Some(true) {
@@ -266,6 +303,225 @@ impl ZoneView for Model<'_> {
             })
             .collect()
     }
+}
+
+fn info(v: &Value) -> FileInfo {
+    let f = file(v);
+    FileInfo::of(&f.name, &f.data)
+}
+
+/// The vectors' model zone with what owner writes change.
+struct OwnerModel<'a> {
+    m: Model<'a>,
+    policy: OwnerPolicy,
+    content: BTreeMap<String, Content>,
+    begun: BTreeMap<String, Vec<u64>>,
+}
+
+impl<'a> OwnerModel<'a> {
+    fn new(i: &'a Value) -> Self {
+        let mut content = BTreeMap::new();
+        for a in i["zone"]["arenas"].as_array().expect("arenas") {
+            let name = a["name"].as_str().expect("name").to_ascii_lowercase();
+            let list = |k: &str| a[k].as_array().cloned().unwrap_or_default();
+            content.insert(
+                name,
+                Content {
+                    settings: Model(i).settings(a["name"].as_str().expect("name")),
+                    map: (!a["map"].is_null()).then(|| info(&a["map"])),
+                    pending_map: a.get("pending_map").filter(|m| !m.is_null()).map(info),
+                    level_files: list("level_files")
+                        .iter()
+                        .map(|f| f["name"].as_str().expect("name").to_owned())
+                        .collect(),
+                    owner_files: list("owner_files").iter().map(info).collect(),
+                    packs: list("packs")
+                        .iter()
+                        .map(|p| p.as_str().expect("pack").to_owned())
+                        .collect(),
+                    owner_pack: a
+                        .get("owner_pack")
+                        .filter(|p| !p.is_null())
+                        .map(|p| PackInfo {
+                            id: p["id"].as_str().expect("id").to_owned(),
+                            version: p["version"].as_str().expect("version").to_owned(),
+                            sha256: p["sha256"].as_str().expect("sha256").to_owned(),
+                        }),
+                },
+            );
+        }
+        let begun = i
+            .get("begun")
+            .and_then(Value::as_object)
+            .map(|b| {
+                b.iter()
+                    .map(|(k, v)| {
+                        let times = v
+                            .as_array()
+                            .expect("times")
+                            .iter()
+                            .map(|t| t.as_u64().expect("time"))
+                            .collect();
+                        (k.clone(), times)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            m: Model(i),
+            policy: owner_policy(i),
+            content,
+            begun,
+        }
+    }
+
+    /// What the case's `fetch` gives for `url`.
+    fn fetch(&self, url: &str) -> Result<Vec<u8>, ErrorObj> {
+        let gone = || ErrorObj::new("fetch_failed", "");
+        let f = self.m.0["fetch"].get(url).ok_or_else(gone)?;
+        if let Some(h) = f["data_hex"].as_str() {
+            Ok(unhex(h))
+        } else if let Some(a) = f["archive_file"].as_str() {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/vectors/extensions/fixtures")
+                .join(a);
+            Ok(std::fs::read(path).expect("fixture"))
+        } else {
+            Err(gone())
+        }
+    }
+}
+
+impl ArenaWorld for OwnerModel<'_> {
+    fn binding(&mut self, id: &str) -> Option<String> {
+        ArenaWorld::binding(&mut self.m, id)
+    }
+    fn has_global_cap(&mut self, player: &str, cap: &str) -> bool {
+        self.m.has_global_cap(player, cap)
+    }
+    fn arenas(&mut self) -> Vec<String> {
+        ArenaWorld::arenas(&mut self.m)
+    }
+    fn occupied(&mut self, arena: &str) -> bool {
+        self.m.occupied(arena)
+    }
+    fn knows(&mut self, name: &str) -> bool {
+        self.m.knows(name)
+    }
+    fn now(&mut self) -> u64 {
+        self.m.now()
+    }
+}
+
+impl OwnerWorld for OwnerModel<'_> {
+    fn content(&mut self, arena: &str) -> Option<Content> {
+        self.content.get(arena).cloned()
+    }
+    fn served_pack(&mut self, archive: &str) -> Option<String> {
+        self.m.0["served_packs"][archive]
+            .as_str()
+            .map(str::to_owned)
+    }
+    fn begun(&mut self, arena: &str) -> Vec<u64> {
+        self.begun.get(arena).cloned().unwrap_or_default()
+    }
+    fn begin(&mut self, arena: &str, at: u64) {
+        self.begun.entry(arena.to_owned()).or_default().push(at);
+    }
+    fn apply(&mut self, arena: &str, change: &Change) -> Result<(), String> {
+        let c = self.content.entry(arena.to_owned()).or_default();
+        match change {
+            Change::Settings(list) => {
+                for (section, key, value) in list {
+                    let at = c.settings.iter().position(|(s, k, _)| {
+                        s.eq_ignore_ascii_case(section) && k.eq_ignore_ascii_case(key)
+                    });
+                    match (at, value) {
+                        (Some(n), Some(v)) => {
+                            c.settings[n] = (section.clone(), key.clone(), v.clone());
+                        }
+                        (None, Some(v)) => {
+                            c.settings.push((section.clone(), key.clone(), v.clone()));
+                        }
+                        (Some(n), None) => {
+                            c.settings.remove(n);
+                        }
+                        (None, None) => {}
+                    }
+                }
+            }
+            Change::Map { info, pending, .. } => {
+                let f = info.clone();
+                if *pending {
+                    c.pending_map = Some(f);
+                } else {
+                    c.map = Some(f);
+                    c.pending_map = None;
+                }
+            }
+            Change::AddFile { info, .. } => {
+                let f = info.clone();
+                match c.owner_files.iter_mut().find(|o| o.name == info.name) {
+                    Some(o) => *o = f,
+                    None => c.owner_files.push(f),
+                }
+            }
+            Change::RemoveFile { name } => c.owner_files.retain(|o| o.name != *name),
+            Change::Pack(p) => c.owner_pack = p.as_ref().map(|(p, _)| p.clone()),
+        }
+        Ok(())
+    }
+}
+
+/// An owner write or `arena_content`, as the harness runs it:
+/// `{"frames", "after": {"records", "events", "content"}}`.
+fn owner_answer(i: &Value) -> Value {
+    let (id, op, binding, args) = req(i);
+    let scopes: Vec<String> = serde_json::from_value(i["scopes"].clone()).expect("scopes");
+    let in_flight = i["in_flight"].as_u64().unwrap_or(0) as usize;
+    let changes = i["arena_changes"].as_bool() == Some(true);
+    let mut b = book(i);
+    let mut w = OwnerModel::new(i);
+    let policy = w.policy.clone();
+    let begun = writes::begin(
+        &b, &mut w, &policy, &scopes, in_flight, &id, &op, &binding, &args,
+    );
+    let (mut res, events) = match begun {
+        Begun::Done(f) => (f, Vec::new()),
+        Begun::Go(plan) => {
+            let fetched = match &plan.fetch {
+                None => Ok(None),
+                Some((need, check)) => writes::fetch_and_check(need, *check, |u| w.fetch(u), 1, 1),
+            };
+            let a = writes::finish(&mut b, &mut w, &plan, fetched);
+            (a.res, a.events)
+        }
+    };
+    let early = matches!(
+        &res,
+        Frame::Res { error: Some(e), .. } if ["unknown_op", "scope_denied", "unknown_binding", "bad_request", "not_found"].contains(&e.code.as_str())
+    );
+    blank(&mut res);
+    let mut frames = vec![serde_json::to_value(&res).expect("value")];
+    frames.extend(
+        events
+            .iter()
+            .filter(|e| changes || !e.is_change())
+            .map(|e| serde_json::to_value(b.frame(e)).expect("value")),
+    );
+    let content = match args.get("name").and_then(Value::as_str) {
+        Some(n) if !early => {
+            let n = n.to_ascii_lowercase();
+            let c = w.content(&n);
+            writes::content_json(&policy, &n, c.as_ref())
+        }
+        _ => Value::Null,
+    };
+    let records: Vec<&Record> = b.records.values().collect();
+    json!({
+        "frames": frames,
+        "after": { "records": records, "events": events, "content": content },
+    })
 }
 
 #[test]
@@ -325,13 +581,37 @@ fn blank(f: &mut Frame) {
     }
 }
 
+/// The cases that need owner packs, which this zone doesn't offer yet: a
+/// session's pack list can't drop a pack, so an owner pack would reach every
+/// player online, not only its arena's. `pack` in `OwnerWrites` is ignored,
+/// so `set_arena_pack` is `forbidden` and `zone_info` doesn't list it.
+const OWNER_PACK_CASES: &[&str] = &[
+    "ow-requested",
+    "ow-busy",
+    "ow-per-minute",
+    "ow-per-minute-edge",
+    "ow-per-minute-not-events",
+    "ow-per-minute-zero",
+    "ow-per-minute-after-state",
+    "ow-pack",
+    "ow-pack-served-same",
+    "ow-pack-served-other",
+    "ow-pack-listed",
+    "ow-pack-not-cosmetic",
+    "ow-pack-scripts",
+    "ow-pack-not-zip",
+    "ow-pack-hash",
+    "ow-pack-remove",
+    "ow-zone-info-owner-policy",
+];
+
 /// The arena ownership vectors (zone-link 0.3.0 and 0.3.1): frames,
 /// catching up, and every `answer` case but the owners' feature ops, which
 /// run against a features store in `zonelink_features_vectors`.
 #[test]
 fn arena_vectors() {
     let cases = load("arenas");
-    assert_eq!(cases.len(), 161);
+    assert_eq!(cases.len(), 276);
     let mut ran = 0;
     let mut failed: Vec<String> = Vec::new();
     let mut check = |c: &Value, got: Result<Value, &str>| {
@@ -347,8 +627,13 @@ fn arena_vectors() {
             ));
         }
     };
+    let mut not_offered = 0;
     for c in &cases {
         let i = &c["input"];
+        if OWNER_PACK_CASES.contains(&c["id"].as_str().expect("id")) {
+            not_offered += 1;
+            continue;
+        }
         match c["op"].as_str().expect("op") {
             "parse_frame" => {
                 let max = i["max_bytes"]
@@ -365,7 +650,15 @@ fn arena_vectors() {
                     .map_err(proto::FrameError::code);
                 check(c, got);
             }
-            _ if i.get("installed").is_some() || i.get("fetch").is_some() => continue,
+            _ if i.get("installed").is_some()
+                || (i.get("fetch").is_some()
+                    && !writes::OPS.contains(&i["request"]["op"].as_str().unwrap_or_default())) =>
+            {
+                continue;
+            }
+            _ if writes::OPS.contains(&i["request"]["op"].as_str().unwrap_or_default()) => {
+                check(c, Ok(owner_answer(i)));
+            }
             _ => {
                 let (id, op, binding, args) = req(i);
                 let scopes: Vec<String> =
@@ -431,5 +724,10 @@ fn arena_vectors() {
         failed.len(),
         failed.join("\n")
     );
-    assert_eq!(ran, 161 - 12, "the owners' feature ops run elsewhere");
+    assert_eq!(not_offered, OWNER_PACK_CASES.len());
+    assert_eq!(
+        ran,
+        276 - 12 - OWNER_PACK_CASES.len(),
+        "the owners' feature ops run elsewhere"
+    );
 }

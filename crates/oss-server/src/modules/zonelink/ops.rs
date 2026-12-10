@@ -22,6 +22,7 @@ pub fn all_ops() -> Vec<&'static str> {
     OPS.iter()
         .chain(super::features::OPS.iter())
         .chain(super::arenas::OPS.iter())
+        .chain(super::writes::OPS.iter())
         .copied()
         .collect()
 }
@@ -185,7 +186,8 @@ pub fn answer(
         if !view.arena_exists(&a) {
             return fail("not_found", "No such arena.");
         }
-        if !may_edit(view, &player, &a) {
+        // since 0.4.0 an owner reads their own active arena too
+        if !may_edit(view, &player, &a) && !view.owns_active(&player, &a) {
             return fail("forbidden", "You may not open this arena.");
         }
         a

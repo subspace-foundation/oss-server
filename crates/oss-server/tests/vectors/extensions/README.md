@@ -30,10 +30,14 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   store) run against a real zone and the features store, through
   `zonelink::serve`, in `tests/zonelink_features_vectors.rs`, which also runs
   `zone_facts.json` as a site reads the zone's `zone_info`.
-- `zone-link/answer.json` and `zone-link/arenas.json` (copied later, at commit
-  `af50580e20c1fa7a3b70248a77b35237f0896924`, zone-link 0.3.1): the arena
+- `zone-link/answer.json` and `zone-link/arenas.json`, and the
+  `fixtures/zone-link/example.owner-*.zip` packs (copied later, at commit
+  `0fbc7fdfb886bc908c3c2846fc7f7fb73038bbae`, zone-link 0.4.0): the arena
   ownership ops, `arena_event` and `ready.arena_after`, and catching up
-  (`catch_up`), which `oss_server::modules::zonelink::arenas` implements;
+  (`catch_up`), which `oss_server::modules::zonelink::arenas` implements,
+  and the owner writes and `arena_content`, `changed` events and
+  `ready.arena_changes`, which `oss_server::modules::zonelink::writes`
+  implements;
   `tests/zonelink_vectors.rs` runs them, and the arena owners' feature ops
   run in `tests/zonelink_features_vectors.rs`. `features.json` stays at the
   0.2.1 copy until the zone supports pack-only feature bundles (zone-link
