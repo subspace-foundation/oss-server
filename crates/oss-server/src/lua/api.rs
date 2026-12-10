@@ -320,6 +320,8 @@ pub enum Out {
         reason: String,
         /// The `REWARD` notice, if any.
         notice: Option<super::ledger::Notice>,
+        /// The `ledger.transact` it was part of (0.7.0).
+        txn: Option<i64>,
     },
     /// An item change the ledger stored (0.5.0).
     Item {
@@ -335,6 +337,8 @@ pub enum Out {
         count: u16,
         /// The module's reason.
         reason: String,
+        /// The `ledger.transact` it was part of (0.7.0).
+        txn: Option<i64>,
     },
 }
 
