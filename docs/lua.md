@@ -238,6 +238,11 @@ regions for its spawns, and draws the beacon and its progress with
 `hud.marker` and `hud.track`. The bundled zone's `escort` arena runs it the
 same way as `ctf` runs the announcer.
 
+[`examples/lua/streaks`](../examples/lua/streaks/README.md) announces kill
+streaks and pays a bonus through the ledger (`wallet.credit`, API 0.5): the
+smallest example of a module that pays players. It needs the arena's shop
+(`items`) and a `[Ledger.streaks]` section giving it access.
+
 ## Tests
 
 `crates/oss-server/tests/lua_vectors.rs` runs the spec's conformance vectors
