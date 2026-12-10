@@ -632,7 +632,11 @@ fn a_full_queue_hands_writes_back_and_reads_time_out() {
         panic!("the queue should be full");
     };
     assert_eq!(*back, Write::Hold(hold("d")), "handed back whole");
-    assert_eq!(w.read(WAIT, |_| ()), Err(ReadError::Full));
+    // a read waits for room, within its timeout
+    assert_eq!(
+        w.read(Duration::from_millis(50), |_| ()),
+        Err(ReadError::Full)
+    );
     // let "a" through: the thread takes "b" and waits again, leaving room
     // for a read, which times out behind it
     go.send(()).expect("go");

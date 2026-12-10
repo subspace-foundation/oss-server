@@ -884,7 +884,7 @@ pub enum Refused {
 /// Why [`Writer::read`] has no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadError {
-    /// The queue is full.
+    /// The queue stayed full for the whole timeout.
     Full,
     /// No answer within the time given: the store is behind or stuck. The
     /// read still runs in its turn; its answer is thrown away.
@@ -1008,7 +1008,8 @@ impl Writer {
     }
 
     /// Runs `f` on the store once every write queued before it is stored,
-    /// and waits up to `timeout` for its answer. For start-up and staff
+    /// and waits up to `timeout`, for room in the queue and then for its
+    /// answer. For start-up and staff
     /// commands, not for every tick.
     pub fn read<T: Send + 'static>(
         &self,
@@ -1020,10 +1021,22 @@ impl Writer {
             let _ = tx.send(f(s));
         }));
         let queue = self.tx.as_ref().expect("the writer is running");
-        if queue.try_send(job).is_err() {
-            return Err(ReadError::Full);
+        // a full queue empties as the writer works: wait for room within
+        // the timeout too
+        let deadline = Instant::now() + timeout;
+        let mut job = job;
+        loop {
+            match queue.try_send(job) {
+                Ok(()) => break,
+                Err(mpsc::TrySendError::Full(back)) if Instant::now() < deadline => {
+                    job = back;
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(_) => return Err(ReadError::Full),
+            }
         }
-        rx.recv_timeout(timeout).map_err(|_| ReadError::Timeout)
+        let left = deadline.saturating_duration_since(Instant::now());
+        rx.recv_timeout(left).map_err(|_| ReadError::Timeout)
     }
 
     /// Waits up to `timeout` until every write queued so far is stored.
