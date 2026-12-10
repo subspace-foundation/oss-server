@@ -141,7 +141,7 @@ Sources = https://subspacefoundation.com
 
 | Key | Meaning |
 |---|---|
-| `OwnerWrites` | Which kinds of write the zone takes, comma-separated: `settings`, `map`, `files`, `pack`. Empty takes none. A kind not listed is refused for staff too. |
+| `OwnerWrites` | Which kinds of write the zone takes, comma-separated: `settings`, `map`, `files`, `pack`, `bots`. Empty takes none. A kind not listed is refused for staff too, except `bots`: staff with `zonelink_arenas` manage bots from the site whatever it says ([the zone link](zone-link.md#bots)). |
 | `OwnerSettings` | The settings owners may change, comma-separated, each `Section:Key int <min> <max>` or `Section:Key text <max>` (for example `Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000`). Settings the link never sends (`[Modules]`, `General:Map`, `General:LevelFiles`, `General:ScoreGroup`, `General:NeedCap`, `Misc:LevelFiles`) and anything in `[Packs]` are ignored with a warning. |
 | `WritesPerMinute` | Writes begun for one arena in any 60 seconds, refused ones and staff ones included (0–65535). |
 | `FeaturesMax` | Most owner features one arena may have (0–64). |

@@ -2,6 +2,9 @@
 //! `auth_proof`, `answer`), vendored in `vectors/extensions/zone-link/`.
 
 use oss_server::modules::zonelink::arenas::{self, ArenaWorld, Book, Policy, Record};
+use oss_server::modules::zonelink::botops::{
+    self, Applied, BotArena, BotEntry, BotLimits, BotWorld,
+};
 use oss_server::modules::zonelink::ops::{self, ArenaSummary, FileData, MapFile, ZoneView};
 use oss_server::modules::zonelink::proto::{self, ErrorObj, Frame, Software};
 use oss_server::modules::zonelink::writes::{
@@ -17,6 +20,7 @@ fn load(name: &str) -> Vec<Value> {
         "proof" => include_str!("vectors/extensions/zone-link/proof.json"),
         "arenas" => include_str!("vectors/extensions/zone-link/arenas.json"),
         "owner-packs" => include_str!("vectors/extensions/zone-link/owner-packs.json"),
+        "bots" => include_str!("vectors/extensions/zone-link/bots.json"),
         _ => include_str!("vectors/extensions/zone-link/answer.json"),
     };
     let v: Value = serde_json::from_str(text).expect("json");
@@ -204,6 +208,9 @@ impl ArenaWorld for Model<'_> {
 }
 
 impl ZoneView for Model<'_> {
+    fn serves_bots(&mut self) -> bool {
+        self.0.get("bots").is_some()
+    }
     fn arena_policy(&mut self) -> Option<Value> {
         let i = self.0;
         let (listed, _) = arenas::owner_may(i["owner_may"].as_str());
@@ -707,4 +714,232 @@ fn arena_vectors() {
         281 + 4 - 12 - 1,
         "the owners' feature ops run elsewhere"
     );
+}
+
+// ---- the bot ops (zone-link 0.6.0) ---------------------------------------------
+
+/// A case's zone as the bot ops see it; after a `set_bots`, the arena it
+/// changed as the change left it.
+struct BotModel<'a> {
+    m: Model<'a>,
+    begun: BTreeMap<String, Vec<u64>>,
+    after: Option<Applied>,
+}
+
+impl<'a> BotModel<'a> {
+    fn new(i: &'a Value) -> Self {
+        let begun =
+            serde_json::from_value(i.get("begun").cloned().unwrap_or(json!({}))).expect("begun");
+        BotModel {
+            m: Model(i),
+            begun,
+            after: None,
+        }
+    }
+
+    fn live(&self) -> Vec<&'a Value> {
+        let i = self.m.0;
+        i["zone"]["arenas"]
+            .as_array()
+            .expect("arenas")
+            .iter()
+            .filter(|a| a["live"].as_bool() == Some(true))
+            .collect()
+    }
+}
+
+impl ArenaWorld for BotModel<'_> {
+    fn binding(&mut self, id: &str) -> Option<String> {
+        ArenaWorld::binding(&mut self.m, id)
+    }
+    fn has_global_cap(&mut self, player: &str, cap: &str) -> bool {
+        self.m.has_global_cap(player, cap)
+    }
+    fn arenas(&mut self) -> Vec<String> {
+        ArenaWorld::arenas(&mut self.m)
+    }
+    fn occupied(&mut self, arena: &str) -> bool {
+        self.m.occupied(arena)
+    }
+    fn knows(&mut self, name: &str) -> bool {
+        self.m.knows(name)
+    }
+    fn now(&mut self) -> u64 {
+        self.m.now()
+    }
+}
+
+impl BotWorld for BotModel<'_> {
+    fn serves_bots(&mut self) -> bool {
+        self.m.0.get("bots").is_some()
+    }
+    fn bot_limits(&mut self, _arena: &str) -> BotLimits {
+        let b = &self.m.0["bots"];
+        BotLimits {
+            arena: b["arena_limit"].as_u64().expect("arena_limit") as u8,
+            zone: b["zone_limit"].as_u64().expect("zone_limit") as u16,
+            player: b["player_limit"].as_u64().map(|n| n as u16),
+        }
+    }
+    fn bot_arena(&mut self, arena: &str) -> Option<BotArena> {
+        let a = self.m.arena(arena)?;
+        if a["live"].as_bool() != Some(true) {
+            return None;
+        }
+        let get = |k: &str, d: Value| a.get(k).cloned().unwrap_or(d);
+        let mut out = BotArena {
+            bots: serde_json::from_value(get("bots", json!([]))).expect("bots"),
+            matches: serde_json::from_value(get("matches", json!([]))).expect("matches"),
+            pilots: get("pilots", json!({}))
+                .as_object()
+                .expect("pilots")
+                .iter()
+                .map(|(t, n)| (t.parse().expect("team"), n.as_u64().expect("n") as u32))
+                .collect(),
+            regions: serde_json::from_value(get("regions", json!([]))).expect("regions"),
+            spectator_team: self.m.0["bots"]["spectator_team"]
+                .as_u64()
+                .expect("spectator_team") as u16,
+        };
+        if let Some(after) = self.after.as_ref().filter(|x| x.arena == arena) {
+            out.bots.clone_from(&after.bots);
+            out.matches.clone_from(&after.matches);
+        }
+        Some(out)
+    }
+    fn zone_bots(&mut self) -> Vec<(String, String, String)> {
+        let mut out = Vec::new();
+        for a in self.live() {
+            let name = a["name"].as_str().expect("name").to_ascii_lowercase();
+            let bots: Vec<BotEntry> = match self.after.as_ref().filter(|x| x.arena == name) {
+                Some(after) => after.bots.clone(),
+                None => serde_json::from_value(a.get("bots").cloned().unwrap_or(json!([])))
+                    .expect("bots"),
+            };
+            out.extend(bots.into_iter().map(|b| (name.clone(), b.name, b.by)));
+        }
+        out
+    }
+    fn name_known(&mut self, name: &str) -> bool {
+        self.m.knows(name)
+    }
+    fn begun(&mut self, arena: &str) -> Vec<u64> {
+        self.begun.get(arena).cloned().unwrap_or_default()
+    }
+    fn begin(&mut self, arena: &str, at: u64) {
+        self.begun.entry(arena.to_owned()).or_default().push(at);
+    }
+    fn apply(&mut self, applied: &Applied) -> Result<(), ErrorObj> {
+        self.after = Some(applied.clone());
+        Ok(())
+    }
+}
+
+/// A bot op as the harness runs it: `{"frames", "after": {"records",
+/// "events", "bots"}}`.
+fn bots_answer(i: &Value) -> Value {
+    let (id, op, binding, args) = req(i);
+    let scopes: Vec<String> = serde_json::from_value(i["scopes"].clone()).expect("scopes");
+    let in_flight = i["in_flight"].as_u64().unwrap_or(0) as usize;
+    let changes = i["arena_changes"].as_bool() == Some(true);
+    let mut b = book(i);
+    let policy = owner_policy(i);
+    let mut w = BotModel::new(i);
+    let a = botops::answer(
+        &b, &mut w, &policy, &scopes, in_flight, &id, &op, &binding, &args,
+    );
+    let mut res = a.res;
+    let early = matches!(
+        &res,
+        Frame::Res { error: Some(e), .. } if ["unknown_op", "scope_denied", "unknown_binding", "bad_request", "not_found"].contains(&e.code.as_str())
+    );
+    blank(&mut res);
+    if i.get("bots").is_none() {
+        // a zone that does not serve the Bots pack: the res alone
+        return serde_json::to_value(&res).expect("value");
+    }
+    let now = w.now();
+    let events: Vec<arenas::Event> = a
+        .change
+        .and_then(|(arena, player, what)| botops::changed_event(&mut b, &arena, &player, what, now))
+        .into_iter()
+        .collect();
+    let mut frames = vec![serde_json::to_value(&res).expect("value")];
+    frames.extend(
+        events
+            .iter()
+            .filter(|e| changes || !e.is_change())
+            .map(|e| serde_json::to_value(b.frame(e)).expect("value")),
+    );
+    let bots = if early {
+        Value::Null
+    } else {
+        let name = args["name"].as_str().expect("name").to_ascii_lowercase();
+        let player = ArenaWorld::binding(&mut w, &binding)
+            .expect("binding")
+            .to_ascii_lowercase();
+        botops::list_now(&mut w, &name, &player)
+    };
+    let records: Vec<&Record> = b.records.values().collect();
+    json!({
+        "frames": frames,
+        "after": { "records": records, "events": events, "bots": bots },
+    })
+}
+
+#[test]
+fn bots_vectors() {
+    let cases = load("bots");
+    assert_eq!(cases.len(), 115);
+    let mut ran = 0;
+    let mut failed = Vec::new();
+    for c in &cases {
+        let i = &c["input"];
+        let got = match c["op"].as_str().expect("op") {
+            "parse_frame" => {
+                proto::parse_frame(i["text"].as_str().expect("text"), proto::MAX_FRAME)
+                    .map(|f| serde_json::to_value(f).expect("value"))
+                    .map_err(proto::FrameError::code)
+            }
+            _ if i["request"]["op"] == "zone_info" => {
+                let (id, op, binding, args) = req(i);
+                let scopes: Vec<String> =
+                    serde_json::from_value(i["scopes"].clone()).expect("scopes");
+                let software: Software =
+                    serde_json::from_value(i["zone"]["software"].clone()).expect("software");
+                let mut res = ops::answer(
+                    &mut Model(i),
+                    &software,
+                    &scopes,
+                    0,
+                    &id,
+                    &op,
+                    &binding,
+                    &args,
+                );
+                blank(&mut res);
+                Ok(serde_json::to_value(res).expect("value"))
+            }
+            _ => Ok(bots_answer(i)),
+        };
+        if !matches(c, &got) {
+            failed.push(format!(
+                "{}\n  got: {}\n  want: {}",
+                c["id"],
+                match &got {
+                    Ok(v) => v.to_string(),
+                    Err(e) => format!("error {e}"),
+                },
+                c["expect"]
+            ));
+        }
+        ran += 1;
+    }
+    assert!(
+        failed.is_empty(),
+        "{} of {ran} failed:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+    assert_eq!(ran, 115);
 }

@@ -137,6 +137,10 @@ impl LiveZone<'_> {
 }
 
 impl ZoneView for LiveZone<'_> {
+    fn serves_bots(&mut self) -> bool {
+        crate::modules::bots::serves_link(self.zone)
+    }
+
     fn play_url(&mut self) -> Option<String> {
         super::play_url(self.zone.cfg.global().get("ZoneLink", "PlayUrl")).ok()?
     }

@@ -274,10 +274,18 @@ async fn session(
     ready_at: &mut Option<Instant>,
 ) -> End {
     let stored = lock(shared).stored.clone();
+    // the bot ops only when the zone serves the Bots pack (zone-link 0.6.0)
+    let mut all = ops::all_ops();
+    if on_game(handle, |z| crate::modules::bots::serves_link(z))
+        .await
+        .unwrap_or(false)
+    {
+        all.extend(super::botops::OPS);
+    }
     let hello = Frame::Hello {
         protocol: proto::PROTOCOL,
         software: software(),
-        ops: ops::all_ops().into_iter().map(str::to_owned).collect(),
+        ops: all.into_iter().map(str::to_owned).collect(),
         scopes: cfg.scopes.clone(),
         zone_id: stored.as_ref().map(|s| s.zone_id.clone()),
         claim: match (&stored, &*claim) {
@@ -800,11 +808,17 @@ fn dispatch(
         tokio::spawn(w.run(tx, flight));
         return;
     }
-    if super::arenas::OPS.contains(&op.as_str()) {
+    if super::arenas::OPS.contains(&op.as_str()) || super::botops::OPS.contains(&op.as_str()) {
         let ran = handle.run(move |z| {
-            let (res, events) = crate::modules::arenaown::answer(
-                z, &bindings, &scopes, busy, &id, &op, &binding, &args,
-            );
+            let (res, events) = if super::botops::OPS.contains(&op.as_str()) {
+                crate::modules::bots::link_answer(
+                    z, &bindings, &scopes, busy, &id, &op, &binding, &args,
+                )
+            } else {
+                crate::modules::arenaown::answer(
+                    z, &bindings, &scopes, busy, &id, &op, &binding, &args,
+                )
+            };
             let outcome = match &res {
                 Frame::Res { error: Some(e), .. } => e.code.clone(),
                 _ => "ok".into(),
