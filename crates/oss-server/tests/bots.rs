@@ -1945,3 +1945,157 @@ fn the_bot_ops_over_the_zone_link() {
     );
     assert!(!alive.load(Ordering::SeqCst), "its program stops");
 }
+
+// ---- bot ops follow-ups (#213) ------------------------------------------------
+
+/// A launcher whose programs never start.
+struct Failing;
+
+impl Launcher for Failing {
+    fn start(&mut self, _: &Launch) -> Result<Box<dyn BotProcess>, String> {
+        Err("no such program".into())
+    }
+}
+
+/// A zone with arena ownership and the bot ops: the owner's arena `duel` is
+/// active and the owner is in it; `zone op` is staff.
+fn link_zone() -> (TempDir, H, PlayerId) {
+    let dir = temp_zone(false, "IdleLeave = 600");
+    let w = |p: &str, data: &[u8]| {
+        let p = dir.0.join(p);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, data).expect("write");
+    };
+    w(
+        "conf/global.conf",
+        format!(
+            "[Packs]\nOptional = {PACK_ID} 2.0.0\n[Bots]\nServer = 127.0.0.1:5000\nIdleLeave = 600\n[Arenas]\nOwnerWrites = settings, bots\n"
+        )
+        .as_bytes(),
+    );
+    w(
+        "conf/groupdef.conf",
+        b"[default]\ncmd_go\n[sysop]\ncmd_go\nzonelink_arenas\n",
+    );
+    w("conf/staff.conf", b"[(global)]\nzone op = sysop\n");
+    w("arena-templates/default/arena.conf", b"[Misc]\nA = 1\n");
+    let mut h = H::with(&dir, &["arenaown"]);
+    let (res, _) = ask(
+        &mut h,
+        "request_arena",
+        "b_owner",
+        serde_json::json!({"name": "duel", "pitch": "a place to duel"}),
+    );
+    assert!(res["error"].is_null(), "{res}");
+    let owner = h.join("owner-pilot", true);
+    h.go(owner, 8, "duel");
+    h.take(owner);
+    (dir, h, owner)
+}
+
+/// An arena op or bot op over the zone link, its events published: the
+/// `res`, as JSON.
+fn ask(h: &mut H, op: &str, binding: &str, args: serde_json::Value) -> (serde_json::Value, usize) {
+    let bindings: std::collections::BTreeMap<String, String> = [
+        ("b_owner", "owner-pilot"),
+        ("b_other", "other-pilot"),
+        ("b_op", "zone op"),
+    ]
+    .map(|(b, n)| (b.to_owned(), n.to_owned()))
+    .into();
+    let scopes = ["read".to_owned(), "arenas".to_owned()];
+    let args: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_value(args).expect("args");
+    let (res, events) = if op.ends_with("_bots") {
+        bots::link_answer(&mut h.zone, &bindings, &scopes, 0, "r", op, binding, &args)
+    } else {
+        oss_server::modules::arenaown::answer(
+            &mut h.zone,
+            &bindings,
+            &scopes,
+            0,
+            "r",
+            op,
+            binding,
+            &args,
+        )
+    };
+    oss_server::modules::arenaown::publish(&mut h.zone, &events);
+    (serde_json::to_value(res).expect("res"), events.len())
+}
+
+fn add_one(arena: &str) -> serde_json::Value {
+    serde_json::json!({"name": arena, "changes": [
+        {"do": "add", "bot": "Sparrow", "ship": 2, "behaviour": "idle", "team": 1, "priority": 4},
+    ]})
+}
+
+/// A bot whose program fails to start is answered as it is, `waiting`, not
+/// as the placement had it.
+#[test]
+fn set_bots_answers_a_bot_whose_program_failed_to_start_as_waiting() {
+    let (_dir, mut h, _owner) = link_zone();
+    bots::set_launcher(&mut h.zone, Box::new(Failing));
+    let (res, _) = ask(&mut h, "set_bots", "b_owner", add_one("duel"));
+    assert!(res["error"].is_null(), "{res}");
+    assert_eq!(res["ok"]["bots"][0]["name"], "Sparrow", "{res}");
+    assert_eq!(res["ok"]["bots"][0]["state"], "waiting", "{res}");
+    let (res, _) = ask(
+        &mut h,
+        "list_bots",
+        "b_owner",
+        serde_json::json!({"name": "duel"}),
+    );
+    assert_eq!(res["ok"]["bots"][0]["state"], "waiting", "{res}");
+}
+
+/// The arena read ops read `arenas/` at most once a second of host time,
+/// and an arena the zone makes is known at once.
+#[test]
+fn the_arena_list_is_read_at_most_once_a_second() {
+    let (dir, mut h, _owner) = link_zone();
+    let list =
+        |h: &mut H, name: &str| ask(h, "list_bots", "b_op", serde_json::json!({ "name": name })).0;
+    assert_eq!(list(&mut h, "later")["error"]["code"], "not_found");
+    // a folder made behind the zone's back shows after the second is up
+    std::fs::create_dir_all(dir.0.join("arenas/later")).expect("mkdir");
+    assert_eq!(
+        list(&mut h, "later")["error"]["code"],
+        "not_found",
+        "the last read serves"
+    );
+    h.tick(100);
+    let res = list(&mut h, "later");
+    assert!(res["error"].is_null(), "read again: {res}");
+    assert_eq!(res["ok"]["arena"], "later");
+
+    // one the zone makes itself is there at once
+    assert_eq!(list(&mut h, "rally")["error"]["code"], "not_found");
+    let (res, _) = ask(
+        &mut h,
+        "request_arena",
+        "b_other",
+        serde_json::json!({"name": "rally", "pitch": "laps"}),
+    );
+    assert!(res["error"].is_null(), "{res}");
+    let res = list(&mut h, "rally");
+    assert!(res["error"].is_null(), "{res}");
+}
+
+/// A suspended arena does not run: `set_bots` is `not_running` for it,
+/// even while it is still live with players being sent out.
+#[test]
+fn set_bots_on_a_suspended_arena_is_not_running() {
+    let (_dir, mut h, _owner) = link_zone();
+    let (res, _) = ask(
+        &mut h,
+        "suspend_arena",
+        "b_op",
+        serde_json::json!({"name": "duel", "reason": "a rest"}),
+    );
+    assert!(res["error"].is_null(), "{res}");
+    assert!(h.zone.arenas.iter().any(|a| a.name == "duel"), "still live");
+    let (res, _) = ask(&mut h, "set_bots", "b_op", add_one("duel"));
+    assert_eq!(res["error"]["code"], "not_running", "{res}");
+    assert_eq!(h.started.len(), 0);
+}
