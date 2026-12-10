@@ -41,6 +41,7 @@ pub mod ops;
 pub mod proto;
 pub mod serve;
 pub mod store;
+pub mod writes;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

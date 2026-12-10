@@ -1,0 +1,1248 @@
+//! Owner writes (zone-link 0.4.0): an owned arena's owner changes some of
+//! its settings, its map, its level files and a cosmetic pack from the site.
+//! Pure, like [`super::arenas`]: the zone's side comes through
+//! [`OwnerWorld`], and a write runs in three steps so the fetch can run off
+//! the game thread:
+//!
+//! 1. [`begin`], on the game thread: every check before the fetch, the
+//!    write counted against `WritesPerMinute`;
+//! 2. [`fetch_and_check`], anywhere: the fetch's own rules and the file's
+//!    checks, on bytes only;
+//! 3. [`finish`], on the game thread again, in turn with the arena ops:
+//!    the record checked again, the pack's conflicts, then the write and its
+//!    `changed` event.
+
+use std::collections::BTreeMap;
+use std::io::Read;
+
+use serde_json::{Map, Value, json};
+
+use super::arenas::{
+    self, ArenaWorld, Book, CAP_ARENAS, Event, Kind, SCOPE, State, is_requestable,
+};
+use super::proto::{ErrorObj, Frame};
+
+/// The owner writes and `arena_content`, in the order of the spec's headings.
+pub const OPS: &[&str] = &[
+    "set_arena_settings",
+    "set_arena_map",
+    "add_arena_file",
+    "remove_arena_file",
+    "set_arena_pack",
+    "arena_content",
+];
+
+/// The kinds of owner write, in the order `zone_info` lists them.
+pub const KINDS: &[&str] = &["settings", "map", "files", "pack"];
+
+/// The whole fetch of an owner's file, redirects included.
+pub const FETCH_SECONDS: u64 = 30;
+/// Largest pack (pack-format's limit).
+pub const PACK_MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// Largest total a level file may unpack to.
+pub const LVZ_MAX_UNPACKED: u64 = 16 * 1024 * 1024;
+/// Most changes in one `set_arena_settings`.
+const MAX_CHANGES: usize = 64;
+/// Longest setting value.
+const MAX_VALUE: usize = 1024;
+/// Longest url.
+const MAX_URL: usize = 2048;
+
+// ---- policy ------------------------------------------------------------------
+
+/// An owner setting's type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ty {
+    /// A whole number from `min` to `max`.
+    Int { min: i64, max: i64 },
+    /// Text of at most `max` characters, no control characters.
+    Text { max: usize },
+}
+
+impl Ty {
+    fn json(self) -> Value {
+        match self {
+            Ty::Int { min, max } => json!({"type": "int", "min": min, "max": max}),
+            Ty::Text { max } => json!({"type": "text", "max": max}),
+        }
+    }
+
+    /// Whether `v` fits.
+    pub fn fits(self, v: &str) -> bool {
+        match self {
+            Ty::Int { min, max } => int_value(v).is_some_and(|n| (min..=max).contains(&n)),
+            Ty::Text { max } => v.chars().count() <= max && !v.chars().any(char::is_control),
+        }
+    }
+}
+
+/// An int value: an optional `-`, then `0` or a digit 1–9 and more digits;
+/// `-0` is not one.
+pub fn int_value(s: &str) -> Option<i64> {
+    let digits = s.strip_prefix('-').unwrap_or(s);
+    let ok = !digits.is_empty()
+        && digits.len() <= 12
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && (digits == "0" || !digits.starts_with('0'))
+        && s != "-0";
+    if !ok {
+        return None;
+    }
+    s.parse().ok()
+}
+
+/// One entry of `OwnerSettings`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnerSetting {
+    /// As the entry writes it.
+    pub section: String,
+    /// As the entry writes it.
+    pub key: String,
+    pub ty: Ty,
+}
+
+impl OwnerSetting {
+    fn is(&self, section: &str, key: &str) -> bool {
+        self.section.eq_ignore_ascii_case(section) && self.key.eq_ignore_ascii_case(key)
+    }
+}
+
+/// A section or key: 1–64 of `A–Z a–z 0–9 _ -`.
+pub fn is_word(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn owner_setting(entry: &str) -> Option<OwnerSetting> {
+    let mut words = entry.split_whitespace();
+    let (section, key) = words.next()?.split_once(':')?;
+    if !is_word(section) || !is_word(key) {
+        return None;
+    }
+    let ty = match words.next()? {
+        "int" => {
+            let min = int_value(words.next()?)?;
+            let max = int_value(words.next()?)?;
+            let range = i64::from(i32::MIN)..=i64::from(i32::MAX);
+            if !range.contains(&min) || !range.contains(&max) || min > max {
+                return None;
+            }
+            Ty::Int { min, max }
+        }
+        "text" => {
+            let max = int_value(words.next()?)?;
+            if !(1..=1024).contains(&max) {
+                return None;
+            }
+            Ty::Text { max: max as usize }
+        }
+        _ => return None,
+    };
+    if words.next().is_some() {
+        return None;
+    }
+    Some(OwnerSetting {
+        section: section.to_owned(),
+        key: key.to_owned(),
+        ty,
+    })
+}
+
+/// What the zone lets owners write (`[Arenas]`, since 0.4.0).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnerPolicy {
+    /// `OwnerWrites`, in [`KINDS`] order.
+    pub writes: Vec<&'static str>,
+    /// `OwnerSettings`.
+    pub settings: Vec<OwnerSetting>,
+    /// `WritesPerMinute`.
+    pub writes_per_minute: u32,
+    /// `MapMaxBytes`.
+    pub map_max_bytes: u64,
+    /// `FilesMax`.
+    pub files_max: u32,
+    /// `FileMaxBytes`.
+    pub file_max_bytes: u64,
+    /// `Sources`, as origins.
+    pub sources: Vec<String>,
+}
+
+impl OwnerPolicy {
+    /// The owner policy from the settings' text, with a warning for each
+    /// value or entry the zone ignores.
+    pub fn from_settings(get: impl Fn(&str) -> Option<String>) -> (Self, Vec<String>) {
+        let mut warn = Vec::new();
+        let mut writes = Vec::new();
+        for e in get("OwnerWrites")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+        {
+            match KINDS.iter().find(|k| k.eq_ignore_ascii_case(e)) {
+                Some(k) => writes.push(*k),
+                None => warn.push(format!(
+                    "Arenas:OwnerWrites entry {e:?} is not settings, map, files or pack: ignored"
+                )),
+            }
+        }
+        let writes = KINDS
+            .iter()
+            .copied()
+            .filter(|k| writes.contains(k))
+            .collect();
+        let mut settings: Vec<OwnerSetting> = Vec::new();
+        for e in get("OwnerSettings")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+        {
+            match owner_setting(e) {
+                None => warn.push(format!(
+                    "Arenas:OwnerSettings entry {e:?} is not section:key int <min> <max> or text <max>: ignored"
+                )),
+                Some(s) if super::ops::denied(&s.section, &s.key) => warn.push(format!(
+                    "Arenas:OwnerSettings entry {e:?} is a setting the link never touches: ignored"
+                )),
+                Some(s) if s.section.eq_ignore_ascii_case("packs") => warn.push(format!(
+                    "Arenas:OwnerSettings entry {e:?}: an arena's packs change only through set_arena_pack: ignored"
+                )),
+                Some(s) if settings.iter().any(|o| o.is(&s.section, &s.key)) => warn.push(format!(
+                    "Arenas:OwnerSettings entry {e:?} repeats an earlier one: ignored"
+                )),
+                Some(s) => settings.push(s),
+            }
+        }
+        let mut num = |key: &str, default: u64, max: u64| match get(key) {
+            None => default,
+            Some(v) => match v.trim().parse::<u64>() {
+                Ok(n) if n <= max => n,
+                _ => {
+                    warn.push(format!(
+                        "Arenas:{key} {v:?} is not a whole number from 0 to {max}: using {default}"
+                    ));
+                    default
+                }
+            },
+        };
+        let writes_per_minute = num("WritesPerMinute", 20, 65535) as u32;
+        let map_max_bytes = num("MapMaxBytes", 2_097_152, 2_097_152);
+        let files_max = num("FilesMax", 10, 65535) as u32;
+        let file_max_bytes = num("FileMaxBytes", 5_242_880, 8_388_608);
+        let (sources, bad) = super::features::sources(get("Sources").as_deref());
+        for b in bad {
+            warn.push(format!(
+                "Arenas:Sources entry {b:?} is not an https origin: ignored"
+            ));
+        }
+        (
+            Self {
+                writes,
+                settings,
+                writes_per_minute,
+                map_max_bytes,
+                files_max,
+                file_max_bytes,
+                sources,
+            },
+            warn,
+        )
+    }
+
+    /// The members `zone_info`'s `arenas` gains.
+    pub fn report(&self, into: &mut Value) {
+        into["owner_writes"] = json!(self.writes);
+        into["owner_settings"] = self
+            .settings
+            .iter()
+            .map(|s| json!({"section": s.section, "key": s.key, "type": s.ty.json()}))
+            .collect();
+        into["writes_per_minute"] = self.writes_per_minute.into();
+        into["map_max_bytes"] = self.map_max_bytes.into();
+        into["files_max"] = self.files_max.into();
+        into["file_max_bytes"] = self.file_max_bytes.into();
+        into["sources"] = json!(self.sources);
+    }
+
+    fn allows(&self, kind: &str) -> bool {
+        self.writes.contains(&kind)
+    }
+
+    fn setting(&self, section: &str, key: &str) -> Option<&OwnerSetting> {
+        self.settings.iter().find(|s| s.is(section, key))
+    }
+}
+
+// ---- files -------------------------------------------------------------------
+
+/// A file name: 1–32 of `a–z 0–9 _ -` and `.<ext>`, in lower case.
+pub fn file_name(s: &str, ext: &str) -> Option<String> {
+    let lower = s.to_ascii_lowercase();
+    let stem = lower.strip_suffix(ext)?.strip_suffix('.')?;
+    ((1..=32).contains(&stem.len())
+        && stem
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'))
+    .then_some(lower)
+}
+
+fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+
+/// The map check: an optional tileset, then whole 4-byte tiles, each in the
+/// map and not tile 0.
+pub fn check_map(b: &[u8]) -> bool {
+    let start = if b.starts_with(b"BM") {
+        match u32_at(b, 2) {
+            Some(n) if n >= 14 && n as usize <= b.len() => n as usize,
+            _ => return false,
+        }
+    } else {
+        0
+    };
+    let tiles = &b[start..];
+    tiles.len() % 4 == 0
+        && tiles.chunks_exact(4).all(|t| {
+            let v = u32::from_le_bytes([t[0], t[1], t[2], t[3]]);
+            (v & 0xFFF) <= 1023 && ((v >> 12) & 0xFFF) <= 1023 && (v >> 24) != 0
+        })
+}
+
+/// The level file check: the headers first (count, names, lengths, nothing
+/// after the last section, at most 16 MiB unpacked in all), then each
+/// section's zlib stream unpacked, never past its stated length.
+pub fn check_lvz(b: &[u8]) -> bool {
+    if !b.starts_with(b"CONT") {
+        return false;
+    }
+    let Some(count) = u32_at(b, 4) else {
+        return false;
+    };
+    if !(1..=1024).contains(&count) {
+        return false;
+    }
+    let mut at = 8usize;
+    let mut sections = Vec::new();
+    let mut total = 0u64;
+    for _ in 0..count {
+        if b.get(at..at + 4) != Some(b"CONT") {
+            return false;
+        }
+        let (Some(unpacked), Some(_time), Some(packed)) =
+            (u32_at(b, at + 4), u32_at(b, at + 8), u32_at(b, at + 12))
+        else {
+            return false;
+        };
+        at += 16;
+        let Some(end) = b[at.min(b.len())..].iter().position(|&c| c == 0) else {
+            return false;
+        };
+        if end > 255 {
+            return false;
+        }
+        let name = &b[at..at + end];
+        if name
+            .iter()
+            .any(|&c| c < 0x20 || c == b'/' || c == b'\\' || c == b':')
+            || name == b"."
+            || name == b".."
+        {
+            return false;
+        }
+        at += end + 1;
+        let Some(data_end) = at.checked_add(packed as usize).filter(|&e| e <= b.len()) else {
+            return false;
+        };
+        sections.push((at, data_end, u64::from(unpacked)));
+        total += u64::from(unpacked);
+        at = data_end;
+    }
+    if at != b.len() || total > LVZ_MAX_UNPACKED {
+        return false;
+    }
+    sections
+        .into_iter()
+        .all(|(from, to, unpacked)| inflates_to(&b[from..to], unpacked))
+}
+
+/// Whether `data` is exactly one complete zlib stream that unpacks to
+/// exactly `len` bytes; it never unpacks more than `len + 1`.
+fn inflates_to(data: &[u8], len: u64) -> bool {
+    let mut d = flate2::bufread::ZlibDecoder::new(data);
+    let mut out = Vec::new();
+    if (&mut d).take(len + 1).read_to_end(&mut out).is_err() || out.len() as u64 != len {
+        return false;
+    }
+    // the stream must end here, with nothing after it
+    let mut probe = [0u8; 1];
+    matches!(d.read(&mut probe), Ok(0)) && d.into_inner().is_empty()
+}
+
+/// A file as `arena_content` shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileInfo {
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+impl FileInfo {
+    /// The info of `data` named `name`.
+    pub fn of(name: &str, data: &[u8]) -> Self {
+        Self {
+            name: name.to_owned(),
+            size: data.len() as u64,
+            sha256: crate::modules::pack_archive::hex(&crate::modules::pack_archive::sha256(data)),
+        }
+    }
+
+    fn json(&self) -> Value {
+        json!({"name": self.name, "size": self.size, "sha256": self.sha256})
+    }
+}
+
+/// An owner pack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackInfo {
+    pub id: String,
+    pub version: String,
+    pub sha256: String,
+}
+
+impl PackInfo {
+    fn json(&self) -> Value {
+        json!({"id": self.id, "version": self.version, "sha256": self.sha256})
+    }
+
+    /// The archive name the zone serves it under.
+    pub fn archive(&self) -> String {
+        format!("{}-{}.zip", self.id, self.version)
+    }
+}
+
+/// What an arena holds that owner writes touch.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Content {
+    /// The arena's own configuration: (section, key, value).
+    pub settings: Vec<(String, String, String)>,
+    pub map: Option<FileInfo>,
+    pub pending_map: Option<FileInfo>,
+    /// Names of the arena's level files that are not owner files.
+    pub level_files: Vec<String>,
+    /// The owner files, in the order they were first added.
+    pub owner_files: Vec<FileInfo>,
+    /// Ids of the other packs the arena lists.
+    pub packs: Vec<String>,
+    pub owner_pack: Option<PackInfo>,
+}
+
+/// What a write puts in place, once checked.
+#[derive(Debug, Clone)]
+pub enum Change {
+    /// Each (section as `OwnerSettings` writes it, key, value or `None` to remove).
+    Settings(Vec<(String, String, Option<String>)>),
+    /// The map, now or pending (when players are in the arena).
+    Map {
+        name: String,
+        data: Vec<u8>,
+        pending: bool,
+    },
+    AddFile {
+        name: String,
+        data: Vec<u8>,
+    },
+    RemoveFile {
+        name: String,
+    },
+    /// The owner pack, or `None` to take it out.
+    Pack(Option<(PackInfo, Vec<u8>)>),
+}
+
+/// What owner writes need from the zone, besides [`ArenaWorld`].
+pub trait OwnerWorld: ArenaWorld {
+    /// The arena's content, or `None` when the arena doesn't exist yet.
+    fn content(&mut self, arena: &str) -> Option<Content>;
+    /// The SHA-256 (hex) of the archive the zone serves under this name.
+    fn served_pack(&mut self, archive: &str) -> Option<String>;
+    /// When owner writes were begun for the arena, in seconds.
+    fn begun(&mut self, arena: &str) -> Vec<u64>;
+    /// A write was begun for the arena now.
+    fn begin(&mut self, arena: &str, at: u64);
+    /// Puts a checked change in place, all at once.
+    fn apply(&mut self, arena: &str, change: &Change) -> Result<(), String>;
+}
+
+// ---- answering ---------------------------------------------------------------
+
+/// A fetch the write needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Need {
+    pub url: String,
+    pub sha256: String,
+    /// The request's `size`, if it gave one.
+    pub size: Option<u64>,
+    /// The most bytes the zone reads.
+    pub limit: u64,
+    /// Where it may come from.
+    pub sources: Vec<String>,
+}
+
+/// What [`fetch_and_check`] must check the bytes as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Check {
+    Map,
+    Lvz,
+    Pack,
+}
+
+/// A write that passed [`begin`].
+#[derive(Debug, Clone)]
+pub struct Plan {
+    pub id: String,
+    pub op: String,
+    pub arena: String,
+    pub player: String,
+    /// The fetch, and how to check its bytes; `None` for writes that fetch
+    /// nothing.
+    pub fetch: Option<(Need, Check)>,
+    what: What,
+}
+
+#[derive(Debug, Clone)]
+enum What {
+    Settings(Vec<(String, String, Option<String>)>),
+    Map(String),
+    AddFile(String),
+    RemoveFile(String),
+    Pack,
+    NoPack,
+}
+
+/// The bytes of a fetch, checked; or the error to answer with.
+pub type Fetched = Result<Option<Checked>, ErrorObj>;
+
+/// Bytes that passed their checks.
+#[derive(Debug, Clone)]
+pub struct Checked {
+    pub data: Vec<u8>,
+    /// For a pack: what it is.
+    pub pack: Option<PackInfo>,
+}
+
+fn res_err(id: &str, e: ErrorObj) -> Frame {
+    Frame::Res {
+        id: id.to_owned(),
+        ok: None,
+        error: Some(e),
+    }
+}
+
+fn err(code: &str, msg: &str) -> ErrorObj {
+    ErrorObj::new(code, msg)
+}
+
+/// What [`begin`] decided.
+pub enum Begun {
+    /// Answered at once (an error, or `arena_content`).
+    Done(Frame),
+    /// Go on: fetch (off the game thread) if the plan says, then [`finish`].
+    Go(Box<Plan>),
+}
+
+/// The args each op takes: (name, required).
+fn takes(op: &str) -> &'static [(&'static str, bool)] {
+    match op {
+        "set_arena_settings" => &[("name", true), ("changes", true)],
+        "set_arena_map" | "add_arena_file" => &[
+            ("name", true),
+            ("file", true),
+            ("url", true),
+            ("sha256", true),
+            ("size", true),
+        ],
+        "remove_arena_file" => &[("name", true), ("file", true)],
+        "set_arena_pack" => &[("name", true), ("url", true), ("sha256", false)],
+        "arena_content" => &[("name", true)],
+        _ => &[],
+    }
+}
+
+fn is_sha(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+struct Args {
+    name: String,
+    changes: Vec<(String, String, Option<String>)>,
+    file: Option<String>,
+    url: Option<String>,
+    sha256: Option<String>,
+    size: Option<u64>,
+}
+
+fn parse_args(op: &str, args: &Map<String, Value>) -> Option<Args> {
+    let spec = takes(op);
+    if args.keys().any(|k| !spec.iter().any(|(n, _)| n == k))
+        || spec.iter().any(|(n, req)| *req && !args.contains_key(*n))
+    {
+        return None;
+    }
+    let name = arenas::arena_name(args.get("name")?.as_str()?)?;
+    let mut changes = Vec::new();
+    if let Some(c) = args.get("changes") {
+        let list = c.as_array()?;
+        if !(1..=MAX_CHANGES).contains(&list.len()) {
+            return None;
+        }
+        for ch in list {
+            let o = ch.as_object()?;
+            if o.len() != 3 {
+                return None;
+            }
+            let section = o.get("section")?.as_str()?;
+            let key = o.get("key")?.as_str()?;
+            if !is_word(section) || !is_word(key) {
+                return None;
+            }
+            let value = match o.get("value")? {
+                Value::Null => None,
+                Value::String(s) if s.chars().count() <= MAX_VALUE => Some(s.clone()),
+                _ => return None,
+            };
+            let dup = changes
+                .iter()
+                .any(|(s, k, _): &(String, String, Option<String>)| {
+                    s.eq_ignore_ascii_case(section) && k.eq_ignore_ascii_case(key)
+                });
+            if dup {
+                return None;
+            }
+            changes.push((section.to_owned(), key.to_owned(), value));
+        }
+    }
+    let ext = if op == "set_arena_map" { "lvl" } else { "lvz" };
+    let file = match args.get("file") {
+        None => None,
+        Some(v) => Some(file_name(v.as_str()?, ext)?),
+    };
+    let url = match args.get("url") {
+        None => None,
+        Some(Value::Null) if op == "set_arena_pack" => None,
+        Some(v) => {
+            let u = v.as_str()?;
+            if u.chars().count() > MAX_URL {
+                return None;
+            }
+            Some(u.to_owned())
+        }
+    };
+    let sha256 = match args.get("sha256") {
+        None => None,
+        Some(v) => {
+            let s = v.as_str()?;
+            if !is_sha(s) {
+                return None;
+            }
+            Some(s.to_owned())
+        }
+    };
+    if op == "set_arena_pack" && url.is_some() != sha256.is_some() {
+        return None;
+    }
+    let size = match args.get("size") {
+        None => None,
+        Some(v) => {
+            let n = v.as_u64()?;
+            if !(1..=super::proto::MAX_SAFE_INTEGER).contains(&n) {
+                return None;
+            }
+            Some(n)
+        }
+    };
+    Some(Args {
+        name,
+        changes,
+        file,
+        url,
+        sha256,
+        size,
+    })
+}
+
+/// `arena_content`'s answer for the arena of `record` (`None`: no content
+/// yet).
+pub fn content_json(policy: &OwnerPolicy, name: &str, c: Option<&Content>) -> Value {
+    let empty = Content::default();
+    let c = c.unwrap_or(&empty);
+    let settings: Vec<Value> = policy
+        .settings
+        .iter()
+        .map(|s| {
+            let value = c
+                .settings
+                .iter()
+                .find(|(sec, key, _)| s.is(sec, key))
+                .map(|(_, _, v)| v.clone());
+            json!({"section": s.section, "key": s.key, "type": s.ty.json(), "value": value})
+        })
+        .collect();
+    json!({
+        "arena": name,
+        "settings": settings,
+        "map": c.map.as_ref().map(FileInfo::json),
+        "pending_map": c.pending_map.as_ref().map(FileInfo::json),
+        "files": c.owner_files.iter().map(FileInfo::json).collect::<Vec<_>>(),
+        "pack": c.owner_pack.as_ref().map(PackInfo::json),
+    })
+}
+
+/// The kind of owner write an op is (`None` for `arena_content`).
+fn kind_of(op: &str) -> Option<&'static str> {
+    match op {
+        "set_arena_settings" => Some("settings"),
+        "set_arena_map" => Some("map"),
+        "add_arena_file" | "remove_arena_file" => Some("files"),
+        "set_arena_pack" => Some("pack"),
+        _ => None,
+    }
+}
+
+/// Step 1 of an owner write, and all of `arena_content`: the checks of
+/// Authorizing a request, then (for a write) the record's state, the
+/// per-minute limit, and the op's checks that need no fetch.
+#[allow(clippy::too_many_arguments)]
+pub fn begin(
+    book: &Book,
+    world: &mut dyn OwnerWorld,
+    policy: &OwnerPolicy,
+    scopes: &[String],
+    in_flight: usize,
+    id: &str,
+    op: &str,
+    binding: &str,
+    args: &Map<String, Value>,
+) -> Begun {
+    let done = |e: ErrorObj| Begun::Done(res_err(id, e));
+    if !OPS.contains(&op) {
+        return done(err(
+            "unknown_op",
+            "This zone does not offer that operation.",
+        ));
+    }
+    if !scopes.iter().any(|s| s == SCOPE) {
+        return done(err(
+            "scope_denied",
+            "This zone does not allow arena requests.",
+        ));
+    }
+    let Some(player) = world.binding(binding) else {
+        return done(err("unknown_binding", "This zone has no such binding."));
+    };
+    let player = player.to_ascii_lowercase();
+    let Some(a) = parse_args(op, args) else {
+        return done(err(
+            "bad_request",
+            "Those arguments aren't right for this operation.",
+        ));
+    };
+    let Some(record) = book.records.get(&a.name) else {
+        return done(err("not_found", "No arena of that name has a record."));
+    };
+    let staff = world.has_global_cap(&player, CAP_ARENAS);
+    if record.owner != player && !staff {
+        return done(err(
+            "forbidden",
+            "Only the arena's owner or staff may do that.",
+        ));
+    }
+    let kind = kind_of(op);
+    if let Some(k) = kind
+        && !policy.allows(k)
+    {
+        return done(err(
+            "forbidden",
+            "This zone does not allow that owner write.",
+        ));
+    }
+    let mut changes = Vec::new();
+    for (section, key, value) in &a.changes {
+        match policy.setting(section, key) {
+            None => {
+                return done(err(
+                    "forbidden",
+                    "That setting is not one this zone lets owners change.",
+                ));
+            }
+            Some(s) => changes.push((s.section.clone(), s.key.clone(), value.clone())),
+        }
+    }
+    if in_flight >= super::ops::MAX_IN_FLIGHT {
+        return done(err("busy", "Too many requests at once; try again."));
+    }
+    if op == "arena_content" {
+        let c = world.content(&a.name);
+        let ok = content_json(policy, &a.name, c.as_ref());
+        return Begun::Done(Frame::Res {
+            id: id.to_owned(),
+            ok: ok.as_object().cloned(),
+            error: None,
+        });
+    }
+    // 1. the record is active
+    if record.state != State::Active {
+        return done(err("wrong_state", "Only an active arena can be changed."));
+    }
+    // 2. the per-minute limit; the write is begun once it passes
+    let now = world.now();
+    let recent = world
+        .begun(&a.name)
+        .into_iter()
+        .filter(|&t| t + 60 > now)
+        .count();
+    if recent >= policy.writes_per_minute as usize {
+        let mut e = err(
+            "limit_reached",
+            "Too many changes to this arena in a minute; try again soon.",
+        );
+        e.extra.insert("limit".into(), "per_minute".into());
+        return done(e);
+    }
+    world.begin(&a.name, now);
+    // 3. the op's own checks before any fetch
+    let content = world.content(&a.name).unwrap_or_default();
+    let need = |limit: u64| Need {
+        url: a.url.clone().unwrap_or_default(),
+        sha256: a.sha256.clone().unwrap_or_default(),
+        size: a.size,
+        limit,
+        sources: policy.sources.clone(),
+    };
+    let (fetch, what) = match op {
+        "set_arena_settings" => {
+            for (section, key, value) in &a.changes {
+                let s = policy.setting(section, key).expect("checked above");
+                if let Some(v) = value
+                    && !s.ty.fits(v)
+                {
+                    let mut e = err("bad_value", "That value doesn't fit the setting.");
+                    e.extra.insert("section".into(), section.clone().into());
+                    e.extra.insert("key".into(), key.clone().into());
+                    return done(e);
+                }
+            }
+            (None, What::Settings(changes))
+        }
+        "set_arena_map" => {
+            if a.size.unwrap_or(0) > policy.map_max_bytes {
+                return done(err(
+                    "too_large",
+                    "That map is larger than this zone allows.",
+                ));
+            }
+            (
+                Some((need(policy.map_max_bytes), Check::Map)),
+                What::Map(a.file.clone().unwrap_or_default()),
+            )
+        }
+        "add_arena_file" => {
+            let file = a.file.clone().unwrap_or_default();
+            let owned = content.owner_files.iter().any(|f| f.name == file);
+            if !owned
+                && content
+                    .level_files
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case(&file))
+            {
+                return done(err(
+                    "name_taken",
+                    "The arena has a level file of that name.",
+                ));
+            }
+            if a.size.unwrap_or(0) > policy.file_max_bytes {
+                return done(err(
+                    "too_large",
+                    "That file is larger than this zone allows.",
+                ));
+            }
+            if !owned && content.owner_files.len() >= policy.files_max as usize {
+                let mut e = err("limit_reached", "The arena has as many files as it may.");
+                e.extra.insert("limit".into(), "files".into());
+                return done(e);
+            }
+            (
+                Some((need(policy.file_max_bytes), Check::Lvz)),
+                What::AddFile(file),
+            )
+        }
+        "remove_arena_file" => {
+            let file = a.file.clone().unwrap_or_default();
+            if !content.owner_files.iter().any(|f| f.name == file) {
+                return done(err(
+                    "no_such_file",
+                    "The arena has no owner file of that name.",
+                ));
+            }
+            (None, What::RemoveFile(file))
+        }
+        _ => {
+            // set_arena_pack
+            if a.url.is_none() {
+                (None, What::NoPack)
+            } else {
+                (Some((need(PACK_MAX_BYTES), Check::Pack)), What::Pack)
+            }
+        }
+    };
+    Begun::Go(Box::new(Plan {
+        id: id.to_owned(),
+        op: op.to_owned(),
+        arena: a.name,
+        player,
+        fetch,
+        what,
+    }))
+}
+
+/// Step 2: fetches what `need` names with `get` (which reads at most
+/// `need.limit + 1` bytes) when the url is from one of its sources, and
+/// checks the bytes ([`check_fetched`]).
+pub fn fetch_and_check(
+    need: &Need,
+    check: Check,
+    get: impl FnOnce(&str) -> Result<Vec<u8>, ErrorObj>,
+    api: u8,
+    ext: u8,
+) -> Fetched {
+    if !super::features::allowed(&need.url, &need.sources) {
+        return Err(err(
+            "source_denied",
+            "That url is not from a source this zone fetches from.",
+        ));
+    }
+    check_fetched(need, check, get(&need.url), api, ext)
+}
+
+/// Step 2: checks a fetch's bytes as the spec says, in order: the length
+/// against the limit (`fetch_failed`) and `size`, the SHA-256
+/// (`hash_mismatch`), then the file's own checks. `got` is what the fetch
+/// gave: the bytes (at most `limit + 1` of them), or its error.
+pub fn check_fetched(
+    need: &Need,
+    check: Check,
+    got: Result<Vec<u8>, ErrorObj>,
+    api: u8,
+    ext: u8,
+) -> Fetched {
+    let data = got?;
+    if data.len() as u64 > need.limit {
+        return Err(err(
+            "fetch_failed",
+            "The file is larger than this zone allows.",
+        ));
+    }
+    let sha = crate::modules::pack_archive::hex(&crate::modules::pack_archive::sha256(&data));
+    if need.size.is_some_and(|s| s != data.len() as u64) || sha != need.sha256 {
+        return Err(err(
+            "hash_mismatch",
+            "The file is not the one the request names.",
+        ));
+    }
+    let pack = match check {
+        Check::Map => {
+            if !check_map(&data) {
+                return Err(err(
+                    "invalid_file",
+                    "That is not a map file this zone takes.",
+                ));
+            }
+            None
+        }
+        Check::Lvz => {
+            if !check_lvz(&data) {
+                return Err(err(
+                    "invalid_file",
+                    "That is not a level file this zone takes.",
+                ));
+            }
+            None
+        }
+        Check::Pack => {
+            let p = match crate::modules::pack_archive::check_archive(&data, api, ext) {
+                Ok(p) => p,
+                Err(pe) => {
+                    let mut e = err("invalid_pack", "The pack fails its checks.");
+                    e.extra.insert(
+                        "check".into(),
+                        json!({"code": pe.code, "where": pe.at, "message": pe.message}),
+                    );
+                    return Err(e);
+                }
+            };
+            if p.entry.is_some() || p.manifest.entry.is_some() || has_script_files(&data) {
+                return Err(err("has_scripts", "An owner pack may not hold scripts."));
+            }
+            if !p.manifest.cosmetic {
+                return Err(err(
+                    "not_cosmetic",
+                    "An owner pack must say cosmetic = true.",
+                ));
+            }
+            Some(PackInfo {
+                id: p.manifest.pack_id.clone(),
+                version: p.manifest.version.clone(),
+                sha256: sha,
+            })
+        }
+    };
+    Ok(Some(Checked { data, pack }))
+}
+
+/// Whether a zip that passed the archive checks has any file under
+/// `scripts/`: the names in its central directory.
+fn has_script_files(zip: &[u8]) -> bool {
+    let Some(eocd) = zip.len().checked_sub(22).and_then(|last| {
+        (0..=last)
+            .rev()
+            .find(|&i| zip[i..].starts_with(b"PK\x05\x06"))
+    }) else {
+        return false;
+    };
+    let u16_at = |at: usize| {
+        zip.get(at..at + 2)
+            .map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])))
+    };
+    let (Some(count), Some(start)) = (u16_at(eocd + 10), u32_at(zip, eocd + 16)) else {
+        return false;
+    };
+    let mut at = start as usize;
+    for _ in 0..count {
+        if !zip[at.min(zip.len())..].starts_with(b"PK\x01\x02") {
+            return false;
+        }
+        let (Some(n), Some(x), Some(c)) = (u16_at(at + 28), u16_at(at + 30), u16_at(at + 32))
+        else {
+            return false;
+        };
+        if zip
+            .get(at + 46..at + 46 + n)
+            .is_some_and(|name| name.starts_with(b"scripts/"))
+        {
+            return true;
+        }
+        at += 46 + n + x + c;
+    }
+    false
+}
+
+/// Step 3, on the game thread in turn: the record checked again, a pack's
+/// conflicts, then the change put in place and its `changed` event.
+pub fn finish(
+    book: &mut Book,
+    world: &mut dyn OwnerWorld,
+    plan: &Plan,
+    fetched: Fetched,
+) -> arenas::Answer {
+    let id = plan.id.as_str();
+    let fail = |e: ErrorObj| arenas::Answer {
+        res: res_err(id, e),
+        events: Vec::new(),
+    };
+    if book
+        .records
+        .get(&plan.arena)
+        .is_none_or(|r| r.state != State::Active)
+    {
+        return fail(err("wrong_state", "The arena stopped being active."));
+    }
+    let checked = match fetched {
+        Ok(c) => c,
+        Err(e) => return fail(e),
+    };
+    let content = world.content(&plan.arena).unwrap_or_default();
+    let name = plan.arena.clone();
+    let (change, ok, what) = match &plan.what {
+        What::Settings(list) => {
+            let settings: Vec<Value> = list
+                .iter()
+                .map(|(s, k, v)| json!({"section": s, "key": k, "value": v}))
+                .collect();
+            (
+                Change::Settings(list.clone()),
+                json!({"arena": name, "settings": settings}),
+                json!({"what": "settings", "settings": settings}),
+            )
+        }
+        What::Map(file) => {
+            let data = checked.map(|c| c.data).unwrap_or_default();
+            let info = FileInfo::of(file, &data);
+            let pending = world.occupied(&name);
+            (
+                Change::Map {
+                    name: file.clone(),
+                    data,
+                    pending,
+                },
+                json!({"arena": name, "map": info.json(), "pending": pending}),
+                json!({"what": "map", "name": info.name, "size": info.size, "sha256": info.sha256}),
+            )
+        }
+        What::AddFile(file) => {
+            let data = checked.map(|c| c.data).unwrap_or_default();
+            let info = FileInfo::of(file, &data);
+            let mut files = content.owner_files.clone();
+            match files.iter_mut().find(|f| f.name == *file) {
+                Some(f) => *f = info.clone(),
+                None => files.push(info.clone()),
+            }
+            (
+                Change::AddFile {
+                    name: file.clone(),
+                    data,
+                },
+                json!({"arena": name, "files": files.iter().map(FileInfo::json).collect::<Vec<_>>()}),
+                json!({"what": "file_added", "name": info.name, "size": info.size, "sha256": info.sha256}),
+            )
+        }
+        What::RemoveFile(file) => {
+            let files: Vec<Value> = content
+                .owner_files
+                .iter()
+                .filter(|f| f.name != *file)
+                .map(FileInfo::json)
+                .collect();
+            (
+                Change::RemoveFile { name: file.clone() },
+                json!({"arena": name, "files": files}),
+                json!({"what": "file_removed", "name": file}),
+            )
+        }
+        What::Pack => {
+            let c = checked.unwrap_or(Checked {
+                data: Vec::new(),
+                pack: None,
+            });
+            let Some(p) = c.pack else {
+                return fail(err("internal", "The pack was not checked."));
+            };
+            // 5. no clash with the arena's other packs or what the zone serves
+            if content.packs.iter().any(|o| *o == p.id)
+                || world
+                    .served_pack(&p.archive())
+                    .is_some_and(|s| s != p.sha256)
+            {
+                return fail(err(
+                    "pack_conflict",
+                    "That pack clashes with a pack the arena or the zone already has.",
+                ));
+            }
+            (
+                Change::Pack(Some((p.clone(), c.data))),
+                json!({"arena": name, "pack": p.json()}),
+                json!({"what": "pack", "pack": p.json()}),
+            )
+        }
+        What::NoPack => (
+            Change::Pack(None),
+            json!({"arena": name, "pack": null}),
+            json!({"what": "pack", "pack": null}),
+        ),
+    };
+    if let Err(e) = world.apply(&name, &change) {
+        return fail(err(
+            "internal",
+            &format!("The change couldn't be written: {e}"),
+        ));
+    }
+    let at = world.now();
+    let owner = book.records[&name].owner.clone();
+    let seq = book.log.last().map_or(1, |e| e.seq + 1);
+    let event = Event {
+        seq,
+        at,
+        arena: name,
+        kind: Kind::Changed,
+        owner,
+        by: Some(plan.player.clone()),
+        reason: None,
+        change: Some(what),
+    };
+    book.log.push(event.clone());
+    arenas::Answer {
+        res: Frame::Res {
+            id: id.to_owned(),
+            ok: ok.as_object().cloned(),
+            error: None,
+        },
+        events: vec![event],
+    }
+}
+
+/// Whether the op is an owner write or `arena_content`.
+pub fn is_owner_op(op: &str) -> bool {
+    OPS.contains(&op)
+}
+
+/// Whether a record's name is fine for the files an owner write names.
+pub fn usable(name: &str) -> bool {
+    is_requestable(name)
+}
+
+/// Owner files' names (for `LevelFiles` order and listing) by name.
+pub fn by_name(files: &[FileInfo]) -> BTreeMap<String, FileInfo> {
+    files.iter().map(|f| (f.name.clone(), f.clone())).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn int_values() {
+        for (s, v) in [("0", Some(0)), ("-10", Some(-10)), ("5000", Some(5000))] {
+            assert_eq!(int_value(s), v, "{s}");
+        }
+        for s in ["", "-", "-0", "007", "+5", " 5", "5 ", "1e3", "--1"] {
+            assert_eq!(int_value(s), None, "{s}");
+        }
+    }
+
+    #[test]
+    fn owner_settings_entries() {
+        let (p, warn) = OwnerPolicy::from_settings(|k| {
+            match k {
+            "OwnerSettings" => Some(
+                " Misc:GreetMessage text 40 , Ship1:InitialSpeed  int 0 5000, Misc:BannerTime int -1, General:Map text 9, Packs:Optional text 9, misc:greetmessage text 3, A : B int 1 2"
+                    .into(),
+            ),
+            "OwnerWrites" => Some(" PACK, settings ,bogus, map".into()),
+            _ => None,
+        }
+        });
+        assert_eq!(p.writes, ["settings", "map", "pack"]);
+        assert_eq!(p.settings.len(), 2);
+        assert_eq!(warn.len(), 6, "{warn:?}");
+    }
+
+    #[test]
+    fn a_level_file_never_unpacks_past_its_length() {
+        // one section claiming 4 bytes, whose stream unpacks to 1 MiB
+        let big = vec![0u8; 1 << 20];
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        std::io::Write::write_all(&mut z, &big).expect("write");
+        let packed = z.finish().expect("finish");
+        let mut f = b"CONT".to_vec();
+        f.extend(1u32.to_le_bytes());
+        f.extend(b"CONT");
+        f.extend(4u32.to_le_bytes());
+        f.extend(0u32.to_le_bytes());
+        f.extend((packed.len() as u32).to_le_bytes());
+        f.extend(b"a.bm2\0");
+        f.extend(&packed);
+        assert!(!check_lvz(&f));
+    }
+}
