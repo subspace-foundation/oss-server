@@ -19,6 +19,7 @@ const GAME_EVENTS: &str = include_str!("vectors/extensions/lua-server-api/game-e
 const GAME_MODES: &str = include_str!("vectors/extensions/lua-server-api/game-modes.json");
 const API_0_4: &str = include_str!("vectors/extensions/lua-server-api/api-0-4.json");
 const API_0_5: &str = include_str!("vectors/extensions/lua-server-api/api-0-5.json");
+const API_0_6: &str = include_str!("vectors/extensions/lua-server-api/api-0-6.json");
 const SETTINGS: &str = include_str!("vectors/extensions/lua-server-api/settings.json");
 const SANDBOX: [(&str, &str, usize); 5] = [
     (
@@ -203,6 +204,17 @@ fn player(j: &Json) -> PlayerInfo {
         alive: j["alive"].as_bool().unwrap_or(true),
         flags: opt_u16(&j["flags"]).unwrap_or(0),
         points: j["points"].as_i64().unwrap_or(0),
+        bot: j["bot"].as_bool().unwrap_or(false),
+    }
+}
+
+/// A step's argument; a player table (one with a `pid`) reaches the module
+/// as the host builds it, so `bot` defaults to false (0.6.0).
+fn arg(j: &Json) -> Value {
+    if j.get("pid").is_some() && j.get("name").is_some() {
+        player(j).value()
+    } else {
+        to_value(j)
     }
 }
 
@@ -359,8 +371,8 @@ fn game(engine: &mut Engine, kind: &str, d: &Json, now: u64) -> Step {
         "kill" => engine.fire(
             "player.kill",
             &[
-                to_value(&d["killer"]),
-                to_value(&d["killed"]),
+                arg(&d["killer"]),
+                arg(&d["killed"]),
                 to_value(&d["bounty"]),
                 to_value(&d["flags"]),
             ],
@@ -370,7 +382,7 @@ fn game(engine: &mut Engine, kind: &str, d: &Json, now: u64) -> Step {
             Some(k) => engine.fire(
                 "chat.message",
                 &[
-                    to_value(&d["from"]),
+                    arg(&d["from"]),
                     Value::str(k),
                     to_value(&d["text"]),
                     to_value(&d["freq"]),
@@ -382,7 +394,7 @@ fn game(engine: &mut Engine, kind: &str, d: &Json, now: u64) -> Step {
                 effects: Vec::new(),
             },
         },
-        "flag_touch" => engine.flag_touch(to_value(&d["player"]), to_value(&d["flag"]), now),
+        "flag_touch" => engine.flag_touch(arg(&d["player"]), to_value(&d["flag"]), now),
         "flag_win" => engine.flag_win(
             d["freq"].as_u64().unwrap() as u16,
             d["points"].as_i64().unwrap(),
@@ -390,7 +402,7 @@ fn game(engine: &mut Engine, kind: &str, d: &Json, now: u64) -> Step {
         ),
         "command" => engine.command(
             d["name"].as_str().unwrap(),
-            to_value(&d["from"]),
+            arg(&d["from"]),
             d["args"].as_str().unwrap(),
             now,
         ),
@@ -443,7 +455,7 @@ fn run(input: &Json) -> Json {
         let out = if let Some(name) = step["event"].as_str() {
             let args: Vec<Value> = step["args"]
                 .as_array()
-                .map(|a| a.iter().map(to_value).collect())
+                .map(|a| a.iter().map(arg).collect())
                 .unwrap_or_default();
             engine.fire(name, &args, now)
         } else if let Some(name) = step["call"].as_str() {
@@ -541,6 +553,11 @@ fn server_api_0_4_vectors() {
 #[test]
 fn server_api_0_5_vectors() {
     check("api-0-5", API_0_5, 57);
+}
+
+#[test]
+fn server_api_0_6_vectors() {
+    check("api-0-6", API_0_6, 8);
 }
 
 #[test]

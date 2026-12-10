@@ -392,6 +392,7 @@ fn info(p: &crate::player::Player) -> PlayerInfo {
         alive: !p.ship.is_spec(),
         flags: p.flags_carried.max(0) as u16,
         points: i64::from(p.score.kill_points) + i64::from(p.score.flag_points),
+        bot: p.kind == crate::player::ClientKind::Fake,
     }
 }
 

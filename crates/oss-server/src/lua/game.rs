@@ -139,6 +139,7 @@ fn player_full(lua: &Lua, p: &PlayerInfo) -> mlua::Result<Table> {
     t.raw_set("y", p.y)?;
     t.raw_set("alive", p.alive)?;
     t.raw_set("flags", p.flags)?;
+    t.raw_set("bot", p.bot)?;
     Ok(t)
 }
 

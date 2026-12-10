@@ -459,6 +459,47 @@ fn kills_need_min_players_in_ships() {
     assert_eq!(h.rows("alpha"), [(10, 0)]);
 }
 
+/// Kills of or by a bot don't count, and bots don't count toward
+/// MinPlayers; a bot's kill still ends its victim's streak.
+#[test]
+fn bots_do_not_count() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let a = h.join("alpha", false, Some("crowded"), 0);
+    let b = h.join("bravo", false, Some("crowded"), 1);
+    let bot = h.join("botty", false, Some("crowded"), 2);
+    h.zone.players.get_mut(bot).expect("bot").kind = ClientKind::Fake;
+    // three in ships, but one is a bot: MinPlayers 3 isn't met
+    let got = h.kills(a, b, 1, a);
+    assert!(
+        got.streak_lines().is_empty(),
+        "a bot made the third: {got:?}"
+    );
+    h.join("charlie", false, Some("crowded"), 3);
+    let got = h.kills(a, bot, 2, a);
+    assert!(
+        got.streak_lines().is_empty(),
+        "a bot's death counted: {got:?}"
+    );
+    let got = h.kills(bot, b, 2, a);
+    assert!(
+        got.streak_lines().is_empty(),
+        "a bot's kill counted: {got:?}"
+    );
+    assert!(h.rows("alpha").is_empty() && h.rows("botty").is_empty());
+    // a real kill still counts, and a bot's kill ends the streak
+    let got = h.kills(a, b, 1, a);
+    assert_eq!(got.streak_lines(), ["alpha is on a 1-kill streak!"]);
+    h.kills(bot, a, 1, a);
+    let got = h.kills(a, b, 1, a);
+    assert_eq!(
+        got.streak_lines(),
+        ["alpha is on a 1-kill streak!"],
+        "the streak restarted"
+    );
+    assert_eq!(h.rows("alpha"), [(10, 0), (10, 0)]);
+}
+
 #[test]
 fn without_a_shop_a_streak_is_announced_and_not_paid() {
     let dir = temp_zone();
