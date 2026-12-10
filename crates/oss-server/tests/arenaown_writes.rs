@@ -98,7 +98,12 @@ impl T {
         );
         w("arena-templates/default/base.lvz", &lvz("a.bm2", b"base"));
         let zone = ServerBuilder::new(&dir)
-            .modules(DEFAULT_MODULES.iter().copied().chain(["extension", "arenaown"]))
+            .modules(
+                DEFAULT_MODULES
+                    .iter()
+                    .copied()
+                    .chain(["extension", "arenaown"]),
+            )
             .build_zone()
             .expect("zone");
         let bindings = [("b_op", "Zone Op"), ("b_alice", "Alice"), ("b_bob", "Bob")]
@@ -803,7 +808,12 @@ fn an_owner_pack_can_t_take_a_catalog_pack_s_id() {
     )
     .expect("w");
     let zone = ServerBuilder::new(&t.dir)
-        .modules(DEFAULT_MODULES.iter().copied().chain(["extension", "arenaown"]))
+        .modules(
+            DEFAULT_MODULES
+                .iter()
+                .copied()
+                .chain(["extension", "arenaown"]),
+        )
         .build_zone()
         .expect("zone");
     t.zone = zone;
