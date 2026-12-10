@@ -1,0 +1,51 @@
+id = "hold-base"
+name = "Hold the base"
+version = "0.1.0"
+# Written for Lua server API 0.8.0, and runs as it is on 0.9.0: an owner's base rectangle (0.9.0)
+# reaches the module as a region named "hold-base:Base", which it reads like any other region.
+api = "0.8.0"
+summary = "Teams fight over one base: a second counts for a team only while its ships alone are inside."
+
+# ---- Map ----
+
+[[setting]]
+key = "Base"
+type = "region"
+label = "The base"
+help = "The region the teams fight over."
+group = "Map"
+
+# ---- Rules ----
+
+[[setting]]
+key = "HoldSecs"
+type = "int"
+label = "Seconds to win"
+help = "The first team to hold the base this many seconds in all wins the round. A second counts only while one team alone has ships in the base: contested or empty, it counts for nobody."
+group = "Rules"
+unit = "seconds"
+min = 5
+max = 3600
+default = 120
+
+[[setting]]
+key = "RoundSecs"
+type = "int"
+label = "Round length"
+help = "When the clock runs out, the team that held the base longest wins; level is a draw."
+group = "Rules"
+unit = "seconds"
+min = 10
+max = 3600
+default = 600
+
+[[setting]]
+key = "OverSecs"
+type = "int"
+label = "Pause between rounds"
+group = "Rules"
+unit = "seconds"
+min = 1
+max = 60
+default = 10
+advanced = true
