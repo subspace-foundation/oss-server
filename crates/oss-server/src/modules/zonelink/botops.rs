@@ -176,7 +176,7 @@ impl SensesPolicy {
 
     /// What a bot asked for `asked` keeps: `machine` where it isn't
     /// allowed becomes `human`.
-    fn allowed(self, asked: Option<Senses>) -> Option<Senses> {
+    pub fn allowed(self, asked: Option<Senses>) -> Option<Senses> {
         asked.map(|s| self.of(Some(s)))
     }
 }

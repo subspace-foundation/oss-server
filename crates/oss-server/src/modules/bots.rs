@@ -1,4 +1,4 @@
-//! `bots`: the server side of the Bots pack (spec page `bots`, 0.2.0 draft).
+//! `bots`: the server side of the Bots pack (spec page `bots`, 0.4.0 draft).
 //!
 //! A player holding the Bots pack opens its window; the pack asks for the
 //! arena's bots (`LIST_REQ`) and, for a player who may manage them, adds bots
@@ -69,9 +69,10 @@
 //! them as `--skill` and `--senses`; a changed skill or senses takes effect
 //! by starting the bot's program again. The module asks the program for its
 //! `--help` once and passes each flag only when the help lists it, so an
-//! older `oss-bot` still starts. Skill and senses come from the zone link
-//! (zone-link 0.11.0 and 0.12.0) for now: the pack's messages carry them
-//! from bots 0.3.0 and 0.4.0, which this module doesn't speak yet.
+//! older `oss-bot` still starts. Skill and senses come from the pack
+//! (`ADD_REQ` and `SET_REQ`, bots 0.3.0 and 0.4.0) and from the zone link
+//! (zone-link 0.11.0 and 0.12.0); `LIST` shows each bot's own skill, 0 for
+//! the arena's, the senses it has, and the arena's senses in `flags`.
 //!
 //! **Leaving.** `REMOVE_REQ` and `REMOVE_ALL_REQ` stop the program and take
 //! the bot out, waiting or not. A bot also goes when its program ends, when
@@ -81,8 +82,10 @@
 //! An arena's match sizes stay until the arena is destroyed. After every
 //! change each player in the arena holding the pack is sent the new `LIST`.
 //!
-//! **The pack.** The module speaks bots 0.2.0, which the Bots pack speaks
-//! from version 2.0.0 (`foundation.bots`, in oss-client's `packs/bots`).
+//! **The pack.** The module speaks bots 0.4.0. The Bots pack speaks 0.2.0 or
+//! later from version 2.0.0 (`foundation.bots`, in oss-client's
+//! `packs/bots`), and 0.2.0 to 0.4.0 read each other: an older pack's
+//! requests have no skill or senses, and it ignores the new `LIST` bytes.
 //! Offer that version in `[Packs]`; the module warns at load when it is
 //! offered at another major version.
 //!
@@ -145,8 +148,8 @@ use super::zonelink::proto::{ErrorObj, Frame};
 pub const DEFAULT_PACKS: &str = "foundation.bots";
 /// The Bots pack.
 pub const PACK_ID: &str = "foundation.bots";
-/// The pack's major version that speaks bots 0.2.0, the version this module
-/// speaks.
+/// The pack's major version, which speaks bots 0.2.0 to 0.4.0, all of which
+/// this module reads.
 pub const PACK_MAJOR: u16 = 2;
 /// The capability that lets a player manage bots.
 pub const CAP_MANAGE: &str = "managebots";
@@ -708,7 +711,9 @@ fn result(
 fn list_for(zone: &mut Zone, player: PlayerId, arena: ArenaId) -> BotsMessage {
     let manage = may_manage(zone, player);
     let max = spec::room(limits(zone, arena, "")).max;
+    let sensing = arena_senses(zone, Some(arena));
     let b = bots(zone);
+    // each bot's own skill, 0 for the arena's, and the senses it has now
     let entries = b
         .list
         .iter()
@@ -721,11 +726,25 @@ fn list_for(zone: &mut Zone, player: PlayerId, arena: ArenaId) -> BotsMessage {
             team: b.team,
             priority: b.priority,
             name: b.name.clone(),
+            skill: Some(b.skill.map_or(spec::Skill::Default, |k| {
+                spec::Skill::from_name(k.name()).unwrap_or(spec::Skill::Default)
+            })),
+            senses: Some(match sensing.of(b.senses) {
+                Senses::Human => spec::Senses::Human,
+                Senses::Machine => spec::Senses::Machine,
+            }),
         })
         .collect();
     BotsMessage::List {
         manage,
         max,
+        senses: spec::ArenaSenses {
+            default: match sensing.default {
+                Senses::Human => spec::Senses::Human,
+                Senses::Machine => spec::Senses::Machine,
+            },
+            machine: sensing.machine,
+        },
         bots: entries,
         matches: b.matches(arena).to_vec(),
     }
@@ -963,6 +982,22 @@ struct Ask {
     name: String,
     route: Option<Vec<Waypoint>>,
     region: Option<String>,
+    skill: Option<spec::Skill>,
+    senses: Option<spec::Senses>,
+}
+
+/// A bot's own skill from the pack's byte: none for `default`, else capped
+/// to the arena's `MaxSkill`.
+fn own_skill(zone: &Zone, arena: ArenaId, k: spec::Skill) -> Option<Skill> {
+    let k = Skill::parse(k.name())?;
+    Some(k.min(arena_skills(zone, Some(arena)).max))
+}
+
+/// A bot's own senses from the pack's byte: none for `default`, and human
+/// in place of machine where the arena allows no machine senses.
+fn own_senses(zone: &Zone, arena: ArenaId, s: spec::Senses) -> Option<Senses> {
+    let s = Senses::parse(s.name())?;
+    arena_senses(zone, Some(arena)).allowed(Some(s))
 }
 
 fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask: Ask) {
@@ -1014,6 +1049,8 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
     let Some(arena_name) = zone.arenas.get(arena).map(|a| a.name.clone()) else {
         return;
     };
+    let skill = ask.skill.and_then(|k| own_skill(zone, arena, k));
+    let senses = ask.senses.and_then(|s| own_senses(zone, arena, s));
     tracing::info!(target: "bots", bot = %name, arena = %arena_name, ship = ask.ship, team = ask.team, priority = ask.priority, by = %by, "bot added");
     bots(zone).list.push(Bot {
         name,
@@ -1025,8 +1062,8 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
         priority: ask.priority,
         route: ask.route,
         region,
-        skill: None,
-        senses: None,
+        skill,
+        senses,
         by,
         stage: Stage::Waiting { back: None },
         pass: None,
@@ -1256,6 +1293,8 @@ fn on_data(zone: &mut Zone, ev: &ExtensionData) {
             name,
             route,
             region,
+            skill,
+            senses,
         } => {
             let ask = Ask {
                 ship,
@@ -1265,6 +1304,8 @@ fn on_data(zone: &mut Zone, ev: &ExtensionData) {
                 name,
                 route,
                 region,
+                skill,
+                senses,
             };
             on_add(zone, player, arena, &ev.pack_id, ask);
             return;
@@ -1287,7 +1328,25 @@ fn on_data(zone: &mut Zone, ev: &ExtensionData) {
             name,
             team,
             priority,
-        } => on_set(zone, arena, &name, team, priority),
+            skill,
+            senses,
+        } => {
+            let c = on_set(zone, arena, &name, team, priority);
+            if c == code::DONE && (skill.is_some() || senses.is_some()) {
+                let now = bots(zone)
+                    .list
+                    .iter()
+                    .find(|b| b.arena == arena && spec::same_name(&b.name, &name))
+                    .map(|b| (b.skill, b.senses));
+                if let Some((own_k, own_s)) = now {
+                    // a byte the request doesn't have leaves the bot's own
+                    let k = skill.map_or(own_k, |k| own_skill(zone, arena, k));
+                    let s = senses.map_or(own_s, |s| own_senses(zone, arena, s));
+                    set_play(zone, arena, &name, k, s);
+                }
+            }
+            c
+        }
         BotsMessage::MatchReq { team, size } => on_match(zone, arena, team, size),
         BotsMessage::List { .. } | BotsMessage::Result { .. } => return,
     };
@@ -1547,7 +1606,7 @@ fn constant_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// Warns about a served pack offered in `[Packs]` at a major version that
-/// doesn't speak bots 0.2.0.
+/// doesn't speak bots 0.2.0 or later.
 fn check_offered(zone: &Zone) {
     let g = zone.cfg.global();
     let Ok(setting) = extension::parse_packs_setting(
@@ -1561,7 +1620,7 @@ fn check_offered(zone: &Zone) {
         let major = extension::parse_version(&r.version).map(|v| v[0]);
         if served.contains(&r.pack_id) && major != Some(PACK_MAJOR) {
             tracing::warn!(target: "bots", pack = %r.pack_id, version = %r.version,
-                "the bots module speaks bots 0.2.0: offer version {PACK_MAJOR}.x of this pack");
+                "the bots module speaks bots 0.2.0 to 0.4.0: offer version {PACK_MAJOR}.x of this pack");
         }
     }
 }

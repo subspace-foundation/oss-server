@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex};
 
 use oss_proto::Packet;
 use oss_proto::c2s::{self, GoArena, Login};
-use oss_proto::ext::bots::{Behaviour, BotEntry, BotsMessage, MatchSize, State, code, kind};
+use oss_proto::ext::bots::{
+    ArenaSenses, Behaviour, BotEntry, BotsMessage, MatchSize, State, code, kind,
+};
 use oss_proto::ext::{self, Capabilities, Caps, Frame, Message, PackEntry, Via};
 use oss_proto::wire::FixedStr;
 
@@ -292,6 +294,8 @@ impl H {
                 name: name.into(),
                 route: None,
                 region: None,
+                skill: None,
+                senses: None,
             },
         );
     }
@@ -347,6 +351,9 @@ fn entry(state: State, ship: u8, behaviour: Behaviour, team: u16, name: &str) ->
         team,
         priority: 5,
         name: name.into(),
+        // a bot without its own skill, with the arena's (human) senses
+        skill: Some(oss_proto::ext::bots::Skill::Default),
+        senses: Some(oss_proto::ext::bots::Senses::Human),
     }
 }
 
@@ -362,6 +369,7 @@ fn a_player_without_the_right_may_list_but_not_change_bots() {
         vec![BotsMessage::List {
             manage: false,
             max: 8,
+            senses: ArenaSenses::default(),
             bots: vec![],
             matches: vec![]
         }]
@@ -409,6 +417,7 @@ fn staff_add_a_bot_that_logs_in_once_on_its_pass_and_holds_its_ship_and_team() {
             BotsMessage::List {
                 manage: true,
                 max: 8,
+                senses: ArenaSenses::default(),
                 bots: joining.clone(),
                 matches: vec![]
             }
@@ -419,6 +428,7 @@ fn staff_add_a_bot_that_logs_in_once_on_its_pass_and_holds_its_ship_and_team() {
         vec![BotsMessage::List {
             manage: true,
             max: 8,
+            senses: ArenaSenses::default(),
             bots: joining,
             matches: vec![]
         }]
@@ -442,6 +452,7 @@ fn staff_add_a_bot_that_logs_in_once_on_its_pass_and_holds_its_ship_and_team() {
         BotsMessage::List {
             manage: true,
             max: 8,
+            senses: ArenaSenses::default(),
             bots: vec![entry(State::Playing, 3, Behaviour::Roam, 7, "Sparrow")],
             matches: vec![]
         }
@@ -516,6 +527,7 @@ fn removing_stops_the_program_and_takes_the_bot_out() {
         Some(&BotsMessage::List {
             manage: true,
             max: 8,
+            senses: ArenaSenses::default(),
             bots: vec![entry(State::Playing, 2, Behaviour::Roam, 1, "Heron")],
             matches: vec![]
         })
@@ -541,6 +553,7 @@ fn removing_stops_the_program_and_takes_the_bot_out() {
         Some(&BotsMessage::List {
             manage: true,
             max: 8,
+            senses: ArenaSenses::default(),
             bots: vec![],
             matches: vec![]
         })
@@ -678,6 +691,7 @@ fn an_unused_pass_expires_and_an_ended_program_takes_its_bot_out() {
         Some(BotsMessage::List {
             manage: true,
             max: 8,
+            senses: ArenaSenses::default(),
             bots: vec![],
             matches: vec![]
         })
@@ -948,6 +962,169 @@ fn skill_and_senses_over_the_zone_link() {
     );
 }
 
+/// Skill and senses from the pack (bots 0.3.0 and 0.4.0): a bot's own,
+/// capped to `MaxSkill`, in its program's launch and in `LIST`, which also
+/// carries the arena's senses; `SET_REQ` changes them, and a bot whose
+/// skill changes starts again with it.
+#[test]
+fn skill_and_senses_from_the_pack() {
+    use oss_proto::ext::bots::{Senses as WireSenses, Skill as WireSkill};
+
+    let dir = temp_zone(
+        true,
+        "IdleLeave = 600\nBurst = 50\nSkill = easy\nMaxSkill = hard\nSenses = machine",
+    );
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    let add = |h: &mut H, name: &str, skill, senses| {
+        h.request(
+            staff,
+            &BotsMessage::AddReq {
+                ship: 1,
+                behaviour: Behaviour::Roam,
+                team: 0,
+                priority: 5,
+                name: name.into(),
+                route: None,
+                region: None,
+                skill,
+                senses,
+            },
+        );
+        assert_eq!(h.take(staff)[0], result(kind::ADD_REQ, code::DONE));
+    };
+    // a 0.2.0 ADD_REQ, a 0.3.0 one asking for more than the arena allows,
+    // and a 0.4.0 one with its own senses
+    add(&mut h, "Plain", None, None);
+    add(&mut h, "Ace", Some(WireSkill::Expert), None);
+    add(
+        &mut h,
+        "Calm",
+        Some(WireSkill::Default),
+        Some(WireSenses::Human),
+    );
+    let launched: Vec<(String, Skill, Senses)> = (0..3)
+        .map(|i| {
+            let l = h.started.get(i).0;
+            (l.name, l.skill, l.senses)
+        })
+        .collect();
+    assert_eq!(
+        launched,
+        [
+            ("Plain".into(), Skill::Easy, Senses::Machine),
+            ("Ace".into(), Skill::Hard, Senses::Machine),
+            ("Calm".into(), Skill::Easy, Senses::Human),
+        ]
+    );
+    h.request(staff, &BotsMessage::ListReq);
+    let Some(BotsMessage::List { senses, bots, .. }) = h.take(staff).pop() else {
+        panic!("no LIST");
+    };
+    assert_eq!(
+        senses,
+        ArenaSenses {
+            default: WireSenses::Machine,
+            machine: true
+        }
+    );
+    let shown: Vec<_> = bots.iter().map(|b| (b.skill, b.senses)).collect();
+    assert_eq!(
+        shown,
+        [
+            (Some(WireSkill::Default), Some(WireSenses::Machine)),
+            (Some(WireSkill::Hard), Some(WireSenses::Machine)),
+            (Some(WireSkill::Default), Some(WireSenses::Human)),
+        ],
+        "each bot's own skill, 0 for the arena's, and the senses it has"
+    );
+
+    // a 0.2.0 SET_REQ leaves both, and starts nothing again
+    let plain = h.bot_arrives(0);
+    h.take(staff);
+    let set = |h: &mut H, skill, senses| {
+        h.request(
+            staff,
+            &BotsMessage::SetReq {
+                name: "plain".into(),
+                team: 0,
+                priority: 6,
+                skill,
+                senses,
+            },
+        );
+        assert_eq!(h.take(staff)[0], result(kind::SET_REQ, code::DONE));
+    };
+    set(&mut h, None, None);
+    assert!(h.started.get(0).1.load(Ordering::SeqCst));
+    assert!(h.zone.players.get(plain).is_some(), "still in");
+    // a skill of its own: the program stops, and the bot comes back with it
+    set(&mut h, Some(WireSkill::Normal), None);
+    assert!(!h.started.get(0).1.load(Ordering::SeqCst), "stopped");
+    h.tick(1600);
+    assert_eq!(h.started.len(), 4, "back with a new program");
+    let again = h.started.get(3).0;
+    assert_eq!(
+        (again.name.as_str(), again.skill, again.senses),
+        ("Plain", Skill::Normal, Senses::Machine)
+    );
+    let (bots, _) = h.list(staff);
+    assert_eq!(bots[0].skill, Some(WireSkill::Normal));
+    // senses alone, with the skill as LIST has it
+    set(&mut h, Some(WireSkill::Normal), Some(WireSenses::Human));
+    let (bots, _) = h.list(staff);
+    assert_eq!(
+        (bots[0].skill, bots[0].senses),
+        (Some(WireSkill::Normal), Some(WireSenses::Human))
+    );
+    // and back to the arena's
+    set(&mut h, Some(WireSkill::Default), Some(WireSenses::Default));
+    let (bots, _) = h.list(staff);
+    assert_eq!(
+        (bots[0].skill, bots[0].senses),
+        (Some(WireSkill::Default), Some(WireSenses::Machine))
+    );
+}
+
+/// Where an arena allows no machine senses, a bot asking for them from the
+/// pack gets human ones, and `LIST` says so.
+#[test]
+fn no_machine_senses_where_the_arena_allows_none() {
+    use oss_proto::ext::bots::{Senses as WireSenses, Skill as WireSkill};
+
+    let dir = temp_zone(true, "Senses = machine\nAllowMachine = off");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.request(
+        staff,
+        &BotsMessage::AddReq {
+            ship: 1,
+            behaviour: Behaviour::Roam,
+            team: 0,
+            priority: 5,
+            name: "Quiet".into(),
+            route: None,
+            region: None,
+            skill: Some(WireSkill::Hard),
+            senses: Some(WireSenses::Machine),
+        },
+    );
+    assert_eq!(h.take(staff)[0], result(kind::ADD_REQ, code::DONE));
+    assert_eq!(h.started.get(0).0.senses, Senses::Human);
+    h.request(staff, &BotsMessage::ListReq);
+    let Some(BotsMessage::List { senses, bots, .. }) = h.take(staff).pop() else {
+        panic!("no LIST");
+    };
+    assert_eq!(
+        senses,
+        ArenaSenses {
+            default: WireSenses::Human,
+            machine: false
+        }
+    );
+    assert_eq!(bots[0].senses, Some(WireSenses::Human));
+}
+
 /// The match-size test zone: an arena that keeps its bots, and a staff pilot.
 fn team_zone() -> (TempDir, H, PlayerId) {
     let dir = temp_zone(true, "IdleLeave = 600");
@@ -1086,6 +1263,8 @@ fn set_moves_a_playing_bot_and_match_sizes_belong_to_the_arena() {
             name: "sparrow".into(),
             team: 4,
             priority: 9,
+            skill: None,
+            senses: None,
         },
     );
     let got = h.take(staff);
@@ -1099,6 +1278,8 @@ fn set_moves_a_playing_bot_and_match_sizes_belong_to_the_arena() {
             name: "Nobody".into(),
             team: 1,
             priority: 1,
+            skill: None,
+            senses: None,
         },
     );
     assert_eq!(
@@ -1149,6 +1330,8 @@ fn the_spectator_team_is_no_bots() {
             name: "Sparrow".into(),
             team: spec,
             priority: 1,
+            skill: None,
+            senses: None,
         },
     );
     h.request(
@@ -1294,6 +1477,8 @@ fn a_guard_region_must_be_one_of_the_maps() {
         name: String::new(),
         route: None,
         region: Some(region.into()),
+        skill: None,
+        senses: None,
     };
     h.request(staff, &guard("Nowhere"));
     assert_eq!(
@@ -1324,6 +1509,8 @@ fn a_guard_region_must_be_one_of_the_maps() {
             name: String::new(),
             route: Some(vec![(10, 20), (30, 40), (512, 1023)]),
             region: None,
+            skill: None,
+            senses: None,
         },
     );
     assert_eq!(h.take(staff)[0], result(kind::ADD_REQ, code::DONE));
@@ -1371,7 +1558,8 @@ fn each_behaviour_is_its_flags() {
 // ---- the spec's vectors --------------------------------------------------------
 
 mod vectors {
-    //! The bots 0.2.0 vectors (`vectors/extensions/bots/`): `decode`,
+    //! The bots vectors (`vectors/extensions/bots/`: messages 0.4.0, the
+    //! rest 0.2.0): `decode`,
     //! `encode`, `check_name`, `room` and `who_plays` through the oss-proto
     //! functions this module uses, and each `who_plays` case again through a
     //! zone, with real pilots and bots.
@@ -1437,6 +1625,8 @@ mod vectors {
                 name,
                 route,
                 region,
+                skill,
+                senses,
             } => {
                 let mut v = json!({
                     "msg": "add_req", "ship": ship, "behaviour": behaviour.name(),
@@ -1448,6 +1638,7 @@ mod vectors {
                 if let Some(r) = region {
                     v["region"] = json!(r);
                 }
+                play_json(&mut v, *skill, *senses);
                 v
             }
             BotsMessage::RemoveReq { name } => json!({ "msg": "remove_req", "name": name }),
@@ -1456,21 +1647,34 @@ mod vectors {
                 name,
                 team,
                 priority,
-            } => json!({ "msg": "set_req", "name": name, "team": team, "priority": priority }),
+                skill,
+                senses,
+            } => {
+                let mut v =
+                    json!({ "msg": "set_req", "name": name, "team": team, "priority": priority });
+                play_json(&mut v, *skill, *senses);
+                v
+            }
             BotsMessage::MatchReq { team, size } => {
                 json!({ "msg": "match_req", "team": team, "size": size })
             }
             BotsMessage::List {
                 manage,
                 max,
+                senses,
                 bots,
                 matches,
             } => json!({
                 "msg": "list", "manage": manage, "max": max,
-                "bots": bots.iter().map(|b| json!({
-                    "state": b.state.name(), "ship": b.ship, "behaviour": b.behaviour.name(),
-                    "team": b.team, "priority": b.priority, "name": b.name,
-                })).collect::<Vec<_>>(),
+                "senses": { "default": senses.default.name(), "machine": senses.machine },
+                "bots": bots.iter().map(|b| {
+                    let mut e = json!({
+                        "state": b.state.name(), "ship": b.ship, "behaviour": b.behaviour.name(),
+                        "team": b.team, "priority": b.priority, "name": b.name,
+                    });
+                    play_json(&mut e, b.skill, b.senses);
+                    e
+                }).collect::<Vec<_>>(),
                 "matches": matches
                     .iter()
                     .map(|m| json!({ "team": m.team, "size": m.size }))
@@ -1491,10 +1695,40 @@ mod vectors {
         }
     }
 
-    fn from_json(v: &Value) -> BotsMessage {
+    /// Adds `skill` and `senses` when they are there (bots 0.3.0, 0.4.0).
+    fn play_json(v: &mut Value, skill: Option<spec::Skill>, senses: Option<spec::Senses>) {
+        if let Some(k) = skill {
+            v["skill"] = json!(k.name());
+        }
+        if let Some(s) = senses {
+            v["senses"] = json!(s.name());
+        }
+    }
+
+    /// `skill` and `senses` from a message; a name the spec doesn't have is
+    /// `malformed`, as encoding it would be.
+    fn play_from(v: &Value) -> Result<(Option<spec::Skill>, Option<spec::Senses>), BotsError> {
+        let skill = match v.get("skill") {
+            None => None,
+            Some(k) => Some(
+                spec::Skill::from_name(k.as_str().unwrap()).ok_or(BotsError::Malformed("skill"))?,
+            ),
+        };
+        let senses = match v.get("senses") {
+            None => None,
+            Some(s) => Some(
+                spec::Senses::from_name(s.as_str().unwrap())
+                    .ok_or(BotsError::Malformed("senses"))?,
+            ),
+        };
+        Ok((skill, senses))
+    }
+
+    fn from_json(v: &Value) -> Result<BotsMessage, BotsError> {
         let s = |k: &str| v[k].as_str().expect("a string").to_owned();
         let behaviour = |v: &Value| Behaviour::from_name(v["behaviour"].as_str().unwrap()).unwrap();
-        match v["msg"].as_str().expect("msg") {
+        let play = || play_from(v);
+        Ok(match v["msg"].as_str().expect("msg") {
             "list_req" => BotsMessage::ListReq,
             "add_req" => BotsMessage::AddReq {
                 ship: num(&v["ship"]),
@@ -1510,6 +1744,8 @@ mod vectors {
                         .collect()
                 }),
                 region: v.get("region").map(|r| r.as_str().unwrap().to_owned()),
+                skill: play()?.0,
+                senses: play()?.1,
             },
             "remove_req" => BotsMessage::RemoveReq { name: s("name") },
             "remove_all_req" => BotsMessage::RemoveAllReq,
@@ -1517,6 +1753,8 @@ mod vectors {
                 name: s("name"),
                 team: num(&v["team"]),
                 priority: num(&v["priority"]),
+                skill: play()?.0,
+                senses: play()?.1,
             },
             "match_req" => BotsMessage::MatchReq {
                 team: num(&v["team"]),
@@ -1525,19 +1763,32 @@ mod vectors {
             "list" => BotsMessage::List {
                 manage: v["manage"].as_bool().unwrap(),
                 max: num(&v["max"]),
+                senses: match v.get("senses") {
+                    None => spec::ArenaSenses::default(),
+                    Some(a) => spec::ArenaSenses {
+                        default: spec::Senses::from_name(a["default"].as_str().unwrap())
+                            .ok_or(BotsError::Malformed("senses"))?,
+                        machine: a["machine"].as_bool().unwrap(),
+                    },
+                },
                 bots: v["bots"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .map(|b| BotEntry {
-                        state: State::from_name(b["state"].as_str().unwrap()).unwrap(),
-                        ship: num(&b["ship"]),
-                        behaviour: behaviour(b),
-                        team: num(&b["team"]),
-                        priority: num(&b["priority"]),
-                        name: b["name"].as_str().unwrap().to_owned(),
+                    .map(|b| {
+                        let (skill, senses) = play_from(b)?;
+                        Ok(BotEntry {
+                            state: State::from_name(b["state"].as_str().unwrap()).unwrap(),
+                            ship: num(&b["ship"]),
+                            behaviour: behaviour(b),
+                            team: num(&b["team"]),
+                            priority: num(&b["priority"]),
+                            name: b["name"].as_str().unwrap().to_owned(),
+                            skill,
+                            senses,
+                        })
                     })
-                    .collect(),
+                    .collect::<Result<_, BotsError>>()?,
                 matches: v["matches"]
                     .as_array()
                     .unwrap()
@@ -1554,7 +1805,7 @@ mod vectors {
                 seconds: v.get("seconds").map(num),
             },
             other => panic!("unknown bots msg {other}"),
-        }
+        })
     }
 
     /// A `who_plays` case's teams (`matches` or `pilots`), as (team, n).
@@ -1572,7 +1823,7 @@ mod vectors {
             "decode" => to_json(&BotsMessage::decode(&unhex(
                 input["payload_hex"].as_str().unwrap(),
             ))?),
-            "encode" => json!({ "payload_hex": hex(&from_json(&input["message"]).encode()?) }),
+            "encode" => json!({ "payload_hex": hex(&from_json(&input["message"])?.encode()?) }),
             "check_name" => {
                 let name = input["name"].as_str().unwrap();
                 spec::check_name(name)?;
@@ -1618,14 +1869,14 @@ mod vectors {
         })
     }
 
-    /// The cases of a bots 0.2 vector file.
+    /// The cases of a bots vector file, 0.2 to 0.4.
     pub fn cases(text: &str) -> Vec<Value> {
         let file: Value = serde_json::from_str(text).expect("json");
         assert_eq!(file["spec"], "bots");
         assert!(
             file["spec_version"]
                 .as_str()
-                .is_some_and(|v| v.starts_with("0.2."))
+                .is_some_and(|v| ["0.2.", "0.3.", "0.4."].iter().any(|m| v.starts_with(m)))
         );
         file["cases"].as_array().expect("cases").clone()
     }
@@ -1653,7 +1904,7 @@ mod vectors {
 
 #[test]
 fn message_vectors() {
-    assert_eq!(vectors::run(vectors::MESSAGES), 135);
+    assert_eq!(vectors::run(vectors::MESSAGES), 200);
 }
 
 #[test]

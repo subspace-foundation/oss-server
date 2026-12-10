@@ -83,9 +83,11 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `check_feature`, `parse_feature`, `verify_signature`, `resolve` and
   `migrate`, which `oss_server::modules::features::bundle` implements;
   `tests/features_vectors.rs` runs them and checks the case counts.
-- `bots/messages.json`, `names.json`, `room.json` and `who-plays.json`
-  (copied at commit `055606359e618a67384d792eefbc7c41826ae742`, bots 0.2.0,
-  draft): `decode`, `encode`, `check_name`, `room` and `who_plays` through
+- `bots/messages.json` (copied at commit
+  `a9c189592bee6ef635a95cb6de757cc80625f63c`, bots 0.4.0, draft) and
+  `names.json`, `room.json` and `who-plays.json` (copied at commit
+  `055606359e618a67384d792eefbc7c41826ae742`, bots 0.2.0, draft, unchanged
+  through 0.4.0): `decode`, `encode`, `check_name`, `room` and `who_plays` through
   the oss-proto functions `oss_server::modules::bots` uses, and each
   `who_plays` case again through a zone with real pilots and bots;
   `tests/bots.rs` runs them and checks the case counts.
@@ -148,8 +150,7 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
 - `zone-link/bots.json` and `zone-link/comods.json` (copied at commit
   `a9c189592bee6ef635a95cb6de757cc80625f63c`, zone-link 0.12.0): bots'
   skill (0.11.0) and senses (0.12.0) in the bot ops. `tests/zonelink_vectors.rs`
-  runs every case of both and checks the counts. The pack's bots 0.3.0 and
-  0.4.0 messages (`bots/messages.json`) wait for the oss-proto codec.
+  runs every case of both and checks the counts.
 - `feature-bundle/owner.json` and `fixtures/feature-bundle/owner-staged.feature.zip`
   and `owner-staged-range.feature.zip` (copied at commit
   `8f32e172a0b9d74fc130ce1503b0ee524b1032db`, feature-bundle 0.6.0): a
