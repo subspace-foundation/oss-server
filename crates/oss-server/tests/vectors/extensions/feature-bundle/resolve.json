@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "feature-bundle",
-  "spec_version": "0.1.0",
+  "spec_version": "0.3.0",
   "description": "Resolving a bundle's requirements against a zone (resolve).",
   "cases": [
     {
@@ -657,8 +657,8 @@
       ]
     },
     {
-      "id": "pack-only-runnable",
-      "description": "A pack-only bundle checks no server API.",
+      "id": "pack-native-runnable",
+      "description": "A bundle with a pack and a native server half checks no server API.",
       "section": "resolving-against-a-zone",
       "op": "resolve",
       "input": {
@@ -683,8 +683,8 @@
       }
     },
     {
-      "id": "pack-only-no-voice",
-      "description": "A pack-only bundle without its native server half.",
+      "id": "pack-native-no-voice",
+      "description": "A bundle with a pack, without its native server half.",
       "section": "resolving-against-a-zone",
       "op": "resolve",
       "input": {
@@ -708,6 +708,238 @@
               "name": "voice",
               "need": "voice>=1",
               "have": null
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "pack-only-runnable",
+      "description": "A pack-only bundle needs no server API, capability or module id: any zone runs it.",
+      "section": "pack-only-bundles",
+      "op": "resolve",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n",
+        "module_id": null,
+        "module_api": null,
+        "zone": {
+          "server_api": "0.1.0",
+          "capabilities": {},
+          "features": {},
+          "modules": {}
+        },
+        "scope": "zone"
+      },
+      "expect": {
+        "ok": {
+          "runnable": true,
+          "unmet": []
+        }
+      }
+    },
+    {
+      "id": "pack-only-beside-modules",
+      "description": "A pack-only bundle takes no module id, so it never meets module_taken.",
+      "section": "pack-only-bundles",
+      "op": "resolve",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n",
+        "module_id": null,
+        "module_api": null,
+        "zone": {
+          "server_api": "0.5.0",
+          "capabilities": {
+            "ledger": 1
+          },
+          "features": {
+            "example.shop": "1.2.0"
+          },
+          "modules": {
+            "shop": "example.shop",
+            "beacon_run": null
+          }
+        },
+        "scope": "arena"
+      },
+      "expect": {
+        "ok": {
+          "runnable": true,
+          "unmet": []
+        }
+      }
+    },
+    {
+      "id": "pack-only-update-from-module",
+      "description": "Updating a feature whose installed version has a module to a pack-only version is module_changed.",
+      "section": "pack-only-bundles",
+      "op": "resolve",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n",
+        "module_id": null,
+        "module_api": null,
+        "zone": {
+          "server_api": "0.5.0",
+          "capabilities": {},
+          "features": {
+            "example.beacon-run": "0.1.0"
+          },
+          "modules": {
+            "beacon_run": "example.beacon-run"
+          }
+        },
+        "scope": "arena"
+      },
+      "expect": {
+        "ok": {
+          "runnable": false,
+          "unmet": [
+            {
+              "kind": "module_changed",
+              "name": null,
+              "need": "beacon_run",
+              "have": null
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "update-pack-only-to-module",
+      "description": "Updating a pack-only feature to a version with a module: there is no installed module id to keep.",
+      "section": "pack-only-bundles",
+      "op": "resolve",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nserver_api = \">=0.4\"\nclient_api = \">=0.14\"\n",
+        "module_id": "beacon_run",
+        "module_api": "0.4.0",
+        "zone": {
+          "server_api": "0.5.0",
+          "capabilities": {},
+          "features": {
+            "example.beacon-run": "0.1.0"
+          },
+          "modules": {
+            "shop": "example.shop"
+          }
+        },
+        "scope": "arena"
+      },
+      "expect": {
+        "ok": {
+          "runnable": true,
+          "unmet": []
+        }
+      }
+    },
+    {
+      "id": "update-pack-only-to-taken-module",
+      "description": "Updating a pack-only feature to a version whose module id another feature holds is module_taken.",
+      "section": "pack-only-bundles",
+      "op": "resolve",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nserver_api = \">=0.4\"\nclient_api = \">=0.14\"\n",
+        "module_id": "beacon_run",
+        "module_api": "0.4.0",
+        "zone": {
+          "server_api": "0.5.0",
+          "capabilities": {},
+          "features": {
+            "example.beacon-run": "0.1.0",
+            "example.shop": "1.2.0"
+          },
+          "modules": {
+            "beacon_run": "example.shop"
+          }
+        },
+        "scope": "arena"
+      },
+      "expect": {
+        "ok": {
+          "runnable": false,
+          "unmet": [
+            {
+              "kind": "module_taken",
+              "name": "beacon_run",
+              "need": "example.beacon-run",
+              "have": "example.shop"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "pack-only-scope",
+      "description": "A pack-only bundle still keeps to [uses] scope.",
+      "section": "pack-only-bundles",
+      "op": "resolve",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n\n[uses]\nscope = [\"arena\"]\n",
+        "module_id": null,
+        "module_api": null,
+        "zone": {
+          "server_api": "0.1.0",
+          "capabilities": {},
+          "features": {},
+          "modules": {}
+        },
+        "scope": "zone"
+      },
+      "expect": {
+        "ok": {
+          "runnable": false,
+          "unmet": [
+            {
+              "kind": "scope",
+              "name": null,
+              "need": "zone",
+              "have": "arena"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "pack-only-needs-feature",
+      "description": "A pack-only bundle may require another feature.",
+      "section": "pack-only-bundles",
+      "op": "resolve",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\npack = { id = \"example.beacon-hud\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nfeatures = [\"example.teams>=1\"]\n",
+        "module_id": null,
+        "module_api": null,
+        "zone": {
+          "server_api": "0.5.0",
+          "capabilities": {},
+          "features": {
+            "example.teams": "0.9.0"
+          },
+          "modules": {
+            "teams": "example.teams"
+          }
+        },
+        "scope": "arena"
+      },
+      "expect": {
+        "ok": {
+          "runnable": false,
+          "unmet": [
+            {
+              "kind": "feature",
+              "name": "example.teams",
+              "need": "example.teams>=1",
+              "have": "0.9.0"
             }
           ]
         }

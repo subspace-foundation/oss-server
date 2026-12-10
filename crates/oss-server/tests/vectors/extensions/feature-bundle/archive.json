@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "feature-bundle",
-  "spec_version": "0.1.0",
+  "spec_version": "0.4.0",
   "description": "Checking bundle archives (check_feature).",
   "cases": [
     {
@@ -46,7 +46,8 @@
                 "arena"
               ]
             },
-            "migrate": {}
+            "migrate": {},
+            "owner": null
           },
           "module": {
             "id": "beacon_run",
@@ -103,7 +104,8 @@
                 "arena"
               ]
             },
-            "migrate": {}
+            "migrate": {},
+            "owner": null
           },
           "module": {
             "id": "beacon_run",
@@ -156,7 +158,8 @@
                 "arena"
               ]
             },
-            "migrate": {}
+            "migrate": {},
+            "owner": null
           },
           "module": {
             "id": "beacon_run",
@@ -168,12 +171,12 @@
       }
     },
     {
-      "id": "pack-only",
+      "id": "pack-native",
       "description": "A pack whose server half is a native capability.",
       "section": "archive-layout",
       "op": "check_feature",
       "input": {
-        "archive_file": "feature-bundle/pack-only.feature.zip"
+        "archive_file": "feature-bundle/pack-native.feature.zip"
       },
       "expect": {
         "ok": {
@@ -212,7 +215,63 @@
                 "arena"
               ]
             },
-            "migrate": {}
+            "migrate": {},
+            "owner": null
+          },
+          "module": null,
+          "pack": {
+            "path": "pack/example.beacon-hud-0.2.0.zip",
+            "archive_sha256_hex": "801c3ea94fffd384baf3e109f7fb5d4c1dff2deb78f2558a84fe05bd5105c2d3",
+            "content_hash_hex": "654ec08703e59ea02dcbcebbe4c0f917f38a60fba27b47cb6b99f8982f826eee"
+          }
+        }
+      }
+    },
+    {
+      "id": "pack-only",
+      "description": "A pack-only bundle: a pack, no module and no native capability, a client-only feature. Refused with no_server_half before 0.3.0.",
+      "section": "pack-only-bundles",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/pack-only.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "5997339174798442d34a3894bdd55bdd67f18865a42459e6a2a7bb6b0f70c385",
+          "feature": {
+            "id": "example.beacon-run",
+            "version": "0.2.0",
+            "name": "Beacon run",
+            "summary": "Carry the beacon through every gate before time runs out.",
+            "license": "MIT",
+            "authors": [
+              "Zone Team"
+            ],
+            "homepage": null,
+            "module": null,
+            "pack": {
+              "id": "example.beacon-hud",
+              "version": "0.2.0",
+              "sha256": "801c3ea94fffd384baf3e109f7fb5d4c1dff2deb78f2558a84fe05bd5105c2d3",
+              "cosmetic": false
+            },
+            "requires": {
+              "server_api": null,
+              "client_api": ">=0.14",
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ]
+            },
+            "migrate": {},
+            "owner": null
           },
           "module": null,
           "pack": {
@@ -756,7 +815,7 @@
     },
     {
       "id": "no-server-half",
-      "description": "No module and no native capability.",
+      "description": "No module, no pack and no native capability: nothing to install.",
       "section": "layout-problems",
       "op": "check_feature",
       "input": {
@@ -767,7 +826,7 @@
           "valid": false,
           "code": "no_server_half",
           "where": "requires.server",
-          "message": "The bundle has no module, so [requires] server must name the capability that is its server half."
+          "message": "The bundle has no module and no pack, so [requires] server must name the capability that is its server half."
         }
       },
       "tags": [

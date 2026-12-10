@@ -1,6 +1,6 @@
 {
   "spec": "zone-link",
-  "spec_version": "0.4.0",
+  "spec_version": "0.5.0",
   "description": "Arena ownership: requests, names, limits, staff decisions, the public log, the arena_event frame with its record, catching up after ready, and owners' feature rights under OwnerMay listed.",
   "cases": [
     {
@@ -36214,7 +36214,10 @@
               "add_arena_file",
               "remove_arena_file",
               "set_arena_pack",
-              "arena_content"
+              "arena_content",
+              "install_arena_feature",
+              "set_arena_feature_settings",
+              "remove_arena_feature"
             ],
             "scopes": [
               "read",
@@ -36239,7 +36242,8 @@
               "file_max_bytes": 5242880,
               "sources": [
                 "https://subspacefoundation.com"
-              ]
+              ],
+              "features_max": 5
             }
           }
         }
@@ -36580,7 +36584,10 @@
               "add_arena_file",
               "remove_arena_file",
               "set_arena_pack",
-              "arena_content"
+              "arena_content",
+              "install_arena_feature",
+              "set_arena_feature_settings",
+              "remove_arena_feature"
             ],
             "scopes": [
               "read",
@@ -36606,7 +36613,8 @@
               "file_max_bytes": 5242880,
               "sources": [
                 "https://subspacefoundation.com"
-              ]
+              ],
+              "features_max": 5
             }
           }
         }
@@ -36940,7 +36948,10 @@
               "add_arena_file",
               "remove_arena_file",
               "set_arena_pack",
-              "arena_content"
+              "arena_content",
+              "install_arena_feature",
+              "set_arena_feature_settings",
+              "remove_arena_feature"
             ],
             "scopes": [
               "read",
@@ -36968,7 +36979,8 @@
               "file_max_bytes": 5242880,
               "sources": [
                 "https://subspacefoundation.com"
-              ]
+              ],
+              "features_max": 5
             }
           }
         }
@@ -37301,7 +37313,10 @@
               "add_arena_file",
               "remove_arena_file",
               "set_arena_pack",
-              "arena_content"
+              "arena_content",
+              "install_arena_feature",
+              "set_arena_feature_settings",
+              "remove_arena_feature"
             ],
             "scopes": [
               "read",
@@ -37326,7 +37341,8 @@
               "file_max_bytes": 5242880,
               "sources": [
                 "https://subspacefoundation.com"
-              ]
+              ],
+              "features_max": 5
             }
           }
         }
@@ -37654,7 +37670,10 @@
               "add_arena_file",
               "remove_arena_file",
               "set_arena_pack",
-              "arena_content"
+              "arena_content",
+              "install_arena_feature",
+              "set_arena_feature_settings",
+              "remove_arena_feature"
             ],
             "scopes": [
               "read"
@@ -37952,7 +37971,7 @@
     },
     {
       "id": "owner-install",
-      "description": "With OwnerMay listed, an owner installs a listed feature in their own arena.",
+      "description": "With OwnerMay listed, an owner installs a listed feature in their own arena; since 0.5.0 the owner route is closed.",
       "section": "who-may-change-features",
       "op": "answer",
       "input": {
@@ -38105,141 +38124,27 @@
         "ok": {
           "frames": [
             {
-              "type": "progress",
-              "id": "r1",
-              "stage": "fetching"
-            },
-            {
-              "type": "progress",
-              "id": "r1",
-              "stage": "checking"
-            },
-            {
-              "type": "progress",
-              "id": "r1",
-              "stage": "installing"
-            },
-            {
-              "type": "progress",
-              "id": "r1",
-              "stage": "starting"
-            },
-            {
               "type": "res",
               "id": "r1",
-              "ok": {
-                "feature": {
-                  "id": "example.beacon-run",
-                  "version": "0.2.0",
-                  "sha256": "4aa3282598d58928ec879caa9dd6bdc72b127de58de2946e7fcc0b1862cea510",
-                  "name": "Beacon run",
-                  "module": "beacon_run",
-                  "pack": {
-                    "id": "example.beacon-hud",
-                    "version": "0.2.0",
-                    "sha256": "2841708d0324d4aff945900d0dc3345295624818fe4d7be06eae6a1f4b12fe35",
-                    "required": false
-                  },
-                  "scope": "arena",
-                  "arenas": [
-                    "duel"
-                  ],
-                  "uses": {
-                    "ledger": {
-                      "earn_per_player_hour": 500,
-                      "spend_per_player_hour": 0,
-                      "items": [],
-                      "items_per_player_hour": 0
-                    },
-                    "store": "module",
-                    "scope": [
-                      "zone",
-                      "arena"
-                    ]
-                  },
-                  "settings": {
-                    "duel": {
-                      "Goal": "goal_a",
-                      "RoundSecs": "240"
-                    }
-                  },
-                  "status": [
-                    {
-                      "arena": "duel",
-                      "state": "running",
-                      "error": null
-                    }
-                  ]
-                }
+              "error": {
+                "code": "owner_route_removed",
+                "message": "",
+                "stage": null,
+                "rolled_back": false
               }
             }
           ],
           "after": {
-            "features": [
-              {
-                "id": "example.beacon-run",
-                "version": "0.2.0",
-                "sha256": "4aa3282598d58928ec879caa9dd6bdc72b127de58de2946e7fcc0b1862cea510",
-                "name": "Beacon run",
-                "module": "beacon_run",
-                "pack": {
-                  "id": "example.beacon-hud",
-                  "version": "0.2.0",
-                  "sha256": "2841708d0324d4aff945900d0dc3345295624818fe4d7be06eae6a1f4b12fe35",
-                  "required": false
-                },
-                "scope": "arena",
-                "arenas": [
-                  "duel"
-                ],
-                "uses": {
-                  "ledger": {
-                    "earn_per_player_hour": 500,
-                    "spend_per_player_hour": 0,
-                    "items": [],
-                    "items_per_player_hour": 0
-                  },
-                  "store": "module",
-                  "scope": [
-                    "zone",
-                    "arena"
-                  ]
-                },
-                "settings": {
-                  "duel": {
-                    "Goal": "goal_a",
-                    "RoundSecs": "240"
-                  }
-                },
-                "status": [
-                  {
-                    "arena": "duel",
-                    "state": "running",
-                    "error": null
-                  }
-                ]
-              }
-            ],
+            "features": [],
             "blocked": false,
-            "audit": [
-              {
-                "binding": "b_owner",
-                "name": "duel owner",
-                "op": "install_feature",
-                "id": "example.beacon-run",
-                "from": null,
-                "to": "0.2.0",
-                "sha256": "4aa3282598d58928ec879caa9dd6bdc72b127de58de2946e7fcc0b1862cea510",
-                "result": "done"
-              }
-            ]
+            "audit": []
           }
         }
       }
     },
     {
       "id": "owner-install-not-listed",
-      "description": "A feature not on OwnerList is forbidden to an owner.",
+      "description": "A feature not on OwnerList is forbidden to an owner; since 0.5.0 the owner route is closed.",
       "section": "who-may-change-features",
       "op": "answer",
       "input": {
@@ -38393,7 +38298,7 @@
               "type": "res",
               "id": "r1",
               "error": {
-                "code": "forbidden",
+                "code": "owner_route_removed",
                 "message": "",
                 "stage": null,
                 "rolled_back": false
@@ -38768,7 +38673,7 @@
     },
     {
       "id": "owner-install-other-arena",
-      "description": "An owner may not install in another arena.",
+      "description": "An owner may not install in another arena; since 0.5.0 the owner route is closed.",
       "section": "who-may-change-features",
       "op": "answer",
       "input": {
@@ -38924,7 +38829,7 @@
               "type": "res",
               "id": "r1",
               "error": {
-                "code": "forbidden",
+                "code": "owner_route_removed",
                 "message": "",
                 "stage": null,
                 "rolled_back": false
@@ -38945,7 +38850,7 @@
     },
     {
       "id": "owner-install-two-arenas",
-      "description": "An owner's install names exactly one arena.",
+      "description": "An owner's install names exactly one arena; since 0.5.0 the owner route is closed.",
       "section": "who-may-change-features",
       "op": "answer",
       "input": {
@@ -39102,7 +39007,7 @@
               "type": "res",
               "id": "r1",
               "error": {
-                "code": "forbidden",
+                "code": "owner_route_removed",
                 "message": "",
                 "stage": null,
                 "rolled_back": false
@@ -39123,7 +39028,7 @@
     },
     {
       "id": "owner-install-zone",
-      "description": "An owner may not install with scope zone.",
+      "description": "An owner may not install with scope zone; since 0.5.0 the owner route is closed.",
       "section": "who-may-change-features",
       "op": "answer",
       "input": {
@@ -39276,7 +39181,7 @@
               "type": "res",
               "id": "r1",
               "error": {
-                "code": "forbidden",
+                "code": "owner_route_removed",
                 "message": "",
                 "stage": null,
                 "rolled_back": false
@@ -39651,7 +39556,7 @@
     },
     {
       "id": "owner-log",
-      "description": "An owner reads the log of a listed feature installed only in their arena.",
+      "description": "An owner reads the log of a listed feature installed only in their arena; since 0.5.0 the owner route is closed.",
       "section": "who-may-change-features",
       "op": "answer",
       "input": {
@@ -39823,19 +39728,11 @@
             {
               "type": "res",
               "id": "r1",
-              "ok": {
-                "lines": [
-                  {
-                    "arena": "duel",
-                    "level": "info",
-                    "text": "beacon_run: round started"
-                  },
-                  {
-                    "arena": "duel",
-                    "level": "error",
-                    "text": "beacon_run: gate 3 has no region"
-                  }
-                ]
+              "error": {
+                "code": "owner_route_removed",
+                "message": "",
+                "stage": null,
+                "rolled_back": false
               }
             }
           ],
@@ -39893,7 +39790,7 @@
     },
     {
       "id": "owner-remove",
-      "description": "An owner removes a listed feature installed only in their arena.",
+      "description": "An owner removes a listed feature installed only in their arena; since 0.5.0 the owner route is closed.",
       "section": "who-may-change-features",
       "op": "answer",
       "input": {
@@ -40065,34 +39962,69 @@
             {
               "type": "res",
               "id": "r1",
-              "ok": {
-                "removed": "example.beacon-run",
-                "data_deleted": false
+              "error": {
+                "code": "owner_route_removed",
+                "message": "",
+                "stage": null,
+                "rolled_back": false
               }
             }
           ],
           "after": {
-            "features": [],
-            "blocked": false,
-            "audit": [
+            "features": [
               {
-                "binding": "b_owner",
-                "name": "duel owner",
-                "op": "remove_feature",
                 "id": "example.beacon-run",
-                "from": "0.2.0",
-                "to": null,
+                "version": "0.2.0",
                 "sha256": "4aa3282598d58928ec879caa9dd6bdc72b127de58de2946e7fcc0b1862cea510",
-                "result": "done"
+                "name": "Beacon run",
+                "module": "beacon_run",
+                "pack": {
+                  "id": "example.beacon-hud",
+                  "version": "0.2.0",
+                  "sha256": "2841708d0324d4aff945900d0dc3345295624818fe4d7be06eae6a1f4b12fe35",
+                  "required": false
+                },
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": {
+                    "earn_per_player_hour": 500,
+                    "spend_per_player_hour": 0,
+                    "items": [],
+                    "items_per_player_hour": 0
+                  },
+                  "store": "module",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {
+                    "Goal": "goal_b",
+                    "Mode": "solo"
+                  }
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
               }
-            ]
+            ],
+            "blocked": false,
+            "audit": []
           }
         }
       }
     },
     {
       "id": "owner-remove-two-arenas",
-      "description": "A feature installed in the owner's arena and another is forbidden to the owner.",
+      "description": "A feature installed in the owner's arena and another is forbidden to the owner; since 0.5.0 the owner route is closed.",
       "section": "who-may-change-features",
       "op": "answer",
       "input": {
@@ -40274,7 +40206,7 @@
               "type": "res",
               "id": "r1",
               "error": {
-                "code": "forbidden",
+                "code": "owner_route_removed",
                 "message": "",
                 "stage": null,
                 "rolled_back": false
@@ -101443,7 +101375,8 @@
                     "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                   }
                 ],
-                "pack": null
+                "pack": null,
+                "features": []
               }
             }
           ],
@@ -101545,7 +101478,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -101964,7 +101898,8 @@
                     "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                   }
                 ],
-                "pack": null
+                "pack": null,
+                "features": []
               }
             }
           ],
@@ -102066,7 +102001,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -102543,7 +102479,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -102955,7 +102892,8 @@
                 "map": null,
                 "pending_map": null,
                 "files": [],
-                "pack": null
+                "pack": null,
+                "features": []
               }
             }
           ],
@@ -103047,7 +102985,8 @@
               "map": null,
               "pending_map": null,
               "files": [],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -103866,7 +103805,8 @@
                     "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                   }
                 ],
-                "pack": null
+                "pack": null,
+                "features": []
               }
             }
           ],
@@ -103938,7 +103878,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -104420,7 +104361,8 @@
                 "sha256": "9b5f0ec0b11ae89119e15c5b983b5f051e8526ed283e103eddb98f3dd5f705b1"
               },
               "files": [],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -104963,7 +104905,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -105447,7 +105390,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -105895,7 +105839,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -106372,7 +106317,8 @@
               "map": null,
               "pending_map": null,
               "files": [],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -106843,7 +106789,8 @@
               "map": null,
               "pending_map": null,
               "files": [],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -108192,7 +108139,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -108755,7 +108703,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -109265,7 +109214,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -109805,7 +109755,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -110345,7 +110296,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -110885,7 +110837,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -111425,7 +111378,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -111911,7 +111865,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -112400,7 +112355,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -112889,7 +112845,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -113378,7 +113335,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -113867,7 +113825,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -114356,7 +114315,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -114845,7 +114805,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -115334,7 +115295,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -115823,7 +115785,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -116322,7 +116285,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -116814,7 +116778,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -117291,7 +117256,8 @@
               "map": null,
               "pending_map": null,
               "files": [],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -117778,7 +117744,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -120847,7 +120814,8 @@
                   "sha256": "9b5f0ec0b11ae89119e15c5b983b5f051e8526ed283e103eddb98f3dd5f705b1"
                 },
                 "files": [],
-                "pack": null
+                "pack": null,
+                "features": []
               }
             }
           ],
@@ -120956,7 +120924,8 @@
                 "sha256": "9b5f0ec0b11ae89119e15c5b983b5f051e8526ed283e103eddb98f3dd5f705b1"
               },
               "files": [],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -121442,7 +121411,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -121972,7 +121942,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -122541,7 +122512,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -123021,7 +122993,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -123493,7 +123466,8 @@
               "map": null,
               "pending_map": null,
               "files": [],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -124033,7 +124007,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -124560,7 +124535,8 @@
               },
               "pending_map": null,
               "files": [],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -125087,7 +125063,8 @@
               },
               "pending_map": null,
               "files": [],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -125573,7 +125550,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -126062,7 +126040,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -126551,7 +126530,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -127040,7 +127020,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -127525,7 +127506,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -128014,7 +127996,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -128547,7 +128530,8 @@
               },
               "pending_map": null,
               "files": [],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -129033,7 +129017,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -129523,7 +129508,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -130012,7 +129998,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -130501,7 +130488,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -133159,7 +133147,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -133706,7 +133695,8 @@
                   "sha256": "2c6ffcd9229e0d751c57b1c7eb108bef53ca4d0b54af978bc879d6929677700c"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -134241,7 +134231,8 @@
                   "sha256": "2c6ffcd9229e0d751c57b1c7eb108bef53ca4d0b54af978bc879d6929677700c"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -134729,7 +134720,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -135218,7 +135210,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -135704,7 +135697,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -136251,7 +136245,8 @@
                   "sha256": "3c49287c1c017f82d55c60bf0403fcfe062cf2caf463cde46e565daeaa16ff9b"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -136737,7 +136732,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -137226,7 +137222,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -137715,7 +137712,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -138204,7 +138202,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -138693,7 +138692,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -139182,7 +139182,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -139671,7 +139672,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -140184,7 +140186,8 @@
               },
               "pending_map": null,
               "files": [],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -140662,7 +140665,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -141637,7 +141641,8 @@
                 "id": "example.owner-skin",
                 "version": "1.0.0",
                 "sha256": "ddf942eee975be78d635b4094228cabb51d8ac77e9f69e551626d3d30e62acb4"
-              }
+              },
+              "features": []
             }
           }
         }
@@ -142178,7 +142183,8 @@
                 "id": "example.owner-skin",
                 "version": "1.0.0",
                 "sha256": "ddf942eee975be78d635b4094228cabb51d8ac77e9f69e551626d3d30e62acb4"
-              }
+              },
+              "features": []
             }
           }
         }
@@ -142665,7 +142671,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -143152,7 +143159,8 @@
                 "sha256": "9b5f0ec0b11ae89119e15c5b983b5f051e8526ed283e103eddb98f3dd5f705b1"
               },
               "files": [],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -143639,7 +143647,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -144126,7 +144135,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -144618,7 +144628,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -145105,7 +145116,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -145628,7 +145640,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -146944,7 +146957,8 @@
                   "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
                 }
               ],
-              "pack": null
+              "pack": null,
+              "features": []
             }
           }
         }
@@ -147276,7 +147290,10 @@
               "add_arena_file",
               "remove_arena_file",
               "set_arena_pack",
-              "arena_content"
+              "arena_content",
+              "install_arena_feature",
+              "set_arena_feature_settings",
+              "remove_arena_feature"
             ],
             "scopes": [
               "read",
@@ -147301,7 +147318,8 @@
               "file_max_bytes": 5242880,
               "sources": [
                 "https://subspacefoundation.com"
-              ]
+              ],
+              "features_max": 5
             }
           }
         }
@@ -147640,7 +147658,10 @@
               "add_arena_file",
               "remove_arena_file",
               "set_arena_pack",
-              "arena_content"
+              "arena_content",
+              "install_arena_feature",
+              "set_arena_feature_settings",
+              "remove_arena_feature"
             ],
             "scopes": [
               "read",
@@ -147696,7 +147717,8 @@
               "file_max_bytes": 100000,
               "sources": [
                 "https://maps.example.org"
-              ]
+              ],
+              "features_max": 5
             }
           }
         }
