@@ -1,0 +1,248 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "bots",
+  "spec_version": "0.2.0",
+  "description": "LIST's max and an ADD_REQ's answer from the limits (room).",
+  "cases": [
+    {
+      "id": "room-empty",
+      "description": "An empty zone: max is the arena's limit, and the bot may be added.",
+      "section": "limits",
+      "op": "room",
+      "input": {
+        "arena_limit": 8,
+        "zone_limit": 30,
+        "player_limit": null,
+        "arena_bots": 0,
+        "zone_bots": 0,
+        "player_bots": 0
+      },
+      "expect": {
+        "ok": {
+          "max": 8,
+          "add": 0
+        }
+      }
+    },
+    {
+      "id": "room-arena-full",
+      "description": "The arena has as many bots as its limit.",
+      "section": "limits",
+      "op": "room",
+      "input": {
+        "arena_limit": 8,
+        "zone_limit": 30,
+        "player_limit": null,
+        "arena_bots": 8,
+        "zone_bots": 8,
+        "player_bots": 8
+      },
+      "expect": {
+        "ok": {
+          "max": 8,
+          "add": 3
+        }
+      }
+    },
+    {
+      "id": "room-zone-full",
+      "description": "The zone's pool is used up by other arenas: this arena is refused, and max is what it has.",
+      "section": "limits",
+      "op": "room",
+      "input": {
+        "arena_limit": 8,
+        "zone_limit": 30,
+        "player_limit": null,
+        "arena_bots": 1,
+        "zone_bots": 30,
+        "player_bots": 0
+      },
+      "expect": {
+        "ok": {
+          "max": 1,
+          "add": 3
+        }
+      }
+    },
+    {
+      "id": "room-zone-nearly-full",
+      "description": "Two places left in the zone: max is the arena's bots plus two.",
+      "section": "limits",
+      "op": "room",
+      "input": {
+        "arena_limit": 8,
+        "zone_limit": 30,
+        "player_limit": null,
+        "arena_bots": 3,
+        "zone_bots": 28,
+        "player_bots": 0
+      },
+      "expect": {
+        "ok": {
+          "max": 5,
+          "add": 0
+        }
+      }
+    },
+    {
+      "id": "room-zone-off",
+      "description": "A zone-wide limit of 0 turns bots off: code 7, before any other limit.",
+      "section": "limits",
+      "op": "room",
+      "input": {
+        "arena_limit": 0,
+        "zone_limit": 0,
+        "player_limit": null,
+        "arena_bots": 0,
+        "zone_bots": 0,
+        "player_bots": 0
+      },
+      "expect": {
+        "ok": {
+          "max": 0,
+          "add": 7
+        }
+      }
+    },
+    {
+      "id": "room-arena-off",
+      "description": "A per-arena limit of 0: the arena takes no bots.",
+      "section": "limits",
+      "op": "room",
+      "input": {
+        "arena_limit": 0,
+        "zone_limit": 30,
+        "player_limit": null,
+        "arena_bots": 0,
+        "zone_bots": 0,
+        "player_bots": 0
+      },
+      "expect": {
+        "ok": {
+          "max": 0,
+          "add": 3
+        }
+      }
+    },
+    {
+      "id": "room-player-limit",
+      "description": "The player has added as many bots as one player may, in other arenas too: code 11.",
+      "section": "limits",
+      "op": "room",
+      "input": {
+        "arena_limit": 8,
+        "zone_limit": 30,
+        "player_limit": 8,
+        "arena_bots": 2,
+        "zone_bots": 12,
+        "player_bots": 8
+      },
+      "expect": {
+        "ok": {
+          "max": 8,
+          "add": 11
+        }
+      }
+    },
+    {
+      "id": "room-player-under-limit",
+      "description": "Under the player's limit, the bot may be added; the player limit never changes max.",
+      "section": "limits",
+      "op": "room",
+      "input": {
+        "arena_limit": 8,
+        "zone_limit": 30,
+        "player_limit": 8,
+        "arena_bots": 2,
+        "zone_bots": 12,
+        "player_bots": 7
+      },
+      "expect": {
+        "ok": {
+          "max": 8,
+          "add": 0
+        }
+      }
+    },
+    {
+      "id": "room-arena-before-player",
+      "description": "Arena full and player at their limit: the arena's code 3 comes first.",
+      "section": "limits",
+      "op": "room",
+      "input": {
+        "arena_limit": 8,
+        "zone_limit": 30,
+        "player_limit": 4,
+        "arena_bots": 8,
+        "zone_bots": 8,
+        "player_bots": 4
+      },
+      "expect": {
+        "ok": {
+          "max": 8,
+          "add": 3
+        }
+      }
+    },
+    {
+      "id": "room-recommended-share",
+      "description": "The recommended player limit with arena 8 and zone 30 is 8: one owner holding 8 leaves 22 for other arenas.",
+      "section": "limits",
+      "op": "room",
+      "input": {
+        "arena_limit": 8,
+        "zone_limit": 30,
+        "player_limit": 8,
+        "arena_bots": 0,
+        "zone_bots": 8,
+        "player_bots": 8
+      },
+      "expect": {
+        "ok": {
+          "max": 8,
+          "add": 11
+        }
+      }
+    },
+    {
+      "id": "room-arena-limit-lowered",
+      "description": "The arena's limit was lowered below its bots: max is less than its count, and adding is refused.",
+      "section": "limits",
+      "op": "room",
+      "input": {
+        "arena_limit": 4,
+        "zone_limit": 30,
+        "player_limit": null,
+        "arena_bots": 6,
+        "zone_bots": 6,
+        "player_bots": 0
+      },
+      "expect": {
+        "ok": {
+          "max": 4,
+          "add": 3
+        }
+      }
+    },
+    {
+      "id": "room-zone-limit-lowered",
+      "description": "The zone-wide limit was lowered below the zone's bots: no room left, never less than none.",
+      "section": "limits",
+      "op": "room",
+      "input": {
+        "arena_limit": 8,
+        "zone_limit": 10,
+        "player_limit": null,
+        "arena_bots": 3,
+        "zone_bots": 14,
+        "player_bots": 0
+      },
+      "expect": {
+        "ok": {
+          "max": 3,
+          "add": 3
+        }
+      }
+    }
+  ]
+}

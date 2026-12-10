@@ -1,4 +1,7 @@
 ; What the owner of an owned arena may do there, besides the default group's
-; capabilities. The group applies only in the owner's own arena. Empty in
-; this sample zone: add arena commands here as the zone wants owners to
-; have them. Never add zonelink_features or zonelink_arenas.
+; capabilities. The group applies only in the owner's own arena. Add arena
+; commands here as the zone wants owners to have them. Never add
+; zonelink_features or zonelink_arenas.
+
+; add, change and remove bots in their arena (module bots)
+managebots

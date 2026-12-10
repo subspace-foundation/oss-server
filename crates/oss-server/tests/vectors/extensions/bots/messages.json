@@ -1,0 +1,3137 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "bots",
+  "spec_version": "0.2.0",
+  "description": "Encoding and decoding Bots DATA payloads.",
+  "cases": [
+    {
+      "id": "decode-list-req",
+      "description": "LIST_REQ.",
+      "section": "list_req-c2s-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "01"
+      },
+      "expect": {
+        "ok": {
+          "msg": "list_req"
+        }
+      }
+    },
+    {
+      "id": "encode-list-req",
+      "description": "LIST_REQ.",
+      "section": "list_req-c2s-0x01",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "list_req"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "01"
+        }
+      }
+    },
+    {
+      "id": "decode-add-req",
+      "description": "ADD_REQ: Spider, roam, team 1, priority 5, named Sparrow.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0203020100050753706172726f77"
+      },
+      "expect": {
+        "ok": {
+          "msg": "add_req",
+          "ship": 3,
+          "behaviour": "roam",
+          "team": 1,
+          "priority": 5,
+          "name": "Sparrow"
+        }
+      }
+    },
+    {
+      "id": "encode-add-req",
+      "description": "ADD_REQ: Spider, roam, team 1, priority 5, named Sparrow.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 3,
+          "behaviour": "roam",
+          "team": 1,
+          "priority": 5,
+          "name": "Sparrow"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0203020100050753706172726f77"
+        }
+      }
+    },
+    {
+      "id": "decode-add-req-server-name",
+      "description": "ADD_REQ: Warbird, idle, team 0, priority 5; the server picks the name.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "02010100000500"
+      },
+      "expect": {
+        "ok": {
+          "msg": "add_req",
+          "ship": 1,
+          "behaviour": "idle",
+          "team": 0,
+          "priority": 5,
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "encode-add-req-server-name",
+      "description": "ADD_REQ: Warbird, idle, team 0, priority 5; the server picks the name.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 1,
+          "behaviour": "idle",
+          "team": 0,
+          "priority": 5,
+          "name": ""
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "02010100000500"
+        }
+      }
+    },
+    {
+      "id": "decode-add-req-limits",
+      "description": "ADD_REQ at the limits: Shark, team 9999, priority 9, a 20-character name.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0208010f2709145477656e7479204368617273204e616d65203230"
+      },
+      "expect": {
+        "ok": {
+          "msg": "add_req",
+          "ship": 8,
+          "behaviour": "idle",
+          "team": 9999,
+          "priority": 9,
+          "name": "Twenty Chars Name 20"
+        }
+      }
+    },
+    {
+      "id": "encode-add-req-limits",
+      "description": "ADD_REQ at the limits: Shark, team 9999, priority 9, a 20-character name.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 8,
+          "behaviour": "idle",
+          "team": 9999,
+          "priority": 9,
+          "name": "Twenty Chars Name 20"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0208010f2709145477656e7479204368617273204e616d65203230"
+        }
+      }
+    },
+    {
+      "id": "decode-add-req-chase",
+      "description": "ADD_REQ: a chase bot, priority 1.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "02020303000105486f756e64"
+      },
+      "expect": {
+        "ok": {
+          "msg": "add_req",
+          "ship": 2,
+          "behaviour": "chase",
+          "team": 3,
+          "priority": 1,
+          "name": "Hound"
+        }
+      }
+    },
+    {
+      "id": "encode-add-req-chase",
+      "description": "ADD_REQ: a chase bot, priority 1.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 2,
+          "behaviour": "chase",
+          "team": 3,
+          "priority": 1,
+          "name": "Hound"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "02020303000105486f756e64"
+        }
+      }
+    },
+    {
+      "id": "decode-add-req-patrol",
+      "description": "ADD_REQ: a patrol bot with two waypoints.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0202040200080445646765020a001400c8001400"
+      },
+      "expect": {
+        "ok": {
+          "msg": "add_req",
+          "ship": 2,
+          "behaviour": "patrol",
+          "team": 2,
+          "priority": 8,
+          "name": "Edge",
+          "route": [
+            [
+              10,
+              20
+            ],
+            [
+              200,
+              20
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-add-req-patrol",
+      "description": "ADD_REQ: a patrol bot with two waypoints.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 2,
+          "behaviour": "patrol",
+          "team": 2,
+          "priority": 8,
+          "name": "Edge",
+          "route": [
+            [
+              10,
+              20
+            ],
+            [
+              200,
+              20
+            ]
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0202040200080445646765020a001400c8001400"
+        }
+      }
+    },
+    {
+      "id": "decode-add-req-patrol-one",
+      "description": "ADD_REQ: a patrol bot with one waypoint holds that tile; tiles up to 1023.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0201040000050001ff030000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "add_req",
+          "ship": 1,
+          "behaviour": "patrol",
+          "team": 0,
+          "priority": 5,
+          "name": "",
+          "route": [
+            [
+              1023,
+              0
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-add-req-patrol-one",
+      "description": "ADD_REQ: a patrol bot with one waypoint holds that tile; tiles up to 1023.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 1,
+          "behaviour": "patrol",
+          "team": 0,
+          "priority": 5,
+          "name": "",
+          "route": [
+            [
+              1023,
+              0
+            ]
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0201040000050001ff030000"
+        }
+      }
+    },
+    {
+      "id": "decode-add-req-patrol-sixteen",
+      "description": "ADD_REQ: a patrol bot with the most waypoints, 16.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "020104000005044c6f6f70100000ff030a00fe031400fd031e00fc032800fb033200fa033c00f9034600f8035000f7035a00f6036400f5036e00f4037800f3038200f2038c00f1039600f003"
+      },
+      "expect": {
+        "ok": {
+          "msg": "add_req",
+          "ship": 1,
+          "behaviour": "patrol",
+          "team": 0,
+          "priority": 5,
+          "name": "Loop",
+          "route": [
+            [
+              0,
+              1023
+            ],
+            [
+              10,
+              1022
+            ],
+            [
+              20,
+              1021
+            ],
+            [
+              30,
+              1020
+            ],
+            [
+              40,
+              1019
+            ],
+            [
+              50,
+              1018
+            ],
+            [
+              60,
+              1017
+            ],
+            [
+              70,
+              1016
+            ],
+            [
+              80,
+              1015
+            ],
+            [
+              90,
+              1014
+            ],
+            [
+              100,
+              1013
+            ],
+            [
+              110,
+              1012
+            ],
+            [
+              120,
+              1011
+            ],
+            [
+              130,
+              1010
+            ],
+            [
+              140,
+              1009
+            ],
+            [
+              150,
+              1008
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-add-req-patrol-sixteen",
+      "description": "ADD_REQ: a patrol bot with the most waypoints, 16.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 1,
+          "behaviour": "patrol",
+          "team": 0,
+          "priority": 5,
+          "name": "Loop",
+          "route": [
+            [
+              0,
+              1023
+            ],
+            [
+              10,
+              1022
+            ],
+            [
+              20,
+              1021
+            ],
+            [
+              30,
+              1020
+            ],
+            [
+              40,
+              1019
+            ],
+            [
+              50,
+              1018
+            ],
+            [
+              60,
+              1017
+            ],
+            [
+              70,
+              1016
+            ],
+            [
+              80,
+              1015
+            ],
+            [
+              90,
+              1014
+            ],
+            [
+              100,
+              1013
+            ],
+            [
+              110,
+              1012
+            ],
+            [
+              120,
+              1011
+            ],
+            [
+              130,
+              1010
+            ],
+            [
+              140,
+              1009
+            ],
+            [
+              150,
+              1008
+            ]
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "020104000005044c6f6f70100000ff030a00fe031400fd031e00fc032800fb033200fa033c00f9034600f8035000f7035a00f6036400f5036e00f4037800f3038200f2038c00f1039600f003"
+        }
+      }
+    },
+    {
+      "id": "decode-add-req-guard",
+      "description": "ADD_REQ: a guard bot for the region base; the server picks the name.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "020505000003000462617365"
+      },
+      "expect": {
+        "ok": {
+          "msg": "add_req",
+          "ship": 5,
+          "behaviour": "guard",
+          "team": 0,
+          "priority": 3,
+          "name": "",
+          "region": "base"
+        }
+      }
+    },
+    {
+      "id": "encode-add-req-guard",
+      "description": "ADD_REQ: a guard bot for the region base; the server picks the name.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 5,
+          "behaviour": "guard",
+          "team": 0,
+          "priority": 3,
+          "name": "",
+          "region": "base"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "020505000003000462617365"
+        }
+      }
+    },
+    {
+      "id": "decode-add-req-guard-region-32",
+      "description": "ADD_REQ: a guard bot whose region name has 32 characters, spaces and punctuation included.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0201050000050657617264656e204e6f72746820676174652028757070657229202d20666c616720726f6f6d2023"
+      },
+      "expect": {
+        "ok": {
+          "msg": "add_req",
+          "ship": 1,
+          "behaviour": "guard",
+          "team": 0,
+          "priority": 5,
+          "name": "Warden",
+          "region": "North gate (upper) - flag room #"
+        }
+      }
+    },
+    {
+      "id": "encode-add-req-guard-region-32",
+      "description": "ADD_REQ: a guard bot whose region name has 32 characters, spaces and punctuation included.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 1,
+          "behaviour": "guard",
+          "team": 0,
+          "priority": 5,
+          "name": "Warden",
+          "region": "North gate (upper) - flag room #"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0201050000050657617264656e204e6f72746820676174652028757070657229202d20666c616720726f6f6d2023"
+        }
+      }
+    },
+    {
+      "id": "decode-remove-req",
+      "description": "REMOVE_REQ for Sparrow.",
+      "section": "remove_req-c2s-0x03",
+      "op": "decode",
+      "input": {
+        "payload_hex": "030753706172726f77"
+      },
+      "expect": {
+        "ok": {
+          "msg": "remove_req",
+          "name": "Sparrow"
+        }
+      }
+    },
+    {
+      "id": "encode-remove-req",
+      "description": "REMOVE_REQ for Sparrow.",
+      "section": "remove_req-c2s-0x03",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "remove_req",
+          "name": "Sparrow"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "030753706172726f77"
+        }
+      }
+    },
+    {
+      "id": "decode-remove-all-req",
+      "description": "REMOVE_ALL_REQ.",
+      "section": "remove_all_req-c2s-0x04",
+      "op": "decode",
+      "input": {
+        "payload_hex": "04"
+      },
+      "expect": {
+        "ok": {
+          "msg": "remove_all_req"
+        }
+      }
+    },
+    {
+      "id": "encode-remove-all-req",
+      "description": "REMOVE_ALL_REQ.",
+      "section": "remove_all_req-c2s-0x04",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "remove_all_req"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "04"
+        }
+      }
+    },
+    {
+      "id": "decode-set-req",
+      "description": "SET_REQ: Sparrow to team 2, priority 8.",
+      "section": "set_req-c2s-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "050753706172726f77020008"
+      },
+      "expect": {
+        "ok": {
+          "msg": "set_req",
+          "name": "Sparrow",
+          "team": 2,
+          "priority": 8
+        }
+      }
+    },
+    {
+      "id": "encode-set-req",
+      "description": "SET_REQ: Sparrow to team 2, priority 8.",
+      "section": "set_req-c2s-0x05",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "set_req",
+          "name": "Sparrow",
+          "team": 2,
+          "priority": 8
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "050753706172726f77020008"
+        }
+      }
+    },
+    {
+      "id": "decode-set-req-limits",
+      "description": "SET_REQ at the limits: team 9999, priority 1.",
+      "section": "set_req-c2s-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "05145477656e7479204368617273204e616d652032300f2701"
+      },
+      "expect": {
+        "ok": {
+          "msg": "set_req",
+          "name": "Twenty Chars Name 20",
+          "team": 9999,
+          "priority": 1
+        }
+      }
+    },
+    {
+      "id": "encode-set-req-limits",
+      "description": "SET_REQ at the limits: team 9999, priority 1.",
+      "section": "set_req-c2s-0x05",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "set_req",
+          "name": "Twenty Chars Name 20",
+          "team": 9999,
+          "priority": 1
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "05145477656e7479204368617273204e616d652032300f2701"
+        }
+      }
+    },
+    {
+      "id": "decode-match-req",
+      "description": "MATCH_REQ: team 2 fields 4.",
+      "section": "match_req-c2s-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06020004"
+      },
+      "expect": {
+        "ok": {
+          "msg": "match_req",
+          "team": 2,
+          "size": 4
+        }
+      }
+    },
+    {
+      "id": "encode-match-req",
+      "description": "MATCH_REQ: team 2 fields 4.",
+      "section": "match_req-c2s-0x06",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "match_req",
+          "team": 2,
+          "size": 4
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "06020004"
+        }
+      }
+    },
+    {
+      "id": "decode-match-req-off",
+      "description": "MATCH_REQ: team 2 has no match size.",
+      "section": "match_req-c2s-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06020000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "match_req",
+          "team": 2,
+          "size": 0
+        }
+      }
+    },
+    {
+      "id": "encode-match-req-off",
+      "description": "MATCH_REQ: team 2 has no match size.",
+      "section": "match_req-c2s-0x06",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "match_req",
+          "team": 2,
+          "size": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "06020000"
+        }
+      }
+    },
+    {
+      "id": "decode-match-req-sixteen",
+      "description": "MATCH_REQ: team 9999 fields 16.",
+      "section": "match_req-c2s-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "060f2710"
+      },
+      "expect": {
+        "ok": {
+          "msg": "match_req",
+          "team": 9999,
+          "size": 16
+        }
+      }
+    },
+    {
+      "id": "encode-match-req-sixteen",
+      "description": "MATCH_REQ: team 9999 fields 16.",
+      "section": "match_req-c2s-0x06",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "match_req",
+          "team": 9999,
+          "size": 16
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "060f2710"
+        }
+      }
+    },
+    {
+      "id": "decode-list-empty",
+      "description": "LIST: read only, max 8, no bots, no match sizes.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1000080000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "list",
+          "manage": false,
+          "max": 8,
+          "bots": [],
+          "matches": []
+        }
+      }
+    },
+    {
+      "id": "encode-list-empty",
+      "description": "LIST: read only, max 8, no bots, no match sizes.",
+      "section": "list-s2c-0x10",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "list",
+          "manage": false,
+          "max": 8,
+          "bots": [],
+          "matches": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "1000080000"
+        }
+      }
+    },
+    {
+      "id": "decode-list-one",
+      "description": "LIST: manage, max 8, one bot playing; no match sizes.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "100108010203020100050753706172726f7700"
+      },
+      "expect": {
+        "ok": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Sparrow"
+            }
+          ],
+          "matches": []
+        }
+      }
+    },
+    {
+      "id": "encode-list-one",
+      "description": "LIST: manage, max 8, one bot playing; no match sizes.",
+      "section": "list-s2c-0x10",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Sparrow"
+            }
+          ],
+          "matches": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "100108010203020100050753706172726f7700"
+        }
+      }
+    },
+    {
+      "id": "decode-list-match-only",
+      "description": "LIST: no bots, team 2 fields 4.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1000080001020004"
+      },
+      "expect": {
+        "ok": {
+          "msg": "list",
+          "manage": false,
+          "max": 8,
+          "bots": [],
+          "matches": [
+            {
+              "team": 2,
+              "size": 4
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-list-match-only",
+      "description": "LIST: no bots, team 2 fields 4.",
+      "section": "list-s2c-0x10",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "list",
+          "manage": false,
+          "max": 8,
+          "bots": [],
+          "matches": [
+            {
+              "team": 2,
+              "size": 4
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "1000080001020004"
+        }
+      }
+    },
+    {
+      "id": "decode-list-every-state",
+      "description": "LIST: a bot in each state and of each behaviour, and two match sizes in team order.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "10011005010101000005074b65737472656c02050301000905426f742d37030804010002096e696768742e6f776c0403050f27010657617264656e0202020000050753706172726f77020100020f2710"
+      },
+      "expect": {
+        "ok": {
+          "msg": "list",
+          "manage": true,
+          "max": 16,
+          "bots": [
+            {
+              "state": "joining",
+              "ship": 1,
+              "behaviour": "idle",
+              "team": 0,
+              "priority": 5,
+              "name": "Kestrel"
+            },
+            {
+              "state": "playing",
+              "ship": 5,
+              "behaviour": "chase",
+              "team": 1,
+              "priority": 9,
+              "name": "Bot-7"
+            },
+            {
+              "state": "leaving",
+              "ship": 8,
+              "behaviour": "patrol",
+              "team": 1,
+              "priority": 2,
+              "name": "night.owl"
+            },
+            {
+              "state": "waiting",
+              "ship": 3,
+              "behaviour": "guard",
+              "team": 9999,
+              "priority": 1,
+              "name": "Warden"
+            },
+            {
+              "state": "playing",
+              "ship": 2,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 5,
+              "name": "Sparrow"
+            }
+          ],
+          "matches": [
+            {
+              "team": 1,
+              "size": 2
+            },
+            {
+              "team": 9999,
+              "size": 16
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-list-every-state",
+      "description": "LIST: a bot in each state and of each behaviour, and two match sizes in team order.",
+      "section": "list-s2c-0x10",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "list",
+          "manage": true,
+          "max": 16,
+          "bots": [
+            {
+              "state": "joining",
+              "ship": 1,
+              "behaviour": "idle",
+              "team": 0,
+              "priority": 5,
+              "name": "Kestrel"
+            },
+            {
+              "state": "playing",
+              "ship": 5,
+              "behaviour": "chase",
+              "team": 1,
+              "priority": 9,
+              "name": "Bot-7"
+            },
+            {
+              "state": "leaving",
+              "ship": 8,
+              "behaviour": "patrol",
+              "team": 1,
+              "priority": 2,
+              "name": "night.owl"
+            },
+            {
+              "state": "waiting",
+              "ship": 3,
+              "behaviour": "guard",
+              "team": 9999,
+              "priority": 1,
+              "name": "Warden"
+            },
+            {
+              "state": "playing",
+              "ship": 2,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 5,
+              "name": "Sparrow"
+            }
+          ],
+          "matches": [
+            {
+              "team": 1,
+              "size": 2
+            },
+            {
+              "team": 9999,
+              "size": 16
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "10011005010101000005074b65737472656c02050301000905426f742d37030804010002096e696768742e6f776c0403050f27010657617264656e0202020000050753706172726f77020100020f2710"
+        }
+      }
+    },
+    {
+      "id": "decode-list-full",
+      "description": "LIST at its largest: 16 bots with 20-character names and 8 match sizes, 461 bytes.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1001101002010200000114426f74203030787878787878787878787878787802020201000214426f74203031787878787878787878787878787802030202000314426f74203032787878787878787878787878787802040203000414426f74203033787878787878787878787878787802050204000514426f74203034787878787878787878787878787802060205000614426f74203035787878787878787878787878787802070206000714426f74203036787878787878787878787878787802080207000814426f74203037787878787878787878787878787802010208000914426f74203038787878787878787878787878787802020209000114426f7420303978787878787878787878787878780203020a000214426f7420313078787878787878787878787878780204020b000314426f7420313178787878787878787878787878780205020c000414426f7420313278787878787878787878787878780206020d000514426f7420313378787878787878787878787878780207020e000614426f7420313478787878787878787878787878780208020f000714426f74203135787878787878787878787878787808000010010010020010030010040010050010060010070010"
+      },
+      "expect": {
+        "ok": {
+          "msg": "list",
+          "manage": true,
+          "max": 16,
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 1,
+              "name": "Bot 00xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 2,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 2,
+              "name": "Bot 01xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 2,
+              "priority": 3,
+              "name": "Bot 02xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 4,
+              "behaviour": "roam",
+              "team": 3,
+              "priority": 4,
+              "name": "Bot 03xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 5,
+              "behaviour": "roam",
+              "team": 4,
+              "priority": 5,
+              "name": "Bot 04xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 6,
+              "behaviour": "roam",
+              "team": 5,
+              "priority": 6,
+              "name": "Bot 05xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 7,
+              "behaviour": "roam",
+              "team": 6,
+              "priority": 7,
+              "name": "Bot 06xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 8,
+              "behaviour": "roam",
+              "team": 7,
+              "priority": 8,
+              "name": "Bot 07xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 8,
+              "priority": 9,
+              "name": "Bot 08xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 2,
+              "behaviour": "roam",
+              "team": 9,
+              "priority": 1,
+              "name": "Bot 09xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 10,
+              "priority": 2,
+              "name": "Bot 10xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 4,
+              "behaviour": "roam",
+              "team": 11,
+              "priority": 3,
+              "name": "Bot 11xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 5,
+              "behaviour": "roam",
+              "team": 12,
+              "priority": 4,
+              "name": "Bot 12xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 6,
+              "behaviour": "roam",
+              "team": 13,
+              "priority": 5,
+              "name": "Bot 13xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 7,
+              "behaviour": "roam",
+              "team": 14,
+              "priority": 6,
+              "name": "Bot 14xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 8,
+              "behaviour": "roam",
+              "team": 15,
+              "priority": 7,
+              "name": "Bot 15xxxxxxxxxxxxxx"
+            }
+          ],
+          "matches": [
+            {
+              "team": 0,
+              "size": 16
+            },
+            {
+              "team": 1,
+              "size": 16
+            },
+            {
+              "team": 2,
+              "size": 16
+            },
+            {
+              "team": 3,
+              "size": 16
+            },
+            {
+              "team": 4,
+              "size": 16
+            },
+            {
+              "team": 5,
+              "size": 16
+            },
+            {
+              "team": 6,
+              "size": 16
+            },
+            {
+              "team": 7,
+              "size": 16
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-list-full",
+      "description": "LIST at its largest: 16 bots with 20-character names and 8 match sizes, 461 bytes.",
+      "section": "list-s2c-0x10",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "list",
+          "manage": true,
+          "max": 16,
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 1,
+              "name": "Bot 00xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 2,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 2,
+              "name": "Bot 01xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 2,
+              "priority": 3,
+              "name": "Bot 02xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 4,
+              "behaviour": "roam",
+              "team": 3,
+              "priority": 4,
+              "name": "Bot 03xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 5,
+              "behaviour": "roam",
+              "team": 4,
+              "priority": 5,
+              "name": "Bot 04xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 6,
+              "behaviour": "roam",
+              "team": 5,
+              "priority": 6,
+              "name": "Bot 05xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 7,
+              "behaviour": "roam",
+              "team": 6,
+              "priority": 7,
+              "name": "Bot 06xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 8,
+              "behaviour": "roam",
+              "team": 7,
+              "priority": 8,
+              "name": "Bot 07xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 8,
+              "priority": 9,
+              "name": "Bot 08xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 2,
+              "behaviour": "roam",
+              "team": 9,
+              "priority": 1,
+              "name": "Bot 09xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 10,
+              "priority": 2,
+              "name": "Bot 10xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 4,
+              "behaviour": "roam",
+              "team": 11,
+              "priority": 3,
+              "name": "Bot 11xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 5,
+              "behaviour": "roam",
+              "team": 12,
+              "priority": 4,
+              "name": "Bot 12xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 6,
+              "behaviour": "roam",
+              "team": 13,
+              "priority": 5,
+              "name": "Bot 13xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 7,
+              "behaviour": "roam",
+              "team": 14,
+              "priority": 6,
+              "name": "Bot 14xxxxxxxxxxxxxx"
+            },
+            {
+              "state": "playing",
+              "ship": 8,
+              "behaviour": "roam",
+              "team": 15,
+              "priority": 7,
+              "name": "Bot 15xxxxxxxxxxxxxx"
+            }
+          ],
+          "matches": [
+            {
+              "team": 0,
+              "size": 16
+            },
+            {
+              "team": 1,
+              "size": 16
+            },
+            {
+              "team": 2,
+              "size": 16
+            },
+            {
+              "team": 3,
+              "size": 16
+            },
+            {
+              "team": 4,
+              "size": 16
+            },
+            {
+              "team": 5,
+              "size": 16
+            },
+            {
+              "team": 6,
+              "size": 16
+            },
+            {
+              "team": 7,
+              "size": 16
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "1001101002010200000114426f74203030787878787878787878787878787802020201000214426f74203031787878787878787878787878787802030202000314426f74203032787878787878787878787878787802040203000414426f74203033787878787878787878787878787802050204000514426f74203034787878787878787878787878787802060205000614426f74203035787878787878787878787878787802070206000714426f74203036787878787878787878787878787802080207000814426f74203037787878787878787878787878787802010208000914426f74203038787878787878787878787878787802020209000114426f7420303978787878787878787878787878780203020a000214426f7420313078787878787878787878787878780204020b000314426f7420313178787878787878787878787878780205020c000414426f7420313278787878787878787878787878780206020d000514426f7420313378787878787878787878787878780207020e000614426f7420313478787878787878787878787878780208020f000714426f74203135787878787878787878787878787808000010010010020010030010040010050010060010070010"
+        }
+      }
+    },
+    {
+      "id": "decode-result-done",
+      "description": "RESULT for ADD_REQ: done.",
+      "section": "result-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "110200"
+      },
+      "expect": {
+        "ok": {
+          "msg": "result",
+          "request": "add_req",
+          "code": 0
+        }
+      }
+    },
+    {
+      "id": "encode-result-done",
+      "description": "RESULT for ADD_REQ: done.",
+      "section": "result-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "result",
+          "request": "add_req",
+          "code": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "110200"
+        }
+      }
+    },
+    {
+      "id": "decode-result-too-fast",
+      "description": "RESULT for ADD_REQ: too fast, 10 seconds.",
+      "section": "result-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1102020a00"
+      },
+      "expect": {
+        "ok": {
+          "msg": "result",
+          "request": "add_req",
+          "code": 2,
+          "seconds": 10
+        }
+      }
+    },
+    {
+      "id": "encode-result-too-fast",
+      "description": "RESULT for ADD_REQ: too fast, 10 seconds.",
+      "section": "result-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "result",
+          "request": "add_req",
+          "code": 2,
+          "seconds": 10
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "1102020a00"
+        }
+      }
+    },
+    {
+      "id": "decode-result-not-allowed",
+      "description": "RESULT for REMOVE_ALL_REQ: not allowed.",
+      "section": "result-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "110401"
+      },
+      "expect": {
+        "ok": {
+          "msg": "result",
+          "request": "remove_all_req",
+          "code": 1
+        }
+      }
+    },
+    {
+      "id": "encode-result-not-allowed",
+      "description": "RESULT for REMOVE_ALL_REQ: not allowed.",
+      "section": "result-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "result",
+          "request": "remove_all_req",
+          "code": 1
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "110401"
+        }
+      }
+    },
+    {
+      "id": "decode-result-no-region",
+      "description": "RESULT for ADD_REQ: no such region.",
+      "section": "result-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "110208"
+      },
+      "expect": {
+        "ok": {
+          "msg": "result",
+          "request": "add_req",
+          "code": 8
+        }
+      }
+    },
+    {
+      "id": "encode-result-no-region",
+      "description": "RESULT for ADD_REQ: no such region.",
+      "section": "result-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "result",
+          "request": "add_req",
+          "code": 8
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "110208"
+        }
+      }
+    },
+    {
+      "id": "decode-result-set-no-bot",
+      "description": "RESULT for SET_REQ: no such bot.",
+      "section": "result-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "110506"
+      },
+      "expect": {
+        "ok": {
+          "msg": "result",
+          "request": "set_req",
+          "code": 6
+        }
+      }
+    },
+    {
+      "id": "encode-result-set-no-bot",
+      "description": "RESULT for SET_REQ: no such bot.",
+      "section": "result-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "result",
+          "request": "set_req",
+          "code": 6
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "110506"
+        }
+      }
+    },
+    {
+      "id": "decode-result-too-many-matches",
+      "description": "RESULT for MATCH_REQ: too many match sizes.",
+      "section": "result-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "110609"
+      },
+      "expect": {
+        "ok": {
+          "msg": "result",
+          "request": "match_req",
+          "code": 9
+        }
+      }
+    },
+    {
+      "id": "encode-result-too-many-matches",
+      "description": "RESULT for MATCH_REQ: too many match sizes.",
+      "section": "result-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "result",
+          "request": "match_req",
+          "code": 9
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "110609"
+        }
+      }
+    },
+    {
+      "id": "decode-result-bad-team",
+      "description": "RESULT for SET_REQ: bad team.",
+      "section": "result-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11050a"
+      },
+      "expect": {
+        "ok": {
+          "msg": "result",
+          "request": "set_req",
+          "code": 10
+        }
+      }
+    },
+    {
+      "id": "encode-result-bad-team",
+      "description": "RESULT for SET_REQ: bad team.",
+      "section": "result-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "result",
+          "request": "set_req",
+          "code": 10
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "11050a"
+        }
+      }
+    },
+    {
+      "id": "decode-result-seconds-other-code",
+      "description": "RESULT: seconds are decoded whatever the code.",
+      "section": "result-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1106030000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "result",
+          "request": "match_req",
+          "code": 3,
+          "seconds": 0
+        }
+      }
+    },
+    {
+      "id": "encode-result-seconds-other-code",
+      "description": "RESULT: seconds are decoded whatever the code.",
+      "section": "result-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "result",
+          "request": "match_req",
+          "code": 3,
+          "seconds": 0
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "1106030000"
+        }
+      }
+    },
+    {
+      "id": "decode-result-your-limit",
+      "description": "RESULT for ADD_REQ: the player's own limit.",
+      "section": "result-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11020b"
+      },
+      "expect": {
+        "ok": {
+          "msg": "result",
+          "request": "add_req",
+          "code": 11
+        }
+      }
+    },
+    {
+      "id": "encode-result-your-limit",
+      "description": "RESULT for ADD_REQ: the player's own limit.",
+      "section": "result-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "result",
+          "request": "add_req",
+          "code": 11
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "11020b"
+        }
+      }
+    },
+    {
+      "id": "decode-result-unknown-code",
+      "description": "RESULT with a code this version does not define is reported as is.",
+      "section": "result-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1103c8"
+      },
+      "expect": {
+        "ok": {
+          "msg": "result",
+          "request": "remove_req",
+          "code": 200
+        }
+      }
+    },
+    {
+      "id": "encode-result-unknown-code",
+      "description": "RESULT with a code this version does not define is reported as is.",
+      "section": "result-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "result",
+          "request": "remove_req",
+          "code": 200
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "1103c8"
+        }
+      }
+    },
+    {
+      "id": "decode-list-req-extra",
+      "description": "Bytes after a message's fields are ignored.",
+      "section": "list_req-c2s-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "01ffee"
+      },
+      "expect": {
+        "ok": {
+          "msg": "list_req"
+        }
+      }
+    },
+    {
+      "id": "decode-add-req-extra",
+      "description": "Bytes after an idle ADD_REQ's name are ignored.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "02010100000500ff"
+      },
+      "expect": {
+        "ok": {
+          "msg": "add_req",
+          "ship": 1,
+          "behaviour": "idle",
+          "team": 0,
+          "priority": 5,
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "decode-list-other-flags",
+      "description": "LIST flags other than bit 0 are ignored.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "10fe040000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "list",
+          "manage": false,
+          "max": 4,
+          "bots": [],
+          "matches": []
+        }
+      }
+    },
+    {
+      "id": "decode-result-partial-seconds",
+      "description": "RESULT with one byte of seconds: no seconds.",
+      "section": "result-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1102020a"
+      },
+      "expect": {
+        "ok": {
+          "msg": "result",
+          "request": "add_req",
+          "code": 2
+        }
+      }
+    },
+    {
+      "id": "decode-empty",
+      "description": "An empty payload.",
+      "section": "list_req-c2s-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": ""
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unknown-type",
+      "description": "Type 0x07 is not a bots message.",
+      "section": "list_req-c2s-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "07"
+      },
+      "expect": {
+        "error": "unknown_msg"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unknown-s2c-type",
+      "description": "Type 0x12 is not a bots message.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "12"
+      },
+      "expect": {
+        "error": "unknown_msg"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-truncated-team",
+      "description": "ADD_REQ ending inside team.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "020302"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-no-priority",
+      "description": "A 0.1.0 ADD_REQ is read with its name length as the priority: here 0.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "020101000000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-truncated-name",
+      "description": "ADD_REQ ending inside the name.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0203020100050753706172"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-ship-0",
+      "description": "ADD_REQ with ship 0.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "02000100000500"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-ship-9",
+      "description": "ADD_REQ with ship 9.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "02090100000500"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-behaviour-0",
+      "description": "ADD_REQ with behaviour 0.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "02010000000500"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-behaviour-6",
+      "description": "ADD_REQ with behaviour 6.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "02010600000500"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-team-10000",
+      "description": "ADD_REQ with team 10000.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "02010110270500"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-priority-0",
+      "description": "ADD_REQ with priority 0.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "02010100000000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-priority-10",
+      "description": "ADD_REQ with priority 10.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "02010100000a00"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-name-21",
+      "description": "ADD_REQ with a 21-byte name.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0201010000051561616161616161616161616161616161616161616161"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-name-control",
+      "description": "ADD_REQ with a line feed in the name.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "02010100000503410a42"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-name-high",
+      "description": "ADD_REQ with a byte over 0x7E in the name.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0201010000050341e942"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-patrol-no-route",
+      "description": "A patrol ADD_REQ that ends after the name.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "02010400000500"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-patrol-zero",
+      "description": "A patrol ADD_REQ with 0 waypoints.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0201040000050000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-patrol-seventeen",
+      "description": "A patrol ADD_REQ with 17 waypoints.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "02010400000500110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-patrol-truncated",
+      "description": "A patrol ADD_REQ ending inside its second waypoint.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "02010400000500020a0014000a00"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-patrol-x-1024",
+      "description": "A patrol ADD_REQ with x 1024.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "020104000005000100040000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-patrol-y-1024",
+      "description": "A patrol ADD_REQ with y 1024.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "020104000005000100000004"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-guard-no-region",
+      "description": "A guard ADD_REQ that ends after the name.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "02010500000500"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-guard-empty-region",
+      "description": "A guard ADD_REQ with an empty region name.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0201050000050000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-guard-region-33",
+      "description": "A guard ADD_REQ with a 33-byte region name.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0201050000050021616161616161616161616161616161616161616161616161616161616161616161"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-guard-region-control",
+      "description": "A guard ADD_REQ with a tab in the region name.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0201050000050003610962"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-remove-empty-name",
+      "description": "REMOVE_REQ with an empty name.",
+      "section": "remove_req-c2s-0x03",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0300"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-remove-truncated",
+      "description": "REMOVE_REQ with no length.",
+      "section": "remove_req-c2s-0x03",
+      "op": "decode",
+      "input": {
+        "payload_hex": "03"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-set-truncated",
+      "description": "SET_REQ ending before priority.",
+      "section": "set_req-c2s-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0501530200"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-set-empty-name",
+      "description": "SET_REQ with an empty name.",
+      "section": "set_req-c2s-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0500020005"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-set-team-10000",
+      "description": "SET_REQ with team 10000.",
+      "section": "set_req-c2s-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "050153102705"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-set-priority-0",
+      "description": "SET_REQ with priority 0.",
+      "section": "set_req-c2s-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "050153020000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-match-truncated",
+      "description": "MATCH_REQ ending before size.",
+      "section": "match_req-c2s-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "060200"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-match-team-10000",
+      "description": "MATCH_REQ with team 10000.",
+      "section": "match_req-c2s-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06102704"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-match-size-17",
+      "description": "MATCH_REQ with size 17.",
+      "section": "match_req-c2s-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06020011"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-list-truncated-head",
+      "description": "LIST ending inside the head.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1001"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-list-no-matches",
+      "description": "A 0.1.0 LIST, with no match count, ends early.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "10000800"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-list-truncated-entry",
+      "description": "LIST ending inside an entry.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1001080102"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-list-max-17",
+      "description": "LIST with max 17.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1001110000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-list-17",
+      "description": "LIST with 17 bots.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "10011011"
+      },
+      "expect": {
+        "error": "too_many"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-list-bad-state",
+      "description": "LIST with state 5.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "10010801050101000005014100"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-list-behaviour-6",
+      "description": "LIST with behaviour 6.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "10010801020106000005014100"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-list-priority-0",
+      "description": "LIST with priority 0.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "10010801020101000000014100"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-list-empty-name",
+      "description": "LIST with an empty name.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "100108010201010000050000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-list-9-matches",
+      "description": "LIST with 9 match sizes.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1001080009000004000004000004000004000004000004000004000004000004"
+      },
+      "expect": {
+        "error": "too_many"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-list-match-size-0",
+      "description": "LIST with a match size of 0.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1001080001010000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-list-match-size-17",
+      "description": "LIST with a match size of 17.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1001080001010011"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-list-match-team-10000",
+      "description": "LIST with a match size for team 10000.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1001080001102704"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-list-matches-out-of-order",
+      "description": "LIST with match sizes for teams 2 then 1.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1001080002020004010004"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-list-match-twice",
+      "description": "LIST with a match size for team 2 twice.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1001080002020004020005"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-list-truncated-matches",
+      "description": "LIST ending inside a match size.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "100108000102"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-result-bad-request",
+      "description": "RESULT for request type 0x07.",
+      "section": "result-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "110700"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-result-truncated",
+      "description": "RESULT ending before the code.",
+      "section": "result-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1102"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-add-ship-0",
+      "description": "ADD_REQ with ship 0.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 0,
+          "behaviour": "idle",
+          "team": 0,
+          "priority": 5,
+          "name": ""
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-add-name-21",
+      "description": "ADD_REQ with a 21-character name.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 1,
+          "behaviour": "idle",
+          "team": 0,
+          "priority": 5,
+          "name": "aaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-add-priority-10",
+      "description": "ADD_REQ with priority 10.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 1,
+          "behaviour": "idle",
+          "team": 0,
+          "priority": 10,
+          "name": ""
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-add-patrol-no-route",
+      "description": "A patrol ADD_REQ without a route.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 1,
+          "behaviour": "patrol",
+          "team": 0,
+          "priority": 5,
+          "name": ""
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-add-route-not-patrol",
+      "description": "A route on a bot that is not patrol.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 1,
+          "behaviour": "roam",
+          "team": 0,
+          "priority": 5,
+          "name": "",
+          "route": [
+            [
+              1,
+              1
+            ]
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-add-guard-no-region",
+      "description": "A guard ADD_REQ without a region.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 1,
+          "behaviour": "guard",
+          "team": 0,
+          "priority": 5,
+          "name": ""
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-add-region-not-guard",
+      "description": "A region on a bot that is not guard.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 1,
+          "behaviour": "chase",
+          "team": 0,
+          "priority": 5,
+          "name": "",
+          "region": "base"
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-add-patrol-empty-route",
+      "description": "A patrol ADD_REQ with an empty route.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 1,
+          "behaviour": "patrol",
+          "team": 0,
+          "priority": 5,
+          "name": "",
+          "route": []
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-match-size-17",
+      "description": "MATCH_REQ with size 17.",
+      "section": "match_req-c2s-0x06",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "match_req",
+          "team": 1,
+          "size": 17
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-list-17",
+      "description": "LIST with 17 bots.",
+      "section": "list-s2c-0x10",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "list",
+          "manage": true,
+          "max": 16,
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 5,
+              "name": "B0"
+            },
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 5,
+              "name": "B1"
+            },
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 5,
+              "name": "B2"
+            },
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 5,
+              "name": "B3"
+            },
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 5,
+              "name": "B4"
+            },
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 5,
+              "name": "B5"
+            },
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 5,
+              "name": "B6"
+            },
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 5,
+              "name": "B7"
+            },
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 5,
+              "name": "B8"
+            },
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 5,
+              "name": "B9"
+            },
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 5,
+              "name": "B10"
+            },
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 5,
+              "name": "B11"
+            },
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 5,
+              "name": "B12"
+            },
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 5,
+              "name": "B13"
+            },
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 5,
+              "name": "B14"
+            },
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 5,
+              "name": "B15"
+            },
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 5,
+              "name": "B16"
+            }
+          ],
+          "matches": []
+        }
+      },
+      "expect": {
+        "error": "too_many"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-list-9-matches",
+      "description": "LIST with 9 match sizes.",
+      "section": "list-s2c-0x10",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "bots": [],
+          "matches": [
+            {
+              "team": 0,
+              "size": 1
+            },
+            {
+              "team": 1,
+              "size": 1
+            },
+            {
+              "team": 2,
+              "size": 1
+            },
+            {
+              "team": 3,
+              "size": 1
+            },
+            {
+              "team": 4,
+              "size": 1
+            },
+            {
+              "team": 5,
+              "size": 1
+            },
+            {
+              "team": 6,
+              "size": 1
+            },
+            {
+              "team": 7,
+              "size": 1
+            },
+            {
+              "team": 8,
+              "size": 1
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "too_many"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-list-matches-out-of-order",
+      "description": "LIST with match sizes out of team order.",
+      "section": "list-s2c-0x10",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "bots": [],
+          "matches": [
+            {
+              "team": 2,
+              "size": 1
+            },
+            {
+              "team": 1,
+              "size": 1
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-remove-empty",
+      "description": "REMOVE_REQ with an empty name.",
+      "section": "remove_req-c2s-0x03",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "remove_req",
+          "name": ""
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-set-priority-0",
+      "description": "SET_REQ with priority 0.",
+      "section": "set_req-c2s-0x05",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "set_req",
+          "name": "Sparrow",
+          "team": 0,
+          "priority": 0
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}
