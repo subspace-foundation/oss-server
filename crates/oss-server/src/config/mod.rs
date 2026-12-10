@@ -140,11 +140,34 @@ struct Cached {
     file: Arc<ConfigFile>,
     arena: Option<String>,
     name: String,
-    stamps: Vec<Option<SystemTime>>,
+    stamps: Vec<Stamp>,
 }
 
-fn stamps(src: &dyn ConfSource, files: &[PathBuf]) -> Vec<Option<SystemTime>> {
-    files.iter().map(|p| src.modified(p)).collect()
+/// What a reload compares to tell whether a file changed: its modification
+/// time and a hash of its content. The time alone misses a rewrite within
+/// the file system's timestamp resolution (on Windows, the clock that sets
+/// it advances only every 15.6 ms or so, so a file rewritten soon after it
+/// was read keeps its time), and sources without times (in-memory ones)
+/// would never reload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Stamp {
+    modified: Option<SystemTime>,
+    content: Option<u64>,
+}
+
+fn stamps(src: &dyn ConfSource, files: &[PathBuf]) -> Vec<Stamp> {
+    use std::hash::{Hash, Hasher};
+    files
+        .iter()
+        .map(|p| Stamp {
+            modified: src.modified(p),
+            content: src.read(p).map(|data| {
+                let mut h = std::hash::DefaultHasher::new();
+                data.hash(&mut h);
+                h.finish()
+            }),
+        })
+        .collect()
 }
 
 /// Opens and caches config files for the zone. Files are shared by resolved
@@ -233,7 +256,8 @@ impl ConfigManager {
         self.open(Some(arena_base), "arena.conf")
     }
 
-    /// Re-reads files whose base file or any include changed on disk. Returns
+    /// Re-reads files whose base file or any include changed on disk (in
+    /// content or modification time). Returns
     /// the reloaded files as `(old, new)` pairs so callers can swap handles.
     pub fn reload_changed(&mut self) -> Vec<(Arc<ConfigFile>, Arc<ConfigFile>)> {
         let mut changed = Vec::new();
@@ -329,6 +353,52 @@ mod tests {
         let data = ConfSource::read(&zd, &found).expect("read through a relative root");
         assert!(String::from_utf8_lossy(&data).contains("zone_dir_reads_through_a_relative_root"));
         assert!(ConfSource::modified(&zd, &found).is_some());
+    }
+
+    #[test]
+    fn a_rewrite_that_keeps_the_modification_time_is_reloaded() {
+        let root = std::env::temp_dir().join(format!(
+            "oss-config-stamp-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("conf")).expect("dir");
+        let path = root.join("conf/global.conf");
+        std::fs::write(&path, "[Packs]\nList = a 1.0.0\n").expect("write");
+        let mut m = ConfigManager::new(ZoneDir::new(&root)).expect("open");
+        assert_eq!(m.global().get("Packs", "List"), Some("a 1.0.0"));
+        let when = std::fs::metadata(&path)
+            .and_then(|md| md.modified())
+            .expect("time");
+        // the same length, and the same time, as a rewrite within the
+        // timestamp's resolution gets
+        std::fs::write(&path, "[Packs]\nList = a 1.0.1\n").expect("write");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|f| f.set_modified(when))
+            .expect("set time");
+        assert_eq!(
+            std::fs::metadata(&path)
+                .and_then(|md| md.modified())
+                .expect("time"),
+            when
+        );
+        assert_eq!(m.reload_changed().len(), 1, "the change is seen");
+        assert_eq!(m.global().get("Packs", "List"), Some("a 1.0.1"));
+        assert!(m.reload_changed().is_empty(), "and only once");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_in_memory_source_has_nothing_to_reload() {
+        let mut m = ConfigManager::new(MemSource::new([(
+            "conf/global.conf",
+            "[General]\nName = x\n",
+        )]))
+        .expect("open");
+        assert!(m.reload_changed().is_empty());
     }
 
     #[test]

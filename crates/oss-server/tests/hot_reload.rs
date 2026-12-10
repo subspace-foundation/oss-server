@@ -58,8 +58,7 @@ fn temp_zone(files: &[(&str, &str)]) -> TempDir {
 }
 
 fn rewrite(dir: &TempDir, path: &str, data: &str) {
-    // make sure the timestamp moves even on coarse file systems
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    // no wait for the timestamp to move: a reload compares content too
     std::fs::write(dir.0.join(path), data).expect("write");
 }
 
