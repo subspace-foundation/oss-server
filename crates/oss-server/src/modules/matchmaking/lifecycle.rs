@@ -1,7 +1,7 @@
 //! A match from "found" to its end: arriving, the ready check, the
 //! countdown, play, lag-outs, substitutes and the result.
 
-use super::queue::{self, after, st, tell};
+use super::queue::{self, DEFAULT_SPEC_FREQ, MAX_FREQ, after, st, tell};
 use super::{
     EndReason, HoldKind, MatchEnd, MatchId, MatchInfo, MatchResult, Outcome, Played, Status, Team,
     Waiting,
@@ -46,6 +46,12 @@ pub(crate) struct Slot {
     since: Option<Ticks>,
     /// Ticks the slot's player has played so far.
     played: u64,
+    /// When it was offered to substitutes (opened, or asked for with
+    /// `?requestsub`).
+    opened_at: Option<Ticks>,
+    /// While arriving: the player went to spectator after being placed, so
+    /// they count as not arrived until they take a ship again.
+    parked: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -69,6 +75,8 @@ pub(crate) struct Match {
     entries: Vec<Waiting>,
     /// Players who left the match for good, by team: their part in it.
     former: Vec<(u16, Played)>,
+    /// Since when no player has been in the match.
+    empty_since: Option<Ticks>,
 }
 
 impl Match {
@@ -88,6 +96,15 @@ impl Match {
 
     fn players(&self) -> Vec<PlayerId> {
         self.slots().filter_map(|s| s.pid).collect()
+    }
+
+    /// Whether `name` holds a slot, or held one and left.
+    fn played_in(&self, name: &str) -> bool {
+        self.slots().any(|s| s.name.eq_ignore_ascii_case(name))
+            || self
+                .former
+                .iter()
+                .any(|(_, p)| p.name.eq_ignore_ascii_case(name))
     }
 
     fn find(&self, p: PlayerId) -> Option<(usize, usize)> {
@@ -147,31 +164,50 @@ pub(crate) fn queue_of(zone: &mut Zone, id: MatchId) -> Option<usize> {
     st(zone).matches.get(&id).map(|m| m.queue)
 }
 
-/// Frequencies `teams` long that no other match in `arena` uses.
-fn free_freqs(zone: &mut Zone, arena: &str, base: u16, teams: usize) -> Vec<u16> {
+/// A block of `teams` frequencies from `base` up that no other match in
+/// `arena` uses, clear of the arena's public teams (below
+/// `Team:DesiredTeams`), its spectator frequency and `Team:MaxFrequency`;
+/// `None` when none is left.
+fn free_freqs(zone: &mut Zone, arena: &str, base: u16, teams: usize) -> Option<Vec<u16>> {
     let used: Vec<u16> = st(zone)
         .matches
         .values()
         .filter(|m| m.arena.eq_ignore_ascii_case(arena))
         .flat_map(|m| m.teams.iter().map(|t| t.freq))
         .collect();
-    let mut start = base;
-    loop {
-        let block: Vec<u16> = (0..teams as u16).map(|i| start + i).collect();
-        if block.iter().all(|f| !used.contains(f)) || start > 9000 {
-            return block;
+    let (public, spec, max) = match arena_id(zone, arena).and_then(|a| zone.arenas.get(a)) {
+        Some(a) => (
+            a.cfg.get_int("Team", "DesiredTeams", 2).max(0),
+            super::super::arenaman::spec_freq(a),
+            a.cfg
+                .get_int("Team", "MaxFrequency", i32::from(MAX_FREQ))
+                .clamp(1, i32::from(MAX_FREQ)),
+        ),
+        None => (2, DEFAULT_SPEC_FREQ, i32::from(MAX_FREQ)),
+    };
+    let ok = |f: i32| f >= public && f < max && f != i32::from(spec) && !used.contains(&(f as u16));
+    let teams = teams as i32;
+    let mut start = i32::from(base);
+    while start + teams <= max {
+        if (start..start + teams).all(ok) {
+            return Some((start..start + teams).map(|f| f as u16).collect());
         }
-        start += teams as u16;
+        start += 1;
     }
+    None
 }
 
-/// Makes a match from the teams a matcher picked.
-pub(crate) fn create(zone: &mut Zone, qi: usize, teams: Vec<Vec<Waiting>>) {
+/// Makes a match from the teams a matcher picked. Returns false, making
+/// nothing, when the arena has no free block of frequencies for it.
+pub(crate) fn create(zone: &mut Zone, qi: usize, teams: Vec<Vec<Waiting>>) -> bool {
     let q = st(zone).queues[qi].clone();
     let arrive = st(zone).settings.arrive;
     let now = zone.now();
     let ratings = super::ratings(zone);
-    let freqs = free_freqs(zone, &q.arena, q.freq_base, q.teams);
+    let Some(freqs) = free_freqs(zone, &q.arena, q.freq_base, q.teams) else {
+        tracing::warn!(target: "matchmaking", queue = q.name, "no free frequencies for a match");
+        return false;
+    };
     let mut team_states = Vec::new();
     for (t, entries) in teams.iter().enumerate() {
         let mut slots = Vec::new();
@@ -191,6 +227,8 @@ pub(crate) fn create(zone: &mut Zone, qi: usize, teams: Vec<Vec<Waiting>>) {
                 rating,
                 since: None,
                 played: 0,
+                opened_at: None,
+                parked: false,
             });
         }
         team_states.push(TeamState {
@@ -215,6 +253,7 @@ pub(crate) fn create(zone: &mut Zone, qi: usize, teams: Vec<Vec<Waiting>>) {
                 teams: team_states,
                 entries: teams.into_iter().flatten().collect(),
                 former: Vec::new(),
+                empty_since: None,
             },
         );
         id
@@ -236,6 +275,7 @@ pub(crate) fn create(zone: &mut Zone, qi: usize, teams: Vec<Vec<Waiting>>) {
     }
     arrivals(zone, id);
     super::emit(zone, |e, z| e.match_changed(z, id));
+    true
 }
 
 /// Puts players who have reached the arena on their team.
@@ -250,7 +290,7 @@ fn arrivals(zone: &mut Zone, id: MatchId) {
     for (t, team) in m.teams.iter().enumerate() {
         for (i, s) in team.slots.iter().enumerate() {
             let Some(p) = s.pid else { continue };
-            if s.arrived || !in_arena(zone, p, &m.arena) {
+            if s.arrived || s.parked || !in_arena(zone, p, &m.arena) {
                 continue;
             }
             let ship = zone
@@ -449,9 +489,6 @@ fn lag_out(zone: &mut Zone, id: MatchId, t: usize, i: usize, gone: bool) {
             return;
         };
         let s = &mut m.teams[t].slots[i];
-        if s.sub_wanted {
-            return;
-        }
         if s.lagged_until.is_some() {
             // already lagged out (in spectator, say), and now gone as well
             if gone {
@@ -480,17 +517,29 @@ fn lag_out(zone: &mut Zone, id: MatchId, t: usize, i: usize, gone: bool) {
         );
     }
     super::emit(zone, |e, z| e.match_changed(z, id));
+    let (freq, mode) = {
+        let s = st(zone);
+        let Some(m) = s.matches.get(&id) else {
+            return;
+        };
+        (m.teams[t].freq, s.queues[m.queue].mode.clone())
+    };
+    if let Some(mode) = super::mode_of(zone, &mode) {
+        mode.lagged_out(zone, id, freq, &name);
+    }
 }
 
-/// Opens slot `(t, i)` for a substitute. A player who left for good
-/// (`hold`) is held.
-fn open_slot(zone: &mut Zone, id: MatchId, t: usize, i: usize, hold: bool) {
+/// Takes the player out of slot `(t, i)`, leaving it open for a
+/// substitute, and keeps their part for the result. A player who left for
+/// good (`hold`) is held. Returns their id, if they are still there.
+fn vacate(zone: &mut Zone, id: MatchId, t: usize, i: usize, hold: bool) -> Option<PlayerId> {
     let now = zone.now();
-    let Some(m) = st(zone).matches.get(&id).cloned() else {
-        return;
-    };
+    let m = st(zone).matches.get(&id).cloned()?;
     let q = st(zone).queues[m.queue].clone();
     let s = &m.teams[t].slots[i];
+    if s.name.is_empty() {
+        return None;
+    }
     let mut played = s.played;
     if let Some(since) = s.since {
         played += now.0.saturating_sub(since.0);
@@ -504,39 +553,86 @@ fn open_slot(zone: &mut Zone, id: MatchId, t: usize, i: usize, hold: bool) {
         };
         super::hold_hooks(zone).record(zone, &name, HoldKind::Left { decided });
     }
-    if let Some(mm) = st(zone).matches.get_mut(&id) {
-        mm.former.push((
-            freq,
-            Played {
-                name: name.clone(),
-                ticks: played,
-            },
-        ));
-        let s = &mut mm.teams[t].slots[i];
-        s.name.clear();
-        s.pid = None;
-        s.lagged_until = None;
-        s.sub_wanted = true;
-        s.ready = false;
-        s.since = None;
-        s.played = 0;
-        s.rating = None;
-    }
-    let to: Vec<PlayerId> = arena_id(zone, &m.arena)
+    let mm = st(zone).matches.get_mut(&id)?;
+    mm.former.push((
+        freq,
+        Played {
+            name,
+            ticks: played,
+        },
+    ));
+    let s = &mut mm.teams[t].slots[i];
+    let pid = s.pid.take();
+    s.name.clear();
+    s.lagged_until = None;
+    s.sub_wanted = true;
+    s.ready = false;
+    s.since = None;
+    s.played = 0;
+    s.rating = None;
+    s.lives = None;
+    pid
+}
+
+/// Tells the arena, and everyone searching in the match's queue, that slot
+/// `(t, i)`, `name`'s, is offered to substitutes.
+fn announce(zone: &mut Zone, id: MatchId, t: usize, name: &str) {
+    let Some(m) = st(zone).matches.get(&id).cloned() else {
+        return;
+    };
+    let q = st(zone).queues[m.queue].clone();
+    let freq = m.teams[t].freq;
+    let mut to: Vec<PlayerId> = arena_id(zone, &m.arena)
         .map(|a| zone.players.in_arena(a).map(|p| p.id).collect())
         .unwrap_or_default();
+    to.extend(
+        st(zone).waiting[m.queue]
+            .iter()
+            .flat_map(|e| e.players.iter().copied()),
+    );
+    to.sort();
+    to.dedup();
+    let mine = m.players();
     for p in to {
+        if mine.contains(&p) {
+            continue;
+        }
         tell(
             zone,
             p,
             &format!(
-                "{name}'s slot on freq {freq} in {} match {id} is open: type ?sub to take it.",
-                q.name
+                "{name}'s slot on freq {freq} in {} match {id} (arena {}) is open: type ?sub to take it.",
+                q.name, m.arena
             ),
         );
     }
     super::emit(zone, |e, z| e.match_changed(z, id));
     super::emit(zone, |e, z| e.sub_wanted(z, id, freq));
+    if let Some(mode) = super::mode_of(zone, &q.mode) {
+        mode.slot_opened(zone, id, freq, name);
+    }
+}
+
+/// Opens slot `(t, i)` for a substitute: its lagged-out player didn't
+/// return, and is held.
+fn open_slot(zone: &mut Zone, id: MatchId, t: usize, i: usize) {
+    let now = zone.now();
+    let Some((name, offered)) = st(zone).matches.get(&id).map(|m| {
+        let s = &m.teams[t].slots[i];
+        (s.name.clone(), s.opened_at.is_some())
+    }) else {
+        return;
+    };
+    vacate(zone, id, t, i, true);
+    if offered {
+        // already offered by ?requestsub: only its player changed
+        super::emit(zone, |e, z| e.match_changed(z, id));
+        return;
+    }
+    if let Some(m) = st(zone).matches.get_mut(&id) {
+        m.teams[t].slots[i].opened_at = Some(now);
+    }
+    announce(zone, id, t, &name);
 }
 
 /// A lagged-out player comes back to their slot.
@@ -553,6 +649,9 @@ pub fn ret(zone: &mut Zone, player: PlayerId) -> Outcome {
     let Some((id, t, i, arena, freq, ship)) = found else {
         return Outcome::new(Status::NoMatch, "You have no match to return to.");
     };
+    if match_of(zone, player).is_some_and(|other| other != id) {
+        return Outcome::new(Status::Already, "You're playing in another match.");
+    }
     if !in_arena(zone, player, &arena) {
         return Outcome::new(
             Status::Refused,
@@ -581,56 +680,145 @@ pub fn ret(zone: &mut Zone, player: PlayerId) -> Outcome {
     Outcome::new(Status::Ok, "Welcome back.")
 }
 
-/// Gives up the player's own slot to a substitute, with no hold.
+/// Offers the player's own slot to a substitute. They play on, and keep the
+/// slot (lag-outs and holds as usual) until a substitute takes it; then they
+/// go to spectator, with no hold.
 pub fn request_sub(zone: &mut Zone, player: PlayerId) -> Outcome {
     let Some(id) = match_of(zone, player) else {
         return Outcome::new(Status::NoMatch, "You aren't in a match.");
     };
-    let Some((t, i, phase)) = st(zone)
-        .matches
-        .get(&id)
-        .and_then(|m| m.find(player).map(|(t, i)| (t, i, m.phase)))
-    else {
+    let now = zone.now();
+    let Some((t, i, phase, slot)) = st(zone).matches.get(&id).and_then(|m| {
+        m.find(player)
+            .map(|(t, i)| (t, i, m.phase, m.teams[t].slots[i].clone()))
+    }) else {
         return Outcome::new(Status::NoMatch, "You aren't in a match.");
     };
     if phase != Phase::Playing {
         return Outcome::new(Status::Refused, "Your match hasn't started.");
     }
-    open_slot(zone, id, t, i, false);
-    spec(zone, player);
-    Outcome::new(Status::Ok, "Your slot is open for a substitute.")
+    if slot.lagged_until.is_some() {
+        return Outcome::new(
+            Status::Refused,
+            "You've lagged out: ?return first, or your slot opens when your time to return runs out.",
+        );
+    }
+    if slot.sub_wanted {
+        return Outcome::new(
+            Status::Already,
+            "Your slot is already offered to a substitute.",
+        );
+    }
+    if let Some(m) = st(zone).matches.get_mut(&id) {
+        let s = &mut m.teams[t].slots[i];
+        s.sub_wanted = true;
+        s.opened_at = Some(now);
+    }
+    announce(zone, id, t, &slot.name);
+    Outcome::new(
+        Status::Ok,
+        "Your slot is offered to a substitute. Play on until one takes it.",
+    )
 }
 
-/// Takes an open slot in a match being played in the player's arena.
+/// Takes a slot offered to substitutes in a match being played in the
+/// player's arena. For `SubPrioritySeconds` after it is offered, only
+/// players searching in the match's queue may take it. The player keeps
+/// their place in every queue they are searching in.
 pub fn sub(zone: &mut Zone, player: PlayerId, only: Option<MatchId>) -> Outcome {
     if match_of(zone, player).is_some() {
         return Outcome::new(Status::Already, "You're already in a match.");
     }
-    let open = st(zone).matches.values().find_map(|m| {
-        if m.phase != Phase::Playing || only.is_some_and(|o| o != m.id) {
-            return None;
+    let name = name_of(zone, player);
+    if st(zone).matches.values().any(|m| m.awaits(&name)) {
+        return Outcome::new(Status::Refused, "You have a match to ?return to.");
+    }
+    let left = super::hold_hooks(zone).hold_left(zone, &name);
+    if left > 0 {
+        return Outcome::new(
+            Status::Hold,
+            format!("You may play again in {}.", queue::clock(left)),
+        );
+    }
+    let now = zone.now();
+    let priority = st(zone).settings.sub_priority;
+    let searching: Vec<usize> = st(zone)
+        .waiting
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| w.iter().any(|e| e.players.contains(&player)))
+        .map(|(i, _)| i)
+        .collect();
+    // why the best slot found can't be taken, if none can
+    let mut refusal: Option<String> = None;
+    let mut open = None;
+    let candidates: Vec<Match> = st(zone)
+        .matches
+        .values()
+        .filter(|m| m.phase == Phase::Playing && only.is_none_or(|o| o == m.id))
+        .cloned()
+        .collect();
+    'matches: for m in &candidates {
+        for (t, team) in m.teams.iter().enumerate() {
+            for (i, s) in team.slots.iter().enumerate() {
+                if !s.sub_wanted {
+                    continue;
+                }
+                if m.played_in(&name) {
+                    refusal = Some(format!("You already played in match {}.", m.id));
+                    continue;
+                }
+                if !in_arena(zone, player, &m.arena) {
+                    refusal.get_or_insert(format!(
+                        "The open slot is in arena {} (?go {}).",
+                        m.arena, m.arena
+                    ));
+                    continue;
+                }
+                let first = s.opened_at.map_or(now, |o| after(o, priority));
+                if now < first && !searching.contains(&m.queue) {
+                    let secs = (first.0 - now.0).div_ceil(TICKS_PER_SECOND);
+                    let qname = st(zone).queues[m.queue].name.clone();
+                    refusal = Some(format!(
+                        "Players searching for a {qname} match get the slot first: try again in {secs} s."
+                    ));
+                    continue;
+                }
+                open = Some((m.id, t, i, team.freq, m.queue));
+                break 'matches;
+            }
         }
-        m.teams.iter().enumerate().find_map(|(t, team)| {
-            team.slots
-                .iter()
-                .position(|s| s.sub_wanted)
-                .map(|i| (m.id, t, i, m.arena.clone(), team.freq, m.queue))
-        })
-    });
-    let Some((id, t, i, arena, freq, qi)) = open else {
-        return Outcome::new(Status::NoSlot, "No open slot to take.");
-    };
-    if !in_arena(zone, player, &arena) {
+    }
+    let Some((id, t, i, freq, qi)) = open else {
         return Outcome::new(
             Status::NoSlot,
-            format!("The open slot is in arena {arena} (?go {arena})."),
+            refusal.unwrap_or_else(|| "No open slot to take.".to_owned()),
+        );
+    };
+    // a slot asked for with ?requestsub: its player leaves now, held only
+    // if they had already lagged out
+    let (requester, lagged) = st(zone)
+        .matches
+        .get(&id)
+        .map(|m| {
+            let s = &m.teams[t].slots[i];
+            (s.name.clone(), s.lagged_until.is_some())
+        })
+        .unwrap_or_default();
+    if !requester.is_empty()
+        && let Some(old) = vacate(zone, id, t, i, lagged)
+    {
+        spec(zone, old);
+        tell(
+            zone,
+            old,
+            &format!("{name} took your slot. Thanks for playing."),
         );
     }
     let (rating_group, mode) = {
         let q = &st(zone).queues[qi];
         (q.rating_group.clone(), q.mode.clone())
     };
-    let name = name_of(zone, player);
     let rating = super::ratings(zone).rating(zone, &name, &rating_group);
     let ship = zone
         .players
@@ -638,7 +826,6 @@ pub fn sub(zone: &mut Zone, player: PlayerId, only: Option<MatchId>) -> Outcome 
         .map(|x| x.ship)
         .filter(|s| !s.is_spec())
         .unwrap_or(Ship(0));
-    let now = zone.now();
     let replaced = {
         let Some(m) = st(zone).matches.get_mut(&id) else {
             return Outcome::new(Status::NoSlot, "No open slot to take.");
@@ -654,6 +841,7 @@ pub fn sub(zone: &mut Zone, player: PlayerId, only: Option<MatchId>) -> Outcome 
         s.name = name.clone();
         s.pid = Some(player);
         s.sub_wanted = false;
+        s.opened_at = None;
         s.arrived = true;
         s.ready = true;
         s.ship = ship;
@@ -661,7 +849,6 @@ pub fn sub(zone: &mut Zone, player: PlayerId, only: Option<MatchId>) -> Outcome 
         s.rating = rating;
         replaced
     };
-    queue::drop_entries(zone, &[player]);
     set_ship_and_freq(zone, player, ship, freq);
     let players = st(zone).matches[&id].players();
     for p in players.into_iter().filter(|&p| p != player) {
@@ -871,20 +1058,45 @@ fn second(zone: &mut Zone) -> bool {
                 for (t, team) in m.teams.iter().enumerate() {
                     for (i, s) in team.slots.iter().enumerate() {
                         if s.lagged_until.is_some_and(|u| now >= u) {
-                            open_slot(zone, id, t, i, true);
+                            open_slot(zone, id, t, i);
                         }
                     }
                 }
+                let mode = st(zone).queues[m.queue].mode.clone();
                 if due {
+                    if let Some(mode) = super::mode_of(zone, &mode) {
+                        mode.time_up(zone, id);
+                    }
+                    if st(zone).matches.contains_key(&id) {
+                        end_unrated(
+                            zone,
+                            id,
+                            EndReason::TimeLimit,
+                            &format!("Match {id} over: the time limit ran out. Not rated."),
+                        );
+                    }
+                    continue;
+                }
+                // a match everyone has left ends once no one came back
+                let ret = st(zone).settings.ret;
+                let abandoned = st(zone).matches.get_mut(&id).is_some_and(|mm| {
+                    if mm.players().is_empty() {
+                        let since = *mm.empty_since.get_or_insert(now);
+                        now >= after(since, ret)
+                    } else {
+                        mm.empty_since = None;
+                        false
+                    }
+                });
+                if abandoned {
                     end_unrated(
                         zone,
                         id,
-                        EndReason::TimeLimit,
-                        &format!("Match {id} over: the time limit ran out. Not rated."),
+                        EndReason::Forfeit,
+                        &format!("Match {id} over: every player left. Not rated."),
                     );
                     continue;
                 }
-                let mode = st(zone).queues[m.queue].mode.clone();
                 if let Some(mode) = super::mode_of(zone, &mode) {
                     mode.tick(zone, id);
                 }
@@ -926,31 +1138,77 @@ fn on_gone(zone: &mut Zone, player: PlayerId, how: Gone) {
                 m.teams[t].slots[i].arrived = false;
             }
         }
-        (Phase::Arriving, Gone::Ship) => {}
+        // placed, then went to spectator: not arrived until they take a ship
+        (Phase::Arriving, Gone::Ship) => {
+            if let Some(m) = st(zone).matches.get_mut(&id) {
+                let s = &mut m.teams[t].slots[i];
+                s.arrived = false;
+                s.parked = true;
+            }
+            tell(
+                zone,
+                player,
+                "Take a ship to join your match, or you count as not arriving.",
+            );
+            super::emit(zone, |e, z| e.match_changed(z, id));
+        }
         _ => fall_through(zone, id, &[name], "left before the start"),
     }
 }
 
 fn on_ship(zone: &mut Zone, ev: &ShipFreqChange) {
     let Some(id) = match_of(zone, ev.player) else {
+        guard_freq(zone, ev);
         return;
     };
-    let Some((freq, arrived, phase)) = st(zone).matches.get(&id).and_then(|m| {
+    let Some((t, i, freq, slot, phase)) = st(zone).matches.get(&id).and_then(|m| {
         m.find(ev.player)
-            .map(|(t, i)| (m.teams[t].freq, m.teams[t].slots[i].arrived, m.phase))
+            .map(|(t, i)| (t, i, m.teams[t].freq, m.teams[t].slots[i].clone(), m.phase))
     }) else {
         return;
     };
-    if !arrived {
+    if !slot.arrived {
+        // parked while arriving: taking a ship again places them
+        if phase == Phase::Arriving && slot.parked && !ev.ship.is_spec() {
+            if let Some(m) = st(zone).matches.get_mut(&id) {
+                m.teams[t].slots[i].parked = false;
+            }
+            arrivals(zone, id);
+        }
         return;
     }
     if ev.ship.is_spec() || ev.freq != freq {
         on_gone(zone, ev.player, Gone::Ship);
+    } else if phase == Phase::Playing && slot.lagged_until.is_some() {
+        // back on the team by hand: ?return is the way in
+        spec(zone, ev.player);
+        tell(zone, ev.player, "Type ?return to take your slot back.");
     } else if phase == Phase::Playing
         && let Some(m) = st(zone).matches.get_mut(&id)
-        && let Some((t, i)) = m.find(ev.player)
     {
         m.teams[t].slots[i].ship = ev.ship;
+    }
+}
+
+/// Keeps a player who isn't in a match off the frequencies a match in their
+/// arena uses.
+fn guard_freq(zone: &mut Zone, ev: &ShipFreqChange) {
+    let Some(arena) = zone.arenas.get(ev.arena).map(|a| a.name.clone()) else {
+        return;
+    };
+    let taken = st(zone).matches.values().find_map(|m| {
+        (m.arena.eq_ignore_ascii_case(&arena) && m.teams.iter().any(|t| t.freq == ev.freq))
+            .then_some(m.id)
+    });
+    if let Some(id) = taken {
+        spec(zone, ev.player);
+        let name = name_of(zone, ev.player);
+        let text = if st(zone).matches.get(&id).is_some_and(|m| m.awaits(&name)) {
+            "Type ?return to take your slot back.".to_owned()
+        } else {
+            format!("Freq {} is playing match {id}.", ev.freq)
+        };
+        tell(zone, ev.player, &text);
     }
 }
 

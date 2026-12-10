@@ -27,7 +27,7 @@
 //!
 //! Configuration and commands are documented in `docs/matchmaking.md`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::arena::ArenaId;
@@ -236,17 +236,32 @@ pub struct Waiting {
 
 /// Picks the teams for a match from a queue's waiting entries.
 pub trait Matcher: Send + Sync {
-    /// Indices into `waiting` for each of `teams` teams of `size` players,
-    /// or `None` when no match can be made yet. `ratings` has each
-    /// player's rating (`None` when unknown), in the order of `waiting`.
+    /// Indices into `waiting` for each of `teams` teams of `size` players in
+    /// a match from `queue`, or `None` when no match can be made yet.
+    /// `ratings` has each player's rating (`None` when unknown), in the
+    /// order of `waiting`. `waiting` holds only entries free to play now: an
+    /// entry with a player in a match keeps its place but isn't offered.
     fn pick(
         &self,
         now: Ticks,
+        queue: &str,
         teams: usize,
         size: usize,
         waiting: &[Waiting],
         ratings: &[Vec<Option<u16>>],
     ) -> Option<Vec<Vec<usize>>>;
+    /// Seconds a player who joins `queue` now can expect to wait, for
+    /// `QUEUES`' `est_wait`; `None` when there is no estimate.
+    fn estimate(
+        &self,
+        _now: Ticks,
+        _queue: &str,
+        _teams: usize,
+        _size: usize,
+        _waiting: &[Waiting],
+    ) -> Option<u32> {
+        None
+    }
 }
 
 /// What a game mode does with the matches it is given.
@@ -265,8 +280,19 @@ pub trait Mode: Send + Sync {
         _player: PlayerId,
     ) {
     }
+    /// A player lagged out: `name`'s slot on `freq` waits `ReturnSeconds`
+    /// for them to `?return`.
+    fn lagged_out(&self, _zone: &mut Zone, _id: MatchId, _freq: u16, _name: &str) {}
+    /// The slot on `freq` that `name` held is offered to substitutes: its
+    /// player didn't return, or asked for a sub with `?requestsub` (and
+    /// plays on until one comes).
+    fn slot_opened(&self, _zone: &mut Zone, _id: MatchId, _freq: u16, _name: &str) {}
     /// Once a second while the match is played.
     fn tick(&self, _zone: &mut Zone, _id: MatchId) {}
+    /// The time limit ran out. A mode that breaks ties calls
+    /// [`lifecycle::finish`] here (with [`EndReason::TimeLimit`]); a match
+    /// it leaves running ends as a draw that isn't rated.
+    fn time_up(&self, _zone: &mut Zone, _id: MatchId) {}
     /// Whether the outcome is already settled (a leaver then earns no hold).
     fn decided(&self, _zone: &mut Zone, _id: MatchId) -> bool {
         false
@@ -302,7 +328,21 @@ pub trait Events: Send + Sync {
     fn sub_wanted(&self, _zone: &mut Zone, _id: MatchId, _freq: u16) {}
     /// These players' group, or the invite waiting for them, changed.
     fn group_changed(&self, _zone: &mut Zone, _players: &[PlayerId]) {}
+    /// Whether the module's own chat lines to `player` (match found, ready
+    /// check, lag-outs, sub offers, group news) are left out because the
+    /// player sees the same another way, such as a matchmaking pack. Replies
+    /// to the player's own commands are always sent.
+    fn quiet(&self, _zone: &mut Zone, _player: PlayerId) -> bool {
+        false
+    }
 }
+
+/// The capability `?mm` needs, besides its `cmd_mm` permission.
+pub const CAP_ADMIN: &str = "matchmaking_admin";
+
+/// A `?mm` subcommand another module adds: it gets the sender and the
+/// words after the subcommand's name, and replies itself.
+pub type MmCommand = Arc<dyn Fn(&mut Zone, PlayerId, &str) + Send + Sync>;
 
 /// The interfaces in use, kept as a zone resource.
 pub(crate) struct Hooks {
@@ -311,6 +351,8 @@ pub(crate) struct Hooks {
     pub matcher: Arc<dyn Matcher>,
     pub events: Vec<Arc<dyn Events>>,
     pub modes: HashMap<String, Arc<dyn Mode>>,
+    /// `?mm` subcommands from other modules: name, then usage and handler.
+    pub mm: BTreeMap<String, (String, MmCommand)>,
 }
 
 /// Ratings before a real system is installed: everyone is 500, nothing changes.
@@ -333,6 +375,7 @@ impl Default for Hooks {
             matcher: Arc::new(matcher::FirstCome),
             events: Vec::new(),
             modes: HashMap::new(),
+            mm: BTreeMap::new(),
         }
     }
 }
@@ -378,6 +421,45 @@ pub fn unregister_mode(zone: &mut Zone, name: &str) {
     let key = name.to_ascii_lowercase();
     hooks(zone).modes.remove(&key);
     lifecycle::cancel_mode(zone, &key);
+}
+
+/// Adds `?mm <name>`, for staff with [`CAP_ADMIN`]. `usage` is the
+/// arguments, shown in `?mm`'s usage line. Returns false if the name is
+/// taken (`queues` and `cancel` are the module's own).
+pub fn register_mm_command(zone: &mut Zone, name: &str, usage: &str, f: MmCommand) -> bool {
+    let key = name.to_ascii_lowercase();
+    let h = hooks(zone);
+    if key.is_empty() || key == "queues" || key == "cancel" || h.mm.contains_key(&key) {
+        return false;
+    }
+    h.mm.insert(key, (usage.to_owned(), f));
+    true
+}
+
+/// Removes a `?mm` subcommand [`register_mm_command`] added.
+pub fn unregister_mm_command(zone: &mut Zone, name: &str) {
+    hooks(zone).mm.remove(&name.to_ascii_lowercase());
+}
+
+pub(crate) fn mm_command(zone: &mut Zone, name: &str) -> Option<MmCommand> {
+    hooks(zone)
+        .mm
+        .get(&name.to_ascii_lowercase())
+        .map(|(_, f)| f.clone())
+}
+
+pub(crate) fn mm_usages(zone: &mut Zone) -> Vec<(String, String)> {
+    hooks(zone)
+        .mm
+        .iter()
+        .map(|(k, (u, _))| (k.clone(), u.clone()))
+        .collect()
+}
+
+/// Whether every listener lets the module's chat lines reach `player`.
+pub(crate) fn quiet(zone: &mut Zone, player: PlayerId) -> bool {
+    let events = hooks(zone).events.clone();
+    events.iter().any(|e| e.quiet(zone, player))
 }
 
 pub(crate) fn mode_of(zone: &mut Zone, name: &str) -> Option<Arc<dyn Mode>> {

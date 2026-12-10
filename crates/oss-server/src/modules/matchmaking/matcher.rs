@@ -15,6 +15,7 @@ impl Matcher for FirstCome {
     fn pick(
         &self,
         _now: Ticks,
+        _queue: &str,
         teams: usize,
         size: usize,
         waiting: &[Waiting],

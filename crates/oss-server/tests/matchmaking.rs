@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use oss_proto::Packet;
-use oss_proto::c2s::{self, GoArena, Login, SetShip};
+use oss_proto::c2s::{self, GoArena, Login, SetFreq, SetShip};
 use oss_proto::common::chat_type;
 use oss_proto::s2c::{self, ChatBody, S2CChat};
 use oss_proto::wire::FixedStr;
@@ -27,14 +27,16 @@ use oss_server::time::Ticks;
 use oss_server::zone::Zone;
 
 const GLOBAL: &str = "[Chat]\nMessageReliable = 1\n\
-[Matchmaking]\nQueues = duel, 2v2, squads\nArriveSeconds = 10\nReadySeconds = 10\n\
-CountdownSeconds = 2\nReturnSeconds = 5\nInviteSeconds = 20\n\
+[Matchmaking]\nQueues = duel, 2v2, squads, timed\nArriveSeconds = 10\nReadySeconds = 10\n\
+CountdownSeconds = 2\nReturnSeconds = 5\nInviteSeconds = 20\nSubPrioritySeconds = 0\n\
 [Queue.duel]\nDescription = One on one.\nTeams = 2\nTeamSize = 1\nArena = duel\nMode = stub\n\
 [Queue.2v2]\nTeams = 2\nTeamSize = 2\nArena = twos\nTimeLimitSeconds = 60\n\
-[Queue.squads]\nTeams = 2\nTeamSize = 2\nSolo = 0\nArena = squads\nMode = stub\n";
+[Queue.squads]\nTeams = 2\nTeamSize = 2\nSolo = 0\nArena = squads\nMode = stub\n\
+[Queue.timed]\nTeams = 2\nTeamSize = 1\nArena = timed\nMode = stub\nTimeLimitSeconds = 20\n";
 
 const GROUPDEF: &str = "[default]\ncmd_go = 1\ncmd_next = 1\ncmd_cancel = 1\ncmd_group = 1\n\
-cmd_ready = 1\ncmd_return = 1\ncmd_sub = 1\ncmd_requestsub = 1\ncmd_mm = 1\n";
+cmd_ready = 1\ncmd_return = 1\ncmd_sub = 1\ncmd_requestsub = 1\ncmd_mm = 1\n\
+matchmaking_admin = 1\n";
 
 struct TempDir(PathBuf);
 
@@ -46,7 +48,7 @@ impl Drop for TempDir {
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
-fn temp_zone(global: &str) -> TempDir {
+fn temp_zone(global: &str, groupdef: &str) -> TempDir {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -60,7 +62,7 @@ fn temp_zone(global: &str) -> TempDir {
             "conf/passwd.conf",
             "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n",
         ),
-        ("conf/groupdef.conf", GROUPDEF),
+        ("conf/groupdef.conf", groupdef),
         ("conf/staff.conf", ""),
         ("arenas/(default)/arena.conf", "[Misc]\nA = 1\n"),
     ];
@@ -82,6 +84,12 @@ struct Seen {
     results: Vec<MatchResult>,
     holds: Vec<(String, HoldKind)>,
     ends: Vec<MatchEnd>,
+    lagged: Vec<(MatchId, u16, String)>,
+    opened: Vec<(MatchId, u16, String)>,
+    /// The frequency the stub mode names the winner when time runs out.
+    tiebreak: Option<u16>,
+    /// Players whose chat lines a pack would show instead.
+    quiet: Vec<String>,
 }
 
 type Log = Arc<Mutex<Seen>>;
@@ -104,6 +112,26 @@ impl Mode for Stub {
     }
     fn ended(&self, _: &mut Zone, id: MatchId) {
         self.0.lock().expect("log").ended.push(id);
+    }
+    fn lagged_out(&self, _: &mut Zone, id: MatchId, freq: u16, name: &str) {
+        self.0
+            .lock()
+            .expect("log")
+            .lagged
+            .push((id, freq, name.to_owned()));
+    }
+    fn slot_opened(&self, _: &mut Zone, id: MatchId, freq: u16, name: &str) {
+        self.0
+            .lock()
+            .expect("log")
+            .opened
+            .push((id, freq, name.to_owned()));
+    }
+    fn time_up(&self, zone: &mut Zone, id: MatchId) {
+        let tiebreak = self.0.lock().expect("log").tiebreak;
+        if let Some(f) = tiebreak {
+            lifecycle::finish(zone, id, Some(f), EndReason::TimeLimit);
+        }
     }
 }
 
@@ -139,6 +167,12 @@ impl Events for Rec {
     fn match_ended(&self, _: &mut Zone, end: &MatchEnd) {
         self.0.lock().expect("log").ends.push(end.clone());
     }
+    fn quiet(&self, zone: &mut Zone, p: PlayerId) -> bool {
+        let Some(name) = zone.players.get(p).map(|x| x.name.clone()) else {
+            return false;
+        };
+        self.0.lock().expect("log").quiet.contains(&name)
+    }
 }
 
 struct H {
@@ -155,7 +189,11 @@ impl H {
     }
 
     fn with(global: &str) -> Self {
-        let dir = temp_zone(global);
+        Self::build(global, GROUPDEF)
+    }
+
+    fn build(global: &str, groupdef: &str) -> Self {
+        let dir = temp_zone(global, groupdef);
         let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
         modules.push("matchmaking");
         let mut zone = ServerBuilder::new(&dir.0)
@@ -658,7 +696,10 @@ fn a_slot_opens_for_a_sub_when_its_player_does_not_return() {
     assert!(h.heard_has(c, "No open slot"), "not open yet");
     h.seconds(5);
     assert!(h.heard_has(c, "?sub to take it"));
-    assert!(h.heard_has(b, "?sub to take it"));
+    assert!(
+        !h.heard(b).iter().any(|l| l.contains("?sub")),
+        "the match's own players aren't offered it"
+    );
     h.say(c, "?sub");
     assert!(h.heard_has(c, "took the open slot on freq 100"));
     assert_eq!(h.ship_freq(c), (0, 100));
@@ -690,15 +731,66 @@ fn a_slot_opens_for_a_sub_when_its_player_does_not_return() {
 }
 
 #[test]
-fn request_sub_opens_the_slot_without_a_hold() {
+fn request_sub_keeps_the_player_in_until_a_sub_comes() {
     let mut h = H::new();
-    let (a, _b, id) = h.duel();
+    let (a, b, id) = h.duel();
+    let c = h.join("comet-pilot", "duel");
     h.say(a, "?requestsub");
-    assert!(h.heard_has(a, "open for a substitute"));
-    assert_eq!(h.ship_freq(a).0, 8);
+    assert!(h.heard_has(a, "Play on until one takes it"));
+    assert!(h.heard_has(c, "?sub to take it"));
+    assert_eq!(h.ship_freq(a), (0, 100), "still playing");
     let v = lifecycle::view(&mut h.zone, id).expect("view");
     assert!(v.teams[0].slots[0].sub_wanted);
-    assert!(h.log.lock().expect("log").holds.is_empty());
+    assert_eq!(v.teams[0].slots[0].name, "ace-pilot");
+    h.say(a, "?requestsub");
+    assert!(h.heard_has(a, "already offered"));
+    h.seconds(3);
+    h.say(c, "?sub");
+    assert!(h.heard_has(a, "comet-pilot took your slot"));
+    assert_eq!(h.ship_freq(a).0, 8);
+    assert_eq!(h.ship_freq(c), (0, 100));
+    {
+        let log = h.log.lock().expect("log");
+        assert!(log.holds.is_empty(), "no hold for asking");
+        assert_eq!(log.opened, vec![(id, 100, "ace-pilot".to_owned())]);
+    }
+    // the requester can't come straight back in, and counts once
+    h.say(b, "?requestsub");
+    h.say(a, "?sub");
+    assert!(h.heard_has(a, &format!("already played in match {id}")));
+    assert!(lifecycle::finish(
+        &mut h.zone,
+        id,
+        Some(100),
+        EndReason::Decided
+    ));
+    let log = h.log.lock().expect("log");
+    let names: Vec<&str> = log.results[0]
+        .teams
+        .iter()
+        .flat_map(|(_, ps)| ps.iter().map(|p| p.name.as_str()))
+        .collect();
+    assert_eq!(names, vec!["comet-pilot", "ace-pilot", "bolt-pilot"]);
+}
+
+#[test]
+fn request_sub_does_not_dodge_a_hold() {
+    let mut h = H::new();
+    let (a, _b, _id) = h.duel();
+    // lagged out in spectator: refused
+    h.ship(a, 8);
+    h.say(a, "?requestsub");
+    assert!(h.heard_has(a, "You've lagged out"));
+    h.say(a, "?return");
+    // asked, then left: their time to return runs out and they are held
+    h.say(a, "?requestsub");
+    h.go(a, "lobby");
+    h.seconds(6);
+    let log = h.log.lock().expect("log");
+    assert_eq!(
+        log.holds,
+        vec![("ace-pilot".to_owned(), HoldKind::Left { decided: false })]
+    );
 }
 
 #[test]
@@ -796,4 +888,327 @@ fn matches_in_one_arena_use_their_own_frequencies() {
     let mut freqs: Vec<u16> = ps.iter().map(|&p| h.ship_freq(p).1).collect();
     freqs.sort();
     assert_eq!(freqs, vec![100, 101, 102, 103]);
+}
+
+/// Every player named searches in `queue` from `arena`, and the matches
+/// made from them are readied and started.
+fn play(h: &mut H, names: &[&str], arena: &str, queue: &str) -> Vec<PlayerId> {
+    let ps: Vec<PlayerId> = names.iter().map(|n| h.join(n, arena)).collect();
+    for &p in &ps {
+        h.say(p, &format!("?next {queue}"));
+    }
+    h.seconds(1);
+    for &p in &ps {
+        h.say(p, "?ready");
+    }
+    h.seconds(3);
+    for &p in &ps {
+        h.heard(p);
+    }
+    ps
+}
+
+#[test]
+fn no_player_is_in_two_matches() {
+    let mut h = H::new();
+    let ps = play(
+        &mut h,
+        &["ace-pilot", "bolt-pilot", "comet-pilot", "dart-pilot"],
+        "duel",
+        "duel",
+    );
+    let ids = lifecycle::matches(&mut h.zone);
+    assert_eq!(ids.len(), 2);
+    let (a, d) = (ps[0], ps[3]);
+    let x = lifecycle::match_of(&mut h.zone, a).expect("in a match");
+    // ace lags out of their match, comes back to the arena, and tries the
+    // other match's open slot
+    h.go(a, "lobby");
+    h.go(a, "duel");
+    h.say(d, "?requestsub");
+    h.say(a, "?sub");
+    assert!(h.heard_has(a, "match to ?return to"));
+    assert_eq!(lifecycle::match_of(&mut h.zone, a), None);
+    h.say(a, "?return");
+    assert!(h.heard_has(a, "Welcome back"));
+    assert_eq!(lifecycle::match_of(&mut h.zone, a), Some(x));
+    let log = h.log.lock().expect("log");
+    assert_eq!(log.lagged, vec![(x, 100, "ace-pilot".to_owned())]);
+}
+
+#[test]
+fn a_sub_keeps_their_place_in_other_queues() {
+    let mut h = H::new();
+    let (_a, b, id) = h.duel();
+    let c = h.join("comet-pilot", "duel");
+    h.say(c, "?next 2v2");
+    h.seconds(2);
+    h.say(b, "?requestsub");
+    h.say(c, "?sub");
+    assert_eq!(lifecycle::match_of(&mut h.zone, c), Some(id));
+    assert_eq!(h.state(c, "2v2"), QueueState::Searching, "kept their place");
+    assert_eq!(h.state(c, "duel"), QueueState::Playing);
+    // while they play, the queue doesn't match them
+    for n in ["dart-pilot", "echo-pilot", "flint-pilot"] {
+        let p = h.join(n, "twos");
+        h.say(p, "?next 2v2");
+    }
+    h.seconds(2);
+    assert_eq!(lifecycle::matches(&mut h.zone), vec![id]);
+    // once free, they are matched from their old place
+    assert!(lifecycle::finish(
+        &mut h.zone,
+        id,
+        Some(100),
+        EndReason::Decided
+    ));
+    h.seconds(1);
+    let next = lifecycle::match_of(&mut h.zone, c).expect("matched");
+    let kind = lifecycle::view(&mut h.zone, next).map(|v| v.match_type);
+    assert_eq!(kind.as_deref(), Some("2v2"));
+}
+
+#[test]
+fn mm_needs_the_admin_capability() {
+    let plain = GROUPDEF.replace("matchmaking_admin = 1\n", "");
+    let mut h = H::build(GLOBAL, &plain);
+    let a = h.join("ace-pilot", "duel");
+    h.say(a, "?mm queues");
+    assert!(h.heard_has(a, "matchmaking_admin"));
+    assert!(lifecycle::matches(&mut h.zone).is_empty());
+}
+
+#[test]
+fn modules_add_mm_subcommands() {
+    let mut h = H::new();
+    let ping: mm::MmCommand = Arc::new(|z: &mut Zone, p: PlayerId, rest: &str| {
+        oss_server::modules::chat::message(z, p, &format!("pong {rest}"));
+    });
+    assert!(mm::register_mm_command(
+        &mut h.zone,
+        "ping",
+        "<word>",
+        ping.clone()
+    ));
+    assert!(!mm::register_mm_command(
+        &mut h.zone,
+        "ping",
+        "",
+        ping.clone()
+    ));
+    assert!(!mm::register_mm_command(&mut h.zone, "cancel", "", ping));
+    let a = h.join("ace-pilot", "duel");
+    h.say(a, "?mm ping hello there");
+    assert!(h.heard_has(a, "pong hello there"));
+    h.say(a, "?mm nothing");
+    assert!(h.heard_has(a, "Usage: ?mm [queues | cancel <match> | ping <word>]"));
+}
+
+#[test]
+fn a_pack_holder_is_spared_the_chat_lines_but_not_replies() {
+    let mut h = H::new();
+    h.log.lock().expect("log").quiet.push("bolt-pilot".into());
+    let a = h.join("ace-pilot", "duel");
+    let b = h.join("bolt-pilot", "duel");
+    h.say(a, "?next duel");
+    h.say(b, "?next duel");
+    h.seconds(1);
+    assert!(h.heard_has(a, "Ready check"));
+    let heard = h.heard(b);
+    assert!(
+        heard
+            .iter()
+            .any(|l| l.contains("Searching for a duel match")),
+        "the reply: {heard:?}"
+    );
+    assert!(
+        !heard.iter().any(|l| l.contains("Ready check")),
+        "{heard:?}"
+    );
+    h.say(b, "?ready");
+    assert!(h.heard_has(b, "You're ready."));
+}
+
+struct Estimating(Arc<Mutex<Vec<String>>>);
+
+impl mm::Matcher for Estimating {
+    fn pick(
+        &self,
+        now: Ticks,
+        queue: &str,
+        teams: usize,
+        size: usize,
+        waiting: &[mm::Waiting],
+        ratings: &[Vec<Option<u16>>],
+    ) -> Option<Vec<Vec<usize>>> {
+        self.0.lock().expect("seen").push(queue.to_owned());
+        mm::matcher::FirstCome.pick(now, queue, teams, size, waiting, ratings)
+    }
+    fn estimate(
+        &self,
+        _: Ticks,
+        queue: &str,
+        _: usize,
+        _: usize,
+        w: &[mm::Waiting],
+    ) -> Option<u32> {
+        (queue == "duel").then_some(40 + w.len() as u32)
+    }
+}
+
+#[test]
+fn the_matcher_sees_the_queue_and_estimates_the_wait() {
+    let mut h = H::new();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    mm::set_matcher(&mut h.zone, Arc::new(Estimating(seen.clone())));
+    let a = h.join("ace-pilot", "duel");
+    h.say(a, "?next duel");
+    let (v, _) = queue::view(&mut h.zone, a);
+    assert_eq!(v[0].est_wait, Some(41));
+    assert_eq!(v[1].est_wait, None);
+    let b = h.join("bolt-pilot", "duel");
+    h.say(b, "?next duel");
+    h.seconds(1);
+    assert!(seen.lock().expect("seen").contains(&"duel".to_owned()));
+    assert_eq!(lifecycle::matches(&mut h.zone).len(), 1);
+}
+
+#[test]
+fn the_mode_breaks_a_tie_when_time_runs_out() {
+    let mut h = H::new();
+    h.log.lock().expect("log").tiebreak = Some(101);
+    play(&mut h, &["ace-pilot", "bolt-pilot"], "timed", "timed");
+    let id = lifecycle::matches(&mut h.zone)[0];
+    h.seconds(21);
+    assert!(lifecycle::matches(&mut h.zone).is_empty());
+    let log = h.log.lock().expect("log");
+    let r = log.results.last().expect("recorded");
+    assert_eq!(
+        (r.id, r.winner, r.reason, r.rated),
+        (id, Some(101), EndReason::TimeLimit, true)
+    );
+}
+
+#[test]
+fn a_match_everyone_left_ends_as_a_forfeit() {
+    let mut h = H::new();
+    let (a, b, id) = h.duel();
+    h.go(a, "lobby");
+    h.go(b, "lobby");
+    h.seconds(7);
+    assert!(lifecycle::matches(&mut h.zone).is_empty());
+    let log = h.log.lock().expect("log");
+    let r = log.results.last().expect("recorded");
+    assert_eq!((r.id, r.reason, r.rated), (id, EndReason::Forfeit, false));
+}
+
+#[test]
+fn a_held_player_cannot_sub() {
+    let mut h = H::new();
+    let (a, _b, _id) = h.duel();
+    let p = h.join("held-pilot", "duel");
+    h.say(a, "?requestsub");
+    h.say(p, "?sub");
+    assert!(h.heard_has(p, "You may play again in 1:30"));
+}
+
+#[test]
+fn searchers_get_an_open_slot_first() {
+    let mut h = H::with(&GLOBAL.replace("SubPrioritySeconds = 0", "SubPrioritySeconds = 10"));
+    let (a, _b, id) = h.duel();
+    let c = h.join("comet-pilot", "duel");
+    let d = h.join("dart-pilot", "lobby");
+    h.say(d, "?next duel");
+    h.say(a, "?requestsub");
+    assert!(
+        h.heard_has(d, "?sub to take it"),
+        "searchers elsewhere hear of it"
+    );
+    h.say(c, "?sub");
+    assert!(h.heard_has(c, "get the slot first: try again in 10 s"));
+    h.go(d, "duel");
+    h.say(d, "?sub");
+    assert_eq!(lifecycle::match_of(&mut h.zone, d), Some(id));
+}
+
+#[test]
+fn matches_keep_off_the_spectator_and_last_frequencies() {
+    let mut h = H::with(
+        "[Matchmaking]\nQueues = mid, edge, bad1, bad2\n\
+         [Queue.mid]\nTeamSize = 1\nMode = stub\nFreqBase = 8022\n\
+         [Queue.edge]\nTeamSize = 1\nMode = stub\nFreqBase = 9996\n\
+         [Queue.bad1]\nMode = stub\nFreqBase = 8024\n\
+         [Queue.bad2]\nMode = stub\nFreqBase = 9999\n",
+    );
+    let names: Vec<String> = queue::queues(&mut h.zone)
+        .into_iter()
+        .map(|q| q.name)
+        .collect();
+    assert_eq!(names, vec!["mid", "edge"], "bad blocks are refused");
+    let mid: Vec<PlayerId> = ["a1", "a2", "a3", "a4"]
+        .iter()
+        .map(|n| h.join(n, "mid"))
+        .collect();
+    for &p in &mid {
+        h.say(p, "?next mid");
+    }
+    h.seconds(1);
+    let mut freqs: Vec<u16> = mid.iter().map(|&p| h.ship_freq(p).1).collect();
+    freqs.sort();
+    assert_eq!(
+        freqs,
+        vec![8022, 8023, 8026, 8027],
+        "8025 is the spectators'"
+    );
+    let edge: Vec<PlayerId> = ["b1", "b2", "b3", "b4", "b5", "b6"]
+        .iter()
+        .map(|n| h.join(n, "edge"))
+        .collect();
+    for &p in &edge {
+        h.say(p, "?next edge");
+    }
+    h.seconds(1);
+    assert_eq!(
+        lifecycle::matches(&mut h.zone).len(),
+        4,
+        "no third block below 10000"
+    );
+    assert_eq!(h.state(edge[4], "edge"), QueueState::Searching);
+}
+
+#[test]
+fn others_cannot_join_a_match_frequency() {
+    let mut h = H::new();
+    let (_a, _b, _id) = h.duel();
+    let c = h.join("comet-pilot", "duel");
+    let mut buf = Vec::new();
+    SetFreq { freq: 100 }.encode(&mut buf);
+    h.send(c, &buf);
+    h.tick(10);
+    assert_ne!(h.ship_freq(c).1, 100);
+    assert!(h.heard_has(c, "Freq 100 is playing match"));
+}
+
+#[test]
+fn an_arrived_player_who_spectates_has_not_arrived() {
+    let mut h = H::new();
+    let a = h.join("ace-pilot", "lobby");
+    let b = h.join("bolt-pilot", "lobby");
+    h.say(a, "?next duel");
+    h.say(b, "?next duel");
+    h.seconds(1);
+    let id = h.the_match();
+    h.go(a, "duel");
+    h.seconds(1);
+    assert_eq!(h.ship_freq(a), (0, 100));
+    h.ship(a, 8);
+    h.seconds(1);
+    assert_eq!(h.ship_freq(a).0, 8, "not put back");
+    h.go(b, "duel");
+    h.seconds(1);
+    assert_eq!(h.phase(id), Some(Phase::Arriving), "ace hasn't arrived");
+    h.ship(a, 1);
+    h.seconds(1);
+    assert_eq!(h.ship_freq(a), (1, 100));
+    assert_eq!(h.phase(id), Some(Phase::ReadyCheck));
 }

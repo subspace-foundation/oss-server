@@ -2,15 +2,16 @@
 //! matchmaking. Each runs the same function a pack's request does.
 
 use super::group::{self, GroupOp};
-use super::queue::{self, st, tell};
+use super::queue::{self, say, st};
 use super::{MatchId, Outcome, lifecycle};
 use crate::commands::Invocation;
+use crate::modules::capman::Capabilities;
 use crate::registry::Owner;
 use crate::zone::Zone;
 
 fn reply(zone: &mut Zone, inv: &Invocation<'_>, out: Outcome) {
     if !out.message.is_empty() {
-        tell(zone, inv.sender, &out.message);
+        say(zone, inv.sender, &out.message);
     }
 }
 
@@ -45,7 +46,7 @@ fn c_next(zone: &mut Zone, inv: &Invocation<'_>) {
                         list.join(", ")
                     )
                 };
-                tell(zone, inv.sender, &text);
+                say(zone, inv.sender, &text);
             }
         }
         return;
@@ -82,11 +83,11 @@ fn c_group(zone: &mut Zone, inv: &Invocation<'_>) {
             if let Some(from) = v.invite_from {
                 text.push_str(&format!(" Invite waiting from {from}."));
             }
-            tell(zone, inv.sender, &text);
+            say(zone, inv.sender, &text);
             return;
         }
         _ => {
-            tell(
+            say(
                 zone,
                 inv.sender,
                 "Usage: ?group [invite <name> | accept <name> | decline <name> | leave | disband]",
@@ -95,7 +96,7 @@ fn c_group(zone: &mut Zone, inv: &Invocation<'_>) {
         }
     };
     if matches!(op, GroupOp::Invite | GroupOp::Accept | GroupOp::Decline) && rest.is_empty() {
-        tell(zone, inv.sender, &format!("Usage: ?group {verb} <name>"));
+        say(zone, inv.sender, &format!("Usage: ?group {verb} <name>"));
         return;
     }
     let out = group::op(zone, inv.sender, op, &rest);
@@ -128,7 +129,7 @@ fn c_ready(zone: &mut Zone, inv: &Invocation<'_>) {
         "on" | "yes" | "1" => true,
         "off" | "no" | "0" => false,
         _ => {
-            tell(zone, inv.sender, "Usage: ?ready [on|off]");
+            say(zone, inv.sender, "Usage: ?ready [on|off]");
             return;
         }
     };
@@ -153,8 +154,26 @@ fn c_requestsub(zone: &mut Zone, inv: &Invocation<'_>) {
 }
 
 fn c_mm(zone: &mut Zone, inv: &Invocation<'_>) {
-    let mut words = inv.params.split_whitespace();
-    match words.next().map(str::to_ascii_lowercase).as_deref() {
+    let admin = zone
+        .iface::<dyn Capabilities>()
+        .is_some_and(|c| c.has_capability(zone, inv.sender, super::CAP_ADMIN));
+    if !admin {
+        say(
+            zone,
+            inv.sender,
+            "?mm is for matchmaking staff (the matchmaking_admin capability).",
+        );
+        return;
+    }
+    let params = inv.params.trim();
+    let (first, rest) = params
+        .split_once(char::is_whitespace)
+        .map_or((params, ""), |(a, b)| (a, b.trim()));
+    let mut words = rest.split_whitespace();
+    match (!first.is_empty())
+        .then(|| first.to_ascii_lowercase())
+        .as_deref()
+    {
         Some("queues") | None => {
             let lines: Vec<String> = {
                 let s = st(zone);
@@ -178,20 +197,34 @@ fn c_mm(zone: &mut Zone, inv: &Invocation<'_>) {
                     .collect()
             };
             if lines.is_empty() {
-                tell(zone, inv.sender, "No matchmaking queues are configured.");
+                say(zone, inv.sender, "No matchmaking queues are configured.");
             }
             for l in lines {
-                tell(zone, inv.sender, &l);
+                say(zone, inv.sender, &l);
             }
         }
         Some("cancel") => match words.next().and_then(|w| w.parse::<MatchId>().ok()) {
             Some(id) if lifecycle::cancel(zone, id) => {
-                tell(zone, inv.sender, &format!("Match {id} cancelled."));
+                say(zone, inv.sender, &format!("Match {id} cancelled."));
             }
-            Some(id) => tell(zone, inv.sender, &format!("No match {id}.")),
-            None => tell(zone, inv.sender, "Usage: ?mm cancel <match>"),
+            Some(id) => say(zone, inv.sender, &format!("No match {id}.")),
+            None => say(zone, inv.sender, "Usage: ?mm cancel <match>"),
         },
-        Some(_) => tell(zone, inv.sender, "Usage: ?mm [queues | cancel <match>]"),
+        Some(other) => match super::mm_command(zone, other) {
+            Some(f) => f(zone, inv.sender, rest),
+            None => {
+                let mut usage = vec!["queues".to_owned(), "cancel <match>".to_owned()];
+                for (name, args) in super::mm_usages(zone) {
+                    usage.push(if args.is_empty() {
+                        name
+                    } else {
+                        format!("{name} {args}")
+                    });
+                }
+                let text = format!("Usage: ?mm [{}]", usage.join(" | "));
+                say(zone, inv.sender, &text);
+            }
+        },
     }
 }
 

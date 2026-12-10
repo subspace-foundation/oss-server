@@ -56,6 +56,9 @@ pub struct Settings {
     pub invite: u64,
     /// The largest group.
     pub max_group: usize,
+    /// How long an open slot is offered only to players searching in the
+    /// match's queue, before anyone in the arena may take it.
+    pub sub_priority: u64,
 }
 
 impl Default for Settings {
@@ -67,6 +70,7 @@ impl Default for Settings {
             ret: 30 * TICKS_PER_SECOND,
             invite: 60 * TICKS_PER_SECOND,
             max_group: 8,
+            sub_priority: 10 * TICKS_PER_SECOND,
         }
     }
 }
@@ -105,6 +109,7 @@ pub(crate) fn load_config(zone: &mut Zone) {
             .global()
             .get_int("Matchmaking", "MaxGroupSize", 8)
             .clamp(1, 8) as usize,
+        sub_priority: secs(zone, "SubPrioritySeconds", 10),
     };
     let list = zone
         .cfg
@@ -157,6 +162,16 @@ fn read_queue(zone: &Zone, name: &str) -> Result<QueueConf, &'static str> {
         description.pop();
     }
     let limit = g.get_int(&sec, "TimeLimitSeconds", 0).max(0) as u64;
+    // A match takes a block of `teams` frequencies from FreqBase up; it may
+    // not start on the spectator frequency nor run past the last frequency.
+    let freq_base = g.get_int(&sec, "FreqBase", 100);
+    let last = freq_base + teams - 1;
+    if freq_base < 1 || last >= MAX_FREQ as i32 {
+        return Err("FreqBase must leave room for a match's teams below 10000");
+    }
+    if (freq_base..=last).contains(&i32::from(DEFAULT_SPEC_FREQ)) {
+        return Err("FreqBase's first block holds the spectator frequency 8025");
+    }
     Ok(QueueConf {
         name: name.to_owned(),
         description,
@@ -171,7 +186,7 @@ fn read_queue(zone: &Zone, name: &str) -> Result<QueueConf, &'static str> {
         groups,
         rating_group: g.get(&sec, "RatingGroup").unwrap_or(name).to_owned(),
         time_limit: (limit > 0).then_some(limit * TICKS_PER_SECOND),
-        freq_base: g.get_int(&sec, "FreqBase", 100).clamp(0, 9000) as u16,
+        freq_base: freq_base as u16,
     })
 }
 
@@ -203,9 +218,23 @@ fn name_of(zone: &Zone, p: PlayerId) -> String {
         .unwrap_or_default()
 }
 
+/// One of the module's own chat lines, left out for a player a listener
+/// says sees it another way ([`super::Events::quiet`]).
 pub(crate) fn tell(zone: &mut Zone, p: PlayerId, text: &str) {
+    if !super::quiet(zone, p) {
+        say(zone, p, text);
+    }
+}
+
+/// A chat line always sent: a reply to the player's own command.
+pub(crate) fn say(zone: &mut Zone, p: PlayerId, text: &str) {
     super::super::chat::message(zone, p, text);
 }
+
+/// The frequencies are 0–9999.
+pub(crate) const MAX_FREQ: u16 = 10000;
+/// The spectator frequency an arena uses unless it sets another.
+pub(crate) const DEFAULT_SPEC_FREQ: u16 = 8025;
 
 /// Starts a search in `queue` for the player, or their whole group.
 pub fn join(zone: &mut Zone, player: PlayerId, queue: &str) -> Outcome {
@@ -408,12 +437,23 @@ pub struct QueueView {
     pub state: QueueState,
     /// Seconds the player has searched, while searching.
     pub wait: u16,
+    /// The matcher's estimate of the wait for a player who joins now, in
+    /// seconds; `None` for none.
+    pub est_wait: Option<u32>,
 }
 
 /// Every queue as `player` sees it, and their hold in seconds.
 pub fn view(zone: &mut Zone, player: PlayerId) -> (Vec<QueueView>, u32) {
     let now = zone.now();
     let playing = lifecycle::match_of(zone, player).and_then(|id| lifecycle::queue_of(zone, id));
+    let matcher = super::matcher_hook(zone);
+    let estimates: Vec<Option<u32>> = (0..st(zone).queues.len())
+        .map(|qi| {
+            let q = st(zone).queues[qi].clone();
+            let free = free_entries(zone, qi);
+            matcher.estimate(now, &q.name, q.teams, q.size, &free)
+        })
+        .collect();
     let s = st(zone);
     let out = s
         .queues
@@ -439,6 +479,7 @@ pub fn view(zone: &mut Zone, player: PlayerId) -> (Vec<QueueView>, u32) {
                 wait: mine.map_or(0, |e| {
                     ((now.0.saturating_sub(e.since.0)) / TICKS_PER_SECOND).min(0xFFFF) as u16
                 }),
+                est_wait: estimates[i],
             }
         })
         .collect();
@@ -456,10 +497,8 @@ pub(crate) fn run_matching(zone: &mut Zone) {
     for qi in 0..count {
         // at most a few matches a queue a second, so one pass stays short
         for _ in 0..8 {
-            let (q, waiting) = {
-                let s = st(zone);
-                (s.queues[qi].clone(), s.waiting[qi].clone())
-            };
+            let q = st(zone).queues[qi].clone();
+            let waiting = free_entries(zone, qi);
             if waiting.iter().map(|e| e.players.len()).sum::<usize>() < q.teams * q.size {
                 break;
             }
@@ -475,7 +514,7 @@ pub(crate) fn run_matching(zone: &mut Zone) {
                         .collect()
                 })
                 .collect();
-            let Some(pick) = matcher.pick(now, q.teams, q.size, &waiting, &rated) else {
+            let Some(pick) = matcher.pick(now, &q.name, q.teams, q.size, &waiting, &rated) else {
                 break;
             };
             if !valid_pick(&pick, &waiting, q.teams, q.size) {
@@ -491,11 +530,32 @@ pub(crate) fn run_matching(zone: &mut Zone) {
                 .flatten()
                 .flat_map(|e| e.players.iter().copied())
                 .collect();
+            if !lifecycle::create(zone, qi, teams) {
+                break;
+            }
             drop_entries(zone, &everyone);
-            lifecycle::create(zone, qi, teams);
             super::emit(zone, |e, z| e.queues_changed(z));
         }
     }
+}
+
+/// The entries of queue `qi` free to play now, in order: none of their
+/// players is in a match or has one to `?return` to. A sub keeps their place
+/// in other queues while they play, and is offered again once free.
+pub(crate) fn free_entries(zone: &mut Zone, qi: usize) -> Vec<Waiting> {
+    let all = st(zone).waiting.get(qi).cloned().unwrap_or_default();
+    all.into_iter()
+        .filter(|e| e.players.iter().all(|&p| !busy(zone, p)))
+        .collect()
+}
+
+/// Whether `p` is in a match or has one to `?return` to.
+pub(crate) fn busy(zone: &mut Zone, p: PlayerId) -> bool {
+    if lifecycle::match_of(zone, p).is_some() {
+        return true;
+    }
+    let name = name_of(zone, p);
+    st(zone).matches.values().any(|m| m.awaits(&name))
 }
 
 fn valid_pick(pick: &[Vec<usize>], waiting: &[Waiting], teams: usize, size: usize) -> bool {

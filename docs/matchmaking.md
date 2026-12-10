@@ -8,20 +8,27 @@ Players use the commands below. A matchmaking pack, which speaks the `matchmakin
 
 ## Phases of a match
 
-1. **Arriving.** Each player is told the match was found. A player who isn't in the queue's arena is told to `?go` there. As each player arrives, they're put on their team's frequency, in their ship (a Warbird if they were spectating). Players have `ArriveSeconds`.
+1. **Arriving.** Each player is told the match was found. A player who isn't in the queue's arena is told to `?go` there. As each player arrives, they're put on their team's frequency, in their ship (a Warbird if they were spectating). Players have `ArriveSeconds`. A player who goes back to spectator counts as not arrived until they take a ship again.
 2. **Ready check.** Every player types `?ready` within `ReadySeconds`.
 3. **Countdown** of `CountdownSeconds`.
 4. **Playing.** The queue's game mode runs the match.
 5. **End.**
    - The mode reports the winner, and the result is rated.
-   - If the queue's `TimeLimitSeconds` runs out first, the match ends as a draw that isn't rated.
+   - If the queue's `TimeLimitSeconds` runs out first, the game mode may break the tie and name a winner (rated). Otherwise the match ends as a draw that isn't rated.
+   - If every player has left and none comes back within `ReturnSeconds`, the match ends as a forfeit that isn't rated.
 
 **If the match falls through before play** (a player didn't arrive, didn't ready, or left), those players are held. Everyone else goes back to their old place in the queue.
 
 **During play, a player lags out** when they leave the arena, go to spectator, change frequency or disconnect.
-- They have `ReturnSeconds` to type `?return`, which puts them back on their team in their ship.
-- After that their slot is open: anyone in the arena may type `?sub` to take it, and the player who left is held.
-- A player who types `?requestsub` opens their own slot at once, with no hold.
+- They have `ReturnSeconds` to type `?return`, which puts them back on their team in their ship. Only `?return` does: a player who puts themselves back on the team's frequency is sent to spectator and told to type it.
+- After that their slot is open, and the player who left is held. The arena, and everyone searching in the match's queue, is told.
+- **Taking an open slot:** anyone in the arena may type `?sub`. For the first `SubPrioritySeconds`, only players searching in that queue may.
+  - A held player can't take one.
+  - Nor can someone who already played in that match, or who has a match of their own to `?return` to.
+  - A sub keeps their place in every queue they are searching in. They are matched from it once their match is over.
+- **`?requestsub`:** a player who types it offers their slot to a substitute, and plays on until one takes it. Then they go to spectator, with no hold. If they lag out in the meantime, it's an ordinary lag-out, and the hold applies when their time to return runs out. A player who has already lagged out can't use it.
+
+**Frequencies:** no one outside a match can switch onto a frequency a match in the arena is using; they are put back in spectator.
 
 ## Configuration
 
@@ -36,6 +43,7 @@ CountdownSeconds = 5
 ReturnSeconds = 30       ; for a lagged-out player to ?return
 InviteSeconds = 60       ; until a group invite lapses
 MaxGroupSize = 8         ; 1–8
+SubPrioritySeconds = 10  ; an open slot goes to the queue's searchers first
 
 [Queue.2v2]
 Description = Two on two.   ; up to 32 bytes
@@ -47,14 +55,17 @@ Solo = 1                    ; players may search alone
 Groups = 1                  ; groups may search
 RatingGroup = 2v2           ; results count here (default: the queue's name)
 TimeLimitSeconds = 0        ; 0 for none
-FreqBase = 100              ; the first frequency its matches use
+FreqBase = 100              ; where its matches' frequencies start (1–9999)
 ```
 
 A queue name is 1–16 bytes. A queue with a bad setting is skipped, with a warning in the log.
 
-**Matches at once:** several matches may run in one arena at the same time. Each match takes its own block of frequencies from `FreqBase` up.
+**Matches at once:** several matches may run in one arena at the same time. Each match takes its own block of frequencies, one per team, from `FreqBase` up.
+- A block never holds one of the arena's public team frequencies (below `Team:DesiredTeams`), its spectator frequency (8025 unless the arena sets another) or any frequency from `Team:MaxFrequency` up.
+- When no block is free, the match waits, and its players keep searching.
+- A `FreqBase` whose first block would hold 8025, or run past 9999, is refused.
 
-**Teams:** for now teams are picked first come, first served. Each group is kept on one team, and solo players fill the rest. Rating-balanced matching, holds and ratings are added separately; until then nobody is held and everyone counts as 500.
+**Teams:** for now teams are picked first come, first served. A player in a match (a sub, say) keeps their place in other queues but isn't picked until they're free. Each group is kept on one team, and solo players fill the rest. Rating-balanced matching, holds and ratings are added separately; until then nobody is held and everyone counts as 500.
 
 **Game modes:** the built-in `team_versus` is the default. A Lua mode plays a queue through `mm.play`. If a queue's `Mode` isn't loaded, joins are refused, with a message saying so.
 
@@ -72,18 +83,29 @@ A queue name is 1–16 bytes. A queue with a bad setting is skipped, with a warn
 | `?ready [on\|off]` | Says you're ready in your match's ready check; with no argument it toggles. |
 | `?return` | Takes your slot back after lagging out. |
 | `?sub [<match>]` | Takes an open slot in a match being played in this arena. |
-| `?requestsub` | Opens your own slot for a substitute. |
+| `?requestsub` | Offers your slot to a substitute; you play on until one takes it. |
 | `?mm [queues]` | Staff: each queue's size, arena, mode, searchers and matches. |
 | `?mm cancel <match>` | Staff: ends a match, unrated. |
 
-**Permissions:** like any command, each needs its `cmd_<name>` permission in `conf/groupdef.conf`. The zone's default groups give players everything but `?mm`.
+Other modules may add `?mm` subcommands; `?mm` with an unknown one lists them all.
+
+**Permissions:**
+- Like any command, each needs its `cmd_<name>` permission in `conf/groupdef.conf`.
+- `?mm` also needs the `matchmaking_admin` capability.
+- The sample zone's `groupdef.dir/default` gives every player the player commands, and `groupdef.dir/mod` gives moderators and up `cmd_mm` and `matchmaking_admin`.
 
 **Groups searching:** when a group's members change, its searches stop and its members are told. A group can search only in a queue that takes groups, and only if it isn't larger than one team.
 
 ## For game modes and other modules
 
 The module's interfaces live in `oss_server::modules::matchmaking`. Each one can be replaced on its own:
-- **`Mode`** plays matches. Register one with `register_mode`. It gets `start` with the teams, then `returned`, `subbed`, `tick` once a second, and `ended`.
+- **`Mode`** plays matches. Register one with `register_mode`.
+  - It gets `start` with the teams.
+  - During play: `lagged_out`, `returned`, `slot_opened`, `subbed`, and `tick` once a second.
+  - `time_up` when the time limit runs out, where it may call `lifecycle::finish` to break a tie.
+  - `ended` at the end.
 - **Reporting from a mode:** `lifecycle::set_score`, `lifecycle::set_lives` and `lifecycle::finish`.
-- **`Ratings`, `Holds` and `Matcher`** supply ratings, holds and how teams are picked. Set them with `set_ratings`, `set_holds` and `set_matcher`.
-- **`Events`** is told what a client should see: queue, group and match changes, ends and open slots. Add a listener with `add_events`.
+- **`Ratings` and `Holds`** supply ratings and holds. Set them with `set_ratings` and `set_holds`.
+- **`Matcher`** picks the teams from a queue's free entries, given the queue's name, and may estimate the wait for `QueueView::est_wait`. Set it with `set_matcher`.
+- **`Events`** is told what a client should see: queue, group and match changes, ends and open slots. Add a listener with `add_events`. Its `quiet` leaves out the module's own chat lines for a player who sees the same another way, such as a matchmaking pack; replies to their commands are still sent.
+- **`register_mm_command`** adds a `?mm` subcommand.
