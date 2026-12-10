@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "bots",
-  "spec_version": "0.2.0",
+  "spec_version": "0.4.0",
   "description": "Encoding and decoding Bots DATA payloads.",
   "cases": [
     {
@@ -811,6 +811,10 @@
           "msg": "list",
           "manage": false,
           "max": 8,
+          "senses": {
+            "default": "human",
+            "machine": true
+          },
           "bots": [],
           "matches": []
         }
@@ -849,6 +853,10 @@
           "msg": "list",
           "manage": true,
           "max": 8,
+          "senses": {
+            "default": "human",
+            "machine": true
+          },
           "bots": [
             {
               "state": "playing",
@@ -905,6 +913,10 @@
           "msg": "list",
           "manage": false,
           "max": 8,
+          "senses": {
+            "default": "human",
+            "machine": true
+          },
           "bots": [],
           "matches": [
             {
@@ -953,6 +965,10 @@
           "msg": "list",
           "manage": true,
           "max": 16,
+          "senses": {
+            "default": "human",
+            "machine": true
+          },
           "bots": [
             {
               "state": "joining",
@@ -1091,6 +1107,10 @@
           "msg": "list",
           "manage": true,
           "max": 16,
+          "senses": {
+            "default": "human",
+            "machine": true
+          },
           "bots": [
             {
               "state": "playing",
@@ -1800,11 +1820,11 @@
     },
     {
       "id": "decode-add-req-extra",
-      "description": "Bytes after an idle ADD_REQ's name are ignored.",
+      "description": "Bytes after an idle ADD_REQ's fields are ignored; since 0.3.0 the first byte after the name is its skill and since 0.4.0 the next its senses (here both 0, the default), so the extra bytes follow them.",
       "section": "add_req-c2s-0x02",
       "op": "decode",
       "input": {
-        "payload_hex": "02010100000500ff"
+        "payload_hex": "020101000005000000ff"
       },
       "expect": {
         "ok": {
@@ -1813,23 +1833,29 @@
           "behaviour": "idle",
           "team": 0,
           "priority": 5,
-          "name": ""
+          "name": "",
+          "skill": "default",
+          "senses": "default"
         }
       }
     },
     {
       "id": "decode-list-other-flags",
-      "description": "LIST flags other than bit 0 are ignored.",
+      "description": "LIST flags bits 3 to 7 are ignored (since 0.4.0 bits 1 and 2 are the senses).",
       "section": "list-s2c-0x10",
       "op": "decode",
       "input": {
-        "payload_hex": "10fe040000"
+        "payload_hex": "10f8040000"
       },
       "expect": {
         "ok": {
           "msg": "list",
           "manage": false,
           "max": 4,
+          "senses": {
+            "default": "human",
+            "machine": true
+          },
           "bots": [],
           "matches": []
         }
@@ -3132,6 +3158,2634 @@
       "tags": [
         "negative"
       ]
+    },
+    {
+      "id": "decode-add-req-skill",
+      "description": "ADD_REQ 0.3.0: Spider, roam, team 1, priority 5, Sparrow, hard.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0203020100050753706172726f7703"
+      },
+      "expect": {
+        "ok": {
+          "msg": "add_req",
+          "ship": 3,
+          "behaviour": "roam",
+          "team": 1,
+          "priority": 5,
+          "name": "Sparrow",
+          "skill": "hard"
+        }
+      }
+    },
+    {
+      "id": "encode-add-req-skill",
+      "description": "ADD_REQ 0.3.0: Spider, roam, team 1, priority 5, Sparrow, hard.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 3,
+          "behaviour": "roam",
+          "team": 1,
+          "priority": 5,
+          "name": "Sparrow",
+          "skill": "hard"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0203020100050753706172726f7703"
+        }
+      }
+    },
+    {
+      "id": "decode-add-req-skill-default",
+      "description": "ADD_REQ 0.3.0: skill 0 written, the arena's default.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0201010000050000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "add_req",
+          "ship": 1,
+          "behaviour": "idle",
+          "team": 0,
+          "priority": 5,
+          "name": "",
+          "skill": "default"
+        }
+      }
+    },
+    {
+      "id": "encode-add-req-skill-default",
+      "description": "ADD_REQ 0.3.0: skill 0 written, the arena's default.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 1,
+          "behaviour": "idle",
+          "team": 0,
+          "priority": 5,
+          "name": "",
+          "skill": "default"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0201010000050000"
+        }
+      }
+    },
+    {
+      "id": "decode-add-req-patrol-skill",
+      "description": "ADD_REQ 0.3.0: the skill comes after a patrol's route.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0202040200080445646765020a001400c800140004"
+      },
+      "expect": {
+        "ok": {
+          "msg": "add_req",
+          "ship": 2,
+          "behaviour": "patrol",
+          "team": 2,
+          "priority": 8,
+          "name": "Edge",
+          "route": [
+            [
+              10,
+              20
+            ],
+            [
+              200,
+              20
+            ]
+          ],
+          "skill": "expert"
+        }
+      }
+    },
+    {
+      "id": "encode-add-req-patrol-skill",
+      "description": "ADD_REQ 0.3.0: the skill comes after a patrol's route.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 2,
+          "behaviour": "patrol",
+          "team": 2,
+          "priority": 8,
+          "name": "Edge",
+          "route": [
+            [
+              10,
+              20
+            ],
+            [
+              200,
+              20
+            ]
+          ],
+          "skill": "expert"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0202040200080445646765020a001400c800140004"
+        }
+      }
+    },
+    {
+      "id": "decode-add-req-guard-skill",
+      "description": "ADD_REQ 0.3.0: the skill comes after a guard's region.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "02050500000300046261736501"
+      },
+      "expect": {
+        "ok": {
+          "msg": "add_req",
+          "ship": 5,
+          "behaviour": "guard",
+          "team": 0,
+          "priority": 3,
+          "name": "",
+          "region": "base",
+          "skill": "easy"
+        }
+      }
+    },
+    {
+      "id": "encode-add-req-guard-skill",
+      "description": "ADD_REQ 0.3.0: the skill comes after a guard's region.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 5,
+          "behaviour": "guard",
+          "team": 0,
+          "priority": 3,
+          "name": "",
+          "region": "base",
+          "skill": "easy"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "02050500000300046261736501"
+        }
+      }
+    },
+    {
+      "id": "decode-add-req-skill-extra",
+      "description": "ADD_REQ: bytes after the senses are ignored; since 0.4.0 the byte after the skill is the senses (here human).",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0203020100050753706172726f770201ffee"
+      },
+      "expect": {
+        "ok": {
+          "msg": "add_req",
+          "ship": 3,
+          "behaviour": "roam",
+          "team": 1,
+          "priority": 5,
+          "name": "Sparrow",
+          "skill": "normal",
+          "senses": "human"
+        }
+      }
+    },
+    {
+      "id": "decode-add-req-skill-5",
+      "description": "ADD_REQ: skill 5 is out of range.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0203020100050753706172726f7705"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-add-req-skill-unknown",
+      "description": "ADD_REQ: a skill that is not a level's name.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 3,
+          "behaviour": "roam",
+          "team": 1,
+          "priority": 5,
+          "name": "Sparrow",
+          "skill": "superb"
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-add-req-senses",
+      "description": "ADD_REQ 0.4.0: Spider, roam, team 1, priority 5, Sparrow, hard, machine senses.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0203020100050753706172726f770302"
+      },
+      "expect": {
+        "ok": {
+          "msg": "add_req",
+          "ship": 3,
+          "behaviour": "roam",
+          "team": 1,
+          "priority": 5,
+          "name": "Sparrow",
+          "skill": "hard",
+          "senses": "machine"
+        }
+      }
+    },
+    {
+      "id": "encode-add-req-senses",
+      "description": "ADD_REQ 0.4.0: Spider, roam, team 1, priority 5, Sparrow, hard, machine senses.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 3,
+          "behaviour": "roam",
+          "team": 1,
+          "priority": 5,
+          "name": "Sparrow",
+          "skill": "hard",
+          "senses": "machine"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0203020100050753706172726f770302"
+        }
+      }
+    },
+    {
+      "id": "decode-add-req-senses-default",
+      "description": "ADD_REQ 0.4.0: skill and senses 0 written, the arena's defaults.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "020101000005000000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "add_req",
+          "ship": 1,
+          "behaviour": "idle",
+          "team": 0,
+          "priority": 5,
+          "name": "",
+          "skill": "default",
+          "senses": "default"
+        }
+      }
+    },
+    {
+      "id": "encode-add-req-senses-default",
+      "description": "ADD_REQ 0.4.0: skill and senses 0 written, the arena's defaults.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 1,
+          "behaviour": "idle",
+          "team": 0,
+          "priority": 5,
+          "name": "",
+          "skill": "default",
+          "senses": "default"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "020101000005000000"
+        }
+      }
+    },
+    {
+      "id": "decode-add-req-senses-human",
+      "description": "ADD_REQ 0.4.0: the arena's default skill, human senses.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0203020100050753706172726f770001"
+      },
+      "expect": {
+        "ok": {
+          "msg": "add_req",
+          "ship": 3,
+          "behaviour": "roam",
+          "team": 1,
+          "priority": 5,
+          "name": "Sparrow",
+          "skill": "default",
+          "senses": "human"
+        }
+      }
+    },
+    {
+      "id": "encode-add-req-senses-human",
+      "description": "ADD_REQ 0.4.0: the arena's default skill, human senses.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 3,
+          "behaviour": "roam",
+          "team": 1,
+          "priority": 5,
+          "name": "Sparrow",
+          "skill": "default",
+          "senses": "human"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0203020100050753706172726f770001"
+        }
+      }
+    },
+    {
+      "id": "decode-add-req-patrol-senses",
+      "description": "ADD_REQ 0.4.0: the senses come after a patrol's route and its skill.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0202040200080445646765020a001400c80014000402"
+      },
+      "expect": {
+        "ok": {
+          "msg": "add_req",
+          "ship": 2,
+          "behaviour": "patrol",
+          "team": 2,
+          "priority": 8,
+          "name": "Edge",
+          "route": [
+            [
+              10,
+              20
+            ],
+            [
+              200,
+              20
+            ]
+          ],
+          "skill": "expert",
+          "senses": "machine"
+        }
+      }
+    },
+    {
+      "id": "encode-add-req-patrol-senses",
+      "description": "ADD_REQ 0.4.0: the senses come after a patrol's route and its skill.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 2,
+          "behaviour": "patrol",
+          "team": 2,
+          "priority": 8,
+          "name": "Edge",
+          "route": [
+            [
+              10,
+              20
+            ],
+            [
+              200,
+              20
+            ]
+          ],
+          "skill": "expert",
+          "senses": "machine"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0202040200080445646765020a001400c80014000402"
+        }
+      }
+    },
+    {
+      "id": "decode-add-req-senses-extra",
+      "description": "ADD_REQ 0.4.0: bytes after the senses are ignored.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0203020100050753706172726f770201ffee"
+      },
+      "expect": {
+        "ok": {
+          "msg": "add_req",
+          "ship": 3,
+          "behaviour": "roam",
+          "team": 1,
+          "priority": 5,
+          "name": "Sparrow",
+          "skill": "normal",
+          "senses": "human"
+        }
+      }
+    },
+    {
+      "id": "decode-add-req-senses-3",
+      "description": "ADD_REQ: senses 3 is out of range.",
+      "section": "add_req-c2s-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0203020100050753706172726f770203"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-add-req-senses-without-skill",
+      "description": "ADD_REQ: senses without a skill cannot be written.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 3,
+          "behaviour": "roam",
+          "team": 1,
+          "priority": 5,
+          "name": "Sparrow",
+          "senses": "machine"
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-add-req-senses-unknown",
+      "description": "ADD_REQ: senses that are not default, human or machine.",
+      "section": "add_req-c2s-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "add_req",
+          "ship": 3,
+          "behaviour": "roam",
+          "team": 1,
+          "priority": 5,
+          "name": "Sparrow",
+          "skill": "hard",
+          "senses": "robot"
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-set-req-skill",
+      "description": "SET_REQ 0.3.0: Sparrow to team 2, priority 8, expert.",
+      "section": "set_req-c2s-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "050753706172726f7702000804"
+      },
+      "expect": {
+        "ok": {
+          "msg": "set_req",
+          "name": "Sparrow",
+          "team": 2,
+          "priority": 8,
+          "skill": "expert"
+        }
+      }
+    },
+    {
+      "id": "encode-set-req-skill",
+      "description": "SET_REQ 0.3.0: Sparrow to team 2, priority 8, expert.",
+      "section": "set_req-c2s-0x05",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "set_req",
+          "name": "Sparrow",
+          "team": 2,
+          "priority": 8,
+          "skill": "expert"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "050753706172726f7702000804"
+        }
+      }
+    },
+    {
+      "id": "decode-set-req-skill-default",
+      "description": "SET_REQ 0.3.0: skill 0 puts Sparrow back on the arena's default.",
+      "section": "set_req-c2s-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "050753706172726f7702000800"
+      },
+      "expect": {
+        "ok": {
+          "msg": "set_req",
+          "name": "Sparrow",
+          "team": 2,
+          "priority": 8,
+          "skill": "default"
+        }
+      }
+    },
+    {
+      "id": "encode-set-req-skill-default",
+      "description": "SET_REQ 0.3.0: skill 0 puts Sparrow back on the arena's default.",
+      "section": "set_req-c2s-0x05",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "set_req",
+          "name": "Sparrow",
+          "team": 2,
+          "priority": 8,
+          "skill": "default"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "050753706172726f7702000800"
+        }
+      }
+    },
+    {
+      "id": "decode-set-req-skill-9",
+      "description": "SET_REQ: skill 9 is out of range.",
+      "section": "set_req-c2s-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "050753706172726f7702000809"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-set-req-senses",
+      "description": "SET_REQ 0.4.0: Sparrow to team 2, priority 8, expert, human senses.",
+      "section": "set_req-c2s-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "050753706172726f770200080401"
+      },
+      "expect": {
+        "ok": {
+          "msg": "set_req",
+          "name": "Sparrow",
+          "team": 2,
+          "priority": 8,
+          "skill": "expert",
+          "senses": "human"
+        }
+      }
+    },
+    {
+      "id": "encode-set-req-senses",
+      "description": "SET_REQ 0.4.0: Sparrow to team 2, priority 8, expert, human senses.",
+      "section": "set_req-c2s-0x05",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "set_req",
+          "name": "Sparrow",
+          "team": 2,
+          "priority": 8,
+          "skill": "expert",
+          "senses": "human"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "050753706172726f770200080401"
+        }
+      }
+    },
+    {
+      "id": "decode-set-req-senses-default",
+      "description": "SET_REQ 0.4.0: senses 0 put Sparrow back on the arena's default senses; skill sent as LIST has it.",
+      "section": "set_req-c2s-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "050753706172726f770200080200"
+      },
+      "expect": {
+        "ok": {
+          "msg": "set_req",
+          "name": "Sparrow",
+          "team": 2,
+          "priority": 8,
+          "skill": "normal",
+          "senses": "default"
+        }
+      }
+    },
+    {
+      "id": "encode-set-req-senses-default",
+      "description": "SET_REQ 0.4.0: senses 0 put Sparrow back on the arena's default senses; skill sent as LIST has it.",
+      "section": "set_req-c2s-0x05",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "set_req",
+          "name": "Sparrow",
+          "team": 2,
+          "priority": 8,
+          "skill": "normal",
+          "senses": "default"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "050753706172726f770200080200"
+        }
+      }
+    },
+    {
+      "id": "decode-set-req-senses-extra",
+      "description": "SET_REQ 0.4.0: bytes after the senses are ignored.",
+      "section": "set_req-c2s-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "050753706172726f770200080402aa"
+      },
+      "expect": {
+        "ok": {
+          "msg": "set_req",
+          "name": "Sparrow",
+          "team": 2,
+          "priority": 8,
+          "skill": "expert",
+          "senses": "machine"
+        }
+      }
+    },
+    {
+      "id": "decode-set-req-senses-7",
+      "description": "SET_REQ: senses 7 is out of range.",
+      "section": "set_req-c2s-0x05",
+      "op": "decode",
+      "input": {
+        "payload_hex": "050753706172726f770200080407"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-set-req-senses-without-skill",
+      "description": "SET_REQ: senses without a skill cannot be written.",
+      "section": "set_req-c2s-0x05",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "set_req",
+          "name": "Sparrow",
+          "team": 2,
+          "priority": 8,
+          "senses": "human"
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-list-one-skill",
+      "description": "LIST 0.3.0: one bot, hard: one skills byte, the high four bits 0.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "100108010203020100050753706172726f770003"
+      },
+      "expect": {
+        "ok": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "senses": {
+            "default": "human",
+            "machine": true
+          },
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Sparrow",
+              "skill": "hard"
+            }
+          ],
+          "matches": []
+        }
+      }
+    },
+    {
+      "id": "encode-list-one-skill",
+      "description": "LIST 0.3.0: one bot, hard: one skills byte, the high four bits 0.",
+      "section": "list-s2c-0x10",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Sparrow",
+              "skill": "hard"
+            }
+          ],
+          "matches": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "100108010203020100050753706172726f770003"
+        }
+      }
+    },
+    {
+      "id": "decode-list-three-skills",
+      "description": "LIST 0.3.0: three bots, easy, expert and default: two bytes, after the match sizes.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "10010803020302010005074b65737472656c04030201000505426f742d370103020100050657617264656e010100024100"
+      },
+      "expect": {
+        "ok": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "senses": {
+            "default": "human",
+            "machine": true
+          },
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Kestrel",
+              "skill": "easy"
+            },
+            {
+              "state": "waiting",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Bot-7",
+              "skill": "expert"
+            },
+            {
+              "state": "joining",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Warden",
+              "skill": "default"
+            }
+          ],
+          "matches": [
+            {
+              "team": 1,
+              "size": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-list-three-skills",
+      "description": "LIST 0.3.0: three bots, easy, expert and default: two bytes, after the match sizes.",
+      "section": "list-s2c-0x10",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Kestrel",
+              "skill": "easy"
+            },
+            {
+              "state": "waiting",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Bot-7",
+              "skill": "expert"
+            },
+            {
+              "state": "joining",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Warden",
+              "skill": "default"
+            }
+          ],
+          "matches": [
+            {
+              "team": 1,
+              "size": 2
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "10010803020302010005074b65737472656c04030201000505426f742d370103020100050657617264656e010100024100"
+        }
+      }
+    },
+    {
+      "id": "decode-list-skills-odd-high-ignored",
+      "description": "LIST 0.3.0: with an odd count, the last byte's high four bits are ignored.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "10010803020302010005074b65737472656c04030201000505426f742d370103020100050657617264656e0101000241f0"
+      },
+      "expect": {
+        "ok": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "senses": {
+            "default": "human",
+            "machine": true
+          },
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Kestrel",
+              "skill": "easy"
+            },
+            {
+              "state": "waiting",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Bot-7",
+              "skill": "expert"
+            },
+            {
+              "state": "joining",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Warden",
+              "skill": "default"
+            }
+          ],
+          "matches": [
+            {
+              "team": 1,
+              "size": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "decode-list-skills-short",
+      "description": "LIST 0.3.0: three bots but one skills byte of two.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "10010803020302010005074b65737472656c04030201000505426f742d370103020100050657617264656e0101000241"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-list-skill-5",
+      "description": "LIST 0.3.0: a bot's skill of 5 is out of range.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "10010803020302010005074b65737472656c04030201000505426f742d370103020100050657617264656e010100024500"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-list-mixed-skills",
+      "description": "LIST: some bots with a skill and others without.",
+      "section": "list-s2c-0x10",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Kestrel",
+              "skill": "easy"
+            },
+            {
+              "state": "waiting",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Bot-7"
+            }
+          ],
+          "matches": []
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-list-empty-extra",
+      "description": "LIST 0.3.0: with no bots there are no skills; a byte after the match sizes is ignored.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "100008000000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "list",
+          "manage": false,
+          "max": 8,
+          "senses": {
+            "default": "human",
+            "machine": true
+          },
+          "bots": [],
+          "matches": []
+        }
+      }
+    },
+    {
+      "id": "decode-list-full-skills",
+      "description": "LIST 0.3.0 at its largest: 16 bots with 20-character names, 8 match sizes and 8 bytes of skills, 469 bytes.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1001101002010200000114426f74203030787878787878787878787878787802020201000214426f74203031787878787878787878787878787802030202000314426f74203032787878787878787878787878787802040203000414426f74203033787878787878787878787878787802050204000514426f74203034787878787878787878787878787802060205000614426f74203035787878787878787878787878787802070206000714426f74203036787878787878787878787878787802080207000814426f74203037787878787878787878787878787802010208000914426f74203038787878787878787878787878787802020209000114426f7420303978787878787878787878787878780203020a000214426f7420313078787878787878787878787878780204020b000314426f7420313178787878787878787878787878780205020c000414426f7420313278787878787878787878787878780206020d000514426f7420313378787878787878787878787878780207020e000614426f7420313478787878787878787878787878780208020f000714426f742031357878787878787878787878787878080000100100100200100300100400100500100600100700101032042143103204"
+      },
+      "expect": {
+        "ok": {
+          "msg": "list",
+          "manage": true,
+          "max": 16,
+          "senses": {
+            "default": "human",
+            "machine": true
+          },
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 1,
+              "name": "Bot 00xxxxxxxxxxxxxx",
+              "skill": "default"
+            },
+            {
+              "state": "playing",
+              "ship": 2,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 2,
+              "name": "Bot 01xxxxxxxxxxxxxx",
+              "skill": "easy"
+            },
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 2,
+              "priority": 3,
+              "name": "Bot 02xxxxxxxxxxxxxx",
+              "skill": "normal"
+            },
+            {
+              "state": "playing",
+              "ship": 4,
+              "behaviour": "roam",
+              "team": 3,
+              "priority": 4,
+              "name": "Bot 03xxxxxxxxxxxxxx",
+              "skill": "hard"
+            },
+            {
+              "state": "playing",
+              "ship": 5,
+              "behaviour": "roam",
+              "team": 4,
+              "priority": 5,
+              "name": "Bot 04xxxxxxxxxxxxxx",
+              "skill": "expert"
+            },
+            {
+              "state": "playing",
+              "ship": 6,
+              "behaviour": "roam",
+              "team": 5,
+              "priority": 6,
+              "name": "Bot 05xxxxxxxxxxxxxx",
+              "skill": "default"
+            },
+            {
+              "state": "playing",
+              "ship": 7,
+              "behaviour": "roam",
+              "team": 6,
+              "priority": 7,
+              "name": "Bot 06xxxxxxxxxxxxxx",
+              "skill": "easy"
+            },
+            {
+              "state": "playing",
+              "ship": 8,
+              "behaviour": "roam",
+              "team": 7,
+              "priority": 8,
+              "name": "Bot 07xxxxxxxxxxxxxx",
+              "skill": "normal"
+            },
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 8,
+              "priority": 9,
+              "name": "Bot 08xxxxxxxxxxxxxx",
+              "skill": "hard"
+            },
+            {
+              "state": "playing",
+              "ship": 2,
+              "behaviour": "roam",
+              "team": 9,
+              "priority": 1,
+              "name": "Bot 09xxxxxxxxxxxxxx",
+              "skill": "expert"
+            },
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 10,
+              "priority": 2,
+              "name": "Bot 10xxxxxxxxxxxxxx",
+              "skill": "default"
+            },
+            {
+              "state": "playing",
+              "ship": 4,
+              "behaviour": "roam",
+              "team": 11,
+              "priority": 3,
+              "name": "Bot 11xxxxxxxxxxxxxx",
+              "skill": "easy"
+            },
+            {
+              "state": "playing",
+              "ship": 5,
+              "behaviour": "roam",
+              "team": 12,
+              "priority": 4,
+              "name": "Bot 12xxxxxxxxxxxxxx",
+              "skill": "normal"
+            },
+            {
+              "state": "playing",
+              "ship": 6,
+              "behaviour": "roam",
+              "team": 13,
+              "priority": 5,
+              "name": "Bot 13xxxxxxxxxxxxxx",
+              "skill": "hard"
+            },
+            {
+              "state": "playing",
+              "ship": 7,
+              "behaviour": "roam",
+              "team": 14,
+              "priority": 6,
+              "name": "Bot 14xxxxxxxxxxxxxx",
+              "skill": "expert"
+            },
+            {
+              "state": "playing",
+              "ship": 8,
+              "behaviour": "roam",
+              "team": 15,
+              "priority": 7,
+              "name": "Bot 15xxxxxxxxxxxxxx",
+              "skill": "default"
+            }
+          ],
+          "matches": [
+            {
+              "team": 0,
+              "size": 16
+            },
+            {
+              "team": 1,
+              "size": 16
+            },
+            {
+              "team": 2,
+              "size": 16
+            },
+            {
+              "team": 3,
+              "size": 16
+            },
+            {
+              "team": 4,
+              "size": 16
+            },
+            {
+              "team": 5,
+              "size": 16
+            },
+            {
+              "team": 6,
+              "size": 16
+            },
+            {
+              "team": 7,
+              "size": 16
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-list-full-skills",
+      "description": "LIST 0.3.0 at its largest: 16 bots with 20-character names, 8 match sizes and 8 bytes of skills, 469 bytes.",
+      "section": "list-s2c-0x10",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "list",
+          "manage": true,
+          "max": 16,
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 1,
+              "name": "Bot 00xxxxxxxxxxxxxx",
+              "skill": "default"
+            },
+            {
+              "state": "playing",
+              "ship": 2,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 2,
+              "name": "Bot 01xxxxxxxxxxxxxx",
+              "skill": "easy"
+            },
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 2,
+              "priority": 3,
+              "name": "Bot 02xxxxxxxxxxxxxx",
+              "skill": "normal"
+            },
+            {
+              "state": "playing",
+              "ship": 4,
+              "behaviour": "roam",
+              "team": 3,
+              "priority": 4,
+              "name": "Bot 03xxxxxxxxxxxxxx",
+              "skill": "hard"
+            },
+            {
+              "state": "playing",
+              "ship": 5,
+              "behaviour": "roam",
+              "team": 4,
+              "priority": 5,
+              "name": "Bot 04xxxxxxxxxxxxxx",
+              "skill": "expert"
+            },
+            {
+              "state": "playing",
+              "ship": 6,
+              "behaviour": "roam",
+              "team": 5,
+              "priority": 6,
+              "name": "Bot 05xxxxxxxxxxxxxx",
+              "skill": "default"
+            },
+            {
+              "state": "playing",
+              "ship": 7,
+              "behaviour": "roam",
+              "team": 6,
+              "priority": 7,
+              "name": "Bot 06xxxxxxxxxxxxxx",
+              "skill": "easy"
+            },
+            {
+              "state": "playing",
+              "ship": 8,
+              "behaviour": "roam",
+              "team": 7,
+              "priority": 8,
+              "name": "Bot 07xxxxxxxxxxxxxx",
+              "skill": "normal"
+            },
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 8,
+              "priority": 9,
+              "name": "Bot 08xxxxxxxxxxxxxx",
+              "skill": "hard"
+            },
+            {
+              "state": "playing",
+              "ship": 2,
+              "behaviour": "roam",
+              "team": 9,
+              "priority": 1,
+              "name": "Bot 09xxxxxxxxxxxxxx",
+              "skill": "expert"
+            },
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 10,
+              "priority": 2,
+              "name": "Bot 10xxxxxxxxxxxxxx",
+              "skill": "default"
+            },
+            {
+              "state": "playing",
+              "ship": 4,
+              "behaviour": "roam",
+              "team": 11,
+              "priority": 3,
+              "name": "Bot 11xxxxxxxxxxxxxx",
+              "skill": "easy"
+            },
+            {
+              "state": "playing",
+              "ship": 5,
+              "behaviour": "roam",
+              "team": 12,
+              "priority": 4,
+              "name": "Bot 12xxxxxxxxxxxxxx",
+              "skill": "normal"
+            },
+            {
+              "state": "playing",
+              "ship": 6,
+              "behaviour": "roam",
+              "team": 13,
+              "priority": 5,
+              "name": "Bot 13xxxxxxxxxxxxxx",
+              "skill": "hard"
+            },
+            {
+              "state": "playing",
+              "ship": 7,
+              "behaviour": "roam",
+              "team": 14,
+              "priority": 6,
+              "name": "Bot 14xxxxxxxxxxxxxx",
+              "skill": "expert"
+            },
+            {
+              "state": "playing",
+              "ship": 8,
+              "behaviour": "roam",
+              "team": 15,
+              "priority": 7,
+              "name": "Bot 15xxxxxxxxxxxxxx",
+              "skill": "default"
+            }
+          ],
+          "matches": [
+            {
+              "team": 0,
+              "size": 16
+            },
+            {
+              "team": 1,
+              "size": 16
+            },
+            {
+              "team": 2,
+              "size": 16
+            },
+            {
+              "team": 3,
+              "size": 16
+            },
+            {
+              "team": 4,
+              "size": 16
+            },
+            {
+              "team": 5,
+              "size": 16
+            },
+            {
+              "team": 6,
+              "size": 16
+            },
+            {
+              "team": 7,
+              "size": 16
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "1001101002010200000114426f74203030787878787878787878787878787802020201000214426f74203031787878787878787878787878787802030202000314426f74203032787878787878787878787878787802040203000414426f74203033787878787878787878787878787802050204000514426f74203034787878787878787878787878787802060205000614426f74203035787878787878787878787878787802070206000714426f74203036787878787878787878787878787802080207000814426f74203037787878787878787878787878787802010208000914426f74203038787878787878787878787878787802020209000114426f7420303978787878787878787878787878780203020a000214426f7420313078787878787878787878787878780204020b000314426f7420313178787878787878787878787878780205020c000414426f7420313278787878787878787878787878780206020d000514426f7420313378787878787878787878787878780207020e000614426f7420313478787878787878787878787878780208020f000714426f742031357878787878787878787878787878080000100100100200100300100400100500100600100700101032042143103204"
+        }
+      }
+    },
+    {
+      "id": "decode-list-machine-default",
+      "description": "LIST 0.4.0: flags bit 1, the arena's default senses are machine; no bots.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1003080000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "senses": {
+            "default": "machine",
+            "machine": true
+          },
+          "bots": [],
+          "matches": []
+        }
+      }
+    },
+    {
+      "id": "encode-list-machine-default",
+      "description": "LIST 0.4.0: flags bit 1, the arena's default senses are machine; no bots.",
+      "section": "list-s2c-0x10",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "senses": {
+            "default": "machine",
+            "machine": true
+          },
+          "bots": [],
+          "matches": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "1003080000"
+        }
+      }
+    },
+    {
+      "id": "decode-list-no-machine",
+      "description": "LIST 0.4.0: flags bit 2, the arena does not allow machine senses; no bots, read only.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1004080000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "list",
+          "manage": false,
+          "max": 8,
+          "senses": {
+            "default": "human",
+            "machine": false
+          },
+          "bots": [],
+          "matches": []
+        }
+      }
+    },
+    {
+      "id": "encode-list-no-machine",
+      "description": "LIST 0.4.0: flags bit 2, the arena does not allow machine senses; no bots, read only.",
+      "section": "list-s2c-0x10",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "list",
+          "manage": false,
+          "max": 8,
+          "senses": {
+            "default": "human",
+            "machine": false
+          },
+          "bots": [],
+          "matches": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "1004080000"
+        }
+      }
+    },
+    {
+      "id": "decode-list-flags-both",
+      "description": "LIST: bits 1 and 2 both set, which a server never sends, are read as they are.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1007080000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "senses": {
+            "default": "machine",
+            "machine": false
+          },
+          "bots": [],
+          "matches": []
+        }
+      }
+    },
+    {
+      "id": "decode-list-one-senses",
+      "description": "LIST 0.4.0: one bot, hard, with machine senses (the arena's default): one skills byte, then the two bytes of machine.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "100308010203020100050753706172726f7700030100"
+      },
+      "expect": {
+        "ok": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "senses": {
+            "default": "machine",
+            "machine": true
+          },
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Sparrow",
+              "skill": "hard",
+              "senses": "machine"
+            }
+          ],
+          "matches": []
+        }
+      }
+    },
+    {
+      "id": "encode-list-one-senses",
+      "description": "LIST 0.4.0: one bot, hard, with machine senses (the arena's default): one skills byte, then the two bytes of machine.",
+      "section": "list-s2c-0x10",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "senses": {
+            "default": "machine",
+            "machine": true
+          },
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Sparrow",
+              "skill": "hard",
+              "senses": "machine"
+            }
+          ],
+          "matches": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "100308010203020100050753706172726f7700030100"
+        }
+      }
+    },
+    {
+      "id": "decode-list-three-senses",
+      "description": "LIST 0.4.0: three bots, machine, human and machine: bits 0 and 2 of machine.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "10010803020302010005074b65737472656c04030201000505426f742d370103020100050657617264656e0101000241000500"
+      },
+      "expect": {
+        "ok": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "senses": {
+            "default": "human",
+            "machine": true
+          },
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Kestrel",
+              "skill": "easy",
+              "senses": "machine"
+            },
+            {
+              "state": "waiting",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Bot-7",
+              "skill": "expert",
+              "senses": "human"
+            },
+            {
+              "state": "joining",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Warden",
+              "skill": "default",
+              "senses": "machine"
+            }
+          ],
+          "matches": [
+            {
+              "team": 1,
+              "size": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-list-three-senses",
+      "description": "LIST 0.4.0: three bots, machine, human and machine: bits 0 and 2 of machine.",
+      "section": "list-s2c-0x10",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "senses": {
+            "default": "human",
+            "machine": true
+          },
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Kestrel",
+              "skill": "easy",
+              "senses": "machine"
+            },
+            {
+              "state": "waiting",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Bot-7",
+              "skill": "expert",
+              "senses": "human"
+            },
+            {
+              "state": "joining",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Warden",
+              "skill": "default",
+              "senses": "machine"
+            }
+          ],
+          "matches": [
+            {
+              "team": 1,
+              "size": 2
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "10010803020302010005074b65737472656c04030201000505426f742d370103020100050657617264656e0101000241000500"
+        }
+      }
+    },
+    {
+      "id": "decode-list-senses-high-ignored",
+      "description": "LIST 0.4.0: machine bits from count up are ignored.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "10010803020302010005074b65737472656c04030201000505426f742d370103020100050657617264656e010100024100f8ff"
+      },
+      "expect": {
+        "ok": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "senses": {
+            "default": "human",
+            "machine": true
+          },
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Kestrel",
+              "skill": "easy",
+              "senses": "human"
+            },
+            {
+              "state": "waiting",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Bot-7",
+              "skill": "expert",
+              "senses": "human"
+            },
+            {
+              "state": "joining",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Warden",
+              "skill": "default",
+              "senses": "human"
+            }
+          ],
+          "matches": [
+            {
+              "team": 1,
+              "size": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "decode-list-senses-short",
+      "description": "LIST 0.4.0: one byte of machine's two.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "10010803020302010005074b65737472656c04030201000505426f742d370103020100050657617264656e01010002410005"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-list-senses-extra",
+      "description": "LIST 0.4.0: bytes after machine are ignored.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "10010803020302010005074b65737472656c04030201000505426f742d370103020100050657617264656e0101000241000500abcd"
+      },
+      "expect": {
+        "ok": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "senses": {
+            "default": "human",
+            "machine": true
+          },
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Kestrel",
+              "skill": "easy",
+              "senses": "machine"
+            },
+            {
+              "state": "waiting",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Bot-7",
+              "skill": "expert",
+              "senses": "human"
+            },
+            {
+              "state": "joining",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Warden",
+              "skill": "default",
+              "senses": "machine"
+            }
+          ],
+          "matches": [
+            {
+              "team": 1,
+              "size": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "decode-list-skills-no-senses",
+      "description": "LIST 0.4.0: skills and nothing after them: no bot's senses are shown.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "10010803020302010005074b65737472656c04030201000505426f742d370103020100050657617264656e010100024100"
+      },
+      "expect": {
+        "ok": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "senses": {
+            "default": "human",
+            "machine": true
+          },
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Kestrel",
+              "skill": "easy"
+            },
+            {
+              "state": "waiting",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Bot-7",
+              "skill": "expert"
+            },
+            {
+              "state": "joining",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Warden",
+              "skill": "default"
+            }
+          ],
+          "matches": [
+            {
+              "team": 1,
+              "size": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-list-senses-without-skills",
+      "description": "LIST: bots with senses but no skills cannot be written.",
+      "section": "list-s2c-0x10",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "senses": {
+            "default": "human",
+            "machine": true
+          },
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Kestrel",
+              "senses": "machine"
+            },
+            {
+              "state": "waiting",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Bot-7",
+              "senses": "human"
+            },
+            {
+              "state": "joining",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Warden",
+              "senses": "machine"
+            }
+          ],
+          "matches": [
+            {
+              "team": 1,
+              "size": 2
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-list-mixed-senses",
+      "description": "LIST: some bots with senses and others without.",
+      "section": "list-s2c-0x10",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "senses": {
+            "default": "human",
+            "machine": true
+          },
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Kestrel",
+              "skill": "easy",
+              "senses": "machine"
+            },
+            {
+              "state": "waiting",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Bot-7",
+              "skill": "expert"
+            },
+            {
+              "state": "joining",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Warden",
+              "skill": "default",
+              "senses": "machine"
+            }
+          ],
+          "matches": [
+            {
+              "team": 1,
+              "size": 2
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-list-bot-senses-default",
+      "description": "LIST: a bot's senses are those it has, human or machine, never default.",
+      "section": "list-s2c-0x10",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "senses": {
+            "default": "human",
+            "machine": true
+          },
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Kestrel",
+              "skill": "easy",
+              "senses": "default"
+            },
+            {
+              "state": "waiting",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Bot-7",
+              "skill": "expert",
+              "senses": "human"
+            },
+            {
+              "state": "joining",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Warden",
+              "skill": "default",
+              "senses": "machine"
+            }
+          ],
+          "matches": [
+            {
+              "team": 1,
+              "size": 2
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-list-default-senses-unknown",
+      "description": "LIST: the arena's default senses are human or machine.",
+      "section": "list-s2c-0x10",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "list",
+          "manage": true,
+          "max": 8,
+          "senses": {
+            "default": "default",
+            "machine": true
+          },
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Kestrel",
+              "skill": "easy",
+              "senses": "machine"
+            },
+            {
+              "state": "waiting",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Bot-7",
+              "skill": "expert",
+              "senses": "human"
+            },
+            {
+              "state": "joining",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 5,
+              "name": "Warden",
+              "skill": "default",
+              "senses": "machine"
+            }
+          ],
+          "matches": [
+            {
+              "team": 1,
+              "size": 2
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-list-full-senses",
+      "description": "LIST 0.4.0 at its largest: 16 bots with 20-character names, 8 match sizes, 8 bytes of skills and 2 of machine, 471 bytes.",
+      "section": "list-s2c-0x10",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1001101002010200000114426f74203030787878787878787878787878787802020201000214426f74203031787878787878787878787878787802030202000314426f74203032787878787878787878787878787802040203000414426f74203033787878787878787878787878787802050204000514426f74203034787878787878787878787878787802060205000614426f74203035787878787878787878787878787802070206000714426f74203036787878787878787878787878787802080207000814426f74203037787878787878787878787878787802010208000914426f74203038787878787878787878787878787802020209000114426f7420303978787878787878787878787878780203020a000214426f7420313078787878787878787878787878780204020b000314426f7420313178787878787878787878787878780205020c000414426f7420313278787878787878787878787878780206020d000514426f7420313378787878787878787878787878780207020e000614426f7420313478787878787878787878787878780208020f000714426f7420313578787878787878787878787878780800001001001002001003001004001005001006001007001010320421431032045aa5"
+      },
+      "expect": {
+        "ok": {
+          "msg": "list",
+          "manage": true,
+          "max": 16,
+          "senses": {
+            "default": "human",
+            "machine": true
+          },
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 1,
+              "name": "Bot 00xxxxxxxxxxxxxx",
+              "skill": "default",
+              "senses": "human"
+            },
+            {
+              "state": "playing",
+              "ship": 2,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 2,
+              "name": "Bot 01xxxxxxxxxxxxxx",
+              "skill": "easy",
+              "senses": "machine"
+            },
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 2,
+              "priority": 3,
+              "name": "Bot 02xxxxxxxxxxxxxx",
+              "skill": "normal",
+              "senses": "human"
+            },
+            {
+              "state": "playing",
+              "ship": 4,
+              "behaviour": "roam",
+              "team": 3,
+              "priority": 4,
+              "name": "Bot 03xxxxxxxxxxxxxx",
+              "skill": "hard",
+              "senses": "machine"
+            },
+            {
+              "state": "playing",
+              "ship": 5,
+              "behaviour": "roam",
+              "team": 4,
+              "priority": 5,
+              "name": "Bot 04xxxxxxxxxxxxxx",
+              "skill": "expert",
+              "senses": "machine"
+            },
+            {
+              "state": "playing",
+              "ship": 6,
+              "behaviour": "roam",
+              "team": 5,
+              "priority": 6,
+              "name": "Bot 05xxxxxxxxxxxxxx",
+              "skill": "default",
+              "senses": "human"
+            },
+            {
+              "state": "playing",
+              "ship": 7,
+              "behaviour": "roam",
+              "team": 6,
+              "priority": 7,
+              "name": "Bot 06xxxxxxxxxxxxxx",
+              "skill": "easy",
+              "senses": "machine"
+            },
+            {
+              "state": "playing",
+              "ship": 8,
+              "behaviour": "roam",
+              "team": 7,
+              "priority": 8,
+              "name": "Bot 07xxxxxxxxxxxxxx",
+              "skill": "normal",
+              "senses": "human"
+            },
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 8,
+              "priority": 9,
+              "name": "Bot 08xxxxxxxxxxxxxx",
+              "skill": "hard",
+              "senses": "machine"
+            },
+            {
+              "state": "playing",
+              "ship": 2,
+              "behaviour": "roam",
+              "team": 9,
+              "priority": 1,
+              "name": "Bot 09xxxxxxxxxxxxxx",
+              "skill": "expert",
+              "senses": "human"
+            },
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 10,
+              "priority": 2,
+              "name": "Bot 10xxxxxxxxxxxxxx",
+              "skill": "default",
+              "senses": "machine"
+            },
+            {
+              "state": "playing",
+              "ship": 4,
+              "behaviour": "roam",
+              "team": 11,
+              "priority": 3,
+              "name": "Bot 11xxxxxxxxxxxxxx",
+              "skill": "easy",
+              "senses": "human"
+            },
+            {
+              "state": "playing",
+              "ship": 5,
+              "behaviour": "roam",
+              "team": 12,
+              "priority": 4,
+              "name": "Bot 12xxxxxxxxxxxxxx",
+              "skill": "normal",
+              "senses": "human"
+            },
+            {
+              "state": "playing",
+              "ship": 6,
+              "behaviour": "roam",
+              "team": 13,
+              "priority": 5,
+              "name": "Bot 13xxxxxxxxxxxxxx",
+              "skill": "hard",
+              "senses": "machine"
+            },
+            {
+              "state": "playing",
+              "ship": 7,
+              "behaviour": "roam",
+              "team": 14,
+              "priority": 6,
+              "name": "Bot 14xxxxxxxxxxxxxx",
+              "skill": "expert",
+              "senses": "human"
+            },
+            {
+              "state": "playing",
+              "ship": 8,
+              "behaviour": "roam",
+              "team": 15,
+              "priority": 7,
+              "name": "Bot 15xxxxxxxxxxxxxx",
+              "skill": "default",
+              "senses": "machine"
+            }
+          ],
+          "matches": [
+            {
+              "team": 0,
+              "size": 16
+            },
+            {
+              "team": 1,
+              "size": 16
+            },
+            {
+              "team": 2,
+              "size": 16
+            },
+            {
+              "team": 3,
+              "size": 16
+            },
+            {
+              "team": 4,
+              "size": 16
+            },
+            {
+              "team": 5,
+              "size": 16
+            },
+            {
+              "team": 6,
+              "size": 16
+            },
+            {
+              "team": 7,
+              "size": 16
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-list-full-senses",
+      "description": "LIST 0.4.0 at its largest: 16 bots with 20-character names, 8 match sizes, 8 bytes of skills and 2 of machine, 471 bytes.",
+      "section": "list-s2c-0x10",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "list",
+          "manage": true,
+          "max": 16,
+          "senses": {
+            "default": "human",
+            "machine": true
+          },
+          "bots": [
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 0,
+              "priority": 1,
+              "name": "Bot 00xxxxxxxxxxxxxx",
+              "skill": "default",
+              "senses": "human"
+            },
+            {
+              "state": "playing",
+              "ship": 2,
+              "behaviour": "roam",
+              "team": 1,
+              "priority": 2,
+              "name": "Bot 01xxxxxxxxxxxxxx",
+              "skill": "easy",
+              "senses": "machine"
+            },
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 2,
+              "priority": 3,
+              "name": "Bot 02xxxxxxxxxxxxxx",
+              "skill": "normal",
+              "senses": "human"
+            },
+            {
+              "state": "playing",
+              "ship": 4,
+              "behaviour": "roam",
+              "team": 3,
+              "priority": 4,
+              "name": "Bot 03xxxxxxxxxxxxxx",
+              "skill": "hard",
+              "senses": "machine"
+            },
+            {
+              "state": "playing",
+              "ship": 5,
+              "behaviour": "roam",
+              "team": 4,
+              "priority": 5,
+              "name": "Bot 04xxxxxxxxxxxxxx",
+              "skill": "expert",
+              "senses": "machine"
+            },
+            {
+              "state": "playing",
+              "ship": 6,
+              "behaviour": "roam",
+              "team": 5,
+              "priority": 6,
+              "name": "Bot 05xxxxxxxxxxxxxx",
+              "skill": "default",
+              "senses": "human"
+            },
+            {
+              "state": "playing",
+              "ship": 7,
+              "behaviour": "roam",
+              "team": 6,
+              "priority": 7,
+              "name": "Bot 06xxxxxxxxxxxxxx",
+              "skill": "easy",
+              "senses": "machine"
+            },
+            {
+              "state": "playing",
+              "ship": 8,
+              "behaviour": "roam",
+              "team": 7,
+              "priority": 8,
+              "name": "Bot 07xxxxxxxxxxxxxx",
+              "skill": "normal",
+              "senses": "human"
+            },
+            {
+              "state": "playing",
+              "ship": 1,
+              "behaviour": "roam",
+              "team": 8,
+              "priority": 9,
+              "name": "Bot 08xxxxxxxxxxxxxx",
+              "skill": "hard",
+              "senses": "machine"
+            },
+            {
+              "state": "playing",
+              "ship": 2,
+              "behaviour": "roam",
+              "team": 9,
+              "priority": 1,
+              "name": "Bot 09xxxxxxxxxxxxxx",
+              "skill": "expert",
+              "senses": "human"
+            },
+            {
+              "state": "playing",
+              "ship": 3,
+              "behaviour": "roam",
+              "team": 10,
+              "priority": 2,
+              "name": "Bot 10xxxxxxxxxxxxxx",
+              "skill": "default",
+              "senses": "machine"
+            },
+            {
+              "state": "playing",
+              "ship": 4,
+              "behaviour": "roam",
+              "team": 11,
+              "priority": 3,
+              "name": "Bot 11xxxxxxxxxxxxxx",
+              "skill": "easy",
+              "senses": "human"
+            },
+            {
+              "state": "playing",
+              "ship": 5,
+              "behaviour": "roam",
+              "team": 12,
+              "priority": 4,
+              "name": "Bot 12xxxxxxxxxxxxxx",
+              "skill": "normal",
+              "senses": "human"
+            },
+            {
+              "state": "playing",
+              "ship": 6,
+              "behaviour": "roam",
+              "team": 13,
+              "priority": 5,
+              "name": "Bot 13xxxxxxxxxxxxxx",
+              "skill": "hard",
+              "senses": "machine"
+            },
+            {
+              "state": "playing",
+              "ship": 7,
+              "behaviour": "roam",
+              "team": 14,
+              "priority": 6,
+              "name": "Bot 14xxxxxxxxxxxxxx",
+              "skill": "expert",
+              "senses": "human"
+            },
+            {
+              "state": "playing",
+              "ship": 8,
+              "behaviour": "roam",
+              "team": 15,
+              "priority": 7,
+              "name": "Bot 15xxxxxxxxxxxxxx",
+              "skill": "default",
+              "senses": "machine"
+            }
+          ],
+          "matches": [
+            {
+              "team": 0,
+              "size": 16
+            },
+            {
+              "team": 1,
+              "size": 16
+            },
+            {
+              "team": 2,
+              "size": 16
+            },
+            {
+              "team": 3,
+              "size": 16
+            },
+            {
+              "team": 4,
+              "size": 16
+            },
+            {
+              "team": 5,
+              "size": 16
+            },
+            {
+              "team": 6,
+              "size": 16
+            },
+            {
+              "team": 7,
+              "size": 16
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "1001101002010200000114426f74203030787878787878787878787878787802020201000214426f74203031787878787878787878787878787802030202000314426f74203032787878787878787878787878787802040203000414426f74203033787878787878787878787878787802050204000514426f74203034787878787878787878787878787802060205000614426f74203035787878787878787878787878787802070206000714426f74203036787878787878787878787878787802080207000814426f74203037787878787878787878787878787802010208000914426f74203038787878787878787878787878787802020209000114426f7420303978787878787878787878787878780203020a000214426f7420313078787878787878787878787878780204020b000314426f7420313178787878787878787878787878780205020c000414426f7420313278787878787878787878787878780206020d000514426f7420313378787878787878787878787878780207020e000614426f7420313478787878787878787878787878780208020f000714426f7420313578787878787878787878787878780800001001001002001003001004001005001006001007001010320421431032045aa5"
+        }
+      }
     }
   ]
 }
