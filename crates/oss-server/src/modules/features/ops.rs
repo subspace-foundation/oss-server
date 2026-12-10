@@ -204,10 +204,22 @@ pub fn paths(zone: &Zone) -> Paths {
     }
 }
 
-/// The trusted publisher keys, `[Features] Keys`. Entries that are not 64
-/// hex digits are skipped (and logged).
+/// The Foundation's feature-signing public key: the one the official
+/// bundles on subspacefoundation.com are signed with, and the zone's
+/// `[Features] Keys` when its config sets none (zone-link, Signatures and
+/// keys).
+pub const FOUNDATION_KEY: &str = "acdb59af9c06a1dff83ebb60cc0e84ea889315a8454078b15c985de3b0d80aad";
+
+/// The trusted publisher keys, `[Features] Keys`: [`FOUNDATION_KEY`] when
+/// the key is not set at all. A list replaces the default (name it too to
+/// keep it), and `Keys =` with nothing trusts no one. Entries that are not
+/// 64 hex digits are skipped (and logged).
 pub fn trusted_keys(zone: &Zone) -> Vec<[u8; 32]> {
-    let list = zone.cfg.global().get("Features", "Keys").unwrap_or("");
+    let list = zone
+        .cfg
+        .global()
+        .get("Features", "Keys")
+        .unwrap_or(FOUNDATION_KEY);
     list.split(',')
         .map(str::trim)
         .filter(|k| !k.is_empty())
