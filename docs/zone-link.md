@@ -2,7 +2,7 @@
 
 The `zonelink` module links a zone to a creator site: a website where owners
 look at, and in later versions change, their arenas without logging in to the
-server. It implements the `zone-link` 0.1.0 spec of
+server. It implements the `zone-link` 0.2.1 spec of
 [subspace-extensions](https://github.com/subspace-foundation/subspace-extensions)
 (`spec/zone-link.md`).
 
@@ -11,8 +11,10 @@ server. It implements the `zone-link` 0.1.0 spec of
 - **The zone decides.** The site acts only for players who typed a code from
   the site in this zone (a *binding*), and every request is checked against
   this zone's own groups at that moment.
-- **Read-only for now.** The site can list arenas and read an arena's settings,
-  its map and its level files (LVZ). Nothing is written.
+- **Read, and with the scope `features`, feature bundles.** The site can list
+  arenas and read an arena's settings, its map and its level files (LVZ). With
+  `Scopes = read, features` it can also install, configure, update and remove
+  signed feature bundles (see [Feature bundles](#feature-bundles)).
 
 ## Setting it up
 
@@ -41,6 +43,30 @@ server. It implements the `zone-link` 0.1.0 spec of
    if the link is ever revoked the zone would try the dead code again.
 
 `?link` alone says how the link stands.
+
+## Feature bundles
+
+With `Scopes = read, features`, a player whose global group has
+`zonelink_features` can manage feature bundles from the site. The zone
+installs only bundles that are:
+
+- fetched from `[Features] Sources` (https origins; default
+  `https://subspacefoundation.com`), and
+- signed by a key in `[Features] Keys`.
+
+`Keys` is a comma-separated list of Ed25519 public keys, 64 hex digits each.
+When it is not set, the zone trusts the Foundation's feature-signing key, the
+one the official bundles on subspacefoundation.com are signed with:
+
+```ini
+[Features]
+Keys = acdb59af9c06a1dff83ebb60cc0e84ea889315a8454078b15c985de3b0d80aad
+```
+
+The example zone's `global.conf` lists it. To trust another publisher too,
+add their key after a comma. To trust only your own, replace the list. An
+empty `Keys =` trusts no one, so no bundle installs. An entry that is not a
+key is ignored, with a warning in the log.
 
 ## Players
 
