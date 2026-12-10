@@ -15,6 +15,9 @@
 //!   are a draw, which isn't rated.
 //! - **Substitutes** take over the lives left in the slot they fill.
 //!
+//! With `Lives = 0` and no time limit, no one is put out and time never runs
+//! out, so such a match ends only by a forfeit (or staff).
+//!
 //! The mode reports through the interface every mode uses:
 //! [`lifecycle::set_score`], [`lifecycle::set_lives`] and
 //! [`lifecycle::finish`].
