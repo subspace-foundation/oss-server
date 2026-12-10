@@ -233,8 +233,15 @@ async fn get<S: AsyncRead + AsyncWrite + Unpin>(
         body.extend_from_slice(&chunk[..n]);
     }
     let body = if chunked {
-        dechunk(&body)
-            .ok_or_else(|| FetchError::failed(format!("{host} sent a bad chunked body.")))?
+        match dechunk(&body) {
+            Chunked::Body(b) => b,
+            Chunked::TooBig => return Err(too_big()),
+            Chunked::Bad => {
+                return Err(FetchError::failed(format!(
+                    "{host} sent a bad chunked body."
+                )));
+            }
+        }
     } else {
         if let Some(l) = len {
             if body.len() < l {
@@ -256,31 +263,99 @@ fn too_big() -> FetchError {
     FetchError::failed("The archive is over 8 MiB.")
 }
 
-/// A chunked body's data, or `None` if it is cut short or malformed.
-fn dechunk(mut b: &[u8]) -> Option<Vec<u8>> {
+/// What a chunked body holds.
+#[derive(Debug, PartialEq, Eq)]
+enum Chunked {
+    Body(Vec<u8>),
+    /// Its chunks add up to more than [`MAX_BYTES`].
+    TooBig,
+    /// Cut short or malformed.
+    Bad,
+}
+
+/// A chunked body's data. A chunk size is checked against what is left of
+/// [`MAX_BYTES`] before any arithmetic on it: a size near `usize::MAX`
+/// is refused, never added to.
+fn dechunk(mut b: &[u8]) -> Chunked {
     let mut out = Vec::new();
     loop {
-        let line_end = b.windows(2).position(|w| w == b"\r\n")?;
-        let line = std::str::from_utf8(&b[..line_end]).ok()?;
-        let size = usize::from_str_radix(line.split(';').next()?.trim(), 16).ok()?;
+        let Some(line_end) = b.windows(2).position(|w| w == b"\r\n") else {
+            return Chunked::Bad;
+        };
+        let Some(size) = std::str::from_utf8(&b[..line_end])
+            .ok()
+            .and_then(|l| l.split(';').next())
+            .and_then(|s| u64::from_str_radix(s.trim(), 16).ok())
+        else {
+            return Chunked::Bad;
+        };
         b = &b[line_end + 2..];
         if size == 0 {
-            return Some(out);
+            return Chunked::Body(out);
         }
-        if b.len() < size + 2 || &b[size..size + 2] != b"\r\n" {
-            return None;
+        let size = match usize::try_from(size) {
+            Ok(n) if n <= MAX_BYTES - out.len() => n,
+            _ => return Chunked::TooBig,
+        };
+        let Some(end) = size.checked_add(2) else {
+            return Chunked::TooBig;
+        };
+        if b.len() < end || &b[size..end] != b"\r\n" {
+            return Chunked::Bad;
         }
         out.extend_from_slice(&b[..size]);
-        if out.len() > MAX_BYTES {
-            return Some(out);
-        }
-        b = &b[size + 2..];
+        b = &b[end..];
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_huge_chunk_size_is_too_big_not_a_panic() {
+        for size in [
+            "ffffffffffffffff",
+            "fffffffffffffffe",
+            "800001",
+            "ffffffffffffffffff",
+        ] {
+            let body = format!("{size}\r\nab\r\n0\r\n\r\n");
+            let got = dechunk(body.as_bytes());
+            assert!(
+                got == Chunked::TooBig || got == Chunked::Bad,
+                "{size}: {got:?}"
+            );
+        }
+        assert_eq!(dechunk(b"ffffffffffffffff\r\nab\r\n"), Chunked::TooBig);
+        // chunks that only together go over the cap
+        let half = MAX_BYTES / 2 + 1;
+        let mut body = Vec::new();
+        for _ in 0..2 {
+            body.extend_from_slice(format!("{half:x}\r\n").as_bytes());
+            body.extend(std::iter::repeat_n(b'x', half));
+            body.extend_from_slice(b"\r\n");
+        }
+        body.extend_from_slice(b"0\r\n\r\n");
+        assert_eq!(dechunk(&body), Chunked::TooBig);
+        assert_eq!(
+            dechunk(b"2\r\nab\r\n1;x=y\r\nc\r\n0\r\n\r\n"),
+            Chunked::Body(b"abc".to_vec())
+        );
+        assert_eq!(dechunk(b"2\r\nab"), Chunked::Bad);
+        assert_eq!(dechunk(b"zz\r\n"), Chunked::Bad);
+    }
+
+    #[tokio::test]
+    async fn a_server_sending_a_huge_chunk_size_is_refused() {
+        let (r, _) = answer(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nab\r\n0\r\n\r\n",
+        )
+        .await;
+        let e = r.err().expect("refused");
+        assert_eq!(e.code, "fetch_failed");
+        assert!(e.message.contains("8 MiB"), "{}", e.message);
+    }
 
     async fn answer(reply: &'static [u8]) -> (Result<Reply, FetchError>, String) {
         let (a, mut b) = tokio::io::duplex(1 << 20);

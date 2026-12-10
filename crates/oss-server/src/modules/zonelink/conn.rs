@@ -544,8 +544,7 @@ fn dispatch(
             args,
             in_flight: busy,
         };
-        tokio::spawn(async move {
-            serve::serve(link, req, emit).await;
+        serve::spawn(link, req, emit, move || {
             flight.fetch_sub(1, Ordering::SeqCst);
         });
         return;

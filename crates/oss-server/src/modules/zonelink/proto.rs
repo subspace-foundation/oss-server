@@ -200,6 +200,19 @@ fn is_error(e: &ErrorObj) -> bool {
         && b.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
 }
 
+/// The most characters an error's `message` has (zone-link, Errors).
+pub const MAX_MESSAGE: usize = 300;
+
+/// `s` held to [`MAX_MESSAGE`] characters, with an ellipsis if cut.
+fn cut(s: &str) -> String {
+    if s.chars().count() <= MAX_MESSAGE {
+        return s.to_owned();
+    }
+    let mut t: String = s.chars().take(MAX_MESSAGE - 1).collect();
+    t.push('…');
+    t
+}
+
 fn short(s: &str) -> bool {
     (1..=64).contains(&s.chars().count())
 }
@@ -262,9 +275,35 @@ impl Frame {
         }
     }
 
-    /// The frame as JSON text.
+    /// The frame as JSON text, with every error message held to
+    /// [`MAX_MESSAGE`] characters.
     pub fn to_text(&self) -> String {
-        serde_json::to_string(self).unwrap_or_default()
+        let long = |e: &ErrorObj| {
+            e.message.chars().count() > MAX_MESSAGE
+                || e.extra
+                    .get("check")
+                    .and_then(|c| c.get("message"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|m| m.chars().count() > MAX_MESSAGE)
+        };
+        let bounded;
+        let f = match self {
+            Frame::Res { error: Some(e), .. } | Frame::Error { error: e } if long(e) => {
+                let mut f = self.clone();
+                if let Frame::Res { error: Some(e), .. } | Frame::Error { error: e } = &mut f {
+                    e.message = cut(&e.message);
+                    if let Some(Value::String(m)) =
+                        e.extra.get_mut("check").and_then(|c| c.get_mut("message"))
+                    {
+                        *m = cut(m);
+                    }
+                }
+                bounded = f;
+                &bounded
+            }
+            _ => self,
+        };
+        serde_json::to_string(f).unwrap_or_default()
     }
 }
 
@@ -336,4 +375,44 @@ pub fn unhex32(s: &str) -> Option<[u8; 32]> {
         *o = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_messages_are_held_to_300_characters_on_the_wire() {
+        let url = format!("https://bundles.example/{}", "a/".repeat(1000));
+        let mut e = ErrorObj::new(
+            "source_denied",
+            format!("{url} is not from a source this zone fetches from."),
+        );
+        e.extra.insert(
+            "check".into(),
+            serde_json::json!({"code": "x", "where": "y", "message": "é".repeat(400)}),
+        );
+        for f in [
+            Frame::Res {
+                id: "r1".into(),
+                ok: None,
+                error: Some(e.clone()),
+            },
+            Frame::Error { error: e.clone() },
+        ] {
+            let v: Value = serde_json::from_str(&f.to_text()).expect("json");
+            let m = v["error"]["message"].as_str().expect("message");
+            assert_eq!(m.chars().count(), MAX_MESSAGE, "{m}");
+            assert!(m.ends_with('…'));
+            let c = v["error"]["check"]["message"].as_str().expect("check");
+            assert_eq!(c.chars().count(), MAX_MESSAGE);
+            assert_eq!(v["error"]["code"], "source_denied");
+            assert!(parse_frame(&f.to_text(), 1 << 20).is_ok());
+        }
+        // a short one is sent as it is
+        let f = Frame::Error {
+            error: ErrorObj::new("busy", "Another op is running."),
+        };
+        assert!(f.to_text().contains("\"Another op is running.\""));
+    }
 }

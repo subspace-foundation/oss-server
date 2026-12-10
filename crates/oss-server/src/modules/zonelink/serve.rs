@@ -198,6 +198,37 @@ fn install_of(a: &InstallArgs, bytes: Vec<u8>) -> Install {
     }
 }
 
+/// Runs [`serve`] on its own task and calls `release` when it has ended,
+/// however it ends: if the task panics or is cancelled, the request still
+/// gets a `res` (`internal`), so the site never waits on it and its
+/// in-flight slot is never lost.
+pub fn spawn(link: Link, req: Req, emit: Emit, release: impl FnOnce() + Send + 'static) {
+    struct Release<F: FnOnce()>(Option<F>);
+    impl<F: FnOnce()> Drop for Release<F> {
+        fn drop(&mut self) {
+            if let Some(f) = self.0.take() {
+                f();
+            }
+        }
+    }
+    let id = req.id.clone();
+    let inner = tokio::spawn(serve(link, req, emit.clone()));
+    tokio::spawn(async move {
+        let _release = Release(Some(release));
+        if let Err(e) = inner.await {
+            tracing::error!(target: "zonelink", id, "a feature op ended without an answer: {e}");
+            emit(Frame::Res {
+                id,
+                ok: None,
+                error: Some(ErrorObj::new(
+                    "internal",
+                    "The zone failed while answering; nothing more is known.",
+                )),
+            });
+        }
+    });
+}
+
 /// Answers one feature op: every frame goes to `emit`, the `res` last.
 pub async fn serve(link: Link, req: Req, emit: Emit) {
     let Req {
@@ -601,5 +632,65 @@ fn req_version(r: &Request) -> String {
         Request::Check(a) | Request::Install(a) => a.version.clone(),
         Request::Update { version, .. } => version.clone(),
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
+
+    /// A game thread whose handler panics.
+    struct Panics;
+
+    impl Game for Panics {
+        fn run(&self, _job: Job) -> bool {
+            panic!("a handler failed");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_panicking_handler_still_answers_and_frees_its_slot() {
+        let flight = Arc::new(AtomicUsize::new(1));
+        let frames = Arc::new(Mutex::new(Vec::new()));
+        let (done_tx, done_rx) = oneshot::channel();
+        let link = Link {
+            game: Arc::new(Panics),
+            scopes: vec!["features".into()],
+            bindings: BTreeMap::from([("b_op".into(), "Zone Op".into())]),
+            changing: Arc::default(),
+        };
+        let req = Req {
+            id: "r1".into(),
+            op: "list_features".into(),
+            binding: "b_op".into(),
+            args: Map::new(),
+            in_flight: 0,
+        };
+        let got = frames.clone();
+        let emit: Emit = Arc::new(move |f| got.lock().expect("lock").push(f));
+        let f = flight.clone();
+        spawn(link, req, emit, move || {
+            f.fetch_sub(1, Ordering::SeqCst);
+            let _ = done_tx.send(());
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), done_rx)
+            .await
+            .expect("released in time")
+            .expect("released");
+        assert_eq!(flight.load(Ordering::SeqCst), 0, "the slot is free");
+        let frames = frames.lock().expect("lock");
+        let [
+            Frame::Res {
+                id,
+                ok: None,
+                error: Some(e),
+            },
+        ] = &frames[..]
+        else {
+            panic!("expected one res, got {frames:?}");
+        };
+        assert_eq!((id.as_str(), e.code.as_str()), ("r1", "internal"));
     }
 }
