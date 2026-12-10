@@ -2,12 +2,13 @@
 
 The `arenaown` module lets players own an arena: they ask for one on a
 linked creator site, the zone makes it from a template, and the owner gets
-the group `arenaowner` in that arena, and only there. Staff decide on
+the group `arenaowner` in that arena, and only there, and may name a few
+co-moderators who look after it with them. Staff decide on
 requests, suspend, archive, revive and transfer arenas from the site, and
 an owner may change some of their arena from there (owner writes). It
 implements the arena ownership part of the `zone-link` 0.5.0 spec of
 [subspace-extensions](https://github.com/subspace-foundation/subspace-extensions)
-(`spec/zone-link.md`, "Arena ownership"); why the policy is what it is is in
+(`spec/zone-link.md`, "Arena ownership"), with co-moderators from 0.10.0; why the policy is what it is is in
 [ADR 0002](adr/0002-arena-ownership.md).
 
 ## Setting it up
@@ -27,7 +28,10 @@ implements the arena ownership part of the `zone-link` 0.5.0 spec of
    (`groupdef.dir/arenaowner`): it is what an owner may do in their arena,
    on top of the default group. Never give it `zonelink_features` or
    `zonelink_arenas`. The example zone gives it `managebots`, so an owner
-   may manage bots in their own arena ([Bots](bots.md)).
+   may manage bots in their own arena ([Bots](bots.md)). The
+   `[arenacomod]` group (`groupdef.dir/arenacomod`) is the same for the
+   arena's [co-moderators](#co-moderators); the example zone gives it
+   `managebots` too.
 5. Keep at least one template in `arena-templates/` (the example zone has
    `arena-templates/default/`). A template is an arena folder: the zone copies
    it whole to `arenas/<name>/` when an arena is made.
@@ -44,6 +48,7 @@ PerDay = 5
 Templates = default
 ArchiveAfterDays = 30
 Reserved =
+CoModsMax = 5
 ```
 
 | Key | Meaning |
@@ -54,8 +59,9 @@ Reserved =
 | `Templates` | Template folders in `arena-templates/`, comma-separated; the first is used when a request names none. |
 | `ArchiveAfterDays` | An active arena that nobody has entered for this many days, and that is empty, is archived. `0` never archives. |
 | `Reserved` | Names nobody may request, comma-separated, besides `admin`, `help`, `mod`, `pub`, `public`, `staff`, `sysop` and `zone`. |
+| `CoModsMax` | The most [co-moderators](#co-moderators) one arena may have, 0 to 16. `0`: owners name none. |
 
-Numbers are 0 to 65535. A value that isn't valid is replaced by its default,
+Numbers are 0 to 65535, and `CoModsMax` 0 to 16. A value that isn't valid is replaced by its default,
 and the zone logs a warning under `arenaown` when it starts. The policy is
 read again for each request, so a changed `global.conf` applies once the zone
 reloads it.
@@ -90,7 +96,33 @@ themselves; a suspended arena only staff can revive.
 
 The owner's group applies only while the record is active, and only in that
 arena. A line for the owner in that arena's section of `conf/staff.conf`
-comes first.
+comes first. The same goes for co-moderators and `arenacomod`.
+
+## Co-moderators
+
+An owner may name up to `CoModsMax` players the zone knows (ones who have
+logged in) to look after their arena with them (`add_arena_comod`, from the
+site). Staff with global `zonelink_arenas` may too. A co-moderator of an
+active arena:
+
+- has the group `arenacomod` in that arena, and only there;
+- may change its owner settings (`set_arena_settings`), its owner features'
+  settings (`set_arena_feature_settings`) and its bots (`list_bots`,
+  `set_bots`), see `arena_content` and read the arena's settings, map and
+  level files, under the same limits as the owner: `OwnerWrites`,
+  `OwnerSettings`, `[Features] OwnerList` and the arena's
+  `WritesPerMinute`;
+- may not upload a map, level files or a pack, install or remove features,
+  revive the arena, or name or remove other co-moderators.
+
+In any other state they have none of this. Each change a co-moderator makes
+is in the arena log with their name. The owner or staff remove a
+co-moderator with `remove_arena_comod`, and a co-moderator may remove
+themselves, in an active, suspended or archived arena; that is never held
+back by `WritesPerMinute`, while each `add_arena_comod` counts towards it.
+A transfer removes every co-moderator: the new owner names their own. Both
+ops are `changed` events in the log, with `what` `comods`. Being a
+co-moderator doesn't count towards `PerPlayer`.
 
 ## Where it is kept
 

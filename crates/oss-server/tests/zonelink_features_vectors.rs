@@ -1212,6 +1212,17 @@ fn owner_pack_feature_vectors() {
     run_all(cases, 1);
 }
 
+/// zone-link 0.10.0: a co-moderator changes an owner feature's settings
+/// (the other co-moderator cases run in zonelink_vectors).
+#[test]
+fn comod_feature_vectors() {
+    let cases: Vec<Value> = load("comods")
+        .into_iter()
+        .filter(|c| c["input"].get("installed").is_some())
+        .collect();
+    run_all(cases, 1);
+}
+
 fn run_all(cases: Vec<Value>, count: usize) {
     assert_eq!(cases.len(), count);
     let only = std::env::var("ZL_CASE").ok();

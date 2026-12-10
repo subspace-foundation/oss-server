@@ -30,6 +30,10 @@ pub const OPS: &[&str] = &[
     "arena_content",
 ];
 
+/// The owner writes a co-moderator of an active record may use as its
+/// owner does (zone-link 0.10.0): the others upload or decide.
+pub const COMOD_OPS: &[&str] = &["set_arena_settings", "arena_content"];
+
 /// The owner feature ops (zone-link 0.5.0), in the order of the spec's
 /// headings.
 pub const FEATURE_OPS: &[&str] = &[
@@ -479,10 +483,6 @@ pub trait OwnerWorld: ArenaWorld {
     fn content(&mut self, arena: &str) -> Option<Content>;
     /// The SHA-256 (hex) of the archive the zone serves under this name.
     fn served_pack(&mut self, archive: &str) -> Option<String>;
-    /// When owner writes were begun for the arena, in seconds.
-    fn begun(&mut self, arena: &str) -> Vec<u64>;
-    /// A write was begun for the arena now.
-    fn begin(&mut self, arena: &str, at: u64);
     /// Puts a checked change in place, all at once.
     fn apply(&mut self, arena: &str, change: &Change) -> Result<(), String>;
     /// The arena's owner feature entries (zone-link 0.5.0), by id.
@@ -791,7 +791,10 @@ pub fn begin(
         return done(err("not_found", "No arena of that name has a record."));
     };
     let staff = world.has_global_cap(&player, CAP_ARENAS);
-    if record.owner != player && !staff {
+    // since 0.10.0 a co-moderator of an active record changes its settings
+    // and reads its content as the owner does, and nothing else
+    let comod = COMOD_OPS.contains(&op) && record.comod_active(&player);
+    if record.owner != player && !staff && !comod {
         return done(err(
             "forbidden",
             "Only the arena's owner or staff may do that.",
@@ -1108,7 +1111,10 @@ pub fn begin_feature(
     let Some(record) = book.records.get(&name) else {
         return Err(fail("not_found", "No arena of that name has a record."));
     };
-    let owner = record.owner == player;
+    // since 0.10.0 a co-moderator of an active record changes feature
+    // settings as the owner does
+    let owner = record.owner == player
+        || (op == "set_arena_feature_settings" && record.comod_active(&player));
     let features = world.has_global_cap(&player, crate::modules::features::CAP_FEATURES);
     let may = if op == "remove_arena_feature" {
         owner || features || world.has_global_cap(&player, CAP_ARENAS)
@@ -1326,11 +1332,12 @@ pub fn finish(
     {
         return fail(err("wrong_state", "The arena stopped being active."));
     }
-    // the arena may have been transferred while this write fetched
+    // the arena may have been transferred, or the co-moderator removed,
+    // while this write fetched
     if book
         .records
         .get(&plan.arena)
-        .is_some_and(|r| r.owner != plan.player)
+        .is_some_and(|r| r.owner != plan.player && !r.comod_active(&plan.player))
         && !world.has_global_cap(&plan.player, CAP_ARENAS)
     {
         return fail(err(

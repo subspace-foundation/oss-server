@@ -21,6 +21,7 @@ fn load(name: &str) -> Vec<Value> {
         "arenas" => include_str!("vectors/extensions/zone-link/arenas.json"),
         "owner-packs" => include_str!("vectors/extensions/zone-link/owner-packs.json"),
         "bots" => include_str!("vectors/extensions/zone-link/bots.json"),
+        "comods" => include_str!("vectors/extensions/zone-link/comods.json"),
         _ => include_str!("vectors/extensions/zone-link/answer.json"),
     };
     let v: Value = serde_json::from_str(text).expect("json");
@@ -158,6 +159,8 @@ fn policy(i: &Value) -> Policy {
         "Templates" => get("templates"),
         "ArchiveAfterDays" => get("archive_after_days"),
         "Reserved" => get("reserved"),
+        "CoModsMax" => get("comods_max"),
+        "WritesPerMinute" => get("writes_per_minute"),
         _ => None,
     });
     policy
@@ -205,6 +208,12 @@ impl ArenaWorld for Model<'_> {
     fn now(&mut self) -> u64 {
         self.0["now"].as_u64().expect("now")
     }
+    // the read-only model counts nothing; the ops that count run on an
+    // OwnerModel or a BotModel
+    fn begun(&mut self, arena: &str) -> Vec<u64> {
+        serde_json::from_value(self.0["begun"][arena].clone()).unwrap_or_default()
+    }
+    fn begin(&mut self, _arena: &str, _at: u64) {}
 }
 
 impl ZoneView for Model<'_> {
@@ -420,6 +429,12 @@ impl ArenaWorld for OwnerModel<'_> {
     fn now(&mut self) -> u64 {
         self.m.now()
     }
+    fn begun(&mut self, arena: &str) -> Vec<u64> {
+        self.begun.get(arena).cloned().unwrap_or_default()
+    }
+    fn begin(&mut self, arena: &str, at: u64) {
+        self.begun.entry(arena.to_owned()).or_default().push(at);
+    }
 }
 
 impl OwnerWorld for OwnerModel<'_> {
@@ -430,12 +445,6 @@ impl OwnerWorld for OwnerModel<'_> {
         self.m.0["served_packs"][archive]
             .as_str()
             .map(str::to_owned)
-    }
-    fn begun(&mut self, arena: &str) -> Vec<u64> {
-        self.begun.get(arena).cloned().unwrap_or_default()
-    }
-    fn begin(&mut self, arena: &str, at: u64) {
-        self.begun.entry(arena.to_owned()).or_default().push(at);
     }
     fn apply(&mut self, arena: &str, change: &Change) -> Result<(), String> {
         let c = self.content.entry(arena.to_owned()).or_default();
@@ -767,6 +776,12 @@ impl ArenaWorld for BotModel<'_> {
     fn now(&mut self) -> u64 {
         self.m.now()
     }
+    fn begun(&mut self, arena: &str) -> Vec<u64> {
+        self.begun.get(arena).cloned().unwrap_or_default()
+    }
+    fn begin(&mut self, arena: &str, at: u64) {
+        self.begun.entry(arena.to_owned()).or_default().push(at);
+    }
 }
 
 impl BotWorld for BotModel<'_> {
@@ -822,12 +837,6 @@ impl BotWorld for BotModel<'_> {
     }
     fn name_known(&mut self, name: &str) -> bool {
         self.m.knows(name)
-    }
-    fn begun(&mut self, arena: &str) -> Vec<u64> {
-        self.begun.get(arena).cloned().unwrap_or_default()
-    }
-    fn begin(&mut self, arena: &str, at: u64) {
-        self.begun.entry(arena.to_owned()).or_default().push(at);
     }
     fn apply(&mut self, applied: &Applied) -> Result<(), ErrorObj> {
         self.after = Some(applied.clone());
@@ -942,4 +951,90 @@ fn bots_vectors() {
         failed.join("\n")
     );
     assert_eq!(ran, 115);
+}
+
+// ---- co-moderators (zone-link 0.10.0) ------------------------------------------
+
+/// An arena op as the harness runs it on a zone that counts the per-minute
+/// limit: `{"frames", "after": {"records", "events"}}`, `changed` frames only
+/// when the site reads them.
+fn arena_answer(i: &Value) -> Value {
+    let (id, op, binding, args) = req(i);
+    let scopes: Vec<String> = serde_json::from_value(i["scopes"].clone()).expect("scopes");
+    let in_flight = i["in_flight"].as_u64().unwrap_or(0) as usize;
+    let changes = i["arena_changes"].as_bool() == Some(true);
+    let mut b = book(i);
+    let mut w = OwnerModel::new(i);
+    let answer = arenas::answer(
+        &mut b,
+        &mut w,
+        &policy(i),
+        &scopes,
+        in_flight,
+        &id,
+        &op,
+        &binding,
+        &args,
+    );
+    let mut res = answer.res;
+    blank(&mut res);
+    let mut frames = vec![serde_json::to_value(res).expect("value")];
+    frames.extend(
+        answer
+            .events
+            .iter()
+            .filter(|e| changes || !e.is_change())
+            .map(|e| serde_json::to_value(b.frame(e)).expect("value")),
+    );
+    let records: Vec<&Record> = b.records.values().collect();
+    json!({
+        "frames": frames,
+        "after": { "records": records, "events": answer.events },
+    })
+}
+
+/// The co-moderator vectors: the two ops, the ops a co-mod may and may not
+/// use, `transfer_arena` and `list_my_arenas` with co-mods, and `comods` in
+/// `arena_event`'s record. The feature settings case runs in
+/// `zonelink_features_vectors`.
+#[test]
+fn comod_vectors() {
+    let cases = load("comods");
+    assert_eq!(cases.len(), 52);
+    let mut ran = 0;
+    let mut failed = Vec::new();
+    for c in &cases {
+        let i = &c["input"];
+        let op = i["request"]["op"].as_str().unwrap_or_default();
+        let got = match c["op"].as_str().expect("op") {
+            "parse_frame" => {
+                proto::parse_frame(i["text"].as_str().expect("text"), proto::MAX_FRAME)
+                    .map(|f| serde_json::to_value(f).expect("value"))
+                    .map_err(proto::FrameError::code)
+            }
+            _ if i.get("installed").is_some() => continue,
+            _ if writes::OPS.contains(&op) => Ok(owner_answer(i)),
+            _ if botops::OPS.contains(&op) => Ok(bots_answer(i)),
+            _ => Ok(arena_answer(i)),
+        };
+        if !matches(c, &got) {
+            failed.push(format!(
+                "{}\n  got: {}\n  want: {}",
+                c["id"],
+                match &got {
+                    Ok(v) => v.to_string(),
+                    Err(e) => format!("error {e}"),
+                },
+                c["expect"]
+            ));
+        }
+        ran += 1;
+    }
+    assert!(
+        failed.is_empty(),
+        "{} of {ran} failed:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+    assert_eq!(ran, 52 - 1, "the feature settings case runs elsewhere");
 }

@@ -1,0 +1,7 @@
+; What a co-moderator of an owned arena may do there, besides the default
+; group's capabilities. The group applies only in that arena, while its
+; record is active. The owner names co-moderators from the linked site.
+; Never add zonelink_features or zonelink_arenas.
+
+; add, change and remove bots in that arena (module bots)
+managebots

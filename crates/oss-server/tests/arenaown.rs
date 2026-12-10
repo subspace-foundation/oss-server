@@ -3,7 +3,8 @@
 //! rules, the arena made from its template, the owner's group confined to
 //! their arena, archive and revive (by staff, by the owner, and by the
 //! zone after `ArchiveAfterDays`), suspend with players sent out and kept
-//! out, transfer, the log and what is saved, and catching a site up.
+//! out, transfer, the log and what is saved, and catching a site up; and
+//! co-moderators (0.10.0): their group, its limits and what is kept.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -65,7 +66,7 @@ fn zone_dir(arenas: &str) -> PathBuf {
     );
     w(
         "conf/groupdef.conf",
-        b"[default]\ncmd_go\n[arenaowner]\ncmd_go\ncmd_owner_thing\n[sysop]\ncmd_go\nzonelink_arenas\n[mod]\ncmd_go\ncmd_mod_thing\n",
+        b"[default]\ncmd_go\n[arenaowner]\ncmd_go\ncmd_owner_thing\n[arenacomod]\ncmd_go\ncmd_comod_thing\n[sysop]\ncmd_go\nzonelink_arenas\n[mod]\ncmd_go\ncmd_mod_thing\n",
     );
     w(
         "conf/staff.conf",
@@ -846,4 +847,122 @@ fn an_event_carries_the_record_as_it_is_after_a_decline_and_a_new_request() {
                    "pitch": "a place to duel", "reason": null})
         );
     }
+}
+
+// ---- co-moderators (zone-link 0.10.0) ------------------------------------------
+
+#[test]
+fn a_comod_has_their_group_in_that_arena_while_it_is_active() {
+    let mut t = T::new("");
+    t.request("b_alice", "duel");
+    let (res, events) = t.op(
+        "b_alice",
+        "add_arena_comod",
+        json!({"name": "duel", "player": "Carol"}),
+    );
+    assert_eq!(res["ok"]["arena"]["comods"], json!(["carol"]));
+    assert_eq!(kinds(&events), ["changed"]);
+    assert_eq!(events[0].by.as_deref(), Some("alice"));
+    assert!(t.may("Carol", "duel", "cmd_comod_thing"));
+    assert!(
+        !t.may("Carol", "duel", "cmd_owner_thing"),
+        "not the owner's"
+    );
+    assert!(!t.may("Carol", "taken", "cmd_comod_thing"), "another arena");
+    assert!(
+        !t.may("Carol", "duel", "zonelink_arenas"),
+        "never staff caps"
+    );
+    assert!(
+        t.may("Alice", "duel", "cmd_owner_thing"),
+        "the owner keeps theirs"
+    );
+    // a co-mod names no one
+    assert_eq!(
+        t.err(
+            "b_carol",
+            "add_arena_comod",
+            json!({"name": "duel", "player": "Bob"})
+        )["code"],
+        "forbidden"
+    );
+    // the group where they stand, while the record is active
+    let carol = t.join("Carol", "duel");
+    let has = |t: &mut T, p: PlayerId| {
+        let cm = t.zone.iface::<dyn Capabilities>().expect("capman");
+        cm.has_capability(&mut t.zone, p, "cmd_comod_thing")
+    };
+    assert!(has(&mut t, carol));
+    t.ok(
+        "b_op",
+        "suspend_arena",
+        json!({"name": "duel", "reason": "a rude map"}),
+    );
+    assert!(!t.may("Carol", "duel", "cmd_comod_thing"), "suspended");
+    t.ok("b_op", "revive_arena", json!({"name": "duel"}));
+    assert!(t.may("Carol", "duel", "cmd_comod_thing"));
+    // stepping down takes it away where they stand
+    let carol = t.join("Carol", "duel");
+    assert!(has(&mut t, carol));
+    let (res, events) = t.op(
+        "b_carol",
+        "remove_arena_comod",
+        json!({"name": "duel", "player": "carol"}),
+    );
+    assert!(res["ok"]["arena"].get("comods").is_none(), "{res}");
+    assert_eq!(
+        events[0].change,
+        Some(json!({"what": "comods", "removed": "carol"}))
+    );
+    assert!(!has(&mut t, carol));
+}
+
+#[test]
+fn a_transfer_takes_the_comods_group_away() {
+    let mut t = T::new("");
+    t.request("b_alice", "duel");
+    t.ok(
+        "b_alice",
+        "add_arena_comod",
+        json!({"name": "duel", "player": "Carol"}),
+    );
+    let carol = t.join("Carol", "duel");
+    t.ok(
+        "b_op",
+        "transfer_arena",
+        json!({"name": "duel", "to": "Bob"}),
+    );
+    let cm = t.zone.iface::<dyn Capabilities>().expect("capman");
+    assert!(!cm.has_capability(&mut t.zone, carol, "cmd_comod_thing"));
+    let status = t.ok("b_bob", "arena_status", json!({"name": "duel"}));
+    assert!(status["arena"].get("comods").is_none(), "{status}");
+}
+
+#[test]
+fn comods_max_limits_and_comods_are_kept() {
+    let mut t = T::new("CoModsMax = 1");
+    t.request("b_alice", "duel");
+    t.ok(
+        "b_alice",
+        "add_arena_comod",
+        json!({"name": "duel", "player": "Bob"}),
+    );
+    let e = t.err(
+        "b_alice",
+        "add_arena_comod",
+        json!({"name": "duel", "player": "Carol"}),
+    );
+    assert_eq!(
+        (e["code"].as_str(), e["limit"].as_str()),
+        (Some("limit_reached"), Some("comods"))
+    );
+    let helping = t.ok("b_bob", "list_my_arenas", json!({}));
+    assert_eq!(helping["arenas"], json!([]));
+    assert_eq!(helping["helping"][0]["name"], "duel");
+    // the record keeps them over a restart
+    let dir = t.dir.clone();
+    t.keep = true;
+    drop(t);
+    let mut again = T::open(dir);
+    assert!(again.may("Bob", "duel", "cmd_comod_thing"));
 }

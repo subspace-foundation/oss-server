@@ -1,6 +1,6 @@
 //! Arena ownership (zone-link 0.3.0 and 0.3.1, scope `arenas`): the policy,
-//! requestable names, records, the public arena log, the arena ops and
-//! catching a site up after `ready`. Pure: the zone's side of it comes
+//! requestable names, records, the public arena log, the arena ops (since
+//! 0.10.0 with co-moderators) and catching a site up after `ready`. Pure: the zone's side of it comes
 //! through [`ArenaWorld`], so the conformance vectors drive the same code
 //! with a model zone. `modules::arenaown` keeps the records and log and
 //! carries out what they mean in the zone.
@@ -35,6 +35,8 @@ pub const OPS: &[&str] = &[
     "archive_arena",
     "revive_arena",
     "transfer_arena",
+    "add_arena_comod",
+    "remove_arena_comod",
 ];
 
 /// The scope of the arena ops.
@@ -43,6 +45,10 @@ pub const SCOPE: &str = "arenas";
 pub const CAP_ARENAS: &str = "zonelink_arenas";
 /// The group an active arena's owner gets in that arena.
 pub const OWNER_GROUP: &str = "arenaowner";
+/// The group an active arena's co-moderators get in that arena (0.10.0).
+pub const COMOD_GROUP: &str = "arenacomod";
+/// The highest `CoModsMax`, and the most co-moderators a record lists.
+pub const MAX_COMODS: usize = 16;
 /// Names nobody may request, whatever the policy says.
 pub const BUILT_IN_RESERVED: &[&str] = &[
     "admin", "help", "mod", "pub", "public", "staff", "sysop", "zone",
@@ -131,6 +137,12 @@ pub struct Policy {
     pub archive_after_days: u32,
     /// `Reserved`, besides [`BUILT_IN_RESERVED`].
     pub reserved: Vec<String>,
+    /// `CoModsMax` (0.10.0): the most co-moderators one arena may have.
+    pub comods_max: u32,
+    /// `WritesPerMinute`, which `add_arena_comod` counts towards with the
+    /// owner writes; [`OwnerPolicy`](super::writes::OwnerPolicy) reads and
+    /// warns about it.
+    pub writes_per_minute: u32,
 }
 
 impl Default for Policy {
@@ -142,6 +154,8 @@ impl Default for Policy {
             templates: vec!["default".into()],
             archive_after_days: 30,
             reserved: Vec::new(),
+            comods_max: 5,
+            writes_per_minute: 20,
         }
     }
 }
@@ -178,6 +192,24 @@ impl Policy {
         let per_player = num("PerPlayer", d.per_player);
         let per_day = num("PerDay", d.per_day);
         let archive_after_days = num("ArchiveAfterDays", d.archive_after_days);
+        let comods_max = match get("CoModsMax") {
+            None => d.comods_max,
+            Some(v) => match v.trim().parse::<u32>() {
+                Ok(n) if n as usize <= MAX_COMODS => n,
+                _ => {
+                    warn.push(format!(
+                        "Arenas:CoModsMax {v:?} is not a whole number from 0 to {MAX_COMODS}: using {}",
+                        d.comods_max
+                    ));
+                    d.comods_max
+                }
+            },
+        };
+        // its warning is the owner policy's
+        let writes_per_minute = get("WritesPerMinute")
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|&n| n <= 65535)
+            .unwrap_or(d.writes_per_minute);
         let mut names = |key: &str, default: &[String]| match get(key) {
             None => default.to_vec(),
             Some(v) => {
@@ -206,6 +238,8 @@ impl Policy {
                 templates,
                 archive_after_days,
                 reserved,
+                comods_max,
+                writes_per_minute,
             },
             warn,
         )
@@ -229,6 +263,7 @@ impl Policy {
             "templates": self.templates,
             "owner_may": if owner_listed { "listed" } else { "none" },
             "owner_list": list,
+            "comods_max": self.comods_max,
         })
     }
 }
@@ -331,16 +366,42 @@ pub struct Record {
     /// suspended.
     #[serde(deserialize_with = "nullable")]
     pub reason: Option<String>,
+    /// Since 0.10.0: the co-moderators, in lower case, in the order they
+    /// were added; `None` (left out) when there are none, never empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comods: Option<Vec<String>>,
 }
 
 impl Record {
     /// Whether every member is in range (`arena_event`'s `record`).
     pub fn valid(&self) -> bool {
+        let comods_ok = self.comods.as_ref().is_none_or(|c| {
+            (1..=MAX_COMODS).contains(&c.len())
+                && c.iter().all(|n| is_log_name(n))
+                && c.iter().enumerate().all(|(i, n)| !c[..i].contains(n))
+        });
         is_requestable(&self.name)
             && is_log_name(&self.owner)
             && is_requestable(&self.template)
             && is_line(&self.pitch)
             && self.reason.as_deref().is_none_or(is_short)
+            && comods_ok
+    }
+
+    /// The co-moderators, in lower case.
+    pub fn comods(&self) -> &[String] {
+        self.comods.as_deref().unwrap_or_default()
+    }
+
+    /// Whether `player` (any case) is one of the co-moderators.
+    pub fn is_comod(&self, player: &str) -> bool {
+        self.comods().iter().any(|c| c.eq_ignore_ascii_case(player))
+    }
+
+    /// Whether `player` (any case) is a co-moderator and the record is
+    /// active: the only state a co-moderator's rights hold in.
+    pub fn comod_active(&self, player: &str) -> bool {
+        self.state == State::Active && self.is_comod(player)
     }
 }
 
@@ -378,6 +439,8 @@ pub const CHANGES: &[&str] = &[
     "feature_installed",
     "feature_settings",
     "feature_removed",
+    "bots",
+    "comods",
 ];
 
 /// A `changed` event's `what`: since 0.6.0 open, any string of 1–32
@@ -472,6 +535,14 @@ impl Book {
         });
     }
 
+    /// Appends a `changed` event by `by` with `change`.
+    fn append_change(&mut self, at: u64, name: &str, by: &str, change: Value) {
+        self.append(at, name, Kind::Changed, Some(by), None);
+        if let Some(e) = self.log.last_mut() {
+            e.change = Some(change);
+        }
+    }
+
     /// Archives an active arena as the zone (`by` null), for
     /// `ArchiveAfterDays`; gives the event.
     pub fn archive_by_zone(&mut self, name: &str, at: u64) -> Option<Event> {
@@ -526,6 +597,12 @@ pub trait ArenaWorld {
     fn knows(&mut self, name: &str) -> bool;
     /// Seconds since 1970-01-01 UTC.
     fn now(&mut self) -> u64;
+    /// When owner writes, owner feature ops, `set_bots` and
+    /// `add_arena_comod` were begun for the arena (`WritesPerMinute`), in
+    /// seconds.
+    fn begun(&mut self, arena: &str) -> Vec<u64>;
+    /// One was begun for the arena now.
+    fn begin(&mut self, arena: &str, at: u64);
     /// Makes the arena of a record that becomes active from its template.
     fn create(&mut self, record: &Record) -> Result<(), String> {
         let _ = record;
@@ -557,6 +634,7 @@ fn takes(op: &str) -> &'static [(&'static str, bool)] {
         "arena_log" => &[("name", false), ("after", false), ("with_changes", false)],
         "decline_arena" | "suspend_arena" => &[("name", true), ("reason", true)],
         "transfer_arena" => &[("name", true), ("to", true)],
+        "add_arena_comod" | "remove_arena_comod" => &[("name", true), ("player", true)],
         _ => &[],
     }
 }
@@ -567,6 +645,7 @@ struct Args {
     template: Option<String>,
     reason: Option<String>,
     to: Option<String>,
+    player: Option<String>,
     after: u64,
     with_changes: bool,
 }
@@ -593,16 +672,15 @@ fn parse_args(op: &str, policy: &Policy, args: &Map<String, Value>) -> Option<Ar
     };
     let pitch = line("pitch")?;
     let reason = line("reason")?;
-    let to = match s("to") {
-        None => None,
+    let name_arg = |k: &str| match s(k) {
+        None => Some(None),
         Some(v) => {
             let v = v?;
-            if !super::proto::is_name(&v) {
-                return None;
-            }
-            Some(v)
+            super::proto::is_name(&v).then_some(Some(v))
         }
     };
+    let to = name_arg("to")?;
+    let player = name_arg("player")?;
     let template = match s("template") {
         None if op == "request_arena" => Some(policy.templates.first()?.clone()),
         None => None,
@@ -626,9 +704,24 @@ fn parse_args(op: &str, policy: &Policy, args: &Map<String, Value>) -> Option<Ar
         template,
         reason,
         to,
+        player,
         after,
         with_changes,
     })
+}
+
+/// A `limit_reached` answer for the policy limit `which`.
+fn limit_fail(id: &str, msg: &str, which: &str) -> Answer {
+    let mut e = ErrorObj::new("limit_reached", msg);
+    e.extra.insert("limit".into(), which.into());
+    Answer {
+        res: Frame::Res {
+            id: id.to_owned(),
+            ok: None,
+            error: Some(e),
+        },
+        events: Vec::new(),
+    }
 }
 
 /// Answers one arena op, in the spec's order of checks, changing `book` as
@@ -681,6 +774,19 @@ pub fn answer(
     if is_staff && !world.has_global_cap(&player, CAP_ARENAS) {
         return fail("forbidden", "Only the zone's staff may do that.");
     }
+    if matches!(op, "add_arena_comod" | "remove_arena_comod") {
+        let r = &book.records[&name];
+        let named = a.player.as_deref().unwrap_or_default();
+        let may = r.owner == player
+            || world.has_global_cap(&player, CAP_ARENAS)
+            || (op == "remove_arena_comod" && named.eq_ignore_ascii_case(&player));
+        if !may {
+            return fail(
+                "forbidden",
+                "Only the arena's owner or staff may change its co-moderators.",
+            );
+        }
+    }
     if op == "revive_arena" && !world.has_global_cap(&player, CAP_ARENAS) {
         let r = &book.records[&name];
         if !(r.owner == player && r.state == State::Archived) {
@@ -732,6 +838,7 @@ pub fn answer(
                 template: a.template.clone().unwrap_or_default(),
                 pitch: a.pitch.clone().unwrap_or_default(),
                 reason: None,
+                comods: None,
             };
             if policy.mode == Mode::Auto {
                 let active = Record {
@@ -758,7 +865,16 @@ pub fn answer(
                 .values()
                 .filter(|r| r.owner == player)
                 .collect();
-            json!({ "arenas": mine })
+            let helping: Vec<&Record> = book
+                .records
+                .values()
+                .filter(|r| r.is_comod(&player))
+                .collect();
+            if helping.is_empty() {
+                json!({ "arenas": mine })
+            } else {
+                json!({ "arenas": mine, "helping": helping })
+            }
         }
         "arena_log" => {
             let events: Vec<&Event> = book
@@ -851,6 +967,87 @@ pub fn answer(
             book.append(now, &name, Kind::Revived, Some(&player), None);
             record(book, &name)
         }
+        "add_arena_comod" => {
+            let who = a.player.clone().unwrap_or_default().to_ascii_lowercase();
+            let r = &book.records[&name];
+            // 1. the record is active
+            if r.state != State::Active {
+                return fail(
+                    "wrong_state",
+                    "Only an active arena can gain co-moderators.",
+                );
+            }
+            // 2. the per-minute limit, shared with the owner writes; begun
+            // once it passes
+            let recent = world
+                .begun(&name)
+                .into_iter()
+                .filter(|&t| t + 60 > now)
+                .count();
+            if recent >= policy.writes_per_minute as usize {
+                return limit_fail(
+                    id,
+                    "Too many changes to this arena in a minute; try again soon.",
+                    "per_minute",
+                );
+            }
+            world.begin(&name, now);
+            // 3. not the owner nor a co-moderator already
+            if r.owner == who || r.is_comod(&who) {
+                return fail(
+                    "wrong_state",
+                    "They already own or help look after this arena.",
+                );
+            }
+            // 4. a player the zone knows
+            if !world.knows(&who) {
+                return fail("unknown_player", "This zone knows no player of that name.");
+            }
+            // 5. room for one more
+            if r.comods().len() >= policy.comods_max as usize {
+                return limit_fail(
+                    id,
+                    "This arena has as many co-moderators as it may.",
+                    "comods",
+                );
+            }
+            let r = book.records.get_mut(&name).expect("record");
+            r.comods.get_or_insert_with(Vec::new).push(who.clone());
+            book.append_change(
+                now,
+                &name,
+                &player,
+                json!({ "what": "comods", "added": who }),
+            );
+            record(book, &name)
+        }
+        "remove_arena_comod" => {
+            let who = a.player.clone().unwrap_or_default().to_ascii_lowercase();
+            let r = &book.records[&name];
+            if !matches!(r.state, State::Active | State::Suspended | State::Archived) {
+                return fail(
+                    "wrong_state",
+                    "That arena's co-moderators can't be changed now.",
+                );
+            }
+            if !r.is_comod(&who) {
+                return fail("not_comod", "They aren't a co-moderator of this arena.");
+            }
+            let r = book.records.get_mut(&name).expect("record");
+            if let Some(c) = &mut r.comods {
+                c.retain(|n| *n != who);
+                if c.is_empty() {
+                    r.comods = None;
+                }
+            }
+            book.append_change(
+                now,
+                &name,
+                &player,
+                json!({ "what": "comods", "removed": who }),
+            );
+            record(book, &name)
+        }
         _ => {
             // transfer_arena
             let to = a.to.clone().unwrap_or_default().to_ascii_lowercase();
@@ -862,18 +1059,13 @@ pub fn answer(
                 return fail("unknown_player", "This zone knows no player of that name.");
             }
             if book.owned(&to) >= policy.per_player as usize {
-                let mut e = ErrorObj::new("limit_reached", "They own as many arenas as they may.");
-                e.extra.insert("limit".into(), "per_player".into());
-                return Answer {
-                    res: Frame::Res {
-                        id: id.to_owned(),
-                        ok: None,
-                        error: Some(e),
-                    },
-                    events: Vec::new(),
-                };
+                return limit_fail(id, "They own as many arenas as they may.", "per_player");
             }
-            book.records.get_mut(&name).expect("record").owner = to;
+            // since 0.10.0 the co-moderators go with the old owner: the new
+            // owner names their own
+            let r = book.records.get_mut(&name).expect("record");
+            r.owner = to;
+            r.comods = None;
             book.append(now, &name, Kind::Transferred, Some(&player), None);
             record(book, &name)
         }
@@ -942,5 +1134,18 @@ mod tests {
         assert_eq!(p.per_day, 5);
         assert_eq!(p.templates, ["race", "default"]);
         assert_eq!(warn.len(), 3, "{warn:?}");
+    }
+
+    #[test]
+    fn comods_max_is_0_to_16() {
+        let max = |v: &str| {
+            let v = v.to_owned();
+            Policy::from_settings(move |k| (k == "CoModsMax").then(|| v.clone()))
+        };
+        assert_eq!(max("16").0.comods_max, 16);
+        assert_eq!(max("0").0.comods_max, 0);
+        let (p, warn) = max("17");
+        assert_eq!((p.comods_max, warn.len()), (5, 1));
+        assert_eq!(Policy::default().comods_max, 5);
     }
 }

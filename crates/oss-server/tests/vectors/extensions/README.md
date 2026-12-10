@@ -138,3 +138,10 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   bundles; `tests/packsettings_zone_keys.rs` runs the second through
   `oss_server::modules::packsettings::apply_zone_write`. Both check the
   case counts.
+- `zone-link/comods.json`, and `answer.json`, `arenas.json` and `bots.json`
+  again (copied at commit `2058b1cdd5e662f005fc7e40b3be835be5f337fa`,
+  zone-link 0.10.0): arena co-moderators, `add_arena_comod` and
+  `remove_arena_comod` in `zone_info`'s `ops`, and `comods_max`.
+  `tests/zonelink_vectors.rs` runs the co-moderator cases and
+  `tests/zonelink_features_vectors.rs` the feature settings one; both check
+  the case counts.

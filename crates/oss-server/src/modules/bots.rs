@@ -1419,6 +1419,30 @@ impl ArenaWorld for LinkBots<'_> {
     fn now(&mut self) -> u64 {
         self.w.now()
     }
+
+    fn begun(&mut self, arena: &str) -> Vec<u64> {
+        let zone = &mut *self.w.zone;
+        super::arenaown::begun_times(zone, arena).unwrap_or_else(|| {
+            zone.res
+                .get::<LinkBegun>()
+                .and_then(|b| b.0.get(arena).cloned())
+                .unwrap_or_default()
+        })
+    }
+
+    fn begin(&mut self, arena: &str, at: u64) {
+        let zone = &mut *self.w.zone;
+        if !super::arenaown::note_begun(zone, arena, at) {
+            let times = zone
+                .res
+                .get_or_default::<LinkBegun>()
+                .0
+                .entry(arena.to_owned())
+                .or_default();
+            times.retain(|&t| t + 60 > at);
+            times.push(at);
+        }
+    }
 }
 
 impl BotWorld for LinkBots<'_> {
@@ -1490,30 +1514,6 @@ impl BotWorld for LinkBots<'_> {
 
     fn name_known(&mut self, name: &str) -> bool {
         self.w.knows(name) || super::auth_file::has_user(self.w.zone, name)
-    }
-
-    fn begun(&mut self, arena: &str) -> Vec<u64> {
-        let zone = &mut *self.w.zone;
-        super::arenaown::begun_times(zone, arena).unwrap_or_else(|| {
-            zone.res
-                .get::<LinkBegun>()
-                .and_then(|b| b.0.get(arena).cloned())
-                .unwrap_or_default()
-        })
-    }
-
-    fn begin(&mut self, arena: &str, at: u64) {
-        let zone = &mut *self.w.zone;
-        if !super::arenaown::note_begun(zone, arena, at) {
-            let times = zone
-                .res
-                .get_or_default::<LinkBegun>()
-                .0
-                .entry(arena.to_owned())
-                .or_default();
-            times.retain(|&t| t + 60 > at);
-            times.push(at);
-        }
     }
 
     fn apply(&mut self, applied: &botops::Applied) -> Result<(), ErrorObj> {

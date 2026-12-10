@@ -120,6 +120,12 @@ pub trait ZoneView {
         let _ = (player, arena);
         false
     }
+    /// Whether `player` is a co-moderator of `arena` and its record is
+    /// active (zone-link 0.10.0).
+    fn helps_active(&mut self, player: &str, arena: &str) -> bool {
+        let _ = (player, arena);
+        false
+    }
     /// Whether `player` owns an arena whose record is active.
     fn owns_any_active(&mut self, player: &str) -> bool {
         let _ = player;
@@ -196,8 +202,12 @@ pub fn answer(
         if !view.arena_exists(&a) {
             return fail("not_found", "No such arena.");
         }
-        // since 0.4.0 an owner reads their own active arena too
-        if !may_edit(view, &player, &a) && !view.owns_active(&player, &a) {
+        // since 0.4.0 an owner reads their own active arena too, and since
+        // 0.10.0 its co-moderators
+        if !may_edit(view, &player, &a)
+            && !view.owns_active(&player, &a)
+            && !view.helps_active(&player, &a)
+        {
             return fail("forbidden", "You may not open this arena.");
         }
         a

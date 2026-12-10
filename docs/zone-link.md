@@ -5,7 +5,8 @@ look at, and change, their arenas without logging in to the server. It
 implements the `zone-link` 0.5.0 spec of
 [subspace-extensions](https://github.com/subspace-foundation/subspace-extensions)
 (`spec/zone-link.md`), with the bot ops of 0.6.0 (`list_bots`, `set_bots`),
-`zone_info`'s `play_url` from 0.7.0 and owner pack ids from 0.8.0.
+`zone_info`'s `play_url` from 0.7.0, owner pack ids from 0.8.0 and
+arena co-moderators from 0.10.0.
 
 - **The zone dials out.** It opens a WebSocket (`wss://`) to the site and keeps
   it open. The zone opens no port and works behind NAT.
@@ -211,6 +212,11 @@ and read their own arena's settings, map and level files as if they had
 `zonelink_arena` there. `set_arena_pack` is refused for now: owner packs are
 not offered yet. See [Owner writes](arenaown.md#owner-writes).
 
+The owner, or staff, may also name co-moderators (`add_arena_comod`,
+`remove_arena_comod`), who change the arena's settings, feature settings and
+bots as the owner does, and nothing else. See
+[Co-moderators](arenaown.md#co-moderators).
+
 ### Bots
 
 On a zone that runs the [bots](bots.md) module, the site can see and manage
@@ -220,7 +226,7 @@ match sizes and placement, and the same bots, which players in the arena
 holding the pack see at once. A zone without the module leaves them out of
 `hello` and answers `unknown_op`.
 
-- **Who may.** The owner of an active arena, in that arena only (`set_bots`
+- **Who may.** The owner of an active arena and its co-moderators, in that arena only (`set_bots`
   also needs `bots` in `[Arenas] OwnerWrites`), and staff whose global group
   has `zonelink_arenas`, in any arena that exists, owned or not. Arena groups
   never count, and neither does `managebots`: a right in the game is not a

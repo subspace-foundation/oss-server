@@ -87,7 +87,7 @@ enum Source {
     Global,
     Arena,
     Temp,
-    /// The owner of the arena's active record (`arenaown`).
+    /// The owner or a co-moderator of the arena's active record (`arenaown`).
     Owner,
 }
 
@@ -146,6 +146,15 @@ fn compute_group(zone: &mut Zone, player: PlayerId, arena: Option<ArenaId>) -> G
     {
         return GroupData {
             group: super::zonelink::arenas::OWNER_GROUP.to_owned(),
+            source: Source::Owner,
+        };
+    }
+    // and its co-moderators (zone-link 0.10.0), on the same terms
+    if let Some(b) = base.as_deref()
+        && super::arenaown::helps_active(zone, &name, b)
+    {
+        return GroupData {
+            group: super::zonelink::arenas::COMOD_GROUP.to_owned(),
             source: Source::Owner,
         };
     }
@@ -259,6 +268,9 @@ impl Capabilities for CapMan {
             Some(g) => g.to_owned(),
             None if super::arenaown::owns_active(zone, name, arena_base) => {
                 super::zonelink::arenas::OWNER_GROUP.to_owned()
+            }
+            None if super::arenaown::helps_active(zone, name, arena_base) => {
+                super::zonelink::arenas::COMOD_GROUP.to_owned()
             }
             None => staff
                 .as_ref()
