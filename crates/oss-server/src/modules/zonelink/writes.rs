@@ -12,14 +12,11 @@
 //!    the record checked again, the pack's conflicts, then the write and its
 //!    `changed` event.
 
-use std::collections::BTreeMap;
 use std::io::Read;
 
 use serde_json::{Map, Value, json};
 
-use super::arenas::{
-    self, ArenaWorld, Book, CAP_ARENAS, Event, Kind, SCOPE, State, is_requestable,
-};
+use super::arenas::{self, ArenaWorld, Book, CAP_ARENAS, Event, Kind, SCOPE, State};
 use super::proto::{ErrorObj, Frame};
 
 /// The owner writes and `arena_content`, in the order of the spec's headings.
@@ -382,7 +379,7 @@ fn inflates_to(data: &[u8], len: u64) -> bool {
 }
 
 /// A file as `arena_content` shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileInfo {
     pub name: String,
     pub size: u64,
@@ -405,7 +402,7 @@ impl FileInfo {
 }
 
 /// An owner pack.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PackInfo {
     pub id: String,
     pub version: String,
@@ -1180,21 +1177,6 @@ pub fn finish(
         },
         events: vec![event],
     }
-}
-
-/// Whether the op is an owner write or `arena_content`.
-pub fn is_owner_op(op: &str) -> bool {
-    OPS.contains(&op)
-}
-
-/// Whether a record's name is fine for the files an owner write names.
-pub fn usable(name: &str) -> bool {
-    is_requestable(name)
-}
-
-/// Owner files' names (for `LevelFiles` order and listing) by name.
-pub fn by_name(files: &[FileInfo]) -> BTreeMap<String, FileInfo> {
-    files.iter().map(|f| (f.name.clone(), f.clone())).collect()
 }
 
 #[cfg(test)]
