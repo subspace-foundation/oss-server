@@ -1,7 +1,7 @@
 //! A match from "found" to its end: arriving, the ready check, the
 //! countdown, play, lag-outs, substitutes and the result.
 
-use super::queue::{self, DEFAULT_SPEC_FREQ, MAX_FREQ, after, st, tell};
+use super::queue::{self, DEFAULT_SPEC_FREQ, MAX_FREQ, after, say, st, tell};
 use super::{
     EndReason, HoldKind, MatchEnd, MatchId, MatchInfo, MatchResult, Outcome, Played, Status, Team,
     Waiting,
@@ -275,7 +275,7 @@ pub(crate) fn create(zone: &mut Zone, qi: usize, teams: Vec<Vec<Waiting>>) -> bo
                 arrive / TICKS_PER_SECOND
             )
         };
-        tell(zone, p, &text);
+        say(zone, p, &text);
     }
     arrivals(zone, id);
     super::emit(zone, |e, z| e.match_changed(z, id));
@@ -472,7 +472,7 @@ fn fall_through(zone: &mut Zone, id: MatchId, bad: &[String], why: &str) {
         } else {
             format!("Match {id} cancelled: {who} {why}. You're back in the queue.")
         };
-        tell(zone, *p, &text);
+        say(zone, *p, &text);
     }
     let end = MatchEnd {
         id,
@@ -819,7 +819,7 @@ pub fn sub(zone: &mut Zone, player: PlayerId, only: Option<MatchId>) -> Outcome 
         && let Some(old) = vacate(zone, id, t, i, lagged)
     {
         spec(zone, old);
-        tell(
+        say(
             zone,
             old,
             &format!("{name} took your slot. Thanks for playing."),
@@ -1164,7 +1164,7 @@ fn on_gone(zone: &mut Zone, player: PlayerId, how: Gone) {
                 s.arrived = false;
                 s.parked = true;
             }
-            tell(
+            say(
                 zone,
                 player,
                 "Take a ship to join your match, or you count as not arriving.",
@@ -1212,7 +1212,7 @@ fn on_ship(zone: &mut Zone, ev: &ShipFreqChange) {
     } else if phase == Phase::Playing && slot.lagged_until.is_some() {
         // back on the team by hand: ?return is the way in
         spec(zone, ev.player);
-        tell(zone, ev.player, "Type ?return to take your slot back.");
+        say(zone, ev.player, "Type ?return to take your slot back.");
     } else if phase == Phase::Playing
         && let Some(m) = st(zone).matches.get_mut(&id)
     {
@@ -1238,7 +1238,7 @@ fn guard_freq(zone: &mut Zone, ev: &ShipFreqChange) {
         } else {
             format!("Freq {} is playing match {id}.", ev.freq)
         };
-        tell(zone, ev.player, &text);
+        say(zone, ev.player, &text);
     }
 }
 
@@ -1344,7 +1344,7 @@ pub fn view(zone: &mut Zone, id: MatchId) -> Option<MatchView> {
                         .iter()
                         .map(|s| SlotView {
                             name: s.name.clone(),
-                            ship: s.ship.0.min(7),
+                            ship: s.ship.0.min(8),
                             lives: s.lives,
                             ready: s.ready,
                             lagged_out: s.lagged_until.is_some(),

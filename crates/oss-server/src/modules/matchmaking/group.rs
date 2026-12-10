@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use super::queue::{self, st, tell};
+use super::queue::{self, say, st, tell};
 use super::{Outcome, Status};
 use crate::player::PlayerId;
 use crate::time::{TICKS_PER_SECOND, Ticks};
@@ -142,13 +142,31 @@ fn invite(zone: &mut Zone, player: PlayerId, name: &str) -> Outcome {
         .push((player, queue::after(now, ticks)));
     let me = name_of(zone, player);
     let them = name_of(zone, target);
-    tell(
-        zone,
-        target,
-        &format!(
-            "{me} invites you to their group. Type ?group accept {me} or ?group decline {me}."
-        ),
-    );
+    // A pack shows only the latest invite, so while another is waiting the
+    // invites go to chat too: the earlier one (once) and this one.
+    let waiting: Vec<PlayerId> = st(zone)
+        .groups
+        .invites
+        .get(&target)
+        .map(|v| {
+            v.iter()
+                .filter(|(p, until)| *p != player && until.0 > now.0)
+                .map(|(p, _)| *p)
+                .collect()
+        })
+        .unwrap_or_default();
+    let line = |n: &str| {
+        format!("{n} invites you to their group. Type ?group accept {n} or ?group decline {n}.")
+    };
+    if waiting.is_empty() {
+        tell(zone, target, &line(&me));
+    } else {
+        if let [earlier] = waiting[..] {
+            let n = name_of(zone, earlier);
+            say(zone, target, &line(&n));
+        }
+        say(zone, target, &line(&me));
+    }
     super::emit(zone, |e, z| e.group_changed(z, &[target]));
     Outcome::new(
         Status::Ok,
