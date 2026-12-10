@@ -9,7 +9,7 @@
 //! fails) goes through the zone's seams: [`ModuleStatus`], [`LoadCheck`],
 //! [`ModuleLogs`] and [`Fetch`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -694,7 +694,7 @@ fn run(c: &Value) -> Value {
     let i = &c["input"];
     let dir = zone_dir(i);
     let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
-    modules.extend(["extension", "features", "lua", "arenaown"]);
+    modules.extend(["extension", "packsettings", "features", "lua", "arenaown"]);
     let zone = ServerBuilder::new(&dir.0)
         .modules(modules)
         .build_zone()
@@ -706,13 +706,28 @@ fn run(c: &Value) -> Value {
         queue: Queue::default(),
     };
     let mut logs: BTreeMap<String, Vec<(String, LogLine)>> = BTreeMap::new();
+    // a feature without a module: its log is the zone's own lines
+    let mut notes: Vec<(String, String, &'static str, String)> = Vec::new();
     let mut status_errors = BTreeMap::new();
     for f in i["installed"].as_array().into_iter().flatten() {
         let bytes = fixture(f["bundle_file"].as_str().expect("bundle_file"));
-        let module = bundle::check_feature(&bytes)
-            .expect("bundle")
-            .module
-            .map(|m| m.manifest.id.clone());
+        let checked = bundle::check_feature(&bytes).expect("bundle");
+        let module = checked.module.map(|m| m.manifest.id.clone());
+        if module.is_none() {
+            for l in f["log"].as_array().into_iter().flatten() {
+                let level = match l["level"].as_str() {
+                    Some("info") => "info",
+                    Some("warn") => "warn",
+                    _ => "error",
+                };
+                notes.push((
+                    checked.feature.id.clone(),
+                    l["arena"].as_str().expect("arena").to_owned(),
+                    level,
+                    l["text"].as_str().expect("text").to_owned(),
+                ));
+            }
+        }
         if let Some(m) = module {
             status_errors.insert(
                 m.clone(),
@@ -786,6 +801,9 @@ fn run(c: &Value) -> Value {
         .collect();
     for (n, f) in i["installed"].as_array().into_iter().flatten().enumerate() {
         install(&mut h, f, &regions, &names, n as u64 + 1);
+    }
+    for (id, arena, level, text) in notes {
+        oss_server::modules::features::note(&mut h.zone, &id, &arena, level, text);
     }
     // the config as the records now say
     if !i["installed"].as_array().is_none_or(Vec::is_empty) {
@@ -1019,6 +1037,14 @@ fn finish(
     });
     // the arena ops' side (zone-link 0.5.0), for the cases that have it
     let want = &c["expect"]["ok"]["after"];
+    // each arena's zone keys (zone-link 0.9.0), for the cases that have them
+    if want.get("stores").is_some() {
+        let stores = stores(&mut h.zone, i);
+        after
+            .as_object_mut()
+            .expect("after")
+            .insert("stores".into(), stores);
+    }
     if want.get("records").is_some() {
         let book = arenaown::book(&h.zone).expect("arenaown");
         let a = after.as_object_mut().expect("after");
@@ -1081,6 +1107,51 @@ fn finish(
     })
 }
 
+/// `{arena: {pack id: {key: value}}}` of the `feature.` keys in each
+/// arena's pack settings store, for the packs of the case's bundles.
+fn stores(zone: &mut oss_server::zone::Zone, i: &Value) -> Value {
+    let files = i["installed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f["bundle_file"].as_str())
+        .chain(
+            i["fetch"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(_, v)| v["archive_file"].as_str()),
+        );
+    let packs: BTreeSet<String> = files
+        .filter_map(|f| {
+            let checked = bundle::check_feature(&fixture(f)).ok()?;
+            checked.feature.pack.map(|p| p.id)
+        })
+        .collect();
+    let mut out = Map::new();
+    for a in i["zone"]["arenas"].as_array().into_iter().flatten() {
+        let name = a["name"].as_str().expect("name");
+        let base = oss_server::arena::basename(name);
+        let mut per_pack = Map::new();
+        for pack in &packs {
+            let store = oss_server::modules::packsettings::current_base(zone, &base, pack);
+            let keys: Map<String, Value> = store
+                .entries
+                .iter()
+                .filter(|(k, _)| k.starts_with("feature."))
+                .map(|(k, v)| (k.clone(), String::from_utf8_lossy(v).into_owned().into()))
+                .collect();
+            if !keys.is_empty() {
+                per_pack.insert(pack.clone(), keys.into());
+            }
+        }
+        if !per_pack.is_empty() {
+            out.insert(name.to_owned(), per_pack.into());
+        }
+    }
+    out.into()
+}
+
 fn check(c: &Value, got: &Value) {
     let id = c["id"].as_str().unwrap_or("?");
     let want = &c["expect"]["ok"];
@@ -1091,6 +1162,12 @@ fn check(c: &Value, got: &Value) {
             serde_json::to_string_pretty(want).unwrap_or_default()
         );
     }
+}
+
+/// zone-link 0.9.0, Pack choices in the store.
+#[test]
+fn pack_choice_vectors() {
+    run_all(load("pack-choices"), 16);
 }
 
 #[test]

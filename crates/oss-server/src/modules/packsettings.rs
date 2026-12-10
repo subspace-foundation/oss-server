@@ -1,5 +1,5 @@
 //! `packsettings`: the zone's pack settings store (spec page
-//! `pack-settings`, 0.1.0 draft).
+//! `pack-settings`, 0.2.0 draft).
 //!
 //! The zone keeps a small key/value list for each pack in each arena: a
 //! race's gates, a game's ring, a shop's stock. Staff change it in game
@@ -54,6 +54,14 @@
 //! another is `unavailable`. Every accepted write is logged with the player,
 //! arena, pack and revision.
 //!
+//! **Zone keys** (0.2.0). Keys that start with `feature.` are the zone's:
+//! the features store writes `feature.layout`, a feature's layout choice,
+//! with its own ops ([`zone_store_bytes`], [`reload`]). A player's write
+//! that names one is `denied`, staff included, and a server keeps room for
+//! them: while a pack's feature has pack choices ([`set_choices`]), a write
+//! that would leave less than one key and 46 bytes for each of those not
+//! yet set is `too_large`.
+//!
 //! ```ini
 //! [PackSettings]
 //! Directory = data/packsettings
@@ -67,7 +75,8 @@ use std::path::{Path, PathBuf};
 
 use oss_proto::ext::Message;
 use oss_proto::ext::settings::{
-    Assembler, ListKind, SettingsResult, SettingsSet, Status, Store, decode_list, encode_list,
+    Assembler, ListKind, MAX_BYTES, MAX_KEYS, SettingsResult, SettingsSet, Status, Store,
+    decode_list, encode_list, size,
 };
 
 use crate::arena::{ArenaId, basename};
@@ -94,6 +103,68 @@ pub const DEFAULT_WINDOW: i32 = 10;
 pub const DEFAULT_MAX_STORES: i32 = 4096;
 /// The first bytes of a settings file.
 pub const MAGIC: &[u8; 8] = b"OSSPSET1";
+
+/// The prefix of the zone's own keys (pack-settings 0.2.0, Zone keys).
+pub const ZONE_PREFIX: &str = "feature.";
+/// The room kept for each zone key not yet set: `feature.layout` and an id
+/// of at most 32 bytes.
+pub const ZONE_KEY_ROOM: usize = 46;
+
+/// Each pack's pack choice keys (`layout`), as the features store last set
+/// them: the zone keys a server keeps room for.
+#[derive(Debug, Default, Clone)]
+pub struct ZoneChoices(pub HashMap<String, Vec<String>>);
+
+/// Sets the pack choices of every pack, replacing the last ones.
+pub fn set_choices(zone: &mut Zone, choices: HashMap<String, Vec<String>>) {
+    zone.res.insert(ZoneChoices(choices));
+}
+
+fn choices_of(zone: &Zone, pack_id: &str) -> Vec<String> {
+    zone.res
+        .get::<ZoneChoices>()
+        .and_then(|c| c.0.get(pack_id).cloned())
+        .unwrap_or_default()
+}
+
+/// Applies a player's completed write as the spec orders its checks
+/// (`apply_write`): `denied`, `stale` for the epoch and `invalid` as
+/// [`Store::apply_write`] checks them, then, since 0.2.0, `denied` for a
+/// zone key in the list, then the base revision and the limits, with the
+/// room kept for `choices`' zone keys.
+pub fn apply_zone_write(
+    store: &mut Store,
+    epoch: u32,
+    current: u32,
+    base: u32,
+    list: &[u8],
+    may_write: bool,
+    choices: &[String],
+) -> Status {
+    let changes = match decode_list(ListKind::Changes, list) {
+        Ok(c) if may_write && epoch == current => c,
+        // the checks before the zone keys' answer as the store does
+        _ => return store.apply_write(epoch, current, base, list, may_write),
+    };
+    if changes.keys().any(|k| k.starts_with(ZONE_PREFIX)) {
+        return Status::Denied;
+    }
+    let mut after = store.clone();
+    let status = after.apply_write(epoch, current, base, list, may_write);
+    if status != Status::Ok {
+        return status;
+    }
+    let unset = choices
+        .iter()
+        .filter(|k| !after.entries.contains_key(&format!("{ZONE_PREFIX}{k}")))
+        .count();
+    let bytes = size(&after.entries);
+    if after.entries.len() + unset > MAX_KEYS || bytes + unset * ZONE_KEY_ROOM > MAX_BYTES {
+        return Status::TooLarge;
+    }
+    *store = after;
+    Status::Ok
+}
 
 /// A `SETTINGS_SET`'s shared fields: `(pack_idx, request, epoch, base)`.
 type Header = (u16, u8, u32, u32);
@@ -490,6 +561,7 @@ fn on_write(zone: &mut Zone, ev: &PackSettingsWrite) {
     }
     let allowed = may_write(zone, player, arena);
     let now_epoch = epoch(zone, player);
+    let choices = choices_of(zone, &pack_id);
     let st = state(zone);
     let dir = st.dir.clone();
     let full = st.stored >= st.max_stores;
@@ -506,9 +578,15 @@ fn on_write(zone: &mut Zone, ev: &PackSettingsWrite) {
         return;
     }
     let before = s.store.clone();
-    let mut status = s
-        .store
-        .apply_write(write_epoch, now_epoch, base_rev, &list, allowed);
+    let mut status = apply_zone_write(
+        &mut s.store,
+        write_epoch,
+        now_epoch,
+        base_rev,
+        &list,
+        allowed,
+        &choices,
+    );
     if status == Status::Ok && before.revision == 0 && s.store.revision != 0 && full {
         // A new store past the zone's cap.
         s.store = before.clone();
@@ -591,6 +669,109 @@ fn on_action(zone: &mut Zone, ev: &PlayerAction) {
             st.recent.remove(&ev.player);
         }
         _ => {}
+    }
+}
+
+/// Where the store keeps its files, or `None` when it is in memory or the
+/// module is not loaded.
+pub fn store_dir(zone: &Zone) -> Option<PathBuf> {
+    zone.res.get::<State>().and_then(|s| s.dir.clone())
+}
+
+/// The store in the file at `path`: revision 0 and no entries when there
+/// is none, `None` when it can't be read.
+pub fn read_file(path: &Path) -> Option<Store> {
+    let s = read_slot(path);
+    (!s.broken).then_some(s.store)
+}
+
+/// A store file's bytes after the zone sets its keys under [`ZONE_PREFIX`]
+/// to `keys` (`feature.<key>` → value), keeping every other key: `None`
+/// when that changes nothing, or the result would break a limit (logged).
+/// The revision goes up by one, as for any write that changes the store.
+pub fn zone_store_bytes(
+    current: &Store,
+    keys: &std::collections::BTreeMap<String, String>,
+) -> Option<Vec<u8>> {
+    let mut entries = current.entries.clone();
+    entries.retain(|k, _| !k.starts_with(ZONE_PREFIX));
+    for (k, v) in keys {
+        entries.insert(k.clone(), v.as_bytes().to_vec());
+    }
+    if entries == current.entries {
+        return None;
+    }
+    let next = Store {
+        revision: current.revision.checked_add(1)?,
+        entries,
+    };
+    let bytes = encode_file(&next);
+    if bytes.is_none() {
+        tracing::error!(target: "packsettings", "the zone's keys don't fit the store's limits; not written");
+    }
+    bytes
+}
+
+/// The bytes that put a store file back as it was before an op (`old`,
+/// `None` for no file), as a new write: a revision never goes back
+/// (pack-settings, How a server keeps the store). `None` when the file
+/// already holds those entries.
+pub fn restored_bytes(path: &Path, old: Option<&[u8]>) -> Option<Vec<u8>> {
+    let was = old.and_then(decode_file).unwrap_or_default();
+    let now = read_file(path).unwrap_or_default();
+    if was.entries == now.entries {
+        return None;
+    }
+    encode_file(&Store {
+        revision: now.revision.max(was.revision).saturating_add(1),
+        entries: was.entries,
+    })
+}
+
+/// The store of `pack_id` for arenas with base name `base`. For other
+/// modules and tests.
+pub fn current_base(zone: &mut Zone, base: &str, pack_id: &str) -> Store {
+    slot(state(zone), base, pack_id).store
+}
+
+/// After the features store wrote store files (`changed`) itself: reads
+/// them again and sends each to the granted players in the arenas it
+/// serves whose sessions have the pack.
+pub fn reload(zone: &mut Zone, changed: &[PathBuf]) {
+    let Some(dir) = store_dir(zone) else {
+        return;
+    };
+    if changed.is_empty() {
+        return;
+    }
+    let st = state(zone);
+    st.slots
+        .retain(|(base, pack), _| !changed.contains(&settings_path(&dir, base, pack)));
+    st.stored = count_files(&dir);
+    let arenas: Vec<(ArenaId, String)> = zone
+        .arenas
+        .iter()
+        .filter_map(|a| arena_base(zone, a.id).map(|b| (a.id, b)))
+        .collect();
+    for (arena, base) in arenas {
+        let players: Vec<PlayerId> = zone.players.in_arena(arena).map(|p| p.id).collect();
+        for pid in players {
+            if !granted(zone, pid) {
+                continue;
+            }
+            let can_write = may_write(zone, pid, arena);
+            for (idx, pack_id) in extension::session_pack_ids(zone, pid)
+                .into_iter()
+                .enumerate()
+            {
+                let Ok(idx) = u16::try_from(idx) else { break };
+                if !changed.contains(&settings_path(&dir, &base, &pack_id)) {
+                    continue;
+                }
+                let store = slot(state(zone), &base, &pack_id).store;
+                send_settings(zone, pid, idx, &store, can_write);
+            }
+        }
     }
 }
 

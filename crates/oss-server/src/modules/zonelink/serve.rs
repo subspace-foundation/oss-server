@@ -803,7 +803,7 @@ fn log(
         None if r.scope == "arena" => r.arenas.clone(),
         None => z.arenas.iter().map(|a| a.name.clone()).collect(),
     };
-    let lines = match &r.module {
+    let mut lines = match &r.module {
         None => Vec::new(),
         Some(m) => {
             let src = z.res.get::<LogSource>().map_or_else(
@@ -813,6 +813,12 @@ fn log(
             src.lines(z, m, &arenas)
         }
     };
+    // zone-link 0.9.0: the lines the zone wrote for the feature itself
+    lines.extend(
+        crate::modules::features::notes(z, &r.id, &arenas)
+            .into_iter()
+            .map(|(arena, level, text)| (arena, LogLine { level, text })),
+    );
     let skip = lines.len().saturating_sub(MAX_LOG);
     let lines: Vec<Value> = lines
         .into_iter()

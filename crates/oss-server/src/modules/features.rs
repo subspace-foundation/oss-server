@@ -111,6 +111,37 @@ pub(crate) struct Store {
     held: std::collections::BTreeSet<String>,
     /// Told each stage the op applying now begins (zone-link's `progress`).
     stage: Option<ops::StageHook>,
+    /// The lines the zone wrote for each feature itself (zone-link 0.9.0,
+    /// `feature_log`): feature id → `(arena, level, text)`, oldest first.
+    notes: BTreeMap<String, Vec<(String, &'static str, String)>>,
+}
+
+/// Most lines the zone keeps of its own for one feature.
+pub const MAX_NOTES: usize = 200;
+
+/// Adds a line the zone writes for feature `id` itself, such as an update's
+/// layout fallback, to its `feature_log`.
+pub fn note(zone: &mut Zone, id: &str, arena: &str, level: &'static str, text: String) {
+    tracing::warn!(target: "features", feature = id, arena, "{text}");
+    if let Some(s) = zone.res.get_mut::<Store>() {
+        let lines = s.notes.entry(id.to_string()).or_default();
+        lines.push((arena.to_string(), level, text));
+        let over = lines.len().saturating_sub(MAX_NOTES);
+        lines.drain(..over);
+    }
+}
+
+/// The zone's own lines for feature `id` in `arenas`, oldest first, as
+/// `(arena, level, text)`.
+pub fn notes(zone: &Zone, id: &str, arenas: &[String]) -> Vec<(String, &'static str, String)> {
+    zone.res
+        .get::<Store>()
+        .and_then(|s| s.notes.get(id))
+        .into_iter()
+        .flatten()
+        .filter(|(a, _, _)| arenas.contains(a))
+        .cloned()
+        .collect()
 }
 
 /// The `features` module.
@@ -124,6 +155,7 @@ impl Module for FeaturesModule {
             granted: Default::default(),
             held: Default::default(),
             stage: None,
+            notes: BTreeMap::new(),
         });
         if zone.res.get::<StatusSource>().is_none() {
             zone.res.insert(StatusSource(Arc::new(HostStatus)));

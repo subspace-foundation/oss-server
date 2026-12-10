@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use oss_proto::Packet;
 use oss_proto::c2s::{self, GoArena, Login};
 use oss_proto::ext::settings::{
-    self, Assembler, Chunk, Entries, ListKind, Settings, SettingsResult, SettingsSet, Status,
+    self, Assembler, Chunk, Entries, ListKind, Settings, SettingsResult, SettingsSet, Status, Store,
 };
 use oss_proto::ext::{self, Capabilities, Caps, Frame, Message, PackEntry, Via};
 use oss_proto::wire::FixedStr;
@@ -672,4 +672,43 @@ fn arenas_with_nothing_stored_are_not_kept_in_memory() {
             empty(1, false)
         ]
     );
+}
+
+// ---- zone keys (0.2.0) ----------------------------------------------------------
+
+#[test]
+fn a_store_the_zone_wrote_reaches_the_arena_at_once() {
+    let dir = temp_zone("");
+    let mut h = H::open(&dir.0, true);
+    let p = h.client("Pilot", true, false, Some("duel1"));
+    let elsewhere = h.client("Other", true, false, Some("turf"));
+    h.seen(p);
+    h.seen(elsewhere);
+    let keys = std::collections::BTreeMap::from([("feature.layout".into(), "minimal".into())]);
+    let bytes = packsettings::zone_store_bytes(&Store::default(), &keys).expect("a change");
+    let file = packsettings::settings_path(&dir.0.join(packsettings::DEFAULT_DIR), "duel", RACE);
+    std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&file, bytes).expect("write");
+    packsettings::reload(&mut h.zone, &[file]);
+    h.tick(1);
+    assert_eq!(
+        h.seen(p),
+        [Seen::Settings((
+            (0, 1, false),
+            entries(&[("feature.layout", "minimal")])
+        ))]
+    );
+    assert_eq!(h.seen(elsewhere), [], "another base name's store is apart");
+}
+
+#[test]
+fn a_player_write_naming_a_zone_key_is_denied_even_for_staff() {
+    let dir = temp_zone("");
+    let mut h = H::open(&dir.0, true);
+    let staff = h.client("Keeper", true, true, Some("duel1"));
+    h.seen(staff);
+    h.write(staff, 0, 1, 0, &entries(&[("feature.layout", "big")]));
+    assert_eq!(h.seen(staff), [result(0, 1, Status::Denied, 0)]);
+    h.write(staff, 0, 2, 0, &entries(&[("featurelayout", "big")]));
+    assert_eq!(h.seen(staff).last(), Some(&result(0, 2, Status::Ok, 1)));
 }

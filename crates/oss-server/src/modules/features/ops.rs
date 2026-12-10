@@ -17,8 +17,8 @@ use crate::config::ConfigFile;
 use crate::lua::host::{self, parse_modules};
 use crate::lua::ledger::Access;
 use crate::lua::settings;
-use crate::modules::arenaman;
 use crate::modules::pack_archive::{self, hex, sha256};
+use crate::modules::{arenaman, packsettings};
 use crate::zone::Zone;
 
 use super::bundle::{self, CheckedBundle, Problem, Unmet, ZoneView};
@@ -410,6 +410,101 @@ fn apply_changes(
     }
 }
 
+/// A bundle's pack choices (feature-bundle 0.5.0): key as `[pack_settings]`
+/// spells it → the ids it chooses from, its pack's layouts.
+fn choices_of(b: &CheckedBundle) -> BTreeMap<String, Vec<String>> {
+    let ids: Vec<String> = b
+        .pack
+        .as_ref()
+        .map(|p| {
+            p.checked
+                .manifest
+                .layouts
+                .iter()
+                .map(|l| l.id.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    b.feature
+        .pack_settings
+        .keys()
+        .map(|k| (k.clone(), ids.clone()))
+        .collect()
+}
+
+fn is_choice(choices: &BTreeMap<String, Vec<String>>, key: &str) -> bool {
+    choices.keys().any(|k| k.eq_ignore_ascii_case(key))
+}
+
+/// `values` without the pack choices: what the module sees.
+fn without_choices(
+    choices: &BTreeMap<String, Vec<String>>,
+    values: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    values
+        .iter()
+        .filter(|(k, _)| !is_choice(choices, k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+/// An arena's pack choice values that are not one of the ids they choose
+/// from, compared exactly (zone-link 0.9.0, Settings): `invalid`, in byte
+/// order of the keys.
+fn choice_problems(
+    choices: &BTreeMap<String, Vec<String>>,
+    arena: &str,
+    values: &BTreeMap<String, String>,
+) -> Vec<SettingProblem> {
+    choices
+        .iter()
+        .filter_map(|(k, ids)| {
+            let (_, v) = values.iter().find(|(vk, _)| vk.eq_ignore_ascii_case(k))?;
+            (!ids.contains(v)).then(|| SettingProblem {
+                arena: Some(arena.to_string()),
+                key: k.clone(),
+                problem: "invalid",
+            })
+        })
+        .collect()
+}
+
+/// The [Settings](zone-link) checks with pack choices: the module's schema
+/// checks every other key, and each arena's pack choices follow its module
+/// settings.
+fn check_all(
+    manifest: Option<&settings::Manifest>,
+    choices: &BTreeMap<String, Vec<String>>,
+    requested: &BTreeSet<String>,
+    per_arena: &BTreeMap<String, (BTreeMap<String, String>, BTreeSet<String>)>,
+) -> Vec<SettingProblem> {
+    let requested: BTreeSet<String> = requested
+        .iter()
+        .filter(|k| !is_choice(choices, k))
+        .cloned()
+        .collect();
+    let module_view = per_arena
+        .iter()
+        .map(|(a, (v, r))| (a.clone(), (without_choices(choices, v), r.clone())))
+        .collect();
+    let found = sandbox::check_settings(manifest, &requested, &module_view);
+    let mut out: Vec<SettingProblem> = found
+        .iter()
+        .filter(|p| p.arena.is_none())
+        .cloned()
+        .collect();
+    for (a, (v, _)) in per_arena {
+        out.extend(
+            found
+                .iter()
+                .filter(|p| p.arena.as_deref() == Some(a.as_str()))
+                .cloned(),
+        );
+        out.extend(choice_problems(choices, a, v));
+    }
+    out
+}
+
 fn check_setting_args<'a>(
     keys: impl Iterator<Item = (&'a String, Option<&'a String>)>,
 ) -> Result<(), OpError> {
@@ -425,7 +520,10 @@ fn check_setting_args<'a>(
         if let Some(v) = v {
             let fits = v.chars().count() <= MAX_VALUE
                 && !v.chars().any(|c| c.is_control() || u32::from(c) > 0xFF);
-            if !fits || !crate::config::reads_back(k, "x", v) || !valid_key(k) {
+            // a key no config line can hold is no schema's either: the
+            // settings checks find it `unknown` (zone-link 0.9.0 has
+            // `feature.layout` so)
+            if !fits || !crate::config::reads_back("key", "x", v) {
                 return Err(OpError::bad(format!(
                     "settings value for \"{k}\" cannot be written to the zone's config."
                 )));
@@ -634,7 +732,8 @@ fn checking(
             (a.clone(), view)
         })
         .collect();
-    let problems = sandbox::check_settings(module, requested, &per_arena);
+    let choices = choices_of(&checked);
+    let problems = check_all(module, &choices, requested, &per_arena);
     if !problems.is_empty() {
         let mut e = OpError::new(
             "bad_settings",
@@ -653,7 +752,12 @@ fn checking(
         for a in &arenas {
             let failed = match extra.as_ref().and_then(|c| c.check(zone, &sha, a)) {
                 Some(why) => Err(why),
-                None => sandbox::throwaway(m, a, &values(a), sandbox::arena_regions(zone, a)),
+                None => sandbox::throwaway(
+                    m,
+                    a,
+                    &without_choices(&choices, &values(a)),
+                    sandbox::arena_regions(zone, a),
+                ),
             };
             if let Err(why) = failed {
                 let mut e = OpError::new(
@@ -791,6 +895,7 @@ fn new_record(c: &Checked, scope: &Scope, pack_required: bool) -> Record {
         settings: c.settings.clone(),
         owner_arenas: Vec::new(),
         owner_order: BTreeMap::new(),
+        pack_choices: choices_of(&c.bundle),
     }
 }
 
@@ -1005,6 +1110,7 @@ pub fn update(
         let scope = scope_of(&installed);
         let mut requested: BTreeSet<String> = req.settings.keys().cloned().collect();
         let migrated = std::cell::RefCell::new(BTreeMap::new());
+        let notes: std::cell::RefCell<Vec<(String, String)>> = Default::default();
         let c = checking(
             zone,
             &p,
@@ -1025,9 +1131,48 @@ pub fn update(
                         Scope::Arenas(a) => targets.extend(a.iter().cloned()),
                     }
                 }
+                let choices = choices_of(b);
+                let pack = b.pack.as_ref().map(|p| {
+                    (
+                        p.checked.manifest.pack_id.clone(),
+                        p.checked.manifest.version.clone(),
+                    )
+                });
                 for t in targets {
                     let before = installed.settings.get(&t).cloned().unwrap_or_default();
-                    let m = bundle::migrate(&b.feature, &installed.version, &before);
+                    let mut m = bundle::migrate(&b.feature, &installed.version, &before);
+                    // zone-link 0.9.0: a layout the new pack lacks falls
+                    // back to its default
+                    for (k, ids) in &choices {
+                        let Some((sk, v)) = m
+                            .settings
+                            .iter()
+                            .find(|(sk, _)| sk.eq_ignore_ascii_case(k))
+                            .map(|(sk, v)| (sk.clone(), v.clone()))
+                        else {
+                            continue;
+                        };
+                        if ids.contains(&v) {
+                            continue;
+                        }
+                        m.settings.remove(&sk);
+                        m.dropped.push(sk);
+                        let (pid, pver) = pack.clone().unwrap_or_default();
+                        let mut covered = if t == "zone" {
+                            arenas_of(zone, &p, &Scope::Zone)
+                        } else {
+                            vec![t.clone()]
+                        };
+                        covered.sort();
+                        for a in covered {
+                            notes.borrow_mut().push((
+                                a,
+                                format!(
+                                    "layout \"{v}\" is not in {pid} {pver}; using the default."
+                                ),
+                            ));
+                        }
+                    }
                     let mut s = m.settings.clone();
                     apply_changes(&mut s, &req.settings);
                     migrated.borrow_mut().insert(t.clone(), m);
@@ -1050,6 +1195,16 @@ pub fn update(
                     .collect()
             })
             .unwrap_or_default();
+        let declared: BTreeSet<String> = declared
+            .into_iter()
+            .chain(
+                c.bundle
+                    .feature
+                    .pack_settings
+                    .keys()
+                    .map(|k| k.to_ascii_lowercase()),
+            )
+            .collect();
         let unknown: Vec<SettingProblem> = requested
             .iter()
             .filter(|k| !declared.contains(&k.to_ascii_lowercase()))
@@ -1068,9 +1223,15 @@ pub fn update(
             e.detail.settings = unknown;
             return Err(e);
         }
-        Ok((records, installed, c, migrated.into_inner()))
+        Ok((
+            records,
+            installed,
+            c,
+            migrated.into_inner(),
+            notes.into_inner(),
+        ))
     })();
-    let (mut records, installed, c, migrated) = match result {
+    let (mut records, installed, c, migrated, notes) = match result {
         Ok(v) => v,
         Err(e) => {
             return refuse(
@@ -1114,7 +1275,14 @@ pub fn update(
         p,
         tx,
         plan,
-        Box::new(move |z, r| done(z, r.map(|()| (r2, migrated)))),
+        Box::new(move |z, r| {
+            if r.is_ok() {
+                for (arena, text) in notes {
+                    super::note(z, &r2.id, &arena, "warn", text);
+                }
+            }
+            done(z, r.map(|()| (r2, migrated)))
+        }),
     );
 }
 
@@ -1203,7 +1371,12 @@ pub fn configure(zone: &mut Zone, who: Who, req: Configure, done: Done<(Vec<Chan
             .filter(|(_, v)| v.is_some())
             .map(|(k, _)| k.clone())
             .collect();
-        let problems = sandbox::check_settings(manifest.as_ref(), &requested, &per_arena);
+        let problems = check_all(
+            manifest.as_ref(),
+            &installed.pack_choices,
+            &requested,
+            &per_arena,
+        );
         if !problems.is_empty() {
             let mut e = OpError::new(
                 "bad_settings",
@@ -1630,6 +1803,7 @@ fn owner_fits(kind: &settings::Kind, l: &bundle::OwnerLimits, value: &str) -> bo
 fn owner_problems(
     zone: &Zone,
     manifest: Option<&settings::Manifest>,
+    choices: &BTreeMap<String, Vec<String>>,
     owner: &bundle::Owner,
     arena: &str,
     given: &BTreeMap<String, Option<String>>,
@@ -1637,6 +1811,7 @@ fn owner_problems(
 ) -> Vec<SettingProblem> {
     let declared = |k: &str| {
         manifest.is_some_and(|m| m.settings.iter().any(|s| s.key.eq_ignore_ascii_case(k)))
+            || is_choice(choices, k)
     };
     let named = |k: &str| {
         owner
@@ -1659,9 +1834,29 @@ fn owner_problems(
             problem: "not_owner",
         });
     }
+    // a pack choice: not a layout, or not one of [owner]'s choices
+    let choice_problems = || {
+        choices.iter().filter_map(|(k, ids)| {
+            let (_, v) = after.iter().find(|(a, _)| a.eq_ignore_ascii_case(k))?;
+            let gave = given
+                .iter()
+                .any(|(g, gv)| g.eq_ignore_ascii_case(k) && gv.is_some());
+            let outside = gave
+                && named(k)
+                    .and_then(|(_, l)| l.choices.as_ref())
+                    .is_some_and(|c| !c.contains(v));
+            (!ids.contains(v) || outside).then(|| SettingProblem {
+                arena: Some(arena.to_string()),
+                key: k.clone(),
+                problem: "invalid",
+            })
+        })
+    };
     let Some(m) = manifest else {
+        out.extend(choice_problems());
         return out;
     };
+    let after = &without_choices(choices, after);
     let regions = sandbox::arena_regions(zone, arena).into_keys().collect();
     let (values, regions) = with_rects(m, Some(owner), after.clone(), regions);
     let per_arena = BTreeMap::from([(arena.to_string(), (values, regions))]);
@@ -1685,6 +1880,7 @@ fn owner_problems(
             });
         }
     }
+    out.extend(choice_problems());
     out
 }
 
@@ -1808,7 +2004,16 @@ pub fn owner_install(
             .iter()
             .map(|(k, v)| (k.clone(), Some(v.clone())))
             .collect();
-        let problems = owner_problems(zone, module, &owner, &req.arena, &given, &req.settings);
+        let choices = choices_of(&checked);
+        let problems = owner_problems(
+            zone,
+            module,
+            &choices,
+            &owner,
+            &req.arena,
+            &given,
+            &req.settings,
+        );
         if !problems.is_empty() {
             return Err(bad_settings(problems));
         }
@@ -1821,7 +2026,12 @@ pub fn owner_install(
             let a = &req.arena;
             let failed = match extra.as_ref().and_then(|c| c.check(zone, &sha, a)) {
                 Some(why) => Err(why),
-                None => sandbox::throwaway(m, a, &req.settings, sandbox::arena_regions(zone, a)),
+                None => sandbox::throwaway(
+                    m,
+                    a,
+                    &without_choices(&choices, &req.settings),
+                    sandbox::arena_regions(zone, a),
+                ),
             };
             if let Err(why) = failed {
                 let mut e = OpError::new(
@@ -1953,6 +2163,7 @@ pub fn owner_set(
         let problems = owner_problems(
             zone,
             b.module.as_ref().map(|m| &m.manifest),
+            &choices_of(&b),
             &owner,
             &req.arena,
             &req.settings,
@@ -2260,7 +2471,9 @@ fn plan_for(
 pub fn render_records(zone: &mut Zone) -> std::io::Result<()> {
     let p = paths(zone);
     let records = store::read_records(&p)?;
-    for (path, bytes) in render(zone, &p, &records)? {
+    let writes = render(zone, &p, &records)?;
+    let stores = store_files(zone, writes.iter().map(|(path, _)| path.clone()));
+    for (path, bytes) in writes {
         match bytes {
             Some(b) => store::write_durably(&path, &b)?,
             None => match std::fs::remove_file(&path) {
@@ -2270,6 +2483,8 @@ pub fn render_records(zone: &mut Zone) -> std::io::Result<()> {
         }
     }
     arenaman::reload_config(zone);
+    sync_grants(zone, &records);
+    packsettings::reload(zone, &stores);
     Ok(())
 }
 
@@ -2401,20 +2616,100 @@ fn render(
         }
         let target = if is_default { "zone" } else { n.as_str() };
         for r in records.values() {
-            if let (Some(m), Some(s)) = (&r.module, r.settings.get(target)) {
-                for (k, v) in s {
-                    lines.push((m.clone(), k.clone(), v.clone()));
+            if let Some(m) = &r.module
+                && r.settings.contains_key(target)
+            {
+                // a pack choice goes to the pack's store, not the module
+                for (k, v) in r.module_settings(target) {
+                    lines.push((m.clone(), k, v));
                 }
             }
         }
         push(path, lines)?;
     }
+    out.extend(store_writes(zone, p, records)?);
     let new = store::records_bytes(records);
     let current = std::fs::read(p.records()).ok();
     if new != current {
         out.push((p.records(), new));
     }
     Ok(out)
+}
+
+/// Each arena's pack choices, as `feature.<key>` keys of its pack's settings
+/// store (zone-link 0.9.0, Pack choices in the store): the store files that
+/// change, for the arenas of the zone's configuration, the running arenas
+/// and those the features name. A key whose choice is unset is deleted,
+/// and so are the keys of a feature that is gone.
+fn store_writes(
+    zone: &Zone,
+    p: &Paths,
+    records: &Records,
+) -> std::io::Result<Vec<(PathBuf, Option<Vec<u8>>)>> {
+    let Some(dir) = packsettings::store_dir(zone) else {
+        return Ok(Vec::new());
+    };
+    let old = store::read_records(p)?;
+    let with_choices = || {
+        records
+            .values()
+            .chain(old.values())
+            .filter(|r| !r.pack_choices.is_empty())
+    };
+    let packs: BTreeSet<String> = with_choices()
+        .filter_map(|r| r.pack.as_ref().map(|pk| pk.id.clone()))
+        .collect();
+    if packs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut names: BTreeSet<String> = conf_arenas(p)
+        .into_iter()
+        .filter(|n| n != "(default)")
+        .collect();
+    names.extend(zone.arenas.iter().map(|a| a.name.clone()));
+    names.extend(with_choices().flat_map(|r| r.arenas.iter().cloned()));
+    let mut want: BTreeMap<(String, String), BTreeMap<String, String>> = BTreeMap::new();
+    for n in &names {
+        let base = crate::arena::basename(n);
+        for pack in &packs {
+            want.entry((base.clone(), pack.clone())).or_default();
+        }
+        for r in records.values().filter(|r| !r.pack_choices.is_empty()) {
+            let Some(pk) = &r.pack else { continue };
+            if r.scope != "zone" && !r.arenas.contains(n) {
+                continue;
+            }
+            let values = merged(r.settings.get("zone"), r.settings.get(n));
+            let keys = want.entry((base.clone(), pk.id.clone())).or_default();
+            for k in r.pack_choices.keys() {
+                if let Some((_, v)) = values.iter().find(|(vk, _)| vk.eq_ignore_ascii_case(k)) {
+                    keys.insert(format!("{}{k}", packsettings::ZONE_PREFIX), v.clone());
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for ((base, pack), keys) in want {
+        let path = packsettings::settings_path(&dir, &base, &pack);
+        let Some(current) = packsettings::read_file(&path) else {
+            return Err(std::io::Error::other(format!(
+                "the pack settings file {} can't be read",
+                path.display()
+            )));
+        };
+        if let Some(bytes) = packsettings::zone_store_bytes(&current, &keys) {
+            out.push((path, Some(bytes)));
+        }
+    }
+    Ok(out)
+}
+
+/// The pack settings files among `paths`.
+fn store_files(zone: &Zone, paths: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
+    match packsettings::store_dir(zone) {
+        Some(dir) => paths.filter(|p| p.starts_with(&dir)).collect(),
+        None => Vec::new(),
+    }
 }
 
 fn snapshot(writes: &[(PathBuf, Option<Vec<u8>>)]) -> std::io::Result<Vec<Saved>> {
@@ -2492,6 +2787,7 @@ fn apply(zone: &mut Zone, p: Paths, tx: Tx, plan: Plan, finish: Done<()>) {
                 .as_ref()
                 .map(|(a, _)| a.clone())
                 .filter(|a| !a.exists()),
+            stores: store_files(zone, writes.iter().map(|(path, _)| path.clone())),
         };
         Ok::<_, std::io::Error>((writes, journal))
     })();
@@ -2524,6 +2820,8 @@ fn apply(zone: &mut Zone, p: Paths, tx: Tx, plan: Plan, finish: Done<()>) {
     })();
     sync_grants(zone, &plan.records);
     arenaman::reload_config(zone);
+    let stores = store_files(zone, writes.iter().map(|(path, _)| path.clone()));
+    packsettings::reload(zone, &stores);
     if let Err(e) = changed {
         let e = OpError::internal(STAGE, e);
         return roll_back(zone, &p, &tx, &journal, e, finish);
@@ -2731,9 +3029,19 @@ fn fail(zone: &mut Zone, p: &Paths, tx: &Tx, e: OpError, finish: Done<()>) {
 /// Puts back everything `j` names: the files, the live copies, and the
 /// added folders and archive; reloads; deletes the journal.
 pub(super) fn undo(zone: &mut Zone, p: &Paths, j: &Journal) -> std::io::Result<()> {
+    let stores = &j.stores;
     for s in &j.snapshot {
-        match &s.old {
-            Some(h) => store::write_durably(&s.path, &from_hex(h)?)?,
+        let old = s.old.as_deref().map(from_hex).transpose()?;
+        if stores.contains(&s.path) {
+            // a store's keys go back as a new write: its revision never
+            // goes back (pack-settings)
+            if let Some(b) = packsettings::restored_bytes(&s.path, old.as_deref()) {
+                store::write_durably(&s.path, &b)?;
+            }
+            continue;
+        }
+        match old {
+            Some(b) => store::write_durably(&s.path, &b)?,
             None => store::remove_durably(&s.path)?,
         }
     }
@@ -2748,6 +3056,7 @@ pub(super) fn undo(zone: &mut Zone, p: &Paths, j: &Journal) -> std::io::Result<(
     }
     sync_grants(zone, &store::read_records(p)?);
     arenaman::reload_config(zone);
+    packsettings::reload(zone, stores);
     store::delete_journal(p)
 }
 
@@ -2924,6 +3233,18 @@ pub fn unblock(zone: &mut Zone, who: &Who) -> Result<String, OpError> {
 /// `[uses] ledger`, or none at all. A module no longer installed gets its
 /// grant cleared, so the arena's own `[Ledger.<module>]` applies again.
 pub(crate) fn sync_grants(zone: &mut Zone, records: &Records) {
+    // the zone keys a pack's store keeps room for (pack-settings 0.2.0)
+    packsettings::set_choices(
+        zone,
+        records
+            .values()
+            .filter_map(|r| {
+                let pk = r.pack.as_ref()?;
+                (!r.pack_choices.is_empty())
+                    .then(|| (pk.id.clone(), r.pack_choices.keys().cloned().collect()))
+            })
+            .collect(),
+    );
     let now: BTreeMap<String, Option<Access>> = records
         .values()
         .filter_map(|r| {
