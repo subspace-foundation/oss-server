@@ -50,10 +50,11 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `db3d6193e4284d7935dae6b82bfd15245d0e46b1`, lua-server-api 0.7.0): large
   sends, `items.info` and `ledger.transact`; `tests/lua_vectors.rs` runs them
   and checks the case counts.
-- `lua-server-api/matchmaking.json` (copied at commit
-  `520f9d340569cc4a4800b1784c050920e64a417e`, lua-server-api 0.8.0): `mm.play` and the
-  match callbacks and calls, through the `match_*` game steps;
-  `tests/lua_vectors.rs` runs them and checks the case count.
+- `lua-server-api/matchmaking.json` and `settings.json` (copied at commit
+  `7143958077df7130967106e1e2448a970e79bdee`, lua-server-api 0.8.0): `mm.play` and the
+  match callbacks and calls, through the `match_*` game steps, and the
+  manifest cases with versions above 0.8.0; `tests/lua_vectors.rs` runs them
+  and checks the case counts.
 - `lua-sandbox/*.json` and `fixtures/lua-sandbox/*.lua` (copied at commit
   `d257c9ef748ff1692e3a26f898f134b2a1af270c`, lua-sandbox 0.2.0): the `run` operation with
   the `common` profile, which every profile must pass; `tests/lua_vectors.rs`
