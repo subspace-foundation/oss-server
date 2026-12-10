@@ -22,7 +22,7 @@ pub struct Step {
 }
 
 impl Step {
-    fn values(values: Vec<Value>, effects: Vec<Out>) -> Self {
+    pub(super) fn values(values: Vec<Value>, effects: Vec<Out>) -> Self {
         Self {
             result: Ok(values),
             effects,
@@ -32,8 +32,8 @@ impl Step {
 
 /// A running module.
 pub struct Engine {
-    script: Script<ServerApi>,
-    shared: Rc<RefCell<Shared>>,
+    pub(super) script: Script<ServerApi>,
+    pub(super) shared: Rc<RefCell<Shared>>,
     limits: Limits,
 }
 
@@ -79,6 +79,7 @@ impl Engine {
         now_ms: u64,
         manifest: Option<Result<Manifest, SettingsError>>,
     ) -> (Self, Step) {
+        shared.borrow_mut().mm.asked = asks_matchmaking(manifest.as_ref());
         let warnings = match read_settings(&shared, manifest) {
             Ok(w) => w,
             Err(e) => {
@@ -112,10 +113,14 @@ impl Engine {
         manifest: Option<Result<Manifest, SettingsError>>,
     ) -> Step {
         let old = self.shared.borrow().settings.clone();
+        let old_asked = self.shared.borrow().mm.asked;
+        self.shared.borrow_mut().mm.asked = asks_matchmaking(manifest.as_ref());
         let warnings = match read_settings(&self.shared, manifest) {
             Ok(w) => w,
             Err(e) => {
-                self.shared.borrow_mut().settings = old;
+                let mut sh = self.shared.borrow_mut();
+                sh.settings = old;
+                sh.mm.asked = old_asked;
                 return Step {
                     result: Err(Failure {
                         class: ErrorClass::Runtime,
@@ -129,7 +134,9 @@ impl Engine {
         if step.result.is_ok() {
             step.effects.splice(0..0, warnings);
         } else {
-            self.shared.borrow_mut().settings = old;
+            let mut sh = self.shared.borrow_mut();
+            sh.settings = old;
+            sh.mm.asked = old_asked;
         }
         step
     }
@@ -277,7 +284,8 @@ impl Engine {
     /// Reloads the module with new source. The new main chunk runs first;
     /// if it fails, the old version keeps running. Otherwise the old
     /// version's `module.unload` handlers run and the new version takes
-    /// over, with its own handlers and timers and a clean overrun count.
+    /// over, with its own handlers and timers and a clean overrun count,
+    /// and the old version's running matches end as unrated draws (0.8.0).
     pub fn reload(&mut self, source: &[u8], files: BTreeMap<String, Vec<u8>>, now_ms: u64) -> Step {
         let (script, outcome) = Script::load(
             ServerApi::new(self.shared.clone()),
@@ -293,17 +301,26 @@ impl Engine {
         let unload = self.fire("module.unload", &[], now_ms);
         first.effects.extend(without_hud(unload.effects));
         self.script = script;
+        first.effects.extend(self.end_all_matches());
         first
     }
 
-    /// Stops the module: its `module.unload` handlers run, then nothing
-    /// more is called.
+    /// Stops the module: its `module.unload` handlers run, its running
+    /// matches end as unrated draws, then nothing more is called.
     pub fn unload(&mut self, now_ms: u64) -> Step {
         let mut s = self.fire("module.unload", &[], now_ms);
         s.effects = without_hud(s.effects);
+        s.effects.extend(self.end_all_matches());
         let _ = self.script.unload(now_ms);
         s
     }
+}
+
+/// Whether a manifest asks for matchmaking in its `uses` (0.8.0).
+fn asks_matchmaking(manifest: Option<&Result<Manifest, SettingsError>>) -> bool {
+    manifest
+        .and_then(|m| m.as_ref().ok())
+        .is_some_and(|m| m.uses.iter().any(|u| u == "matchmaking"))
 }
 
 /// Reads a module's settings into `shared`, returning the warnings as
@@ -340,7 +357,7 @@ fn without_hud(effects: Vec<Out>) -> Vec<Out> {
         .collect()
 }
 
-fn step(script: &Script<ServerApi>, outcome: Outcome) -> Step {
+pub(super) fn step(script: &Script<ServerApi>, outcome: Outcome) -> Step {
     Step {
         effects: script.api().take(
             &outcome.effects,

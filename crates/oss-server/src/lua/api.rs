@@ -384,6 +384,36 @@ pub enum Out {
         /// The `ledger.transact` it was part of (0.7.0).
         txn: Option<i64>,
     },
+    /// `mm.score` (0.8.0).
+    MmScore {
+        /// The match.
+        id: u32,
+        /// The team.
+        freq: u16,
+        /// Its score.
+        score: u16,
+    },
+    /// `mm.lives` (0.8.0).
+    MmLives {
+        /// The match.
+        id: u32,
+        /// The player.
+        pid: u16,
+        /// Lives left, 255 for no limit.
+        lives: u8,
+    },
+    /// A match of the module's ended (0.8.0), however it ended.
+    MmEnd {
+        /// The match.
+        id: u32,
+        /// The winning team; `None` for a draw.
+        winner: Option<u16>,
+        /// The `MATCH_END` reason name.
+        reason: &'static str,
+        /// From `mm.finish`: a result the queue may rate. `false` for the
+        /// zone's unrated draws.
+        rated: bool,
+    },
 }
 
 /// The module's data that outlives a version of its script: saved data, the
@@ -442,6 +472,8 @@ pub struct Shared {
     pub store_none: bool,
     /// The zone's large sends (0.7.0).
     pub large: Rc<RefCell<LargeSends>>,
+    /// The module's matchmaking (0.8.0).
+    pub mm: super::matchmaking::MmState,
 }
 
 impl Shared {
@@ -465,6 +497,9 @@ pub(crate) struct Version {
     pub(crate) commands: BTreeMap<String, String>,
     /// Flags, when this version runs the arena's flag game.
     pub(crate) flag_game: Option<u16>,
+    /// The match types this version plays (0.8.0), with the callbacks each
+    /// has.
+    pub(crate) mm_types: BTreeMap<String, std::collections::BTreeSet<&'static str>>,
 }
 
 impl ServerApi {
@@ -506,7 +541,8 @@ impl ServerApi {
     /// After a runaway (`budget` or `memory`) only the prints are kept: what
     /// the module asked of the zone before it was stopped is not done. Its
     /// ledger changes are kept, though: they were stored during the call, so
-    /// the player is still told.
+    /// the player is still told. So is a match it finished: the match is
+    /// over for the module already.
     pub fn take(&self, effects: &[Effect], hard: bool) -> Vec<Out> {
         let mine = std::mem::take(&mut self.version.borrow_mut().effects);
         effects
@@ -515,7 +551,13 @@ impl ServerApi {
                 Effect::Print(line) => Some(Out::Print(line.clone())),
                 Effect::Host(i) => mine
                     .get(*i as usize)
-                    .filter(|o| !hard || matches!(o, Out::Wallet { .. } | Out::Item { .. }))
+                    .filter(|o| {
+                        !hard
+                            || matches!(
+                                o,
+                                Out::Wallet { .. } | Out::Item { .. } | Out::MmEnd { .. }
+                            )
+                    })
                     .cloned(),
                 _ => None,
             })
@@ -769,6 +811,7 @@ impl Api for ServerApi {
         )?;
         env.raw_set("store", store)?;
         super::ledger::install(self, lua, env, host)?;
+        super::matchmaking::install(self, lua, env, host)?;
         super::game::install(self, lua, env, host)
     }
 }

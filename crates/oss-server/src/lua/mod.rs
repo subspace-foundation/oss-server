@@ -7,6 +7,7 @@
 //!   native ledger.
 //! * [`engine`]: one module running: events, requests, timers, reloads.
 //! * [`host`]: the `lua` zone module that runs each arena's modules.
+//! * [`matchmaking`]: `mm` (0.8.0), a module as a matchmaking game mode.
 //! * [`settings`]: a module's manifest and typed settings; [`map`]: the
 //!   `map` and `settings` globals.
 
@@ -17,4 +18,5 @@ pub mod host;
 pub mod hud;
 pub mod ledger;
 pub mod map;
+pub mod matchmaking;
 pub mod settings;

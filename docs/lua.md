@@ -136,6 +136,46 @@ read its own settings.
   Players without the pack see none of it, so a mode should also say what
   happens in arena messages.
 
+## Matchmaking modes
+
+Since API 0.8.0 a module can be a [matchmaking](matchmaking.md) game mode: a
+queue's `Mode` names a match type, and the module plays it with
+`mm.play(type, handlers)`. The zone still gathers the players, runs the
+ready check, lag-outs, substitutes and ratings; the module scores the match
+and says how it ends.
+
+- `mm` is there only for a module whose manifest asks for it,
+  `uses = ["matchmaking"]`, in a zone that loads `matchmaking`. An arena can
+  withhold it with `[Lua] WithholdMatchmaking`, a list of module names, or
+  `*` for every module. Elsewhere `mm` is `nil`.
+- The callbacks are `on_start(match)`, `on_lagout`, `on_return`,
+  `on_slot_open`, `on_sub`, `on_tick` (once a second), `on_time_up`,
+  `decided` and `on_end(id, winner, reason)`. `mm.score`, `mm.lives` and
+  `mm.finish` report back, and count against the 100 actions a second.
+- A type the zone already has (`team_versus`, or another module's) can't
+  be played. A match type is zone-wide, so a module that runs in two arenas
+  plays a type in the first one only.
+- A broken mode can't keep players in a match. A callback that fails, a
+  reload, or the module stopping or being disabled ends its matches as
+  draws that aren't rated; so does a time limit the module doesn't finish.
+  The zone frees the players as for any match end.
+
+```lua
+-- module.toml: uses = ["matchmaking"]; global.conf: [Queue.duel] Mode = timed_duel
+-- the first team scores once a second and wins at 60
+local score = {}
+mm.play('timed_duel', {
+  on_start = function(m) score[m.id] = { freq = m.teams[1].freq, n = 0 } end,
+  on_tick = function(id)
+    local s = score[id]
+    s.n = s.n + 1
+    mm.score(id, s.freq, s.n)
+    if s.n == 60 then mm.finish(id, s.freq, 'decided') end
+  end,
+  on_end = function(id) score[id] = nil end,
+})
+```
+
 ## Settings
 
 Since API 0.4.0 a module may have a manifest, `module.toml`, that names it
@@ -153,7 +193,7 @@ runs, and the module gets them, typed, in `settings`:
   load, and `?luastatus` says which setting.
 - A manifest is refused, and the module doesn't load, when it is not valid
   TOML, breaks a rule of the spec, has an `id` other than the module's
-  folder name, or needs a newer API than the server's (0.7).
+  folder name, or needs a newer API than the server's (0.8).
 - The manifest's `pack` is the module's pack when `[Lua] Modules` names
   none.
 

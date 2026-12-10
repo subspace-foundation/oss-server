@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use oss_sandbox::Value;
 
 /// The `lua-server-api` version this host implements.
-pub const API: (u64, u64, u64) = (0, 7, 0);
+pub const API: (u64, u64, u64) = (0, 8, 0);
 /// The most settings a manifest declares.
 pub const MAX_SETTINGS: usize = 64;
 
@@ -130,7 +130,12 @@ pub struct Manifest {
     pub hud: Option<String>,
     /// Its settings, in manifest order.
     pub settings: Vec<Setting>,
+    /// What it asks the zone for (0.8.0): `"matchmaking"` only, so far.
+    pub uses: Vec<String>,
 }
+
+/// The uses a manifest may ask for (0.8.0).
+pub const USES: [&str; 1] = ["matchmaking"];
 
 /// The settings of a loaded module.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -342,6 +347,28 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, SettingsError> {
         }
     };
     let (pack, hud) = (opt("pack")?, opt("hud")?);
+    // unlike an unknown key, an unknown use is refused: the module would
+    // run without something it needs
+    let uses = match m.get("uses") {
+        None => Vec::new(),
+        Some(toml::Value::Array(a)) => {
+            let mut out: Vec<String> = Vec::new();
+            for u in a {
+                let Some(u) = u.as_str() else {
+                    return bad("uses must be an array of names");
+                };
+                if !USES.contains(&u) {
+                    return bad(format!("unknown use {u:?}"));
+                }
+                if out.iter().any(|o| o == u) {
+                    return bad(format!("{u} is listed twice in uses"));
+                }
+                out.push(u.to_owned());
+            }
+            out
+        }
+        Some(_) => return bad("uses must be an array of names"),
+    };
     let list = match m.get("setting") {
         None => Vec::new(),
         Some(toml::Value::Array(a)) => a.clone(),
@@ -436,6 +463,7 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, SettingsError> {
         pack,
         hud,
         settings,
+        uses,
     })
 }
 
