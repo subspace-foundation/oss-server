@@ -35,6 +35,7 @@
 pub mod arenas;
 pub mod botops;
 pub mod conn;
+pub mod controls;
 pub mod features;
 pub mod fetch;
 pub mod live;

@@ -16,11 +16,17 @@
 //! Templates = default      ; folders in zone/arena-templates; the first is the default
 //! ArchiveAfterDays = 30    ; 0 never archives
 //! Reserved =               ; names nobody may request, besides the built-in ones
+//! OwnerControls =          ; arena controls allowed: privacy, restart, messages
+//! InvitesMax = 50          ; invite list size, 0-1000
+//! MessagesMax = 5          ; timed messages per arena, 0-16
+//! MessageMinSecs = 300     ; shortest time between sendings, 60-86400
+//! RestartsPerHour = 4      ; restarts begun per arena per hour, 0-60
 //! ```
 //!
 //! The records and the whole log are kept in `data/arenas.json`; what the
 //! zone has seen of players, in `data/arenas-seen.json`.
 
+pub mod controls;
 pub mod owner;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,6 +44,7 @@ use crate::modules::core::{Action, PlayerAction};
 use crate::modules::zonelink::arenas::{
     self, ArenaWorld, Book, Event, Kind, Policy, Record, State,
 };
+use crate::modules::zonelink::controls as controls_spec;
 use crate::modules::zonelink::proto::{ErrorObj, Frame};
 use crate::modules::zonelink::writes::{self, Begun, Fetched, OwnerPolicy, Plan};
 use crate::player::PlayerId;
@@ -63,6 +70,9 @@ const PENDING_CHECK: u64 = 100;
 struct Saved {
     records: Vec<Record>,
     log: Vec<Event>,
+    /// Since zone-link 0.16.0, the arenas' controls.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    controls: BTreeMap<String, crate::modules::zonelink::controls::Controls>,
 }
 
 /// What the zone has seen of players, kept apart from the records: when
@@ -165,6 +175,8 @@ pub struct ArenaOwn {
     begun: BTreeMap<String, Vec<u64>>,
     /// Arenas with a map waiting for them to empty.
     pending: BTreeSet<String>,
+    /// The arena controls' restarts, messages due and warnings.
+    running: controls::Running,
 }
 
 impl ArenaOwn {
@@ -178,6 +190,7 @@ impl ArenaOwn {
         let saved = Saved {
             records: self.book.records.values().cloned().collect(),
             log: self.book.log.clone(),
+            controls: self.book.controls.clone(),
         };
         let written = serde_json::to_vec(&saved)
             .map_err(std::io::Error::other)
@@ -456,6 +469,58 @@ impl ArenaWorld for World<'_> {
     fn close(&mut self, name: &str) {
         send_out(self.zone, name);
     }
+
+    fn arena_live(&mut self, arena: &str) -> bool {
+        controls::is_live(self.zone, arena)
+    }
+
+    fn restarts(&mut self, arena: &str) -> Vec<u64> {
+        self.zone
+            .res
+            .get::<ArenaOwn>()
+            .and_then(|s| s.running.restarts.get(arena).cloned())
+            .unwrap_or_default()
+    }
+
+    fn begin_restart(&mut self, arena: &str, at: u64) {
+        if let Some(s) = self.zone.res.get_mut::<ArenaOwn>() {
+            let times = s.running.restarts.entry(arena.to_owned()).or_default();
+            times.retain(|&t| t + controls_spec::RESTART_WINDOW > at);
+            times.push(at);
+        }
+    }
+
+    fn restart(&mut self, arena: &str) -> Result<(), ErrorObj> {
+        if controls::restart(self.zone, arena) {
+            Ok(())
+        } else {
+            Err(ErrorObj::new(
+                "internal",
+                "The arena couldn't restart; try again later.",
+            ))
+        }
+    }
+
+    fn controls_changed(
+        &mut self,
+        arena: &str,
+        old: &controls_spec::Controls,
+        new: &controls_spec::Controls,
+    ) {
+        if let Some(s) = self.zone.res.get_mut::<ArenaOwn>() {
+            s.running
+                .changes
+                .push((arena.to_owned(), old.clone(), new.clone()));
+        }
+    }
+}
+
+/// Sets when `restart_arena` ops were begun for the arena (the hourly
+/// limit's count): for tests and the conformance vectors.
+pub fn set_restarts(zone: &mut Zone, arena: &str, times: Vec<u64>) {
+    if let Some(s) = zone.res.get_mut::<ArenaOwn>() {
+        s.running.restarts.insert(arena.to_owned(), times);
+    }
 }
 
 /// The folders under `arenas/` as last read, in lower case, and when: the
@@ -565,6 +630,12 @@ fn tell(zone: &mut Zone, p: PlayerId, text: &str) {
     }
 }
 
+fn arena_message(zone: &mut Zone, arena: crate::arena::ArenaId, text: &str) {
+    if let Some(chat) = zone.iface::<dyn crate::modules::chat::Chat>() {
+        chat.send_arena_message(zone, arena, text);
+    }
+}
+
 /// Keeps players out of a suspended or archived arena: sends them to
 /// another arena that is open, as `arenaperm` does, or out of the zone when
 /// there is none.
@@ -573,8 +644,21 @@ fn on_pre_enter(zone: &mut Zone, player: PlayerId, arena: crate::arena::ArenaId)
         return;
     };
     if !is_closed(zone, &base) {
+        controls::refuse(zone, player, arena, &base);
         return;
     }
+    tell(zone, player, &format!("Arena {base} is closed."));
+    keep_out(zone, player, arena);
+}
+
+/// Sends a player who may not enter `arena` to another arena that is open,
+/// as `arenaperm` does, or out of the zone when there is none.
+fn keep_out(zone: &mut Zone, player: PlayerId, arena: crate::arena::ArenaId) {
+    let base = zone
+        .arenas
+        .get(arena)
+        .map(|a| a.basename.clone())
+        .unwrap_or_default();
     let open: Vec<(crate::arena::ArenaId, String)> = zone
         .arenas
         .iter()
@@ -586,7 +670,6 @@ fn on_pre_enter(zone: &mut Zone, player: PlayerId, arena: crate::arena::ArenaId)
         .filter(|(_, b)| !is_closed(zone, b))
         .min_by_key(|(_, b)| b != DEFAULT_ARENA && b != "(public)")
         .map(|(id, _)| *id);
-    tell(zone, player, &format!("Arena {base} is closed."));
     match other {
         Some(o) => {
             if let Some(p) = zone.players.get_mut(player) {
@@ -618,7 +701,7 @@ pub fn answer(
     args: &Map<String, Value>,
 ) -> (Frame, Vec<Event>) {
     let Some(state) = zone.res.get_mut::<ArenaOwn>() else {
-        let code = if arenas::OPS.contains(&op) {
+        let code = if arenas::answers(op) {
             "scope_denied"
         } else {
             "unknown_op"
@@ -652,6 +735,7 @@ pub fn answer(
         }
     }
     regroup(zone, &a.events);
+    controls::carry_out(zone);
     (a.res, a.events)
 }
 
@@ -1024,6 +1108,7 @@ impl Module for ArenaOwnModule {
                     .map(|r| (r.name.clone(), r))
                     .collect(),
                 log: saved.log,
+                controls: saved.controls,
             },
             seen,
             file,
@@ -1033,6 +1118,7 @@ impl Module for ArenaOwnModule {
             next_sub: 0,
             begun: BTreeMap::new(),
             pending: BTreeSet::new(),
+            running: controls::Running::default(),
         });
         let (_, warnings) = owner_policy(zone);
         for w in warnings {
@@ -1080,6 +1166,12 @@ impl Module for ArenaOwnModule {
                     .arena
                     .and_then(|a| z.arenas.get(a))
                     .map(|a| a.basename.to_ascii_lowercase());
+                if let (Some(a), Some(p)) = (ev.arena, z.players.get_mut(ev.player)) {
+                    p.ext.insert(controls::LastArena(a));
+                }
+                if let Some(b) = &base {
+                    controls::greet(z, ev.player, b);
+                }
                 if let Some(b) = base
                     && let Some(s) = z.res.get_mut::<ArenaOwn>()
                     && s.book.records.contains_key(&b)
@@ -1105,6 +1197,11 @@ impl Module for ArenaOwnModule {
         });
         zone.set_timer(me, SWEEP, SWEEP, |z| {
             sweep(z, now());
+            true
+        });
+        // restarts set for later, their warnings and timed messages
+        zone.set_timer(me, controls::CHECK, controls::CHECK, |z| {
+            controls::check(z);
             true
         });
         Ok(())

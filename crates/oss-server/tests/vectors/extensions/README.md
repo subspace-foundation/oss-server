@@ -157,3 +157,9 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   label, help and group (`[OwnerSettingText]`), and `set_arena_settings`'
   `dry_run`, which `oss_server::modules::zonelink::writes` implements;
   `tests/zonelink_vectors.rs` runs every case and checks the count.
+- `zone-link/arena-controls.json`, and `answer.json`, `arenas.json`,
+  `bots.json` and `owner-settings.json` again (copied at commit
+  `4a8d1e47dc001f1e04c10617992f9d99d8bb4421`, zone-link 0.16.0): arena
+  controls, which `oss_server::modules::zonelink::controls` implements, and
+  the control ops and policy members in `zone_info`;
+  `tests/zonelink_vectors.rs` runs every case and checks the counts.

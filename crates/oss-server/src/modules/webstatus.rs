@@ -12,7 +12,8 @@
 //! is public. Every endpoint is `GET` and changes nothing:
 //!
 //! - `GET /arenas`: `[{"name": "0", "players": 3}, ...]`, every arena except
-//!   private ones (names starting with `#`). Public arenas are numbers: `"0"`
+//!   private ones (names starting with `#`) and owned arenas that are hidden
+//!   or invite only (zone-link 0.16.0). Public arenas are numbers: `"0"`
 //!   is the main one.
 //! - `GET /players?arena=<name>`: `[{"name", "ship", "freq"}, ...]` for the
 //!   players in that arena (`ship` 0-7, 8 = spectating). A private arena, or
@@ -365,6 +366,8 @@ async fn arenas(State(st): State<WebState>) -> Result<Response, StatusCode> {
             .arenas
             .iter()
             .filter(|a| is_listed(&a.name))
+            // zone-link 0.16.0: hidden and invite-only owned arenas
+            .filter(|a| super::arenaown::controls::listed_publicly(z, &a.basename))
             .map(|a| ArenaInfo {
                 name: a.name.clone(),
                 players: z.players.in_arena(a.id).count(),

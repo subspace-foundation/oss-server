@@ -190,7 +190,12 @@
               "arena_content",
               "install_arena_feature",
               "set_arena_feature_settings",
-              "remove_arena_feature"
+              "remove_arena_feature",
+              "arena_controls",
+              "set_arena_privacy",
+              "restart_arena",
+              "cancel_restart",
+              "set_arena_messages"
             ],
             "scopes": [
               "read"
@@ -4107,7 +4112,12 @@
               "arena_content",
               "install_arena_feature",
               "set_arena_feature_settings",
-              "remove_arena_feature"
+              "remove_arena_feature",
+              "arena_controls",
+              "set_arena_privacy",
+              "restart_arena",
+              "cancel_restart",
+              "set_arena_messages"
             ],
             "scopes": [
               "read"
@@ -4646,7 +4656,12 @@
               "arena_content",
               "install_arena_feature",
               "set_arena_feature_settings",
-              "remove_arena_feature"
+              "remove_arena_feature",
+              "arena_controls",
+              "set_arena_privacy",
+              "restart_arena",
+              "cancel_restart",
+              "set_arena_messages"
             ],
             "scopes": [
               "read",
@@ -4875,7 +4890,12 @@
               "arena_content",
               "install_arena_feature",
               "set_arena_feature_settings",
-              "remove_arena_feature"
+              "remove_arena_feature",
+              "arena_controls",
+              "set_arena_privacy",
+              "restart_arena",
+              "cancel_restart",
+              "set_arena_messages"
             ],
             "scopes": [
               "read"

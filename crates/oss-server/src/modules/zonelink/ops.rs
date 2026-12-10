@@ -24,6 +24,7 @@ pub fn all_ops() -> Vec<&'static str> {
         .chain(super::arenas::OPS.iter())
         .chain(super::writes::OPS.iter())
         .chain(super::writes::FEATURE_OPS.iter())
+        .chain(super::controls::OPS.iter())
         .copied()
         .collect()
 }
@@ -130,6 +131,13 @@ pub trait ZoneView {
     fn owns_any_active(&mut self, player: &str) -> bool {
         let _ = player;
         false
+    }
+    /// Whether `player` (lower case) sees `arena` in `list_arenas` as its
+    /// privacy says (zone-link 0.16.0), leaving those who may edit it and
+    /// staff aside: an open arena, or one without a record, always.
+    fn listed_for(&mut self, player: &str, arena: &str) -> bool {
+        let _ = (player, arena);
+        true
     }
     /// An installed feature's scope (`zone` or `arena`) and arenas.
     fn installed(&mut self, id: &str) -> Option<(String, Vec<String>)> {
@@ -278,18 +286,29 @@ pub fn answer(
         "list_arenas" => {
             let mut arenas = view.arenas();
             arenas.sort_by(|a, b| a.name.cmp(&b.name));
-            let list: Vec<Value> = arenas
-                .iter()
-                .map(|a| {
-                    json!({
-                        "name": a.name,
-                        "live": a.live,
-                        "players": if a.live { a.players } else { 0 },
-                        "may_edit": may_edit(view, &player, &a.name),
-                        "map": a.map.as_ref().map(|m| file_info(&m.name, &m.data)),
-                    })
-                })
-                .collect();
+            let lower = player.to_ascii_lowercase();
+            let owners = scopes.iter().any(|s| s == super::arenas::SCOPE);
+            let staff = view.has_cap(&player, None, super::arenas::CAP_ARENAS);
+            let mut list: Vec<Value> = Vec::new();
+            for a in &arenas {
+                // since 0.4.0 an owner may read their active arena, and since
+                // 0.10.0 its co-moderators
+                let edit = may_edit(view, &player, &a.name)
+                    || (owners
+                        && (view.owns_active(&lower, &a.name)
+                            || view.helps_active(&lower, &a.name)));
+                // since 0.16.0 hidden and invite-only arenas are left out
+                if !edit && !staff && !view.listed_for(&lower, &a.name) {
+                    continue;
+                }
+                list.push(json!({
+                    "name": a.name,
+                    "live": a.live,
+                    "players": if a.live { a.players } else { 0 },
+                    "may_edit": edit,
+                    "map": a.map.as_ref().map(|m| file_info(&m.name, &m.data)),
+                }));
+            }
             json!({ "arenas": list })
         }
         "get_settings" => {

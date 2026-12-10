@@ -134,6 +134,17 @@ fn c_arena(zone: &mut Zone, inv: &Invocation<'_>) {
     let see_private = zone
         .iface::<dyn super::capman::Capabilities>()
         .is_some_and(|c| c.has_capability(zone, inv.sender, super::capman::CAP_SEE_PRIV_ARENA));
+    // zone-link 0.16.0: hidden and invite-only owned arenas
+    let bases: Vec<String> = zone
+        .arenas
+        .iter()
+        .filter(|a| a.status == ArenaStatus::Running && Some(a.id) != mine)
+        .map(|a| a.basename.clone())
+        .collect();
+    let unlisted: Vec<String> = bases
+        .into_iter()
+        .filter(|b| !super::arenaown::controls::listed(zone, inv.sender, b))
+        .collect();
     let mut arenas = Vec::new();
     for a in zone.arenas.iter() {
         if a.status != ArenaStatus::Running {
@@ -141,6 +152,9 @@ fn c_arena(zone: &mut Zone, inv: &Invocation<'_>) {
         }
         let private = a.name.starts_with('#');
         if private && !see_private && Some(a.id) != mine {
+            continue;
+        }
+        if Some(a.id) != mine && unlisted.contains(&a.basename) {
             continue;
         }
         let pop = zone

@@ -301,6 +301,14 @@ pub fn reload_config(zone: &mut Zone) -> usize {
     n
 }
 
+/// Whether the arena is being destroyed to be built again (recycled).
+pub fn resurrecting(zone: &Zone, arena: ArenaId) -> bool {
+    zone.arenas
+        .get(arena)
+        .and_then(|a| a.ext.get::<ArenaData>())
+        .is_some_and(|d| d.resurrect)
+}
+
 /// ASSS `RecycleArena`: sends everyone out of the arena and straight back
 /// in, so the arena is destroyed and built again with its config re-read.
 /// Returns false if the arena isn't running or holds a fake player, which
