@@ -174,13 +174,42 @@ Sources = https://subspacefoundation.com
 | Key | Meaning |
 |---|---|
 | `OwnerWrites` | Which kinds of write the zone takes, comma-separated: `settings`, `map`, `files`, `pack`, `bots`. Empty takes none. A kind not listed is refused for staff too, except `bots`: staff with `zonelink_arenas` manage bots from the site whatever it says ([the zone link](zone-link.md#bots)). |
-| `OwnerSettings` | The settings owners may change, comma-separated, each `Section:Key int <min> <max>` or `Section:Key text <max>` (for example `Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000`). Settings the link never sends (`[Modules]`, `General:Map`, `General:LevelFiles`, `General:ScoreGroup`, `General:NeedCap`, `Misc:LevelFiles`) and anything in `[Packs]` are ignored with a warning. |
+| `OwnerSettings` | The settings owners may change, comma-separated, each `Section:Key int <min> <max>`, `Section:Key text <max>`, and since zone-link 0.14.0 `Section:Key bool` (`0` or `1`) or `Section:Key choice <a|b|c>` (2–32 options of `A–Z a–z 0–9 _ - .`, matched exactly) (for example `Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000, Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3`). Settings the link never sends (`[Modules]`, `General:Map`, `General:LevelFiles`, `General:ScoreGroup`, `General:NeedCap`, `Misc:LevelFiles`) and anything in `[Packs]` are ignored with a warning. |
 | `WritesPerMinute` | Writes begun for one arena in any 60 seconds, refused ones and staff ones included (0–65535). |
 | `FeaturesMax` | Most owner features one arena may have (0–64). |
 | `MapMaxBytes` | Largest map (at most 2 MiB). |
 | `FilesMax` | Most level files an owner adds to one arena (0–65535). |
 | `FileMaxBytes` | Largest level file (at most 8 MiB). |
 | `Sources` | The `https` origins the zone fetches owners' files from, comma-separated, as for `[Features] Sources`. The zone dials a listed host at whatever address its name resolves to, so list only public hosts you trust. |
+
+### Words for the settings
+
+Since zone-link 0.14.0 the operator can give each owner setting a label,
+help and a group, which the site shows in place of its section and key and
+uses to put settings in panels (Teams, Scoring, Time, ...). They go in their
+own section, each key `<Section>.<Key>.Label`, `.Help` or `.Group`:
+
+```ini
+[OwnerSettingText]
+Ship1.InitialSpeed.Label = Starting speed
+Ship1.InitialSpeed.Help = How fast a Warbird moves when it spawns.
+Ship1.InitialSpeed.Group = Ships
+```
+
+A label is 1–40 characters, help 1–300 and a group 1–32, with no control
+characters. A key for a setting not on `OwnerSettings`, or one ending in
+anything else, is ignored with a warning, and so is a value too long. They
+change nothing in what an owner may set.
+
+### Previewing settings
+
+`set_arena_settings` with `dry_run: true` (zone-link 0.14.0) answers what
+the changes would do and changes nothing: each change whose value differs
+from the arena's (`from`, `to`), and each that would be refused
+(`forbidden` for a setting owners may not change, `bad_value` for a value
+that doesn't fit). It checks who asks and that the arena is active, but
+isn't counted by `WritesPerMinute` and logs no event, so a site can show an
+owner the difference before they save.
 
 ### Where it goes
 
