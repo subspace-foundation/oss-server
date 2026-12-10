@@ -16,10 +16,12 @@ pub const OPS: &[&str] = &[
     "get_map",
     "list_files",
 ];
-/// Every op this version offers: the read ops, then the feature ops.
+/// Every op this version offers: the read ops, the feature ops, then the
+/// arena ops.
 pub fn all_ops() -> Vec<&'static str> {
     OPS.iter()
         .chain(super::features::OPS.iter())
+        .chain(super::arenas::OPS.iter())
         .copied()
         .collect()
 }
@@ -93,6 +95,30 @@ pub trait ZoneView {
     fn facts(&mut self) -> Option<crate::modules::features::ops::Facts> {
         None
     }
+    /// What `zone_info` reports under the `arenas` scope: the arena policy
+    /// and what owners may do with features.
+    fn arena_policy(&mut self) -> Option<serde_json::Value> {
+        None
+    }
+    /// `[Features] OwnerMay` is `listed`, and `OwnerList`'s ids.
+    fn owner_may(&mut self) -> (bool, Vec<String>) {
+        (false, Vec::new())
+    }
+    /// Whether `player` owns `arena` and its record is active.
+    fn owns_active(&mut self, player: &str, arena: &str) -> bool {
+        let _ = (player, arena);
+        false
+    }
+    /// Whether `player` owns an arena whose record is active.
+    fn owns_any_active(&mut self, player: &str) -> bool {
+        let _ = player;
+        false
+    }
+    /// An installed feature's scope (`zone` or `arena`) and arenas.
+    fn installed(&mut self, id: &str) -> Option<(String, Vec<String>)> {
+        let _ = id;
+        None
+    }
 }
 
 /// Whether `player` passes the arena check for `arena`.
@@ -100,15 +126,15 @@ pub fn may_edit(view: &mut dyn ZoneView, player: &str, arena: &str) -> bool {
     view.has_cap(player, None, CAP_ZONE) || view.has_cap(player, Some(arena), CAP_ARENA)
 }
 
-/// An arena name argument: 1–15 ASCII letters and digits, lower-cased.
+/// An arena name argument, lower-cased (see [`arena_name`]).
 pub fn arena_arg(args: &Map<String, Value>) -> Option<String> {
     arena_name(args.get("arena")?.as_str()?)
 }
 
-/// An arena name: 1–15 ASCII letters and digits, lower-cased.
+/// An arena name: 1–15 ASCII letters, digits and (since 0.3.0) `-`,
+/// lower-cased.
 pub fn arena_name(s: &str) -> Option<String> {
-    ((1..=15).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric()))
-        .then(|| s.to_ascii_lowercase())
+    super::arenas::arena_name(s)
 }
 
 /// Settings never sent (nor, later, written).
@@ -154,7 +180,7 @@ pub fn answer(
     };
     let arena = if matches!(op, "get_settings" | "get_map" | "list_files") {
         let Some(a) = arena_arg(args) else {
-            return fail("bad_request", "Give an arena name: letters and digits.");
+            return fail("bad_request", "Give an arena name: letters, digits and -.");
         };
         if !view.arena_exists(&a) {
             return fail("not_found", "No such arena.");
@@ -210,6 +236,12 @@ pub fn answer(
                 info["server_api"] = f.server_api.into();
                 info["capabilities"] = caps.into();
                 info["modules"] = modules.into();
+            }
+            // since 0.3.0: the arena policy, as a site shows it to players
+            if scopes.iter().any(|s| s == super::arenas::SCOPE)
+                && let Some(p) = view.arena_policy()
+            {
+                info["arenas"] = p;
             }
             info
         }

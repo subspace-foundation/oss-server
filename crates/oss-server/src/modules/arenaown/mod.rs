@@ -1,0 +1,753 @@
+//! `arenaown`: arenas that players own (zone-link 0.3.0 and 0.3.1, scope
+//! `arenas`). Players ask for arenas through a linked site; this module
+//! keeps the records and the arena log, makes an arena from its template
+//! when its record becomes active, gives the owner group `arenaowner` in
+//! their arena, keeps everyone out of suspended and archived arenas, and
+//! archives arenas nobody has entered for `ArchiveAfterDays`. The protocol
+//! side is [`crate::modules::zonelink::arenas`]; the link sends its ops here.
+//!
+//! `global.conf`:
+//!
+//! ```text
+//! [Arenas]
+//! Mode = auto              ; auto or approve
+//! PerPlayer = 1            ; records one player may own (not declined)
+//! PerDay = 5               ; requests in any 24 hours, from everyone
+//! Templates = default      ; folders in zone/arena-templates; the first is the default
+//! ArchiveAfterDays = 30    ; 0 never archives
+//! Reserved =               ; names nobody may request, besides the built-in ones
+//! ```
+//!
+//! The records and the whole log are kept in `data/arenas.json`; what the
+//! zone has seen of players, in `data/arenas-seen.json`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use tokio::sync::mpsc;
+
+use crate::module::{Module, ModuleError};
+use crate::modules::arenaman::{self, GoRequest};
+use crate::modules::capman::Capabilities;
+use crate::modules::core::{Action, PlayerAction};
+use crate::modules::zonelink::arenas::{
+    self, ArenaWorld, Book, Event, Kind, Policy, Record, State,
+};
+use crate::modules::zonelink::proto::{ErrorObj, Frame};
+use crate::player::PlayerId;
+use crate::registry::{Owner, Scope};
+use crate::zone::Zone;
+
+/// Where the records, the log and what the zone remembers of players live.
+const STATE_FILE: &str = "data/arenas.json";
+/// Where templates live.
+const TEMPLATES: &str = "arena-templates";
+/// The arena players are sent to when theirs closes.
+const DEFAULT_ARENA: &str = "0";
+/// How often the zone looks for arenas to archive and saves what it saw,
+/// in ticks (one minute).
+const SWEEP: u64 = 6000;
+
+/// The records and the log: written durably, on the game thread, after
+/// each change (a few a day; never trimmed).
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Saved {
+    records: Vec<Record>,
+    log: Vec<Event>,
+}
+
+/// What the zone has seen of players, kept apart from the records: when
+/// each owned arena was last entered, and the players that have logged in
+/// (for `transfer_arena`), with when they last did. Written off the game
+/// thread, once a minute at most, only when it changed. A damaged file is
+/// only a warning: it holds no decisions.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct Seen {
+    #[serde(default)]
+    entered: BTreeMap<String, u64>,
+    #[serde(default)]
+    known: BTreeMap<String, u64>,
+}
+
+/// The most player names `Seen` keeps; the ones not seen for longest go
+/// first.
+pub const MAX_KNOWN: usize = 100_000;
+
+impl Seen {
+    fn login(&mut self, name: String, at: u64) {
+        self.known.insert(name, at);
+        if self.known.len() > MAX_KNOWN {
+            let mut by_age: Vec<(u64, String)> =
+                self.known.iter().map(|(n, t)| (*t, n.clone())).collect();
+            by_age.sort();
+            for (_, n) in by_age.into_iter().take(self.known.len() - MAX_KNOWN) {
+                self.known.remove(&n);
+            }
+        }
+    }
+}
+
+/// A site's connection that gets the arena log as it grows.
+struct Sub {
+    id: u64,
+    tx: mpsc::UnboundedSender<Frame>,
+    /// The highest `seq` sent on it.
+    last: u64,
+}
+
+/// Writes [`Seen`] on its own thread, the newest copy only; finishes the
+/// last write when dropped.
+struct SeenWriter {
+    tx: Option<std::sync::mpsc::Sender<Vec<u8>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SeenWriter {
+    fn start(path: PathBuf) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let thread = std::thread::Builder::new()
+            .name("arenaown-seen".into())
+            .spawn(move || {
+                while let Ok(mut bytes) = rx.recv() {
+                    while let Ok(newer) = rx.try_recv() {
+                        bytes = newer;
+                    }
+                    if let Err(e) = write_durably(&path, &bytes) {
+                        tracing::warn!(target: "arenaown", file = %path.display(), "can't save what the zone has seen of players: {e}");
+                    }
+                }
+            })
+            .ok();
+        Self {
+            tx: Some(tx),
+            thread,
+        }
+    }
+
+    fn write(&self, bytes: Vec<u8>) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(bytes);
+        }
+    }
+}
+
+impl Drop for SeenWriter {
+    fn drop(&mut self) {
+        self.tx = None;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// The module's state, a zone resource.
+pub struct ArenaOwn {
+    book: Book,
+    seen: Seen,
+    file: Option<PathBuf>,
+    seen_writer: Option<SeenWriter>,
+    /// `seen` changed since it was last written.
+    seen_dirty: bool,
+    subs: Vec<Sub>,
+    next_sub: u64,
+}
+
+impl ArenaOwn {
+    /// The records and the log.
+    pub fn book(&self) -> &Book {
+        &self.book
+    }
+
+    fn save_book(&self) {
+        let Some(p) = &self.file else { return };
+        let saved = Saved {
+            records: self.book.records.values().cloned().collect(),
+            log: self.book.log.clone(),
+        };
+        let written = serde_json::to_vec(&saved)
+            .map_err(std::io::Error::other)
+            .and_then(|b| write_durably(p, &b));
+        if let Err(e) = written {
+            tracing::error!(target: "arenaown", file = %p.display(), "can't save the arena records: {e}");
+        }
+    }
+
+    fn save_seen(&mut self) {
+        self.seen_dirty = false;
+        // only owned arenas' times are worth keeping
+        let book = &self.book;
+        self.seen
+            .entered
+            .retain(|a, _| book.records.contains_key(a));
+        if let (Some(w), Ok(b)) = (&self.seen_writer, serde_json::to_vec(&self.seen)) {
+            w.write(b);
+        }
+    }
+}
+
+fn write_durably(p: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    crate::modules::features::store::write_durably(p, bytes)
+}
+
+fn seen_path(p: &Path) -> PathBuf {
+    p.with_file_name("arenas-seen.json")
+}
+
+fn load_file(p: &Path) -> Result<Saved, String> {
+    match std::fs::read(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Saved::default()),
+        Err(e) => Err(e.to_string()),
+        Ok(bytes) => {
+            let s: Saved = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            let ordered = s.log.windows(2).all(|w| w[1].seq == w[0].seq + 1)
+                && s.log.first().is_none_or(|e| e.seq == 1);
+            if !ordered || !s.records.iter().all(Record::valid) || !s.log.iter().all(Event::valid) {
+                return Err("records or the log are damaged".into());
+            }
+            Ok(s)
+        }
+    }
+}
+
+fn load_seen(p: &Path) -> Seen {
+    match std::fs::read(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Seen::default(),
+        Err(e) => {
+            tracing::warn!(target: "arenaown", file = %p.display(), "can't read what the zone has seen of players: {e}; starting afresh");
+            Seen::default()
+        }
+        Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
+            tracing::warn!(target: "arenaown", file = %p.display(), "what the zone has seen of players is damaged: {e}; starting afresh");
+            Seen::default()
+        }),
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// The policy in `[Arenas]`, and warnings for values that aren't valid.
+pub fn policy(zone: &Zone) -> (Policy, Vec<String>) {
+    let g = zone.cfg.global();
+    Policy::from_settings(|k| g.get("Arenas", k).map(str::to_owned))
+}
+
+/// Whether `player` owns the arena of base name `arena`, with an active
+/// record.
+pub fn owns_active(zone: &Zone, player: &str, arena: &str) -> bool {
+    let Some(s) = zone.res.get::<ArenaOwn>() else {
+        return false;
+    };
+    let arena = arena.to_ascii_lowercase();
+    s.book
+        .records
+        .get(&arena)
+        .is_some_and(|r| r.state == State::Active && r.owner.eq_ignore_ascii_case(player))
+}
+
+/// Whether `player` owns any arena with an active record.
+pub fn owns_any_active(zone: &Zone, player: &str) -> bool {
+    zone.res.get::<ArenaOwn>().is_some_and(|s| {
+        s.book
+            .records
+            .values()
+            .any(|r| r.state == State::Active && r.owner.eq_ignore_ascii_case(player))
+    })
+}
+
+/// Whether nobody may enter the arena of base name `arena`: its record is
+/// suspended or archived.
+pub fn is_closed(zone: &Zone, arena: &str) -> bool {
+    zone.res.get::<ArenaOwn>().is_some_and(|s| {
+        s.book
+            .records
+            .get(&arena.to_ascii_lowercase())
+            .is_some_and(|r| matches!(r.state, State::Suspended | State::Archived))
+    })
+}
+
+// ---- the zone, as the arena ops see it ---------------------------------------
+
+struct World<'a> {
+    zone: &'a mut Zone,
+    bindings: &'a BTreeMap<String, String>,
+}
+
+impl ArenaWorld for World<'_> {
+    fn binding(&mut self, id: &str) -> Option<String> {
+        self.bindings.get(id).cloned()
+    }
+
+    fn has_global_cap(&mut self, player: &str, cap: &str) -> bool {
+        self.zone
+            .iface::<dyn Capabilities>()
+            .is_some_and(|cm| cm.has_capability_by_name(self.zone, player, cap))
+    }
+
+    fn arenas(&mut self) -> Vec<String> {
+        let mut out: BTreeSet<String> = self
+            .zone
+            .arenas
+            .iter()
+            .map(|a| a.name.to_ascii_lowercase())
+            .collect();
+        if let Some(dir) = &self.zone.dir
+            && let Ok(rd) = std::fs::read_dir(dir.root().join("arenas"))
+        {
+            for e in rd.flatten() {
+                if e.path().is_dir() {
+                    out.insert(e.file_name().to_string_lossy().to_ascii_lowercase());
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    fn occupied(&mut self, arena: &str) -> bool {
+        self.zone
+            .arenas
+            .iter()
+            .filter(|a| a.basename.eq_ignore_ascii_case(arena))
+            .map(|a| a.id)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .any(|id| self.zone.players.in_arena(id).next().is_some())
+    }
+
+    fn knows(&mut self, name: &str) -> bool {
+        self.zone
+            .res
+            .get::<ArenaOwn>()
+            .is_some_and(|s| s.seen.known.contains_key(name))
+            || self.bindings.values().any(|b| b.eq_ignore_ascii_case(name))
+            || self
+                .zone
+                .players
+                .iter()
+                .any(|p| p.name.eq_ignore_ascii_case(name))
+    }
+
+    fn now(&mut self) -> u64 {
+        now()
+    }
+
+    fn create(&mut self, record: &Record) -> Result<(), String> {
+        let Some(dir) = &self.zone.dir else {
+            return Ok(());
+        };
+        copy_template(dir.root(), &record.template, &record.name)
+    }
+
+    fn close(&mut self, name: &str) {
+        send_out(self.zone, name);
+    }
+}
+
+/// Copies `zone/arena-templates/<template>/` to `arenas/<name>/`, through a
+/// temporary folder so a half-made arena never appears.
+fn copy_template(root: &Path, template: &str, name: &str) -> Result<(), String> {
+    let from = root.join(TEMPLATES).join(template);
+    if !from.is_dir() {
+        return Err(format!("there is no template {template}"));
+    }
+    let to = root.join("arenas").join(name);
+    if to.exists() {
+        return Err(format!("arenas/{name} already exists"));
+    }
+    let tmp = root.join("arenas").join(format!(".{name}.making"));
+    let _ = std::fs::remove_dir_all(&tmp);
+    if let Err(e) = copy_dir(&from, &tmp) {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(e.to_string());
+    }
+    std::fs::rename(&tmp, &to).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&tmp);
+        e.to_string()
+    })
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let t = e.file_type()?;
+        if t.is_dir() {
+            copy_dir(&e.path(), &to.join(e.file_name()))?;
+        } else if t.is_file() {
+            std::fs::copy(e.path(), to.join(e.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Sends everyone in the arena of base name `arena` to the default arena.
+fn send_out(zone: &mut Zone, arena: &str) {
+    let ids: Vec<_> = zone
+        .arenas
+        .iter()
+        .filter(|a| a.basename.eq_ignore_ascii_case(arena))
+        .map(|a| a.id)
+        .collect();
+    let here: Vec<PlayerId> = ids
+        .into_iter()
+        .flat_map(|id| zone.players.in_arena(id).map(|p| p.id).collect::<Vec<_>>())
+        .collect();
+    for p in here {
+        let Some(req) = zone.players.get(p).map(|x| GoRequest {
+            name: DEFAULT_ARENA.to_owned(),
+            ship: x.ship,
+            resolution: x.resolution,
+            want_all_lvz: x.want_all_lvz,
+            accept_audio: x.accept_audio,
+            obscenity_filter: x.obscenity_filter,
+        }) else {
+            continue;
+        };
+        tell(zone, p, &format!("Arena {arena} has closed."));
+        arenaman::go(zone, p, req);
+    }
+}
+
+fn tell(zone: &mut Zone, p: PlayerId, text: &str) {
+    if let Some(chat) = zone.iface::<dyn crate::modules::chat::Chat>() {
+        chat.send_message(zone, p, text);
+    }
+}
+
+/// Keeps players out of a suspended or archived arena: sends them to
+/// another arena that is open, as `arenaperm` does, or out of the zone when
+/// there is none.
+fn on_pre_enter(zone: &mut Zone, player: PlayerId, arena: crate::arena::ArenaId) {
+    let Some(base) = zone.arenas.get(arena).map(|a| a.basename.clone()) else {
+        return;
+    };
+    if !is_closed(zone, &base) {
+        return;
+    }
+    let open: Vec<(crate::arena::ArenaId, String)> = zone
+        .arenas
+        .iter()
+        .filter(|a| a.id != arena && a.status == crate::arena::ArenaStatus::Running)
+        .map(|a| (a.id, a.basename.clone()))
+        .collect();
+    let other = open
+        .iter()
+        .filter(|(_, b)| !is_closed(zone, b))
+        .min_by_key(|(_, b)| b != DEFAULT_ARENA && b != "(public)")
+        .map(|(id, _)| *id);
+    tell(zone, player, &format!("Arena {base} is closed."));
+    match other {
+        Some(o) => {
+            if let Some(p) = zone.players.get_mut(player) {
+                p.arena = Some(o);
+            }
+            tracing::info!(target: "arenaown", arena = %base, pid = player.0, "kept out of a closed arena");
+        }
+        None => {
+            tracing::warn!(target: "arenaown", arena = %base, pid = player.0, "no open arena to send them to: disconnecting them");
+            crate::modules::core::kick(zone, player);
+        }
+    }
+}
+
+// ---- the link's side -----------------------------------------------------------
+
+/// Answers an arena op from the link on the game thread: its `res`, and the
+/// events it appended, which the caller sends after the `res` with
+/// [`publish`]. A zone without this module refuses the scope.
+#[allow(clippy::too_many_arguments)]
+pub fn answer(
+    zone: &mut Zone,
+    bindings: &BTreeMap<String, String>,
+    scopes: &[String],
+    in_flight: usize,
+    id: &str,
+    op: &str,
+    binding: &str,
+    args: &Map<String, Value>,
+) -> (Frame, Vec<Event>) {
+    let Some(state) = zone.res.get_mut::<ArenaOwn>() else {
+        let code = if arenas::OPS.contains(&op) {
+            "scope_denied"
+        } else {
+            "unknown_op"
+        };
+        return (
+            Frame::Res {
+                id: id.to_owned(),
+                ok: None,
+                error: Some(ErrorObj::new(code, "This zone does not run arenaown.")),
+            },
+            Vec::new(),
+        );
+    };
+    let mut book = std::mem::take(&mut state.book);
+    let (policy, _) = policy(zone);
+    let a = arenas::answer(
+        &mut book,
+        &mut World { zone, bindings },
+        &policy,
+        scopes,
+        in_flight,
+        id,
+        op,
+        binding,
+        args,
+    );
+    if let Some(s) = zone.res.get_mut::<ArenaOwn>() {
+        s.book = book;
+        if !a.events.is_empty() {
+            s.save_book();
+        }
+    }
+    regroup(zone, &a.events);
+    (a.res, a.events)
+}
+
+/// Works the group out again for everyone in the arenas these events
+/// changed: an owner who lost an arena loses `arenaowner` there, and one
+/// who gained it (or got it back) gets it, without leaving.
+fn regroup(zone: &mut Zone, events: &[Event]) {
+    let changed: BTreeSet<&str> = events.iter().map(|e| e.arena.as_str()).collect();
+    if changed.is_empty() {
+        return;
+    }
+    let ids: Vec<_> = zone
+        .arenas
+        .iter()
+        .filter(|a| changed.contains(a.basename.to_ascii_lowercase().as_str()))
+        .map(|a| a.id)
+        .collect();
+    let players: Vec<PlayerId> = ids
+        .into_iter()
+        .flat_map(|id| zone.players.in_arena(id).map(|p| p.id).collect::<Vec<_>>())
+        .collect();
+    for p in players {
+        crate::modules::capman::regroup(zone, p);
+    }
+}
+
+/// Sends each event as an `arena_event` on every subscribed connection that
+/// hasn't had it.
+pub fn publish(zone: &mut Zone, events: &[Event]) {
+    let Some(s) = zone.res.get_mut::<ArenaOwn>() else {
+        return;
+    };
+    let ArenaOwn { book, subs, .. } = s;
+    subs.retain_mut(|sub| {
+        for e in events {
+            if e.seq <= sub.last {
+                continue;
+            }
+            if sub.tx.send(book.frame(e)).is_err() {
+                return false;
+            }
+            sub.last = e.seq;
+        }
+        true
+    });
+}
+
+/// A connection that became ready: catches it up after `after` (at most
+/// [`arenas::MAX_CATCH_UP`] events) and gives it every later event. In one
+/// step on the game thread, so no event is missed or sent twice. Gives the
+/// subscription's id, or `None` without this module.
+pub fn subscribe(
+    zone: &mut Zone,
+    tx: mpsc::UnboundedSender<Frame>,
+    after: Option<u64>,
+) -> Option<u64> {
+    let s = zone.res.get_mut::<ArenaOwn>()?;
+    // a site ahead of this zone's log (a restored store) still gets what
+    // comes next
+    let newest = s.book.log.last().map_or(0, |e| e.seq);
+    let mut last = after.unwrap_or(0).min(newest);
+    if let Some(after) = after {
+        for f in s.book.catch_up(after) {
+            if let Frame::ArenaEvent { event, .. } = &f {
+                last = last.max(event.seq);
+            }
+            let _ = tx.send(f);
+        }
+    }
+    s.next_sub += 1;
+    let id = s.next_sub;
+    s.subs.push(Sub { id, tx, last });
+    Some(id)
+}
+
+/// The connection of a subscription ended.
+pub fn unsubscribe(zone: &mut Zone, id: u64) {
+    if let Some(s) = zone.res.get_mut::<ArenaOwn>() {
+        s.subs.retain(|sub| sub.id != id);
+    }
+}
+
+// ---- archiving ---------------------------------------------------------------
+
+/// Archives every active arena that has been empty and unentered for
+/// `ArchiveAfterDays`, as the zone (`by` null), and saves what changed.
+pub fn sweep(zone: &mut Zone, at: u64) {
+    let (policy, _) = policy(zone);
+    let Some(s) = zone.res.get::<ArenaOwn>() else {
+        return;
+    };
+    let mut due = Vec::new();
+    if policy.archive_after_days > 0 {
+        let limit = u64::from(policy.archive_after_days) * 86_400;
+        for r in s.book.records.values().filter(|r| r.state == State::Active) {
+            let since = s
+                .book
+                .log
+                .iter()
+                .rev()
+                .find(|e| e.arena == r.name && matches!(e.kind, Kind::Created | Kind::Revived))
+                .map_or(0, |e| e.at)
+                .max(s.seen.entered.get(&r.name).copied().unwrap_or(0));
+            if at.saturating_sub(since) >= limit {
+                due.push(r.name.clone());
+            }
+        }
+    }
+    let mut events = Vec::new();
+    for name in due {
+        if (World {
+            zone,
+            bindings: &BTreeMap::new(),
+        })
+        .occupied(&name)
+        {
+            continue;
+        }
+        let Some(s) = zone.res.get_mut::<ArenaOwn>() else {
+            return;
+        };
+        if let Some(e) = s.book.archive_by_zone(&name, at) {
+            tracing::info!(target: "arenaown", arena = %name, "archived: nobody entered it for ArchiveAfterDays");
+            events.push(e);
+        }
+    }
+    if let Some(s) = zone.res.get_mut::<ArenaOwn>() {
+        if !events.is_empty() {
+            s.save_book();
+        }
+        if s.seen_dirty {
+            s.save_seen();
+        }
+    }
+    regroup(zone, &events);
+    publish(zone, &events);
+}
+
+/// The `arenaown` module.
+pub struct ArenaOwnModule;
+
+impl Module for ArenaOwnModule {
+    fn load(&self, zone: &mut Zone, me: Owner) -> Result<(), ModuleError> {
+        let (_, warnings) = policy(zone);
+        for w in warnings {
+            tracing::warn!(target: "arenaown", "{w}");
+        }
+        let file = zone.dir.as_ref().map(|d| d.root().join(STATE_FILE));
+        let saved = match &file {
+            None => Saved::default(),
+            Some(p) => load_file(p).map_err(|e| ModuleError::Failed {
+                module: "arenaown".into(),
+                reason: format!("{}: {e}; fix or move it", p.display()),
+            })?,
+        };
+        let seen = file
+            .as_deref()
+            .map(|p| load_seen(&seen_path(p)))
+            .unwrap_or_default();
+        let seen_writer = file.as_deref().map(|p| SeenWriter::start(seen_path(p)));
+        zone.res.insert(ArenaOwn {
+            book: Book {
+                records: saved
+                    .records
+                    .into_iter()
+                    .map(|r| (r.name.clone(), r))
+                    .collect(),
+                log: saved.log,
+            },
+            seen,
+            file,
+            seen_writer,
+            seen_dirty: false,
+            subs: Vec::new(),
+            next_sub: 0,
+        });
+        zone.on::<PlayerAction>(me, Scope::Global, |z, ev| match ev.action {
+            Action::PreEnterArena => {
+                if let Some(a) = ev.arena {
+                    on_pre_enter(z, ev.player, a);
+                }
+            }
+            Action::EnterArena => {
+                let base = ev
+                    .arena
+                    .and_then(|a| z.arenas.get(a))
+                    .map(|a| a.basename.to_ascii_lowercase());
+                if let Some(b) = base
+                    && let Some(s) = z.res.get_mut::<ArenaOwn>()
+                    && s.book.records.contains_key(&b)
+                {
+                    s.seen.entered.insert(b, now());
+                    s.seen_dirty = true;
+                }
+            }
+            Action::Connect => {
+                let name = z
+                    .players
+                    .get(ev.player)
+                    .filter(|p| p.authenticated)
+                    .map(|p| p.name.to_ascii_lowercase());
+                if let Some(n) = name
+                    && let Some(s) = z.res.get_mut::<ArenaOwn>()
+                {
+                    s.seen.login(n, now());
+                    s.seen_dirty = true;
+                }
+            }
+            _ => {}
+        });
+        zone.set_timer(me, SWEEP, SWEEP, |z| {
+            sweep(z, now());
+            true
+        });
+        Ok(())
+    }
+
+    fn unload(&self, zone: &mut Zone, _me: Owner) {
+        if let Some(mut s) = zone.res.remove::<ArenaOwn>() {
+            s.save_book();
+            s.save_seen();
+            // dropping the writer finishes the write
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_players_seen_are_bounded_and_the_oldest_go_first() {
+        let mut seen = Seen::default();
+        for i in 0..MAX_KNOWN as u64 {
+            seen.known.insert(format!("p{i}"), 1000 + i);
+        }
+        seen.login("p0".into(), 5000);
+        seen.login("newcomer".into(), 6000);
+        assert_eq!(seen.known.len(), MAX_KNOWN);
+        assert!(seen.known.contains_key("p0"), "seen again, so kept");
+        assert!(!seen.known.contains_key("p1"), "the oldest went");
+        assert!(seen.known.contains_key("newcomer"));
+    }
+}

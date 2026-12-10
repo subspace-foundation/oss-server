@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "zone-link",
-  "spec_version": "0.2.1",
+  "spec_version": "0.3.0",
   "description": "A zone's answer to one request.",
   "cases": [
     {
@@ -169,7 +169,17 @@
               "configure_feature",
               "update_feature",
               "remove_feature",
-              "feature_log"
+              "feature_log",
+              "request_arena",
+              "arena_status",
+              "list_my_arenas",
+              "arena_log",
+              "approve_arena",
+              "decline_arena",
+              "suspend_arena",
+              "archive_arena",
+              "revive_arena",
+              "transfer_arena"
             ],
             "scopes": [
               "read"
@@ -4065,7 +4075,17 @@
               "configure_feature",
               "update_feature",
               "remove_feature",
-              "feature_log"
+              "feature_log",
+              "request_arena",
+              "arena_status",
+              "list_my_arenas",
+              "arena_log",
+              "approve_arena",
+              "decline_arena",
+              "suspend_arena",
+              "archive_arena",
+              "revive_arena",
+              "transfer_arena"
             ],
             "scopes": [
               "read"
@@ -4583,7 +4603,17 @@
               "configure_feature",
               "update_feature",
               "remove_feature",
-              "feature_log"
+              "feature_log",
+              "request_arena",
+              "arena_status",
+              "list_my_arenas",
+              "arena_log",
+              "approve_arena",
+              "decline_arena",
+              "suspend_arena",
+              "archive_arena",
+              "revive_arena",
+              "transfer_arena"
             ],
             "scopes": [
               "read",
@@ -4791,7 +4821,17 @@
               "configure_feature",
               "update_feature",
               "remove_feature",
-              "feature_log"
+              "feature_log",
+              "request_arena",
+              "arena_status",
+              "list_my_arenas",
+              "arena_log",
+              "approve_arena",
+              "decline_arena",
+              "suspend_arena",
+              "archive_arena",
+              "revive_arena",
+              "transfer_arena"
             ],
             "scopes": [
               "read"

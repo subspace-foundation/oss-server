@@ -164,7 +164,7 @@ impl ZoneView for LiveZone<'_> {
             .arenas
             .iter()
             .filter(|a| (1..=15).contains(&a.name.len()))
-            .filter(|a| a.name.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .filter(|a| super::arenas::arena_name(&a.name).is_some())
             .map(|a| (a.name.to_ascii_lowercase(), a.id))
             .collect();
         for (n, id) in live {
@@ -226,6 +226,37 @@ impl ZoneView for LiveZone<'_> {
 
     fn facts(&mut self) -> Option<crate::modules::features::ops::Facts> {
         Some(crate::modules::features::ops::facts(self.zone))
+    }
+
+    fn arena_policy(&mut self) -> Option<serde_json::Value> {
+        self.zone.res.get::<crate::modules::arenaown::ArenaOwn>()?;
+        let (policy, _) = crate::modules::arenaown::policy(self.zone);
+        let (listed, list) = self.owner_may();
+        Some(policy.report(listed, &list))
+    }
+
+    fn owner_may(&mut self) -> (bool, Vec<String>) {
+        let g = self.zone.cfg.global();
+        let (listed, _) = super::arenas::owner_may(g.get("Features", "OwnerMay"));
+        let (list, _) = super::arenas::owner_list(g.get("Features", "OwnerList"));
+        (listed, list)
+    }
+
+    fn owns_active(&mut self, player: &str, arena: &str) -> bool {
+        crate::modules::arenaown::owns_active(self.zone, player, arena)
+    }
+
+    fn owns_any_active(&mut self, player: &str) -> bool {
+        crate::modules::arenaown::owns_any_active(self.zone, player)
+    }
+
+    fn installed(&mut self, id: &str) -> Option<(String, Vec<String>)> {
+        let listing = crate::modules::features::ops::list(self.zone).ok()?;
+        listing
+            .features
+            .into_iter()
+            .find(|(r, _)| r.id == id)
+            .map(|(r, _)| (r.scope, r.arenas))
     }
 
     fn level_files(&mut self, arena: &str) -> Vec<(String, Option<Vec<u8>>)> {

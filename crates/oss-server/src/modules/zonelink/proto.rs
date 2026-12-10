@@ -1,4 +1,4 @@
-//! Zone-link frames, codes and the proof (spec `zone-link` 0.2.1): pure
+//! Zone-link frames, codes and the proof (spec `zone-link` 0.3.1): pure
 //! functions, run by the conformance vectors.
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,8 @@ pub const MAX_FRAME: usize = 4 * 1024 * 1024;
 /// The stages of `install_feature` and `update_feature`, in order, as a
 /// `progress` frame names them.
 pub const STAGES: [&str; 4] = ["fetching", "checking", "installing", "starting"];
+/// The largest integer a JSON number carries exactly, 2^53 − 1.
+pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 /// The code alphabet (Crockford's base 32).
 const ALPHABET: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -81,7 +83,7 @@ pub struct Claim {
     pub name: Option<String>,
 }
 
-/// Every frame of zone-link 0.2.1.
+/// Every frame of zone-link 0.3.1.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[allow(missing_docs)]
@@ -109,6 +111,14 @@ pub enum Frame {
     },
     Ready {
         zone_id: String,
+        /// Since 0.3.1: the highest arena-log `seq` the site holds; the zone
+        /// catches it up from there.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_u64"
+        )]
+        arena_after: Option<u64>,
     },
     Bind {
         #[serde(rename = "ref")]
@@ -150,6 +160,13 @@ pub enum Frame {
         id: String,
         stage: String,
     },
+    /// Since 0.3.0: an event of the arena log; since 0.3.1 with the
+    /// arena's record as it is when sent.
+    ArenaEvent {
+        event: super::arenas::Event,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        record: Option<super::arenas::Record>,
+    },
     Revoked,
     Error {
         error: ErrorObj,
@@ -170,9 +187,16 @@ const TYPES: &[&str] = &[
     "req",
     "res",
     "progress",
+    "arena_event",
     "revoked",
     "error",
 ];
+
+/// An optional member that, when present, is a whole number (`null` is not
+/// one).
+fn present_u64<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    u64::deserialize(d).map(Some)
+}
 
 /// An identifier: 1–64 of `A–Z a–z 0–9 _ -`.
 pub fn is_identifier(s: &str) -> bool {
@@ -247,7 +271,10 @@ impl Frame {
                     && is_hex64(secret)
                     && binding.as_deref().is_none_or(is_identifier)
             }
-            Frame::Ready { zone_id } => is_identifier(zone_id),
+            Frame::Ready {
+                zone_id,
+                arena_after,
+            } => is_identifier(zone_id) && arena_after.is_none_or(|n| n <= MAX_SAFE_INTEGER),
             Frame::Bind {
                 reference,
                 code,
@@ -270,6 +297,12 @@ impl Frame {
                     }
             }
             Frame::Progress { id, stage } => is_identifier(id) && STAGES.contains(&stage.as_str()),
+            Frame::ArenaEvent { event, record } => {
+                event.valid()
+                    && record
+                        .as_ref()
+                        .is_none_or(|r| r.valid() && r.name == event.arena)
+            }
             Frame::Error { error } => is_error(error),
             Frame::Unlink | Frame::Revoked => true,
         }
