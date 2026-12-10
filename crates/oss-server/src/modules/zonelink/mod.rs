@@ -9,18 +9,20 @@
 //! lets a player with `zonelink_features` in their global group list,
 //! check, install, configure, update and remove feature bundles, and read a
 //! feature's log ([`features`], [`serve`]); bundles are fetched only from
-//! `[Features] Sources`.
+//! `[Features] Sources`. Scope `arenas` lets players ask for arenas of their
+//! own and staff decide on them ([`arenas`], the `arenaown` module).
 //!
 //! `global.conf`:
 //!
 //! ```text
 //! [ZoneLink]
 //! Site = wss://site.example/link/v1   ; required
-//! Scopes = read, features             ; default: read
+//! Scopes = read, features, arenas     ; default: read
 //!
 //! [Features]
 //! Sources = https://subspacefoundation.com   ; default; comma-separated origins
-//! OwnerMay = none                     ; arena owners may change nothing
+//! OwnerMay = none                     ; or listed: owners may use the features on OwnerList in their arena
+//! OwnerList =                         ; feature ids, comma-separated
 //! Claim = 7KQ2-M9XD                   ; optional, links without a sysop in game
 //! StateFile = data/zonelink.json      ; default
 //! ```
@@ -30,6 +32,7 @@
 //! `?unlink <name>` (remove that player's bindings), both with
 //! `zonelink_link`.
 
+pub mod arenas;
 pub mod conn;
 pub mod features;
 pub mod fetch;
@@ -149,24 +152,17 @@ fn config(zone: &Zone) -> Result<LinkConfig, String> {
         .split([',', ' '])
         .filter(|s| !s.is_empty())
         .map(|s| s.to_ascii_lowercase())
-        .filter(|s| s == ops::SCOPE_READ || s == features::SCOPE)
+        .filter(|s| s == ops::SCOPE_READ || s == features::SCOPE || s == arenas::SCOPE)
         .collect();
     let (_, bad) = features::sources(g.get("Features", "Sources"));
     for e in bad {
         tracing::warn!(target: "zonelink", entry = %e, "[Features] Sources: not an https origin (https://host[:port], a DNS name); ignored");
     }
-    match g
-        .get("Features", "OwnerMay")
-        .map(|v| v.trim().to_ascii_lowercase())
-    {
-        None => {}
-        Some(v) if v.is_empty() || v == "none" => {}
-        Some(v) if v == "listed" || v == "any" => {
-            tracing::warn!(target: "zonelink", value = %v, "[Features] OwnerMay: this version defines only none; arena owners may change nothing");
-        }
-        Some(v) => {
-            tracing::warn!(target: "zonelink", value = %v, "[Features] OwnerMay is not a known value; treated as none: arena owners may change nothing");
-        }
+    if let (_, Some(w)) = arenas::owner_may(g.get("Features", "OwnerMay")) {
+        tracing::warn!(target: "zonelink", "{w}");
+    }
+    for w in arenas::owner_list(g.get("Features", "OwnerList")).1 {
+        tracing::warn!(target: "zonelink", "{w}");
     }
     let claim = match g.get("ZoneLink", "Claim").map(str::trim) {
         None | Some("") => None,

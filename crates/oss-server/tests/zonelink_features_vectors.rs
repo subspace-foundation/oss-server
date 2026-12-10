@@ -183,6 +183,21 @@ fn zone_dir(i: &Value) -> TempDir {
     if i.get("sources").is_some() {
         global += &format!("Sources = {}\n", strings(&i["sources"]).join(", "));
     }
+    // owned arenas (zone-link 0.3.0): OwnerMay and OwnerList, and the records
+    if let Some(m) = i["owner_may"].as_str() {
+        global += &format!("OwnerMay = {m}\n");
+    }
+    if i.get("owner_list").is_some() {
+        global += &format!("OwnerList = {}\n", strings(&i["owner_list"]).join(", "));
+    }
+    if let Some(r) = i.get("records") {
+        w(
+            "data/arenas.json",
+            serde_json::to_string(&json!({"records": r, "log": []}))
+                .expect("records")
+                .as_bytes(),
+        );
+    }
     w("conf/global.conf", global.as_bytes());
     w(
         "conf/passwd.conf",
@@ -575,7 +590,7 @@ fn run(c: &Value) -> Value {
     let i = &c["input"];
     let dir = zone_dir(i);
     let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
-    modules.extend(["extension", "features", "lua"]);
+    modules.extend(["extension", "features", "lua", "arenaown"]);
     let zone = ServerBuilder::new(&dir.0)
         .modules(modules)
         .build_zone()
@@ -807,8 +822,22 @@ fn check(c: &Value, got: &Value) {
 
 #[test]
 fn feature_vectors() {
-    let cases = load("features");
-    assert_eq!(cases.len(), 76);
+    run_all(load("features"), 76);
+}
+
+/// The arena owners' feature ops (zone-link 0.3.0, `OwnerMay = listed`):
+/// the `arenas` cases with installed features or a fetch.
+#[test]
+fn owner_feature_vectors() {
+    let cases: Vec<Value> = load("arenas")
+        .into_iter()
+        .filter(|c| c["input"].get("installed").is_some() || c["input"].get("fetch").is_some())
+        .collect();
+    run_all(cases, 12);
+}
+
+fn run_all(cases: Vec<Value>, count: usize) {
+    assert_eq!(cases.len(), count);
     let only = std::env::var("ZL_CASE").ok();
     let mut failed = Vec::new();
     for c in &cases {

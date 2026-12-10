@@ -8,6 +8,10 @@ use crate::config::MemSource;
 /// Every file of the default zone: `(zone-relative path, contents)`.
 pub const FILES: &[(&str, &[u8])] = &[
     (
+        "arena-templates/default/arena.conf",
+        include_bytes!("../../../zone/arena-templates/default/arena.conf"),
+    ),
+    (
         "arenas/(default)/arena.conf",
         include_bytes!("../../../zone/arenas/(default)/arena.conf"),
     ),
@@ -68,6 +72,10 @@ pub const FILES: &[(&str, &[u8])] = &[
     (
         "conf/groupdef.dir/alias",
         include_bytes!("../../../zone/conf/groupdef.dir/alias"),
+    ),
+    (
+        "conf/groupdef.dir/arenaowner",
+        include_bytes!("../../../zone/conf/groupdef.dir/arenaowner"),
     ),
     (
         "conf/groupdef.dir/default",

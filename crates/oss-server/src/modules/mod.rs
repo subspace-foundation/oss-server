@@ -7,6 +7,7 @@ pub mod abilities;
 pub mod anticheat;
 pub mod ap_multipub;
 pub mod arenaman;
+pub mod arenaown;
 pub mod arenaperm;
 pub mod auth_file;
 pub mod balls;
@@ -188,6 +189,7 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("filetrans", &[], || filetrans::FileTransModule);
     c.register("sendfile", &[], || filetrans::SendFileModule);
     c.register("arenaperm", &[], || arenaperm::ArenaPermModule);
+    c.register("arenaown", &[], || arenaown::ArenaOwnModule);
     c.register("extension", &[], || extension::ExtensionModule);
     c.register("features", &[], || features::FeaturesModule);
     c.register("cmdlist", &[], || cmdlist::CmdListModule);

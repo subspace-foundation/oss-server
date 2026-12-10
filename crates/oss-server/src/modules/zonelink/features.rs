@@ -437,7 +437,8 @@ pub fn authorize(
     }
     let reads = matches!(req, Request::List | Request::Log { .. });
     let may = view.has_cap(&player, None, crate::modules::features::CAP_FEATURES)
-        || (reads && view.has_cap(&player, None, super::ops::CAP_ZONE));
+        || (reads && view.has_cap(&player, None, super::ops::CAP_ZONE))
+        || owner_may(view, &player, &req);
     if !may {
         return Err(no(
             "forbidden",
@@ -448,6 +449,45 @@ pub fn authorize(
         return Err(no("busy", "Another feature op is in progress; try again."));
     }
     Ok((player, req))
+}
+
+/// Whether `[Features] OwnerMay = listed` lets `player`, as the owner of an
+/// active arena, use this op (spec: who may change features).
+fn owner_may(view: &mut dyn ZoneView, player: &str, req: &Request) -> bool {
+    let (listed, list) = view.owner_may();
+    if !listed {
+        return false;
+    }
+    let theirs = |view: &mut dyn ZoneView, a: &str| view.owns_active(player, a);
+    let id = match req {
+        Request::List => return view.owns_any_active(player),
+        Request::Check(a) | Request::Install(a) => {
+            return list.contains(&a.id)
+                && matches!(&a.scope, Scope::Arenas(l) if l.len() == 1 && theirs(view, &l[0]));
+        }
+        Request::Configure { id, .. }
+        | Request::Update { id, .. }
+        | Request::Remove { id, .. }
+        | Request::Log { id, .. } => id,
+    };
+    if !list.contains(id) {
+        return false;
+    }
+    // an installed feature in exactly one arena of theirs
+    let Some((scope, arenas)) = view.installed(id) else {
+        return false;
+    };
+    let [arena] = arenas.as_slice() else {
+        return false;
+    };
+    if scope != "arena" || !theirs(view, arena) {
+        return false;
+    }
+    match req {
+        Request::Configure { target, .. } => target == arena,
+        Request::Log { arena: a, .. } => a.as_ref().is_none_or(|a| a == arena),
+        _ => true,
+    }
 }
 
 // ---- results -----------------------------------------------------------------
