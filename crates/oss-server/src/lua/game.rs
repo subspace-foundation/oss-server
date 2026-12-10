@@ -92,7 +92,7 @@ fn present(sh: &Sh, pid: i64) -> Option<u16> {
 }
 
 /// Counts one action against the quota: `false` when over it.
-fn quota(sh: &Sh, host: &Host) -> bool {
+pub(crate) fn quota(sh: &Sh, host: &Host) -> bool {
     let second = host.now_ms() / 1000;
     let mut s = sh.borrow_mut();
     let count = if s.actions.0 == second {

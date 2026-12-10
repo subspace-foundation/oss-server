@@ -1967,11 +1967,11 @@
     },
     {
       "id": "bad-manifest-api-newer-minor",
-      "description": "A manifest is refused: api newer minor.",
+      "description": "A manifest is refused: its api is a newer minor version than the page's.",
       "section": "module-manifest",
       "op": "parse_settings",
       "input": {
-        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.8.0\"\n"
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.9.0\"\n"
       },
       "expect": {
         "error": "bad_manifest"
@@ -2016,7 +2016,7 @@
       "section": "module-manifest",
       "op": "parse_settings",
       "input": {
-        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.7.1\"\n"
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.8.1\"\n"
       },
       "expect": {
         "ok": {

@@ -11,6 +11,7 @@ use oss_server::lua::api::{BallView, FlagView, Out, PlayerInfo, Shared, Target};
 use oss_server::lua::engine::{Engine, Step, chat_kind};
 use oss_server::lua::ledger::{Access, Book, Cap, Purse};
 use oss_server::lua::map::Region;
+use oss_server::lua::matchmaking::{MatchStart, MmEvent};
 use oss_server::lua::settings::{self, SettingsError};
 use serde_json::{Value as Json, json};
 
@@ -22,6 +23,7 @@ const API_0_5: &str = include_str!("vectors/extensions/lua-server-api/api-0-5.js
 const API_0_6: &str = include_str!("vectors/extensions/lua-server-api/api-0-6.json");
 const API_0_7: &str = include_str!("vectors/extensions/lua-server-api/api-0-7.json");
 const SETTINGS: &str = include_str!("vectors/extensions/lua-server-api/settings.json");
+const MATCHMAKING: &str = include_str!("vectors/extensions/lua-server-api/matchmaking.json");
 const SANDBOX: [(&str, &str, usize); 5] = [
     (
         "globals",
@@ -151,6 +153,18 @@ fn out_json(o: &Out) -> Json {
         Out::CommandAdd(name) => json!({ "command_add": name }),
         Out::Hud(payload) | Out::HudMark { payload, .. } => json!({ "hud": hex(payload) }),
         Out::HudState(state) => json!({ "hud": hex(&state.encode()) }),
+        Out::MmScore { id, freq, score } => {
+            json!({ "mm_score": { "id": id, "freq": freq, "score": score } })
+        }
+        Out::MmLives { id, pid, lives } => {
+            json!({ "mm_lives": { "id": id, "pid": pid, "lives": lives } })
+        }
+        Out::MmEnd {
+            id,
+            winner,
+            reason,
+            rated,
+        } => json!({ "mm_end": { "id": id, "winner": winner, "reason": reason, "rated": rated } }),
         Out::Wallet {
             pid,
             money,
@@ -303,6 +317,15 @@ fn shared(host: &Json) -> Rc<RefCell<Shared>> {
         );
     }
     ledger(host, &mut s);
+    // the test zone runs matchmaking when `host.matchmaking` is there (0.8.0)
+    if let Some(m) = host["matchmaking"].as_object() {
+        s.mm.granted = !m.get("withheld").and_then(Json::as_bool).unwrap_or(false);
+        s.mm.taken = m
+            .get("taken")
+            .and_then(Json::as_array)
+            .map(|a| a.iter().map(|t| t.as_str().unwrap().to_owned()).collect())
+            .unwrap_or_default();
+    }
     if let Some(store) = host["store"].as_object() {
         s.store = store
             .iter()
@@ -437,8 +460,54 @@ fn game(engine: &mut Engine, kind: &str, d: &Json, now: u64) -> Step {
             d["args"].as_str().unwrap(),
             now,
         ),
+        "match_start" => engine.mm_start(
+            &MatchStart {
+                id: d["id"].as_u64().unwrap() as u32,
+                ty: d["type"].as_str().unwrap().to_owned(),
+                arena: d["arena"].as_str().unwrap().to_owned(),
+                time_limit: d["time_limit"].as_u64(),
+                teams: d["teams"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| {
+                        let players = t["players"].as_array().unwrap();
+                        (
+                            t["freq"].as_u64().unwrap() as u16,
+                            players.iter().map(|p| p.as_u64().unwrap() as u16).collect(),
+                        )
+                    })
+                    .collect(),
+            },
+            now,
+        ),
+        "match_cancel" => engine.mm_zone_end(id(d), None, "cancelled", now),
+        k if k.starts_with("match_") => {
+            let n = |key: &str| d[key].as_u64().unwrap() as u16;
+            let name = |key: &str| d[key].as_str().unwrap().to_owned();
+            let ev = match k {
+                "match_return" => MmEvent::Return(n("pid")),
+                "match_lagout" => MmEvent::Lagout(n("freq"), name("name")),
+                "match_slot_open" => MmEvent::SlotOpen(n("freq"), name("name")),
+                "match_sub" => MmEvent::Sub {
+                    freq: n("freq"),
+                    replaced: name("replaced"),
+                    pid: n("pid"),
+                },
+                "match_tick" => MmEvent::Tick,
+                "match_time_up" => MmEvent::TimeUp,
+                "match_decided" => MmEvent::Decided,
+                k => panic!("game step {k}"),
+            };
+            engine.mm_event(id(d), &ev, now)
+        }
         k => panic!("game step {k}"),
     }
+}
+
+/// A match step's match id.
+fn id(d: &Json) -> u32 {
+    d["id"].as_u64().unwrap() as u32
 }
 
 fn run(input: &Json) -> Json {
@@ -594,6 +663,11 @@ fn server_api_0_6_vectors() {
 #[test]
 fn server_api_0_7_vectors() {
     check("api-0-7", API_0_7, 55);
+}
+
+#[test]
+fn server_matchmaking_vectors() {
+    check("matchmaking", MATCHMAKING, 81);
 }
 
 #[test]

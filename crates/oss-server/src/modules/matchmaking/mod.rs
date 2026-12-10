@@ -353,6 +353,8 @@ pub(crate) struct Hooks {
     pub modes: HashMap<String, Arc<dyn Mode>>,
     /// `?mm` subcommands from other modules: name, then usage and handler.
     pub mm: BTreeMap<String, (String, MmCommand)>,
+    /// The keys [`add_events_once`] has added listeners for.
+    pub once: std::collections::BTreeSet<&'static str>,
 }
 
 /// Ratings before a real system is installed: everyone is 500, nothing changes.
@@ -376,6 +378,7 @@ impl Default for Hooks {
             events: Vec::new(),
             modes: HashMap::new(),
             mm: BTreeMap::new(),
+            once: std::collections::BTreeSet::new(),
         }
     }
 }
@@ -402,6 +405,25 @@ pub fn set_matcher(zone: &mut Zone, m: Arc<dyn Matcher>) {
 /// Adds a listener for what the client side is told.
 pub fn add_events(zone: &mut Zone, e: Arc<dyn Events>) {
     hooks(zone).events.push(e);
+}
+
+/// [`add_events`], unless a listener was added for `key` already since the
+/// module last loaded. Returns whether `e` was added.
+pub fn add_events_once(zone: &mut Zone, key: &'static str, e: Arc<dyn Events>) -> bool {
+    let h = hooks(zone);
+    if !h.once.insert(key) {
+        return false;
+    }
+    h.events.push(e);
+    true
+}
+
+/// The names of the game modes registered now, built in or not.
+pub fn mode_names(zone: &Zone) -> Vec<String> {
+    zone.res
+        .get::<Hooks>()
+        .map(|h| h.modes.keys().cloned().collect())
+        .unwrap_or_default()
 }
 
 /// Registers the game mode a queue's `Mode` names. Returns false if the name

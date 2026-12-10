@@ -125,7 +125,7 @@ Players holding the pack named by `Matchmaking:Pack` (offered in `[Packs]` like 
 ## For game modes and other modules
 
 The module's interfaces live in `oss_server::modules::matchmaking`. Each one can be replaced on its own:
-- **`Mode`** plays matches. Register one with `register_mode`.
+- **`Mode`** plays matches. Register one with `register_mode`; `mode_names` lists those registered. Lua modules register theirs through `mm.play` ([Lua](lua.md#matchmaking-modes)).
   - It gets `start` with the teams.
   - During play: `lagged_out`, `returned`, `slot_opened`, `subbed`, and `tick` once a second.
   - `time_up` when the time limit runs out, where it may call `lifecycle::finish` to break a tie.
@@ -133,5 +133,5 @@ The module's interfaces live in `oss_server::modules::matchmaking`. Each one can
 - **Reporting from a mode:** `lifecycle::set_score`, `lifecycle::set_lives` and `lifecycle::finish`.
 - **`Ratings` and `Holds`** supply ratings and holds. Set them with `set_ratings` and `set_holds`.
 - **`Matcher`** picks the teams from a queue's free entries, given the queue's name, and may estimate the wait for `QueueView::est_wait`. Set it with `set_matcher`.
-- **`Events`** is told what a client should see: queue, group and match changes, ends and open slots. Add a listener with `add_events`. Its `quiet` leaves out the module's own chat lines for a player who sees the same another way, such as a matchmaking pack; replies to their commands are still sent.
+- **`Events`** is told what a client should see: queue, group and match changes, ends and open slots. Add a listener with `add_events`, or `add_events_once` to add one only once per load of the module. Its `quiet` leaves out the module's own chat lines for a player who sees the same another way, such as a matchmaking pack; replies to their commands are still sent.
 - **`register_mm_command`** adds a `?mm` subcommand.

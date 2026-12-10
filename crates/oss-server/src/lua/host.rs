@@ -55,6 +55,9 @@ use crate::modules::flagcore::{
 };
 use crate::modules::game::{ChangeAdvisor, Kill, RegionChange, ShipFreqChange};
 use crate::modules::items;
+use crate::modules::matchmaking::{
+    self as mm, EndReason, Events, MatchEnd, MatchId, MatchInfo, Mode,
+};
 use crate::modules::persist;
 use crate::modules::stats::{Stats, stat};
 use crate::modules::{anticheat, mapdata};
@@ -68,6 +71,7 @@ use super::engine::{Engine, Step};
 use super::hud;
 use super::ledger::{Access, Cap, PlayerStore, Store};
 use super::map::{Region, Regions};
+use super::matchmaking::{MatchStart, MmEvent};
 use super::settings::{self, Manifest, SettingsError};
 
 /// The pack game HUD messages go to when `[Lua] HudPack` doesn't say.
@@ -122,6 +126,20 @@ struct ZoneLua {
     alerts: HashMap<String, (u64, u32)>,
     /// Every module's large sends, per player (0.7.0).
     large: Rc<RefCell<LargeSends>>,
+    /// The match types Lua modules play, and which module in which arena
+    /// plays each (0.8.0).
+    modes: HashMap<String, (ArenaId, String)>,
+    /// The game mode registered for each of those types. Matchmaking keeps
+    /// its own copy, which a reload of it drops: a type is the module's only
+    /// while matchmaking still has this one ([`plays`]).
+    /// Each registration has a serial number, so a match started under an
+    /// earlier one is never taken for the module's now.
+    mode_refs: HashMap<String, (Arc<dyn Mode>, u64)>,
+    /// The serial number of the last registration.
+    last_serial: u64,
+    /// Their matches being played: the module playing each, its type, and
+    /// the serial number of the registration it started under.
+    matches: HashMap<MatchId, (ArenaId, String, String, u64)>,
 }
 
 impl ZoneLua {
@@ -501,6 +519,11 @@ fn ball_view(id: usize, b: &Ball) -> BallView {
 
 /// What every module of an arena sees of it, gathered once per dispatch.
 struct ArenaView {
+    /// The zone runs matchmaking (0.8.0).
+    mm_on: bool,
+    /// The game modes the zone has, with the module of this arena playing
+    /// each, if one does.
+    modes: Vec<(String, Option<String>)>,
     players: Vec<PlayerInfo>,
     name: String,
     flags: Vec<FlagView>,
@@ -776,7 +799,21 @@ fn view_for(
                 .collect()
         })
         .unwrap_or_default();
+    let mm_on = zone.modules.is_loaded("matchmaking");
+    let owners = with_zone(zone, |zl| zl.modes.clone()).unwrap_or_default();
+    let modes = mm::mode_names(zone)
+        .into_iter()
+        .map(|t| {
+            let owner = owners
+                .get(&t)
+                .filter(|(a, _)| *a == arena)
+                .map(|(_, m)| m.clone());
+            (t, owner)
+        })
+        .collect();
     ArenaView {
+        mm_on,
+        modes,
         grants,
         here: store.is_some() && items::runs_in(zone, arena),
         store,
@@ -831,6 +868,24 @@ fn fill(name: &str, own: &BTreeMap<String, String>, sh: &mut Shared, v: &ArenaVi
     if let Some(ps) = v.pstores.get(name) {
         sh.pstore = ps.clone();
     }
+    sh.mm.granted = v.mm_on && !withholds_mm(&v.cfg, name);
+    sh.mm.taken = v
+        .modes
+        .iter()
+        .filter(|(_, owner)| owner.as_deref() != Some(name))
+        .map(|(t, _)| t.clone())
+        .collect();
+}
+
+/// Whether the arena's `[Lua] WithholdMatchmaking` names `module` (a list
+/// of module names, or `*` for every module): it gets no `mm` (0.8.0).
+fn withholds_mm(cfg: &[(String, String, String)], module: &str) -> bool {
+    section(cfg, "lua")
+        .filter(|(k, _)| k.eq_ignore_ascii_case("withholdmatchmaking"))
+        .any(|(_, v)| {
+            v.split([',', ' ', '\t'])
+                .any(|m| m == "*" || m.eq_ignore_ascii_case(module))
+        })
 }
 
 fn player_value(zone: &Zone, pid: PlayerId) -> Option<Value> {
@@ -897,7 +952,11 @@ fn dispatch(
                 continue;
             }
             refresh(name, r, &v);
-            let step = f(&mut r.engine, now);
+            let mut step = f(&mut r.engine, now);
+            // a module disabled by any call ends its matches (0.8.0)
+            if !r.engine.is_running() {
+                step.effects.extend(r.engine.end_all_matches());
+            }
             done.push(Done {
                 arena,
                 module: name.clone(),
@@ -1141,6 +1200,241 @@ fn apply(zone: &mut Zone, mut d: Done) {
         }
     }
     settle(zone, d.arena);
+    sync_modes(zone, d.arena, &d.module);
+}
+
+/// The `MATCH_END` reason a name stands for.
+fn end_reason(name: &str) -> EndReason {
+    match name {
+        "decided" => EndReason::Decided,
+        "time_limit" => EndReason::TimeLimit,
+        "forfeit" => EndReason::Forfeit,
+        _ => EndReason::Cancelled,
+    }
+}
+
+fn reason_name(r: EndReason) -> &'static str {
+    match r {
+        EndReason::Decided => "decided",
+        EndReason::TimeLimit => "time_limit",
+        EndReason::Forfeit => "forfeit",
+        EndReason::Cancelled => "cancelled",
+    }
+}
+
+/// Registers the match types `module` plays now as the zone's game modes,
+/// and removes those it no longer plays (it stopped, reloaded or was
+/// disabled). A type another mode took in the meantime is left to it.
+fn sync_modes(zone: &mut Zone, arena: ArenaId, module: &str) {
+    let types = with_running(zone, arena, module, |r| r.engine.mm_types()).unwrap_or_default();
+    let mine: Vec<String> = with_zone(zone, |zl| {
+        zl.modes
+            .iter()
+            .filter(|(_, (a, m))| *a == arena && m == module)
+            .map(|(t, _)| t.clone())
+            .collect()
+    })
+    .unwrap_or_default();
+    // matchmaking reloaded or stopped: what it dropped is no longer the
+    // module's, and its matches there are over for the module
+    let (owned, stale): (Vec<String>, Vec<String>) = mine.into_iter().partition(|t| plays(zone, t));
+    if !stale.is_empty() {
+        let gone: Vec<MatchId> = with_zone(zone, |zl| {
+            for t in &stale {
+                zl.modes.remove(t);
+                zl.mode_refs.remove(t);
+            }
+            let ids: Vec<MatchId> = zl
+                .matches
+                .iter()
+                .filter(|(_, (a, m, t, _))| *a == arena && m == module && stale.contains(t))
+                .map(|(id, _)| *id)
+                .collect();
+            for id in &ids {
+                zl.matches.remove(id);
+            }
+            ids
+        })
+        .unwrap_or_default();
+        for id in gone {
+            one(zone, arena, module, |e, now| {
+                e.mm_zone_end(id, None, "cancelled", now)
+            });
+        }
+    }
+    for t in owned.iter().filter(|t| !types.contains(t)) {
+        with_zone(zone, |zl| {
+            zl.modes.remove(t);
+            zl.mode_refs.remove(t);
+        });
+        mm::unregister_mode(zone, t);
+    }
+    if !zone.modules.is_loaded("matchmaking") {
+        return;
+    }
+    for t in types.iter().filter(|t| !owned.contains(t)) {
+        let serial = with_zone(zone, |zl| {
+            zl.last_serial += 1;
+            zl.last_serial
+        })
+        .unwrap_or_default();
+        let mode: Arc<dyn Mode> = Arc::new(LuaMode {
+            arena,
+            module: module.to_owned(),
+            ty: t.clone(),
+            serial,
+        });
+        if mm::register_mode(zone, t, mode.clone()) {
+            with_zone(zone, |zl| {
+                zl.modes.insert(t.clone(), (arena, module.to_owned()));
+                zl.mode_refs.insert(t.clone(), (mode, serial));
+            });
+            mm::add_events_once(zone, "lua", Arc::new(LuaMatchEnds));
+        } else {
+            tracing::warn!(target: "lua", module, mode = %t, "match type taken by another game mode");
+        }
+    }
+}
+
+/// Whether matchmaking still has the game mode a Lua module registered for
+/// type `t`: false once matchmaking reloaded or stopped, or `t` went.
+fn plays(zone: &mut Zone, t: &str) -> bool {
+    let Some((ours, _)) = with_zone(zone, |zl| zl.mode_refs.get(t).cloned()).flatten() else {
+        return false;
+    };
+    if !zone.modules.is_loaded("matchmaking") {
+        return false;
+    }
+    mm::mode_of(zone, t).is_some_and(|m| Arc::ptr_eq(&m, &ours))
+}
+
+/// Whether match `id` is one module `module` in `arena` plays now, under
+/// the registration of its type in force: a match id it holds may since
+/// name another mode's match (matchmaking reloaded and counts from 1 again).
+fn owns_match(zone: &mut Zone, arena: ArenaId, module: &str, id: MatchId) -> bool {
+    let Some(ty) = with_zone(zone, |zl| {
+        zl.matches
+            .get(&id)
+            .filter(|(a, m, t, n)| {
+                *a == arena && m == module && zl.mode_refs.get(t).is_some_and(|(_, s)| s == n)
+            })
+            .map(|(_, _, t, _)| t.clone())
+    })
+    .flatten() else {
+        return false;
+    };
+    plays(zone, &ty)
+}
+
+/// A match type a Lua module plays (0.8.0).
+struct LuaMode {
+    arena: ArenaId,
+    module: String,
+    ty: String,
+    /// Its registration's serial number.
+    serial: u64,
+}
+
+impl LuaMode {
+    fn event(&self, zone: &mut Zone, id: MatchId, ev: MmEvent) -> Option<Vec<Value>> {
+        one(zone, self.arena, &self.module, |e, now| {
+            e.mm_event(id, &ev, now)
+        })
+    }
+}
+
+impl Mode for LuaMode {
+    fn start(&self, zone: &mut Zone, m: &MatchInfo) {
+        with_zone(zone, |zl| {
+            zl.matches.insert(
+                m.id,
+                (
+                    self.arena,
+                    self.module.clone(),
+                    self.ty.clone(),
+                    self.serial,
+                ),
+            )
+        });
+        let start = MatchStart {
+            id: m.id,
+            ty: self.ty.clone(),
+            arena: zone
+                .arenas
+                .get(m.arena)
+                .map(|a| a.name.clone())
+                .unwrap_or_default(),
+            time_limit: m.time_limit.map(|t| t / TICKS_PER_SECOND),
+            teams: m
+                .teams
+                .iter()
+                .map(|t| (t.freq, t.players.iter().map(|p| p.0).collect()))
+                .collect(),
+        };
+        one(zone, self.arena, &self.module, |e, now| {
+            e.mm_start(&start, now)
+        });
+    }
+    fn returned(&self, zone: &mut Zone, id: MatchId, player: PlayerId) {
+        self.event(zone, id, MmEvent::Return(player.0));
+    }
+    fn subbed(&self, zone: &mut Zone, id: MatchId, freq: u16, replaced: &str, player: PlayerId) {
+        self.event(
+            zone,
+            id,
+            MmEvent::Sub {
+                freq,
+                replaced: replaced.to_owned(),
+                pid: player.0,
+            },
+        );
+    }
+    fn lagged_out(&self, zone: &mut Zone, id: MatchId, freq: u16, name: &str) {
+        self.event(zone, id, MmEvent::Lagout(freq, name.to_owned()));
+    }
+    fn slot_opened(&self, zone: &mut Zone, id: MatchId, freq: u16, name: &str) {
+        self.event(zone, id, MmEvent::SlotOpen(freq, name.to_owned()));
+    }
+    fn tick(&self, zone: &mut Zone, id: MatchId) {
+        self.event(zone, id, MmEvent::Tick);
+    }
+    fn time_up(&self, zone: &mut Zone, id: MatchId) {
+        self.event(zone, id, MmEvent::TimeUp);
+    }
+    fn decided(&self, zone: &mut Zone, id: MatchId) -> bool {
+        self.event(zone, id, MmEvent::Decided)
+            .is_some_and(|v| v.first() == Some(&Value::Bool(true)))
+    }
+    fn ended(&self, zone: &mut Zone, id: MatchId) {
+        // [`LuaMatchEnds`] told the module already, with the result; this
+        // is only for a match end it didn't see
+        if with_zone(zone, |zl| zl.matches.remove(&id))
+            .flatten()
+            .is_some()
+        {
+            one(zone, self.arena, &self.module, |e, now| {
+                e.mm_zone_end(id, None, "cancelled", now)
+            });
+        }
+    }
+}
+
+/// Tells a Lua module a match of its ended, however it ended: `on_end` runs
+/// if the module didn't end it itself.
+struct LuaMatchEnds;
+
+impl Events for LuaMatchEnds {
+    fn match_ended(&self, zone: &mut Zone, end: &MatchEnd) {
+        let Some((arena, module, _, _)) =
+            with_zone(zone, |zl| zl.matches.remove(&end.id)).flatten()
+        else {
+            return;
+        };
+        let reason = reason_name(end.reason);
+        one(zone, arena, &module, |e, now| {
+            e.mm_zone_end(end.id, end.winner, reason, now)
+        });
+    }
 }
 
 /// The most staff alerts one module sends in [`ALERT_EVERY_MS`].
@@ -1237,6 +1531,35 @@ fn game_action(zone: &mut Zone, arena: ArenaId, module: &str, out: Out) {
     match out {
         // ledger changes are committed in `apply`
         Out::Wallet { .. } | Out::Item { .. } => {}
+        // the module's own matches only: an id it holds may since name
+        // another mode's match (matchmaking reloaded), or none
+        Out::MmScore { id, .. } | Out::MmLives { id, .. } | Out::MmEnd { id, .. }
+            if !owns_match(zone, arena, module, id) => {}
+        Out::MmScore { id, freq, score } => mm::lifecycle::set_score(zone, id, freq, score),
+        Out::MmLives { id, pid, lives } => {
+            mm::lifecycle::set_lives(zone, id, PlayerId(pid), (lives != 255).then_some(lives));
+        }
+        // a match the zone ended itself is gone already, and nothing more
+        // happens
+        Out::MmEnd {
+            id,
+            winner,
+            reason,
+            rated,
+        } => {
+            let reason = end_reason(reason);
+            if rated {
+                mm::lifecycle::finish(zone, id, winner, reason);
+            } else {
+                let text = match reason {
+                    EndReason::TimeLimit => {
+                        format!("Match {id} over: the time limit ran out. Not rated.")
+                    }
+                    _ => format!("Match {id} cancelled: its game mode stopped."),
+                };
+                mm::lifecycle::end_unrated(zone, id, reason, &text);
+            }
+        }
         Out::SetFreq { pid, freq } => {
             if let Some(p) = here(zone, arena, pid) {
                 crate::modules::game::set_freq(zone, p, freq);
