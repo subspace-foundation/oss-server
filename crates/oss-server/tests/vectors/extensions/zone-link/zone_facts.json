@@ -1,0 +1,794 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "zone-link",
+  "spec_version": "0.2.1",
+  "description": "zone_facts: what a site reads from zone_info to resolve feature bundles against a zone.",
+  "cases": [
+    {
+      "id": "reported",
+      "description": "All three members, valid.",
+      "section": "harness-operations",
+      "op": "zone_facts",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "features"
+          ],
+          "players": 4,
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          },
+          "modules": {
+            "beacon_run": "example.beacon-run",
+            "fg_wz": null
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "reported": true,
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          },
+          "modules": {
+            "beacon_run": "example.beacon-run",
+            "fg_wz": null
+          }
+        }
+      }
+    },
+    {
+      "id": "empty-maps",
+      "description": "No capabilities and no modules is still a report.",
+      "section": "harness-operations",
+      "op": "zone_facts",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "features"
+          ],
+          "players": 4,
+          "server_api": "0.4.2",
+          "capabilities": {},
+          "modules": {}
+        }
+      },
+      "expect": {
+        "ok": {
+          "reported": true,
+          "server_api": "0.4.2",
+          "capabilities": {},
+          "modules": {}
+        }
+      }
+    },
+    {
+      "id": "not-reported",
+      "description": "A zone_info without the members (a zone without the scope features, or one that knows only 0.2.0).",
+      "section": "harness-operations",
+      "op": "zone_facts",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read"
+          ],
+          "players": 4
+        }
+      },
+      "expect": {
+        "ok": {
+          "reported": false
+        }
+      }
+    },
+    {
+      "id": "only-server-api",
+      "description": "One member without the others.",
+      "section": "harness-operations",
+      "op": "zone_facts",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "features"
+          ],
+          "players": 4,
+          "server_api": "0.4.2"
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "no-modules",
+      "description": "Two members without the third.",
+      "section": "harness-operations",
+      "op": "zone_facts",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "features"
+          ],
+          "players": 4,
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "server-api-two-parts",
+      "description": "A server_api that is not major.minor.patch.",
+      "section": "harness-operations",
+      "op": "zone_facts",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "features"
+          ],
+          "players": 4,
+          "server_api": "0.4",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          },
+          "modules": {
+            "beacon_run": "example.beacon-run",
+            "fg_wz": null
+          }
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "server-api-leading-zero",
+      "description": "A part with a leading zero.",
+      "section": "harness-operations",
+      "op": "zone_facts",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "features"
+          ],
+          "players": 4,
+          "server_api": "0.04.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          },
+          "modules": {
+            "beacon_run": "example.beacon-run",
+            "fg_wz": null
+          }
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "server-api-too-big",
+      "description": "A part over 65535.",
+      "section": "harness-operations",
+      "op": "zone_facts",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "features"
+          ],
+          "players": 4,
+          "server_api": "0.65536.0",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          },
+          "modules": {
+            "beacon_run": "example.beacon-run",
+            "fg_wz": null
+          }
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "server-api-number",
+      "description": "A server_api that is not text.",
+      "section": "harness-operations",
+      "op": "zone_facts",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "features"
+          ],
+          "players": 4,
+          "server_api": 4,
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          },
+          "modules": {
+            "beacon_run": "example.beacon-run",
+            "fg_wz": null
+          }
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "capability-upper-case",
+      "description": "A capability name with an upper-case letter.",
+      "section": "harness-operations",
+      "op": "zone_facts",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "features"
+          ],
+          "players": 4,
+          "server_api": "0.4.2",
+          "capabilities": {
+            "Ledger": 1
+          },
+          "modules": {
+            "beacon_run": "example.beacon-run",
+            "fg_wz": null
+          }
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "capability-name-too-long",
+      "description": "A capability name of 33 characters.",
+      "section": "harness-operations",
+      "op": "zone_facts",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "features"
+          ],
+          "players": 4,
+          "server_api": "0.4.2",
+          "capabilities": {
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": 1
+          },
+          "modules": {
+            "beacon_run": "example.beacon-run",
+            "fg_wz": null
+          }
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "capability-version-zero",
+      "description": "A capability version of 0.",
+      "section": "harness-operations",
+      "op": "zone_facts",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "features"
+          ],
+          "players": 4,
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 0
+          },
+          "modules": {
+            "beacon_run": "example.beacon-run",
+            "fg_wz": null
+          }
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "capability-version-too-big",
+      "description": "A capability version over 65535.",
+      "section": "harness-operations",
+      "op": "zone_facts",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "features"
+          ],
+          "players": 4,
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 65536
+          },
+          "modules": {
+            "beacon_run": "example.beacon-run",
+            "fg_wz": null
+          }
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "capability-version-text",
+      "description": "A capability version that is text.",
+      "section": "harness-operations",
+      "op": "zone_facts",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "features"
+          ],
+          "players": 4,
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": "1"
+          },
+          "modules": {
+            "beacon_run": "example.beacon-run",
+            "fg_wz": null
+          }
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "capability-version-fraction",
+      "description": "A capability version that is not whole.",
+      "section": "harness-operations",
+      "op": "zone_facts",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "features"
+          ],
+          "players": 4,
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1.5
+          },
+          "modules": {
+            "beacon_run": "example.beacon-run",
+            "fg_wz": null
+          }
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "capabilities-list",
+      "description": "capabilities that is not an object.",
+      "section": "harness-operations",
+      "op": "zone_facts",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "features"
+          ],
+          "players": 4,
+          "server_api": "0.4.2",
+          "capabilities": [
+            "ledger"
+          ],
+          "modules": {
+            "beacon_run": "example.beacon-run",
+            "fg_wz": null
+          }
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "module-id-dot",
+      "description": "A module id with a character module ids do not allow.",
+      "section": "harness-operations",
+      "op": "zone_facts",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "features"
+          ],
+          "players": 4,
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          },
+          "modules": {
+            "beacon.run": null
+          }
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "module-id-too-long",
+      "description": "A module id of 33 bytes.",
+      "section": "harness-operations",
+      "op": "zone_facts",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "features"
+          ],
+          "players": 4,
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          },
+          "modules": {
+            "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm": null
+          }
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "module-feature-bad",
+      "description": "A feature id with an upper-case letter.",
+      "section": "harness-operations",
+      "op": "zone_facts",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "features"
+          ],
+          "players": 4,
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          },
+          "modules": {
+            "beacon_run": "Example.beacon-run"
+          }
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "module-feature-number",
+      "description": "A module's feature that is neither text nor null.",
+      "section": "harness-operations",
+      "op": "zone_facts",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "features"
+          ],
+          "players": 4,
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          },
+          "modules": {
+            "beacon_run": 1
+          }
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "modules-null",
+      "description": "modules that is null.",
+      "section": "harness-operations",
+      "op": "zone_facts",
+      "input": {
+        "info": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "protocol": 1,
+          "ops": [
+            "zone_info"
+          ],
+          "scopes": [
+            "read",
+            "features"
+          ],
+          "players": 4,
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          },
+          "modules": null
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}

@@ -734,8 +734,12 @@ fn refusals_before_the_stages() {
         h.install(install_req(b, "0.1.0")).expect_err("again").code,
         "already_installed"
     );
-    // every one wrote a line
-    assert_eq!(audit(&dir).len(), 9);
+    // only the ops that reached a stage are logged (zone-link, Audit log:
+    // those that passed authorizing); a refusal before the stages is not
+    assert_eq!(audit(&dir).len(), 6);
+    assert!(audit(&dir).iter().all(|l| l.result != "already_installed"
+        && l.result != "not_found"
+        && l.result != "bad_request"));
 }
 
 #[test]
@@ -839,8 +843,8 @@ fn an_update_migrates_settings_and_a_failed_update_keeps_the_old_version() {
             ("install_feature".to_string(), "done".to_string()),
             ("update_feature".into(), "start_failed".into()),
             ("update_feature".into(), "done".into()),
-            ("update_feature".into(), "not_newer".into()),
-        ]
+        ],
+        "not_newer is refused before the stages, so not logged"
     );
 }
 
@@ -911,7 +915,11 @@ fn remove_stops_the_module_unlists_the_pack_and_keeps_saved_data() {
         .expect("removed")
     );
     assert!(!saved.exists());
-    assert_eq!(audit(&dir).len(), 6, "one line per action");
+    assert_eq!(
+        audit(&dir).len(),
+        4,
+        "one line per action that passed authorizing (not the refusals)"
+    );
 }
 
 #[test]
@@ -957,8 +965,8 @@ fn configure_previews_and_applies() {
     let results: Vec<String> = audit(&dir).into_iter().map(|l| l.result).collect();
     assert_eq!(
         results,
-        ["done", "bad_settings", "done", "not_placed"],
-        "a preview is not logged"
+        ["done", "bad_settings", "done"],
+        "neither a preview nor a refusal before the stages is logged"
     );
 }
 

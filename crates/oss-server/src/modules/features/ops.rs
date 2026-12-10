@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::arena::{ArenaId, ArenaStatus};
 use crate::config::ConfigFile;
@@ -98,6 +99,24 @@ pub struct Remove {
     pub id: String,
     pub delete_data: bool,
     pub confirm: Option<String>,
+}
+
+/// Told the name of each stage an install or update begins after
+/// `fetching`: `checking`, `installing`, `starting`.
+pub type StageHook = Arc<dyn Fn(&'static str) + Send + Sync>;
+
+/// Sets (or, with `None`, clears) the hook told each stage of the next
+/// install or update. The caller clears it when the op is done.
+pub fn set_stage_hook(zone: &mut Zone, hook: Option<StageHook>) {
+    if let Some(s) = zone.res.get_mut::<Store>() {
+        s.stage = hook;
+    }
+}
+
+fn stage(zone: &Zone, name: &'static str) {
+    if let Some(h) = zone.res.get::<Store>().and_then(|s| s.stage.clone()) {
+        h(name);
+    }
 }
 
 /// A failed op: the spec's error object.
@@ -227,7 +246,7 @@ fn conf_arenas(p: &Paths) -> Vec<String> {
     out
 }
 
-fn is_public(name: &str) -> bool {
+pub(crate) fn is_public(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit())
 }
 
@@ -255,9 +274,11 @@ fn arenas_of(zone: &Zone, p: &Paths, scope: &Scope) -> Vec<String> {
             a
         }
         Scope::Zone => {
+            // template folders ((default), (public)) are not arenas; the
+            // public arenas they configure count once they run
             let mut set: BTreeSet<String> = conf_arenas(p)
                 .into_iter()
-                .filter(|n| n != "(default)")
+                .filter(|n| !n.starts_with('('))
                 .collect();
             set.extend(
                 zone.arenas
@@ -274,8 +295,37 @@ fn arenas_of(zone: &Zone, p: &Paths, scope: &Scope) -> Vec<String> {
 }
 
 /// The zone as resolving sees it.
+/// What zone-link's `zone_info` reports under the `features` scope: the
+/// facts `checking` tests a bundle's `[requires]` against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Facts {
+    /// `major.minor.patch`.
+    pub server_api: String,
+    /// Native capability → version.
+    pub capabilities: BTreeMap<String, u32>,
+    /// Every module the zone runs, by id, with the feature that installed it.
+    pub modules: BTreeMap<String, Option<String>>,
+}
+
+/// The zone's [`Facts`].
+pub fn facts(zone: &Zone) -> Facts {
+    let p = paths(zone);
+    let records = store::read_records(&p).unwrap_or_default();
+    let v = zone_view(zone, &p, &records);
+    let [a, b, c] = v.server_api;
+    Facts {
+        server_api: format!("{a}.{b}.{c}"),
+        capabilities: v.capabilities,
+        modules: v.modules,
+    }
+}
+
 fn zone_view(zone: &Zone, p: &Paths, records: &Records) -> ZoneView {
     let (a, b, c) = settings::API;
+    let api = zone
+        .res
+        .get::<super::ServerApi>()
+        .map_or([a as u32, b as u32, c as u32], |s| s.0);
     let owner = |m: &str| {
         records
             .values()
@@ -303,7 +353,7 @@ fn zone_view(zone: &Zone, p: &Paths, records: &Records) -> ZoneView {
         }
     }
     ZoneView {
-        server_api: [a as u32, b as u32, c as u32],
+        server_api: api,
         capabilities: zone
             .res
             .get::<NativeCapabilities>()
@@ -374,11 +424,11 @@ fn check_setting_args<'a>(
     Ok(())
 }
 
-fn valid_key(k: &str) -> bool {
+pub(crate) fn valid_key(k: &str) -> bool {
     (1..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-fn check_version(v: &str) -> Result<(), OpError> {
+pub(crate) fn check_version(v: &str) -> Result<(), OpError> {
     if pack_archive::is_version(v) {
         Ok(())
     } else {
@@ -388,7 +438,7 @@ fn check_version(v: &str) -> Result<(), OpError> {
     }
 }
 
-fn check_id(id: &str) -> Result<(), OpError> {
+pub(crate) fn check_id(id: &str) -> Result<(), OpError> {
     if pack_archive::is_pack_id(id) {
         Ok(())
     } else {
@@ -552,9 +602,17 @@ fn checking(
         return Err(e);
     }
     if let Some(m) = &checked.module {
+        let extra = zone
+            .res
+            .get::<super::LoadCheckSource>()
+            .map(|s| s.0.clone());
+        let sha = hex(&sha256(&b.bytes));
         for a in &arenas {
-            if let Err(why) = sandbox::throwaway(m, a, &values(a), sandbox::arena_regions(zone, a))
-            {
+            let failed = match extra.as_ref().and_then(|c| c.check(zone, &sha, a)) {
+                Some(why) => Err(why),
+                None => sandbox::throwaway(m, a, &values(a), sandbox::arena_regions(zone, a)),
+            };
+            if let Err(why) = failed {
                 let mut e = OpError::new(
                     "load_failed",
                     STAGE,
@@ -575,9 +633,8 @@ fn install_targets(
     scope: &Scope,
     settings: &BTreeMap<String, String>,
 ) -> BTreeMap<String, BTreeMap<String, String>> {
-    if settings.is_empty() {
-        return BTreeMap::new();
-    }
+    // every target, with no keys when none are set (list_features shows
+    // each target the feature runs in)
     match scope {
         Scope::Zone => BTreeMap::from([("zone".to_string(), settings.clone())]),
         Scope::Arenas(a) => a.iter().map(|n| (n.clone(), settings.clone())).collect(),
@@ -729,7 +786,9 @@ fn audit(
     }
 }
 
-/// Audits a failure before the transaction and answers it.
+/// Answers a failure before the transaction, auditing it if it came in a
+/// stage: an op refused before the stages did not pass zone-link's
+/// Authorizing a request, and the audit log keeps only those that did.
 #[allow(clippy::too_many_arguments)]
 fn refuse<T>(
     zone: &mut Zone,
@@ -743,7 +802,9 @@ fn refuse<T>(
     e: OpError,
     done: Done<T>,
 ) {
-    audit(p, who, op, id, from, to, sha, e.code);
+    if e.stage.is_some() {
+        audit(p, who, op, id, from, to, sha, e.code);
+    }
     done(zone, Err(e));
 }
 
@@ -756,6 +817,7 @@ pub fn install(zone: &mut Zone, who: Who, req: Install, done: Done<Record>) {
         let records = records(&p, None)?;
         check_install_args(zone, &p, &req, &records)?;
         fetched(zone, &req.bundle)?;
+        stage(zone, "checking");
         let requested = req.settings.keys().cloned().collect();
         let c = checking(
             zone,
@@ -809,6 +871,75 @@ pub fn install(zone: &mut Zone, who: Who, req: Install, done: Done<Record>) {
     );
 }
 
+/// `update_feature`'s checks on its arguments and the installed feature.
+/// Sets `from` to the installed version once it is known.
+fn update_args(
+    req: &Update,
+    records: &Records,
+    from: &mut Option<String>,
+) -> Result<Record, OpError> {
+    check_bundle_args(&req.id, &req.version, &req.bundle)?;
+    check_setting_args(req.settings.iter().map(|(k, v)| (k, v.as_ref())))?;
+    let Some(installed) = records.get(&req.id).cloned() else {
+        return Err(OpError::new(
+            "not_installed",
+            None,
+            format!("{} is not installed.", req.id),
+        ));
+    };
+    *from = Some(installed.version.clone());
+    let newer = bundle::version_parts(&req.version) > bundle::version_parts(&installed.version);
+    if !newer {
+        return Err(OpError::new(
+            "not_newer",
+            None,
+            format!(
+                "{} is not newer than the installed {}.",
+                req.version, installed.version
+            ),
+        ));
+    }
+    Ok(installed)
+}
+
+/// The checks an install (`changes`) or `check_feature` makes before
+/// `fetching`, for a caller that fetches the bundle itself: `req.bundle`'s
+/// bytes are not looked at. Nothing is audited.
+pub fn admit_install(zone: &Zone, req: &Install, changes: bool) -> Result<(), OpError> {
+    let p = paths(zone);
+    if changes {
+        may_change(zone, &p)?;
+    }
+    let records = records(&p, None)?;
+    check_install_args(zone, &p, req, &records)
+}
+
+/// The checks an update makes before `fetching`, as [`admit_install`].
+/// Gives the installed version.
+pub fn admit_update(zone: &Zone, req: &Update) -> Result<String, OpError> {
+    let p = paths(zone);
+    may_change(zone, &p)?;
+    let records = records(&p, None)?;
+    let mut from = None;
+    update_args(req, &records, &mut from).map(|r| r.version)
+}
+
+/// Audits an install or update that failed in `fetching` before the store
+/// saw the bundle (`source_denied`, `fetch_failed`).
+#[allow(clippy::too_many_arguments)]
+pub fn audit_fetch_failure(
+    zone: &Zone,
+    who: &Who,
+    op: &str,
+    id: &str,
+    from: Option<&str>,
+    to: &str,
+    sha: &str,
+    code: &str,
+) {
+    audit(&paths(zone), who, op, id, from, Some(to), Some(sha), code);
+}
+
 /// `update_feature`. The result has the new record and, per target, what
 /// migrating did.
 pub fn update(
@@ -823,28 +954,9 @@ pub fn update(
     let result = (|| {
         may_change(zone, &p)?;
         let records = records(&p, None)?;
-        check_bundle_args(&req.id, &req.version, &req.bundle)?;
-        check_setting_args(req.settings.iter().map(|(k, v)| (k, v.as_ref())))?;
-        let Some(installed) = records.get(&req.id).cloned() else {
-            return Err(OpError::new(
-                "not_installed",
-                None,
-                format!("{} is not installed.", req.id),
-            ));
-        };
-        from = Some(installed.version.clone());
-        let newer = bundle::version_parts(&req.version) > bundle::version_parts(&installed.version);
-        if !newer {
-            return Err(OpError::new(
-                "not_newer",
-                None,
-                format!(
-                    "{} is not newer than the installed {}.",
-                    req.version, installed.version
-                ),
-            ));
-        }
+        let installed = update_args(&req, &records, &mut from)?;
         fetched(zone, &req.bundle)?;
+        stage(zone, "checking");
         let scope = scope_of(&installed);
         let mut requested: BTreeSet<String> = req.settings.keys().cloned().collect();
         let migrated = std::cell::RefCell::new(BTreeMap::new());
@@ -874,9 +986,7 @@ pub fn update(
                     let mut s = m.settings.clone();
                     apply_changes(&mut s, &req.settings);
                     migrated.borrow_mut().insert(t.clone(), m);
-                    if !s.is_empty() {
-                        out.insert(t, s);
-                    }
+                    out.insert(t, s);
                 }
                 out
             },
@@ -963,6 +1073,7 @@ pub fn update(
 /// `configure_feature`: the changes, and with `preview` nothing else.
 pub fn configure(zone: &mut Zone, who: Who, req: Configure, done: Done<(Vec<Change>, Record)>) {
     let p = paths(zone);
+    let mut known: Option<(String, String)> = None;
     let result = (|| {
         if !req.preview {
             may_change(zone, &p)?;
@@ -976,6 +1087,7 @@ pub fn configure(zone: &mut Zone, who: Who, req: Configure, done: Done<(Vec<Chan
                 format!("{} is not installed.", req.id),
             ));
         };
+        known = Some((installed.version.clone(), installed.sha256.clone()));
         let placed = match installed.scope.as_str() {
             "zone" => {
                 req.target == "zone" || arenas_of(zone, &p, &Scope::Zone).contains(&req.target)
@@ -1008,11 +1120,7 @@ pub fn configure(zone: &mut Zone, who: Who, req: Configure, done: Done<(Vec<Chan
             })
             .collect();
         let mut record = installed.clone();
-        if after.is_empty() {
-            record.settings.remove(&req.target);
-        } else {
-            record.settings.insert(req.target.clone(), after);
-        }
+        record.settings.insert(req.target.clone(), after);
         // the module's schema, from the unpacked bundle
         let manifest = installed.module.as_ref().and_then(|_| {
             std::fs::read_to_string(
@@ -1037,7 +1145,13 @@ pub fn configure(zone: &mut Zone, who: Who, req: Configure, done: Done<(Vec<Chan
                 )
             })
             .collect();
-        let requested = req.settings.keys().cloned().collect();
+        // a null only removes a key, so an undeclared key may go
+        let requested = req
+            .settings
+            .iter()
+            .filter(|(_, v)| v.is_some())
+            .map(|(k, _)| k.clone())
+            .collect();
         let problems = sandbox::check_settings(manifest.as_ref(), &requested, &per_arena);
         if !problems.is_empty() {
             let mut e = OpError::new(
@@ -1054,15 +1168,16 @@ pub fn configure(zone: &mut Zone, who: Who, req: Configure, done: Done<(Vec<Chan
         Ok(v) => v,
         Err(e) if req.preview => return done(zone, Err(e)),
         Err(e) => {
+            let (v, sha) = known.unzip();
             return refuse(
                 zone,
                 &p,
                 &who,
                 "configure_feature",
                 &req.id,
-                None,
-                None,
-                None,
+                v.as_deref(),
+                v.as_deref(),
+                sha.as_deref(),
                 e,
                 done,
             );
@@ -1241,40 +1356,40 @@ pub fn list(zone: &Zone) -> Result<Listing, OpError> {
         .into_values()
         .map(|r| {
             let arenas = arenas_of(zone, &p, &scope_of(&r));
-            let states = match &r.module {
-                None => Vec::new(),
-                Some(m) => arenas
-                    .into_iter()
-                    .filter(|a| a != "(default)")
-                    .map(|a| {
-                        let running = zone.arenas.find(&a).filter(|id| {
-                            zone.arenas
-                                .get(*id)
-                                .is_some_and(|x| x.status == ArenaStatus::Running)
-                        });
-                        let (state, error) = match (running, &status) {
-                            (None, _) => ("stopped", None),
-                            (Some(_), None) => ("unknown", None),
-                            (Some(id), Some(s)) => match s.state(zone, id, m) {
-                                Some(ModuleState {
-                                    running: true,
-                                    last_error,
-                                }) => ("running", last_error),
-                                Some(ModuleState {
-                                    running: false,
-                                    last_error,
-                                }) => ("failed", last_error),
-                                None => ("failed", None),
-                            },
-                        };
-                        ArenaState {
-                            arena: a,
-                            state,
-                            error,
-                        }
-                    })
-                    .collect(),
-            };
+            let states = arenas
+                .into_iter()
+                .filter(|a| a != "(default)")
+                .map(|a| {
+                    let running = zone.arenas.find(&a).filter(|id| {
+                        zone.arenas
+                            .get(*id)
+                            .is_some_and(|x| x.status == ArenaStatus::Running)
+                    });
+                    let m = r.module.as_deref();
+                    let (state, error) = match (running, &status, m) {
+                        (None, _, _) => ("stopped", None),
+                        // nothing to start: it runs where its arena runs
+                        (Some(_), _, None) => ("running", None),
+                        (Some(_), None, _) => ("unknown", None),
+                        (Some(id), Some(s), Some(m)) => match s.state(zone, id, m) {
+                            Some(ModuleState {
+                                running: true,
+                                last_error,
+                            }) => ("running", last_error),
+                            Some(ModuleState {
+                                running: false,
+                                last_error,
+                            }) => ("failed", last_error),
+                            None => ("failed", None),
+                        },
+                    };
+                    ArenaState {
+                        arena: a,
+                        state,
+                        error,
+                    }
+                })
+                .collect();
             (r, states)
         })
         .collect();
@@ -1544,6 +1659,7 @@ fn write_all(writes: &[(PathBuf, Option<Vec<u8>>)]) -> std::io::Result<()> {
 fn apply(zone: &mut Zone, p: Paths, tx: Tx, plan: Plan, finish: Done<()>) {
     let before = last_errors(zone, plan.module.as_deref());
     const STAGE: Option<&str> = Some("installing");
+    stage(zone, "installing");
     let prepared = (|| {
         let writes = render(zone, &p, &plan.records)?;
         let old = store::read_records(&p)?;
@@ -1610,6 +1726,7 @@ fn apply(zone: &mut Zone, p: Paths, tx: Tx, plan: Plan, finish: Done<()>) {
         let e = OpError::internal(STAGE, e);
         return roll_back(zone, &p, &tx, &journal, e, finish);
     }
+    stage(zone, "starting");
     let Some(module) = plan.module.clone() else {
         return succeed(zone, &p, &tx, &plan.remove_after, finish);
     };

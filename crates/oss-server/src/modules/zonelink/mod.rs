@@ -1,18 +1,26 @@
-//! `zonelink`: links the zone to a creator site (spec `zone-link` 0.1.0).
+//! `zonelink`: links the zone to a creator site (spec `zone-link` 0.2.1).
 //!
 //! The zone dials out to `[ZoneLink] Site` over a WebSocket and answers the
 //! site's requests for players who bound themselves in game with `?link
 //! <code>`. Every request is checked against the zone's own groups
 //! (`zonelink_zone` globally, `zonelink_arena` in an arena) and the scopes in
-//! `[ZoneLink] Scopes`. This version answers read-only operations: the zone's
-//! arenas, an arena's settings, its map and its level files.
+//! `[ZoneLink] Scopes`. Scope `read` answers read-only operations: the zone's
+//! arenas, an arena's settings, its map and its level files. Scope `features`
+//! lets a player with `zonelink_features` in their global group list,
+//! check, install, configure, update and remove feature bundles, and read a
+//! feature's log ([`features`], [`serve`]); bundles are fetched only from
+//! `[Features] Sources`.
 //!
 //! `global.conf`:
 //!
 //! ```text
 //! [ZoneLink]
 //! Site = wss://site.example/link/v1   ; required
-//! Scopes = read                       ; default: read
+//! Scopes = read, features             ; default: read
+//!
+//! [Features]
+//! Sources = https://subspacefoundation.com   ; default; comma-separated origins
+//! OwnerMay = none                     ; arena owners may change nothing
 //! Claim = 7KQ2-M9XD                   ; optional, links without a sysop in game
 //! StateFile = data/zonelink.json      ; default
 //! ```
@@ -23,9 +31,12 @@
 //! `zonelink_link`.
 
 pub mod conn;
+pub mod features;
+pub mod fetch;
 pub mod live;
 pub mod ops;
 pub mod proto;
+pub mod serve;
 pub mod store;
 
 use std::collections::BTreeMap;
@@ -77,6 +88,8 @@ pub struct Shared {
     pub stored: Option<Stored>,
     /// How the link stands.
     pub status: Status,
+    /// Whether an op that changes features is in progress.
+    pub changing: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// What the game thread asks the connection to do.
@@ -136,8 +149,25 @@ fn config(zone: &Zone) -> Result<LinkConfig, String> {
         .split([',', ' '])
         .filter(|s| !s.is_empty())
         .map(|s| s.to_ascii_lowercase())
-        .filter(|s| s == ops::SCOPE_READ)
+        .filter(|s| s == ops::SCOPE_READ || s == features::SCOPE)
         .collect();
+    let (_, bad) = features::sources(g.get("Features", "Sources"));
+    for e in bad {
+        tracing::warn!(target: "zonelink", entry = %e, "[Features] Sources: not an https origin (https://host[:port], a DNS name); ignored");
+    }
+    match g
+        .get("Features", "OwnerMay")
+        .map(|v| v.trim().to_ascii_lowercase())
+    {
+        None => {}
+        Some(v) if v.is_empty() || v == "none" => {}
+        Some(v) if v == "listed" || v == "any" => {
+            tracing::warn!(target: "zonelink", value = %v, "[Features] OwnerMay: this version defines only none; arena owners may change nothing");
+        }
+        Some(v) => {
+            tracing::warn!(target: "zonelink", value = %v, "[Features] OwnerMay is not a known value; treated as none: arena owners may change nothing");
+        }
+    }
     let claim = match g.get("ZoneLink", "Claim").map(str::trim) {
         None | Some("") => None,
         Some(c) => Some(proto::normalize_code(c).ok_or("[ZoneLink] Claim is not a link code")?),
@@ -341,7 +371,11 @@ impl Module for ZoneLinkModule {
         }
         zone.res.insert(ZoneLink {
             cfg,
-            shared: Arc::new(Mutex::new(Shared { stored, status })),
+            shared: Arc::new(Mutex::new(Shared {
+                stored,
+                status,
+                changing: Default::default(),
+            })),
             tx,
             rx: Mutex::new(Some(rx)),
         });

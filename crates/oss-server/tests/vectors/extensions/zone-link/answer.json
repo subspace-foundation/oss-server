@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "zone-link",
-  "spec_version": "0.1.0",
+  "spec_version": "0.2.1",
   "description": "A zone's answer to one request.",
   "cases": [
     {
@@ -162,7 +162,14 @@
               "list_arenas",
               "get_settings",
               "get_map",
-              "list_files"
+              "list_files",
+              "list_features",
+              "check_feature",
+              "install_feature",
+              "configure_feature",
+              "update_feature",
+              "remove_feature",
+              "feature_log"
             ],
             "scopes": [
               "read"
@@ -4051,7 +4058,14 @@
               "list_arenas",
               "get_settings",
               "get_map",
-              "list_files"
+              "list_files",
+              "list_features",
+              "check_feature",
+              "install_feature",
+              "configure_feature",
+              "update_feature",
+              "remove_feature",
+              "feature_log"
             ],
             "scopes": [
               "read"
@@ -4379,6 +4393,413 @@
         "negative",
         "security"
       ]
+    },
+    {
+      "id": "zone-info-features",
+      "description": "With the scope features, zone_info also reports the server API, capabilities and every module it runs.",
+      "section": "zone_info",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/beacon-run-0.2.0.feature.zip": {
+            "archive_file": "zone-link/beacon-run-0.2.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-run-0.3.0.feature.zip": {
+            "archive_file": "zone-link/beacon-run-0.3.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-run-0.3.0-b.feature.zip": {
+            "archive_file": "zone-link/beacon-run-0.3.0-new-module.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-stats-1.0.0.feature.zip": {
+            "archive_file": "zone-link/beacon-stats-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-voice-1.0.0.feature.zip": {
+            "archive_file": "zone-link/beacon-voice-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/broken.feature.zip": {
+            "archive_file": "feature-bundle/pack-hash.feature.zip"
+          }
+        },
+        "keys": [
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601"
+        ],
+        "installed": [
+          {
+            "bundle_file": "zone-link/beacon-run-0.2.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel",
+              "pub"
+            ],
+            "pack_required": false,
+            "settings": {
+              "duel": {
+                "Goal": "goal_b",
+                "Mode": "solo"
+              },
+              "pub": {
+                "Goal": "goal_a"
+              }
+            },
+            "status_errors": {
+              "duel": "beacon_run: gate 3 has no region"
+            },
+            "log": [
+              {
+                "arena": "duel",
+                "level": "info",
+                "text": "beacon_run: round started"
+              },
+              {
+                "arena": "pub",
+                "level": "warn",
+                "text": "beacon_run: no players"
+              },
+              {
+                "arena": "duel",
+                "level": "error",
+                "text": "beacon_run: gate 3 has no region"
+              }
+            ]
+          }
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "zone_info",
+          "binding": "b_none",
+          "args": {}
+        },
+        "modules": {
+          "fg_wz": null
+        }
+      },
+      "expect": {
+        "ok": {
+          "type": "res",
+          "id": "r1",
+          "ok": {
+            "name": "Example Zone",
+            "software": {
+              "name": "example-server",
+              "version": "1.3.0"
+            },
+            "protocol": 1,
+            "ops": [
+              "zone_info",
+              "list_arenas",
+              "get_settings",
+              "get_map",
+              "list_files",
+              "list_features",
+              "check_feature",
+              "install_feature",
+              "configure_feature",
+              "update_feature",
+              "remove_feature",
+              "feature_log"
+            ],
+            "scopes": [
+              "read",
+              "features"
+            ],
+            "players": 4,
+            "server_api": "0.4.2",
+            "capabilities": {
+              "ledger": 1,
+              "voice": 1
+            },
+            "modules": {
+              "beacon_run": "example.beacon-run",
+              "fg_wz": null
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "zone-info-no-features-scope",
+      "description": "Without the scope features, zone_info leaves those members out.",
+      "section": "zone_info",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/beacon-run-0.2.0.feature.zip": {
+            "archive_file": "zone-link/beacon-run-0.2.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-run-0.3.0.feature.zip": {
+            "archive_file": "zone-link/beacon-run-0.3.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-run-0.3.0-b.feature.zip": {
+            "archive_file": "zone-link/beacon-run-0.3.0-new-module.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-stats-1.0.0.feature.zip": {
+            "archive_file": "zone-link/beacon-stats-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-voice-1.0.0.feature.zip": {
+            "archive_file": "zone-link/beacon-voice-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/broken.feature.zip": {
+            "archive_file": "feature-bundle/pack-hash.feature.zip"
+          }
+        },
+        "keys": [
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601"
+        ],
+        "installed": [
+          {
+            "bundle_file": "zone-link/beacon-run-0.2.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel",
+              "pub"
+            ],
+            "pack_required": false,
+            "settings": {
+              "duel": {
+                "Goal": "goal_b",
+                "Mode": "solo"
+              },
+              "pub": {
+                "Goal": "goal_a"
+              }
+            },
+            "status_errors": {
+              "duel": "beacon_run: gate 3 has no region"
+            },
+            "log": [
+              {
+                "arena": "duel",
+                "level": "info",
+                "text": "beacon_run: round started"
+              },
+              {
+                "arena": "pub",
+                "level": "warn",
+                "text": "beacon_run: no players"
+              },
+              {
+                "arena": "duel",
+                "level": "error",
+                "text": "beacon_run: gate 3 has no region"
+              }
+            ]
+          }
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "zone_info",
+          "binding": "b_none",
+          "args": {}
+        },
+        "modules": {
+          "fg_wz": null
+        }
+      },
+      "expect": {
+        "ok": {
+          "type": "res",
+          "id": "r1",
+          "ok": {
+            "name": "Example Zone",
+            "software": {
+              "name": "example-server",
+              "version": "1.3.0"
+            },
+            "protocol": 1,
+            "ops": [
+              "zone_info",
+              "list_arenas",
+              "get_settings",
+              "get_map",
+              "list_files",
+              "list_features",
+              "check_feature",
+              "install_feature",
+              "configure_feature",
+              "update_feature",
+              "remove_feature",
+              "feature_log"
+            ],
+            "scopes": [
+              "read"
+            ],
+            "players": 4
+          }
+        }
+      }
     }
   ]
 }
