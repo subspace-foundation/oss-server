@@ -3,7 +3,7 @@
 
 use oss_server::modules::zonelink::arenas::{self, ArenaWorld, Book, Policy, Record};
 use oss_server::modules::zonelink::botops::{
-    self, Applied, BotArena, BotEntry, BotLimits, BotWorld,
+    self, Applied, BotArena, BotEntry, BotLimits, BotWorld, SensesPolicy, Skills,
 };
 use oss_server::modules::zonelink::ops::{self, ArenaSummary, FileData, MapFile, ZoneView};
 use oss_server::modules::zonelink::proto::{self, ErrorObj, Frame, Software};
@@ -788,12 +788,30 @@ impl BotWorld for BotModel<'_> {
     fn serves_bots(&mut self) -> bool {
         self.m.0.get("bots").is_some()
     }
-    fn bot_limits(&mut self, _arena: &str) -> BotLimits {
+    fn bot_limits(&mut self, arena: &str) -> BotLimits {
         let b = &self.m.0["bots"];
+        // since 0.11.0 and 0.12.0 the zone's skill and senses, which an
+        // arena's own replace
+        let own = |k: &str| {
+            self.m
+                .arena(arena)
+                .and_then(|a| a.get(k))
+                .or_else(|| b.get(k))
+                .cloned()
+        };
+        let skills: Skills = own("skill")
+            .map(|v| serde_json::from_value(v).expect("skill"))
+            .unwrap_or_default();
+        let senses = own("senses").map_or_else(SensesPolicy::default, |v| {
+            let p: SensesPolicy = serde_json::from_value(v).expect("senses");
+            SensesPolicy::new(p.default, p.machine)
+        });
         BotLimits {
             arena: b["arena_limit"].as_u64().expect("arena_limit") as u8,
             zone: b["zone_limit"].as_u64().expect("zone_limit") as u16,
             player: b["player_limit"].as_u64().map(|n| n as u16),
+            skills,
+            senses,
         }
     }
     fn bot_arena(&mut self, arena: &str) -> Option<BotArena> {
@@ -899,7 +917,7 @@ fn bots_answer(i: &Value) -> Value {
 #[test]
 fn bots_vectors() {
     let cases = load("bots");
-    assert_eq!(cases.len(), 115);
+    assert_eq!(cases.len(), 139);
     let mut ran = 0;
     let mut failed = Vec::new();
     for c in &cases {
@@ -950,7 +968,7 @@ fn bots_vectors() {
         failed.len(),
         failed.join("\n")
     );
-    assert_eq!(ran, 115);
+    assert_eq!(ran, 139);
 }
 
 // ---- co-moderators (zone-link 0.10.0) ------------------------------------------

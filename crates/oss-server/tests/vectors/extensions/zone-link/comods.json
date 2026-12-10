@@ -1,6 +1,6 @@
 {
   "spec": "zone-link",
-  "spec_version": "0.10.0",
+  "spec_version": "0.12.0",
   "description": "Co-moderators: naming and removing them, stepping down, their rights and limits, transfers, list_my_arenas, and records with comods in arena_event frames.",
   "cases": [
     {
@@ -19139,7 +19139,15 @@
                   "player": 8
                 },
                 "zone_bots": 5,
-                "your_bots": 1
+                "your_bots": 1,
+                "skills": {
+                  "default": "normal",
+                  "max": "expert"
+                },
+                "senses": {
+                  "default": "human",
+                  "machine": true
+                }
               }
             },
             {
@@ -19289,7 +19297,15 @@
                 "player": 8
               },
               "zone_bots": 5,
-              "your_bots": 1
+              "your_bots": 1,
+              "skills": {
+                "default": "normal",
+                "max": "expert"
+              },
+              "senses": {
+                "default": "human",
+                "machine": true
+              }
             }
           }
         }

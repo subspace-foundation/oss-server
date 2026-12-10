@@ -5,6 +5,7 @@ look at, and change, their arenas without logging in to the server. It
 implements the `zone-link` 0.5.0 spec of
 [subspace-extensions](https://github.com/subspace-foundation/subspace-extensions)
 (`spec/zone-link.md`), with the bot ops of 0.6.0 (`list_bots`, `set_bots`),
+with bots' skill from 0.11.0 and senses from 0.12.0,
 `zone_info`'s `play_url` from 0.7.0, owner pack ids from 0.8.0 and
 arena co-moderators from 0.10.0.
 

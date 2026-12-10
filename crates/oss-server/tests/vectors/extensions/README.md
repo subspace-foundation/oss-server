@@ -145,3 +145,8 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `tests/zonelink_vectors.rs` runs the co-moderator cases and
   `tests/zonelink_features_vectors.rs` the feature settings one; both check
   the case counts.
+- `zone-link/bots.json` and `zone-link/comods.json` (copied at commit
+  `a9c189592bee6ef635a95cb6de757cc80625f63c`, zone-link 0.12.0): bots'
+  skill (0.11.0) and senses (0.12.0) in the bot ops. `tests/zonelink_vectors.rs`
+  runs every case of both and checks the counts. The pack's bots 0.3.0 and
+  0.4.0 messages (`bots/messages.json`) wait for the oss-proto codec.
