@@ -1731,3 +1731,145 @@ fn a_pack_list_client_hears_of_the_pack_only_once_the_install_succeeds() {
         "told once"
     );
 }
+
+/// How an operator reloads in [`reload_announces_only_when_no_op_could_roll_back`].
+#[derive(Clone, Copy, Debug)]
+enum Reload {
+    /// `features::operator_reload` itself.
+    Direct,
+    /// The `CheckModifiedFilesInterval` timer.
+    Timer,
+    /// `?reloadconf` from a staff member.
+    Command,
+}
+
+/// Each reload path tells a `pack_list` client of a pack an operator lists
+/// by hand, tells no one while an install waiting in `starting` (which has
+/// listed its own pack) could still roll back, and tells nothing twice.
+fn reload_announces_only_when_no_op_could_roll_back(how: Reload) {
+    use oss_server::modules::features::{may_roll_back, operator_reload};
+    let dir = temp_zone();
+    let global = dir.0.join("conf/global.conf");
+    let mut text = std::fs::read_to_string(&global).expect("global");
+    // the timer only where it is what reloads
+    let interval = if matches!(how, Reload::Timer) { 5 } else { 0 };
+    text.push_str(&format!(
+        "[Config]\nCheckModifiedFilesInterval = {interval}\n"
+    ));
+    std::fs::write(&global, text).expect("global");
+    // as in hot_reload.rs: the harness's logins all get [default]
+    let groups = dir.0.join("conf/groupdef.conf");
+    let g = std::fs::read_to_string(&groups).expect("groupdef");
+    std::fs::write(
+        &groups,
+        g.replace("[default]\n", "[default]\ncmd_reloadconf = 1\n"),
+    )
+    .expect("groupdef");
+    let mut h = H::new(&dir);
+    let op = h.join("zone-op", "turf");
+    let p = h.join_with(
+        "list-pilot",
+        "turf",
+        Some(Capabilities {
+            pack_list: true,
+            ..Capabilities::default()
+        }),
+    );
+    h.lo.take(p);
+    let reload = |h: &mut H| {
+        match how {
+            Reload::Direct => {
+                operator_reload(&mut h.zone);
+            }
+            Reload::Timer => {}
+            Reload::Command => {
+                let said = h.chat(op, "?reloadconf");
+                assert!(said.iter().any(|t| t.starts_with("Reloaded")), "{said:?}");
+            }
+        }
+        h.tick(6);
+    };
+    let ids = |h: &mut H| -> Vec<String> {
+        list_adds(&h.lo.take(p))
+            .iter()
+            .flat_map(|a| a.packs.iter().map(|e| e.pack.id.clone()))
+            .collect()
+    };
+    // an operator lists a pack by hand: the reload announces it
+    let hand = "example.hand-hud";
+    std::fs::create_dir_all(dir.0.join("packs")).expect("packs");
+    std::fs::write(
+        dir.0.join(format!("packs/{hand}-1.0.0.zip")),
+        pack_archive::build_archive(hand, "1.0.0", "", &[]),
+    )
+    .expect("pack");
+    let mut text = std::fs::read_to_string(&global).expect("global");
+    text.push_str(&format!("[Packs]\nOptional = {hand} 1.0.0\n"));
+    std::fs::write(&global, text).expect("global");
+    assert!(!may_roll_back(&h.zone));
+    reload(&mut h);
+    assert_eq!(ids(&mut h), [hand], "{how:?}");
+    reload(&mut h);
+    assert!(
+        ids(&mut h).is_empty(),
+        "{how:?}: a second reload tells nothing"
+    );
+
+    // an install waiting in `starting` has listed its pack, and may still
+    // roll back: a reload then tells no one
+    h.says(Says::Nothing);
+    let (s, done) = slot();
+    ops::install(
+        &mut h.zone,
+        Who::default(),
+        install_req(
+            bundle(&Spec {
+                pack: true,
+                ..Spec::default()
+            }),
+            "0.1.0",
+        ),
+        done,
+    );
+    h.tick(1);
+    assert!(take(&s).is_none(), "still starting");
+    assert!(may_roll_back(&h.zone));
+    assert!(
+        std::fs::read_to_string(&global)
+            .expect("global")
+            .contains(PACK)
+    );
+    // touched, so the reload has a changed file to re-read
+    let text = std::fs::read_to_string(&global).expect("global");
+    std::fs::write(&global, format!("{text}; touched\n")).expect("global");
+    reload(&mut h);
+    assert!(take(&s).is_none(), "still starting after the reload");
+    assert!(
+        ids(&mut h).is_empty(),
+        "{how:?}: nothing while it may roll back"
+    );
+
+    // it succeeds: its own success announces the pack, once
+    h.says(Says::Running);
+    h.wait(&s).expect("installed");
+    assert!(!may_roll_back(&h.zone));
+    h.tick(2);
+    assert_eq!(ids(&mut h), [PACK], "{how:?}");
+    reload(&mut h);
+    assert!(ids(&mut h).is_empty(), "{how:?}: told once");
+}
+
+#[test]
+fn operator_reload_announces_only_when_no_feature_op_could_roll_back() {
+    reload_announces_only_when_no_op_could_roll_back(Reload::Direct);
+}
+
+#[test]
+fn the_reload_timer_announces_only_when_no_feature_op_could_roll_back() {
+    reload_announces_only_when_no_op_could_roll_back(Reload::Timer);
+}
+
+#[test]
+fn reloadconf_announces_only_when_no_feature_op_could_roll_back() {
+    reload_announces_only_when_no_op_could_roll_back(Reload::Command);
+}
