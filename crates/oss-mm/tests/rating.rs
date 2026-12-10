@@ -78,6 +78,139 @@ fn teams_of_different_sizes_match_openskill() {
     }
 }
 
+/// openskill.py's `tests/models/data/plackettluce.json`: its model is
+/// `PlackettLuce(mu, sigma)` with these values and the library's other
+/// defaults (tau 25/300 added before the update), every player a new one.
+fn openskill_py() -> Model {
+    Model {
+        mu: 20.35125162611535,
+        sigma: 8.33148112355601,
+        ..Model::default()
+    }
+}
+
+#[test]
+fn one_against_two_matches_openskill_py() {
+    let m = openskill_py();
+    let new = m.rating();
+    let out = m
+        .rate(&[vec![new], vec![new; 2]], &[0.0, 1.0])
+        .expect("rate");
+    close(out[0][0], (23.855123082692877, 8.22447878583752));
+    for p in &out[1] {
+        close(*p, (16.84738016953782, 8.179571171464575));
+    }
+}
+
+/// A tie: ranks [1, 2, 1], teams of 1, 2 and 3 players. Pins the share a
+/// tied place splits (A_q).
+#[test]
+fn a_tie_matches_openskill_py() {
+    let m = openskill_py();
+    let new = m.rating();
+    let out = m
+        .rate(&[vec![new], vec![new; 2], vec![new; 3]], &[1.0, 2.0, 1.0])
+        .expect("rate");
+    close(out[0][0], (21.63766806988004, 8.310709773172306));
+    for p in &out[1] {
+        close(*p, (19.53956360838512, 8.268148437657915));
+    }
+    for p in &out[2] {
+        close(*p, (19.87652320008089, 8.237522411103104));
+    }
+}
+
+/// kappa bounds how far one update may shrink a variance: 20 equal players,
+/// the last placed so uncertain that the update would take more than all of
+/// its variance, keeps sqrt(kappa) of its sigma.
+#[test]
+fn kappa_bounds_the_shrinking() {
+    let m = reference();
+    let mut teams = vec![vec![r(25.0, 0.01)]; 19];
+    teams.push(vec![r(25.0, 100.0)]);
+    let ranks: Vec<f64> = (0..20).map(f64::from).collect();
+    let out = m.rate(&teams, &ranks).expect("rate");
+    let last = out[19][0];
+    assert!(
+        (last.sigma - 100.0 * m.kappa.sqrt()).abs() < 1e-9,
+        "{last:?}"
+    );
+}
+
+#[test]
+fn extreme_ratings_stay_finite_or_are_refused() {
+    let m = reference();
+    // means far apart: no overflow in exp(mu / c)
+    for mu in [1e6, -1e6] {
+        let out = m
+            .rate(&[vec![r(mu, 8.0)], vec![m.rating()]], &[0.0, 1.0])
+            .expect("rate");
+        for p in out.iter().flatten() {
+            assert!(p.mu.is_finite() && p.sigma.is_finite(), "{mu}: {p:?}");
+        }
+    }
+    let out = m
+        .rate(&[vec![r(1e6, 8.0)], vec![r(-1e6, 8.0)]], &[1.0, 0.0])
+        .expect("rate");
+    assert!(
+        out.iter()
+            .flatten()
+            .all(|p| p.mu.is_finite() && p.sigma.is_finite())
+    );
+    // a variance that isn't finite is refused, not turned into NaN
+    for sigma in [1e200, f64::INFINITY] {
+        assert_eq!(
+            m.rate(&[vec![r(25.0, sigma)], vec![m.rating()]], &[0.0, 1.0]),
+            Err(RateError::Value),
+            "{sigma}"
+        );
+    }
+    assert_eq!(
+        m.win_chances(&[vec![r(25.0, 1e200)], vec![m.rating()]]),
+        Err(RateError::Value)
+    );
+    // and a rating that isn't a number shows the floor
+    assert_eq!(shown(r(f64::NAN, 1.0)), DISPLAY_FLOOR);
+    assert_eq!(shown(r(f64::INFINITY, 1.0)), 0xFFFE);
+}
+
+/// predict_win against the formula, computed independently (Python's
+/// math.erf): pins the n β² term for 2, 3 and 4 teams.
+#[test]
+fn win_chances_match_the_formula() {
+    let m = Model::default();
+    let near = |got: Vec<f64>, want: &[f64]| {
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 1e-6, "got {got:?}, want {want:?}");
+        }
+    };
+    near(
+        m.win_chances(&[vec![r(30.0, 4.0)], vec![r(25.0, 5.0)]])
+            .expect("chances"),
+        &[0.7172158104792947, 0.2827841895207053],
+    );
+    near(
+        m.win_chances(&[vec![r(30.0, 4.0)], vec![r(25.0, 5.0)], vec![r(20.0, 6.0)]])
+            .expect("chances"),
+        &[0.5114530762842575, 0.3276778143371607, 0.16086910937858184],
+    );
+    near(
+        m.win_chances(&[
+            vec![r(28.0, 3.0), r(22.0, 7.0)],
+            vec![r(26.0, 4.0), r(24.0, 4.0)],
+            vec![r(20.0, 6.0), r(31.0, 2.0)],
+            vec![r(25.0, 8.333), r(25.0, 8.333)],
+        ])
+        .expect("chances"),
+        &[
+            0.24486676272911814,
+            0.24441588476293874,
+            0.26493392542145083,
+            0.24578342708649226,
+        ],
+    );
+}
+
 #[test]
 fn ranks_are_an_order_not_values() {
     let m = reference();

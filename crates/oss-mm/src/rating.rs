@@ -176,13 +176,24 @@ impl Model {
                     .collect()
             })
             .collect();
-        Ok(self.plackett_luce(&teams, ranks))
+        let out = self.plackett_luce(&teams, ranks);
+        if out
+            .iter()
+            .flatten()
+            .any(|r| !r.mu.is_finite() || !r.sigma.is_finite())
+        {
+            return Err(RateError::Value);
+        }
+        Ok(out)
     }
 
     /// [`Model::rate`], with each player's change scaled by `weights` (their
     /// share of the time played, 0 to 1): a full-time player gets the whole
     /// change, a substitute who played a third of the match a third of it.
-    /// The team still counts in full.
+    /// The team still counts in full: every player listed is in their team's
+    /// totals, so a substitute and the player they replaced both count
+    /// toward the team's strength. To rate a subbed slot as one player,
+    /// pass one rating per slot.
     pub fn rate_weighted(
         &self,
         teams: &[Vec<Rating>],
@@ -231,13 +242,15 @@ impl Model {
             .collect();
         let c = team.iter().map(|(_, s2)| s2 + beta2).sum::<f64>().sqrt();
         let n = team.len();
-        // sum_q[q]: over the teams placed at or below q
-        let sum_q: Vec<f64> = (0..n)
+        // ln(sum_q[q]), where sum_q[q] sums exp(mu_i / c) over the teams
+        // placed at or below q; kept as logs (log-sum-exp) so that no
+        // exp overflows and no quotient becomes 0/0
+        let x: Vec<f64> = team.iter().map(|(mu, _)| mu / c).collect();
+        let ln_sum_q: Vec<f64> = (0..n)
             .map(|q| {
-                (0..n)
-                    .filter(|&i| ranks[i] >= ranks[q])
-                    .map(|i| (team[i].0 / c).exp())
-                    .sum()
+                let below = || (0..n).filter(move |&i| ranks[i] >= ranks[q]);
+                let top = below().map(|i| x[i]).fold(f64::NEG_INFINITY, f64::max);
+                top + below().map(|i| (x[i] - top).exp()).sum::<f64>().ln()
             })
             .collect();
         // a[q]: how many teams share q's place
@@ -248,11 +261,10 @@ impl Model {
             .iter()
             .enumerate()
             .map(|(i, players)| {
-                let (mu_i, s2_i) = team[i];
-                let e = (mu_i / c).exp();
+                let (_, s2_i) = team[i];
                 let (mut omega, mut delta) = (0.0, 0.0);
                 for q in (0..n).filter(|&q| ranks[q] <= ranks[i]) {
-                    let quotient = e / sum_q[q];
+                    let quotient = (x[i] - ln_sum_q[q]).exp();
                     if q == i {
                         omega += (1.0 - quotient) / a[q];
                     } else {
@@ -277,8 +289,10 @@ impl Model {
             .collect()
     }
 
-    /// Each team's chance to win, summing to 1: OpenSkill's `predict_win`,
-    /// the mean of the team's chances to beat each other team.
+    /// Each team's chance to win, summing to 1: OpenSkill's `predict_win`.
+    /// Team `i`'s is the sum, over every other team `j`, of `Φ((μᵢ − μⱼ) /
+    /// √(n β² + σᵢ² + σⱼ²))` (team sums, `n` teams), divided by the number
+    /// of pairs, `n(n − 1)/2`.
     pub fn win_chances(&self, teams: &[Vec<Rating>]) -> Result<Vec<f64>, RateError> {
         check(teams, &vec![0.0; teams.len()])?;
         let n = teams.len();
@@ -341,8 +355,16 @@ fn check(teams: &[Vec<Rating>], ranks: &[f64]) -> Result<(), RateError> {
     if ranks.len() != teams.len() {
         return Err(RateError::Shape);
     }
-    let bad = |r: &Rating| !r.mu.is_finite() || !r.sigma.is_finite() || r.sigma <= 0.0;
+    let bad = |r: &Rating| !r.mu.is_finite() || !(r.sigma * r.sigma).is_finite() || r.sigma <= 0.0;
     if teams.iter().flatten().any(bad) || ranks.iter().any(|r| !r.is_finite()) {
+        return Err(RateError::Value);
+    }
+    // team sums that stay finite
+    let sums_ok = teams.iter().all(|t| {
+        t.iter().map(|r| r.mu).sum::<f64>().is_finite()
+            && t.iter().map(|r| r.sigma * r.sigma).sum::<f64>().is_finite()
+    });
+    if !sums_ok {
         return Err(RateError::Value);
     }
     Ok(())
@@ -355,9 +377,13 @@ pub fn display(r: Rating, games: u32) -> Option<u16> {
     (games >= PLACEMENT_MATCHES).then(|| shown(r))
 }
 
-/// The displayed number for a rating, placement aside.
+/// The displayed number for a rating, placement aside. A rating that isn't
+/// a finite number shows the floor.
 pub fn shown(r: Rating) -> u16 {
     let v = (DISPLAY_BASE + DISPLAY_SCALE * (r.mu - 3.0 * r.sigma)).round();
+    if v.is_nan() {
+        return DISPLAY_FLOOR;
+    }
     v.clamp(f64::from(DISPLAY_FLOOR), f64::from(DISPLAY_CEILING)) as u16
 }
 
@@ -376,8 +402,10 @@ pub fn normal_cdf(x: f64) -> f64 {
     0.5 * erfc(-x / std::f64::consts::SQRT_2)
 }
 
-/// The complementary error function, to a relative error under 1.2e-7
-/// (Numerical Recipes' Chebyshev fit).
+/// The complementary error function, to a relative error under 1.2e-7:
+/// the Chebyshev fit `erfcc` of Press, Teukolsky, Vetterling and Flannery,
+/// *Numerical Recipes in C*, 2nd ed. (1992), section 6.2, whose constants
+/// these are.
 fn erfc(x: f64) -> f64 {
     let z = x.abs();
     let t = 1.0 / (1.0 + 0.5 * z);

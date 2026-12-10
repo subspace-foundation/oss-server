@@ -6,36 +6,81 @@
 //! [`MemoryStore`] keeps it in memory, for tests, and can be told to fail.
 //!
 //! The game loop never writes itself: it hands writes to a [`Writer`],
-//! which runs them on a thread of its own, in order, retrying one that fails
-//! (and reporting each failure) until it is stored. Nothing handed to it is
-//! dropped. Reads go through the writer too, so they see every write handed
-//! to it before them.
+//! which runs them on a thread of its own, in order. A write that fails for
+//! a reason that can pass (the file busy or locked, the disk full or
+//! failing) is reported and retried until it is stored; one no store can
+//! keep is refused before it is queued, and one the store refuses for good
+//! is reported as dropped. Nothing is dropped without a report. The queue
+//! is bounded, and reads and shutting down wait a bounded time. Reads go
+//! through the writer too, so they see every write handed to it before
+//! them.
 //!
 //! Players are keyed by their authenticated name, as given.
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::rating::Rating;
 
-/// A store's error: what went wrong, for the log.
+/// A store's error: what went wrong, for the log, and whether trying again
+/// can help.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StoreError(pub String);
+pub struct StoreError {
+    /// What went wrong.
+    pub message: String,
+    /// Whether it can pass (busy, locked, I/O, a full disk): the
+    /// [`Writer`] retries only these.
+    pub transient: bool,
+}
+
+impl StoreError {
+    /// An error that trying again won't fix, such as a value out of range.
+    pub fn permanent(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            transient: false,
+        }
+    }
+
+    /// An error that can pass.
+    pub fn transient(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            transient: true,
+        }
+    }
+}
 
 impl std::fmt::Display for StoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 
 impl std::error::Error for StoreError {}
 
 impl From<rusqlite::Error> for StoreError {
+    /// SQLite's busy, locked, I/O, full, can't-open, out-of-memory and
+    /// read-only errors can pass; the rest (constraints, conversions,
+    /// SQL) can't.
     fn from(e: rusqlite::Error) -> Self {
-        Self(e.to_string())
+        use rusqlite::ErrorCode as C;
+        let transient = matches!(
+            &e,
+            rusqlite::Error::SqliteFailure(f, _) if matches!(
+                f.code,
+                C::DatabaseBusy | C::DatabaseLocked | C::SystemIoFailure | C::DiskFull
+                    | C::CannotOpen | C::OutOfMemory | C::ReadOnly
+            )
+        );
+        Self {
+            message: e.to_string(),
+            transient,
+        }
     }
 }
 
@@ -168,7 +213,7 @@ impl SqliteStore {
     /// Opens (creating it if need be) and migrates the file at `path`.
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir).map_err(|e| StoreError(e.to_string()))?;
+            std::fs::create_dir_all(dir).map_err(|e| StoreError::transient(e.to_string()))?;
         }
         Self::from_connection(rusqlite::Connection::open(path)?)
     }
@@ -197,8 +242,13 @@ impl SqliteStore {
 fn migrate(db: &rusqlite::Connection) -> Result<()> {
     let have: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if have > SCHEMA_VERSION {
-        return Err(StoreError(format!(
+        return Err(StoreError::permanent(format!(
             "the matchmaking database is schema version {have}, newer than this server's {SCHEMA_VERSION}"
+        )));
+    }
+    if have < 0 {
+        return Err(StoreError::permanent(format!(
+            "the matchmaking database has schema version {have}, which no server writes"
         )));
     }
     for (v, sql) in MIGRATIONS.iter().enumerate().skip(have as usize) {
@@ -211,7 +261,16 @@ fn migrate(db: &rusqlite::Connection) -> Result<()> {
 }
 
 fn to_i64(n: u64) -> Result<i64> {
-    i64::try_from(n).map_err(|_| StoreError(format!("{n} is out of range")))
+    i64::try_from(n).map_err(|_| StoreError::permanent(format!("{n} is out of range")))
+}
+
+/// A rating a store can keep: finite, with a positive sigma.
+fn check_rating(r: &Rating) -> Result<()> {
+    if r.mu.is_finite() && r.sigma.is_finite() && r.sigma > 0.0 {
+        Ok(())
+    } else {
+        Err(StoreError::permanent(format!("{r:?} isn't a rating")))
+    }
 }
 
 impl Store for SqliteStore {
@@ -238,6 +297,7 @@ impl Store for SqliteStore {
     }
 
     fn put_rating(&mut self, r: &PlayerRating) -> Result<()> {
+        check_player_rating(r)?;
         self.seq += 1;
         self.db.execute(
             "INSERT INTO rating (player, rating_group, season, mu, sigma, games, last_played, updated)
@@ -291,6 +351,7 @@ impl Store for SqliteStore {
     }
 
     fn save_match(&mut self, m: &MatchRecord) -> Result<()> {
+        check_match(m)?;
         let tx = self.db.unchecked_transaction()?;
         let id = to_i64(m.id)?;
         tx.execute("DELETE FROM match WHERE id = ?1", [id])?;
@@ -412,7 +473,8 @@ impl Store for SqliteStore {
 // ---- in memory ------------------------------------------------------------
 
 /// Everything in memory, for tests. [`MemoryStore::fail_next`] makes the
-/// next calls fail, to test what happens when the disk does.
+/// next calls fail, to test what happens when the disk does. It checks
+/// writes as [`SqliteStore`] does.
 #[derive(Default)]
 pub struct MemoryStore {
     /// Ratings by player, group and season, with the order written.
@@ -422,6 +484,7 @@ pub struct MemoryStore {
     matches: BTreeMap<u64, MatchRecord>,
     holds: Vec<Hold>,
     failing: u32,
+    failing_transient: bool,
     /// Calls made, failed ones included.
     pub calls: u32,
 }
@@ -432,16 +495,21 @@ impl MemoryStore {
         Self::default()
     }
 
-    /// Makes the next `n` calls fail.
-    pub fn fail_next(&mut self, n: u32) {
+    /// Makes the next `n` calls fail, with errors that can pass
+    /// (`transient`) or can't.
+    pub fn fail_next(&mut self, n: u32, transient: bool) {
         self.failing = n;
+        self.failing_transient = transient;
     }
 
     fn call(&mut self) -> Result<()> {
         self.calls += 1;
         if self.failing > 0 {
             self.failing -= 1;
-            return Err(StoreError("the store is failing, as told".into()));
+            return Err(StoreError {
+                message: "the store is failing, as told".into(),
+                transient: self.failing_transient,
+            });
         }
         Ok(())
     }
@@ -460,6 +528,7 @@ impl Store for MemoryStore {
 
     fn put_rating(&mut self, r: &PlayerRating) -> Result<()> {
         self.call()?;
+        check_player_rating(r)?;
         self.seq += 1;
         let k = (r.player.clone(), r.group.clone(), r.season.clone());
         self.ratings.insert(k, (self.seq, r.clone()));
@@ -484,6 +553,7 @@ impl Store for MemoryStore {
 
     fn save_match(&mut self, m: &MatchRecord) -> Result<()> {
         self.call()?;
+        check_match(m)?;
         let mut m = m.clone();
         m.players
             .sort_by(|a, b| (a.team, &a.player).cmp(&(b.team, &b.player)));
@@ -498,6 +568,7 @@ impl Store for MemoryStore {
 
     fn put_hold(&mut self, h: &Hold) -> Result<()> {
         self.call()?;
+        check_hold(h)?;
         self.holds.push(h.clone());
         Ok(())
     }
@@ -527,6 +598,32 @@ impl Store for MemoryStore {
     }
 }
 
+// ---- checks ---------------------------------------------------------------
+
+/// A rating row a store can keep.
+pub fn check_player_rating(r: &PlayerRating) -> Result<()> {
+    check_rating(&r.rating)?;
+    to_i64(r.last_played).map(drop)
+}
+
+/// A match a store can keep.
+pub fn check_match(m: &MatchRecord) -> Result<()> {
+    for n in [m.id, m.start, m.end] {
+        to_i64(n)?;
+    }
+    for p in &m.players {
+        check_rating(&p.before)?;
+        check_rating(&p.after)?;
+    }
+    Ok(())
+}
+
+/// A hold a store can keep.
+pub fn check_hold(h: &Hold) -> Result<()> {
+    to_i64(h.at)?;
+    to_i64(h.until).map(drop)
+}
+
 // ---- the writer thread ----------------------------------------------------
 
 /// A write handed to the [`Writer`].
@@ -545,6 +642,17 @@ pub enum Write {
 }
 
 impl Write {
+    /// Whether a store can keep it: finite ratings, times and ids in range.
+    pub fn check(&self) -> Result<()> {
+        match self {
+            Self::Rating(r) => check_player_rating(r),
+            Self::Match(m) => check_match(m),
+            Self::Hold(h) => check_hold(h),
+            Self::ClearHolds(_, now) => to_i64(*now).map(drop),
+            Self::ManualSeason(..) => Ok(()),
+        }
+    }
+
     fn apply(&self, s: &mut dyn Store) -> Result<()> {
         match self {
             Self::Rating(r) => s.put_rating(r),
@@ -555,13 +663,77 @@ impl Write {
         }
     }
 
-    fn what(&self) -> String {
+    /// What it is, for the log.
+    pub fn what(&self) -> String {
         match self {
             Self::Rating(r) => format!("the rating of {} in {}", r.player, r.group),
             Self::Match(m) => format!("match {}", m.id),
             Self::Hold(h) => format!("a hold on {}", h.player),
             Self::ClearHolds(p, _) => format!("clearing the holds on {p}"),
             Self::ManualSeason(g, _) => format!("the season of {g}"),
+        }
+    }
+}
+
+/// A write the [`Writer`] didn't take, handed back so the caller can keep
+/// it.
+#[derive(Debug, PartialEq)]
+pub enum Refused {
+    /// No store can keep it (the error says why); queueing it would only
+    /// fail.
+    Invalid(Box<Write>, StoreError),
+    /// The queue is full: the store has fallen [`Limits::capacity`] writes
+    /// behind. Keep the write and hand it over again later.
+    Full(Box<Write>),
+}
+
+/// Why [`Writer::read`] has no answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadError {
+    /// The queue is full.
+    Full,
+    /// No answer within the time given: the store is behind or stuck. The
+    /// read still runs in its turn; its answer is thrown away.
+    Timeout,
+}
+
+/// A failed write, as reported.
+#[derive(Debug)]
+pub struct Failure<'a> {
+    /// The write ([`Write::what`]).
+    pub what: &'a str,
+    /// The error.
+    pub error: &'a StoreError,
+    /// The attempt that failed, 1 for the first.
+    pub attempt: u32,
+    /// Whether the write is given up: the error can't pass, or the writer
+    /// was shutting down and ran out of time. Otherwise it is retried.
+    pub dropped: bool,
+}
+
+/// How the writer reports a failed write (the server logs it).
+pub type Report = Box<dyn Fn(&Failure<'_>) + Send>;
+
+/// The writer's bounds.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Writes and reads that may wait in the queue.
+    pub capacity: usize,
+    /// The first wait before retrying; it doubles to `max_backoff`.
+    pub backoff: Duration,
+    /// The longest wait between retries.
+    pub max_backoff: Duration,
+    /// How long dropping the writer waits for the queue to be stored.
+    pub shutdown: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            capacity: 10_000,
+            backoff: Duration::from_millis(50),
+            max_backoff: Duration::from_secs(5),
+            shutdown: Duration::from_secs(10),
         }
     }
 }
@@ -573,91 +745,159 @@ enum Job {
     Read(ReadFn),
 }
 
-/// How the writer reports a failed write: what it was, the error and the
-/// attempt (1 for the first). It is retried after.
-pub type Report = Box<dyn Fn(&str, &StoreError, u32) + Send>;
-
-/// Runs a [`Store`] on a thread of its own. Writes are queued and applied
-/// in order; one that fails is reported and retried (after 50 ms, doubling
-/// to at most [`Writer::MAX_BACKOFF`]) until it is stored, and the writes
-/// after it wait their turn. Dropping the writer stores what is queued
-/// first.
+/// Runs a [`Store`] on a thread of its own.
+///
+/// - Writes are checked ([`Write::check`]), queued and applied in order.
+/// - A write that fails with an error that can pass is reported and retried
+///   (waiting [`Limits::backoff`], doubling to [`Limits::max_backoff`])
+///   until it is stored; the writes after it wait their turn. One the store
+///   refuses for good is reported as dropped, and the next goes on.
+/// - The queue holds [`Limits::capacity`] jobs; when it is full,
+///   [`Writer::write`] hands the write back ([`Refused::Full`]) rather than
+///   block the game loop or drop it.
+/// - Dropping the writer stores what is queued, waiting at most
+///   [`Limits::shutdown`]; if the store is still failing then, each write
+///   left is reported as dropped and the drop returns.
 pub struct Writer {
-    tx: Option<mpsc::Sender<Job>>,
+    tx: Option<mpsc::SyncSender<Job>>,
+    done: mpsc::Receiver<()>,
+    give_up: Arc<AtomicBool>,
+    shutdown: Duration,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Writer {
-    /// The longest wait between retries.
-    pub const MAX_BACKOFF: Duration = Duration::from_secs(5);
+    /// Starts the thread, with the default [`Limits`].
+    pub fn spawn(store: Box<dyn Store>, report: Report) -> Self {
+        Self::spawn_with(store, report, Limits::default())
+    }
 
     /// Starts the thread.
-    pub fn spawn(mut store: Box<dyn Store>, report: Report) -> Self {
-        let (tx, rx) = mpsc::channel::<Job>();
+    pub fn spawn_with(mut store: Box<dyn Store>, report: Report, limits: Limits) -> Self {
+        let (tx, rx) = mpsc::sync_channel::<Job>(limits.capacity.max(1));
+        let (done_tx, done) = mpsc::channel();
+        let give_up = Arc::new(AtomicBool::new(false));
+        let stop = give_up.clone();
         let thread = std::thread::Builder::new()
             .name("matchmaking-store".into())
             .spawn(move || {
                 for job in rx {
                     match job {
                         Job::Read(f) => f(store.as_mut()),
-                        Job::Write(w) => {
-                            let mut wait = Duration::from_millis(50);
-                            let mut attempt = 1;
-                            while let Err(e) = w.apply(store.as_mut()) {
-                                report(&w.what(), &e, attempt);
-                                std::thread::sleep(wait);
-                                wait = (wait * 2).min(Self::MAX_BACKOFF);
-                                attempt += 1;
-                            }
-                        }
+                        Job::Write(w) => store_one(store.as_mut(), &w, &report, &limits, &stop),
                     }
                 }
+                let _ = done_tx.send(());
             })
             .expect("the matchmaking store thread starts");
         Self {
             tx: Some(tx),
+            done,
+            give_up,
+            shutdown: limits.shutdown,
             thread: Some(thread),
         }
     }
 
-    /// Queues a write; returns at once.
-    pub fn write(&self, w: Write) {
-        if let Some(tx) = &self.tx {
-            // the thread only ends when the writer is dropped
-            let _ = tx.send(Job::Write(w));
+    /// Queues a write; returns at once. A write no store can keep, or one
+    /// that finds the queue full, is handed back.
+    pub fn write(&self, w: Write) -> std::result::Result<(), Refused> {
+        if let Err(e) = w.check() {
+            return Err(Refused::Invalid(Box::new(w), e));
+        }
+        let tx = self.tx.as_ref().expect("the writer is running");
+        match tx.try_send(Job::Write(w)) {
+            Ok(()) => Ok(()),
+            Err(mpsc::TrySendError::Full(Job::Write(w))) => Err(Refused::Full(Box::new(w))),
+            Err(_) => unreachable!("the thread runs until the writer is dropped"),
         }
     }
 
     /// Runs `f` on the store once every write queued before it is stored,
-    /// and waits for its answer. For start-up and staff commands, not for
-    /// every tick.
+    /// and waits up to `timeout` for its answer. For start-up and staff
+    /// commands, not for every tick.
     pub fn read<T: Send + 'static>(
         &self,
+        timeout: Duration,
         f: impl FnOnce(&mut dyn Store) -> T + Send + 'static,
-    ) -> T {
+    ) -> std::result::Result<T, ReadError> {
         let (tx, rx) = mpsc::channel();
         let job = Job::Read(Box::new(move |s| {
             let _ = tx.send(f(s));
         }));
-        self.tx
-            .as_ref()
-            .expect("the writer is running")
-            .send(job)
-            .expect("the matchmaking store thread is running");
-        rx.recv().expect("the matchmaking store thread answers")
+        let queue = self.tx.as_ref().expect("the writer is running");
+        if queue.try_send(job).is_err() {
+            return Err(ReadError::Full);
+        }
+        rx.recv_timeout(timeout).map_err(|_| ReadError::Timeout)
     }
 
-    /// Waits until every write queued so far is stored.
-    pub fn flush(&self) {
-        self.read(|_| ());
+    /// Waits up to `timeout` until every write queued so far is stored.
+    pub fn flush(&self, timeout: Duration) -> std::result::Result<(), ReadError> {
+        self.read(timeout, |_| ())
+    }
+}
+
+/// Applies one write, retrying while the error can pass, unless the writer
+/// is told to give up.
+fn store_one(
+    store: &mut dyn Store,
+    w: &Write,
+    report: &Report,
+    limits: &Limits,
+    stop: &AtomicBool,
+) {
+    let what = w.what();
+    let mut wait = limits.backoff;
+    let mut attempt = 1;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            let error = StoreError::permanent("the writer shut down before it was stored");
+            report(&Failure {
+                what: &what,
+                error: &error,
+                attempt,
+                dropped: true,
+            });
+            return;
+        }
+        let Err(error) = w.apply(store) else {
+            return;
+        };
+        let dropped = !error.transient;
+        report(&Failure {
+            what: &what,
+            error: &error,
+            attempt,
+            dropped,
+        });
+        if dropped {
+            return;
+        }
+        // sleep in slices, so a shutdown isn't kept waiting
+        let until = Instant::now() + wait;
+        while Instant::now() < until && !stop.load(Ordering::Relaxed) {
+            std::thread::sleep((until - Instant::now()).min(Duration::from_millis(10)));
+        }
+        wait = (wait * 2).min(limits.max_backoff);
+        attempt += 1;
     }
 }
 
 impl Drop for Writer {
     fn drop(&mut self) {
         self.tx.take();
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        match self.done.recv_timeout(self.shutdown) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Some(t) = self.thread.take() {
+                    let _ = t.join();
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // the thread reports each write left as dropped and ends;
+                // it isn't waited for, since a store call may itself hang
+                self.give_up.store(true, Ordering::Relaxed);
+            }
         }
     }
 }
