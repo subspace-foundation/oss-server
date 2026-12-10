@@ -503,16 +503,24 @@ fn a_full_queue_hands_writes_back_and_reads_time_out() {
 fn dropping_the_writer_stores_what_is_queued() {
     let dir = temp_dir();
     let path = dir.0.join("matchmaking.db");
-    {
-        let (w, _) = writer(Box::new(SqliteStore::open(&path).expect("open")));
+    let reports = {
+        // time enough for a slow disk: this checks that the queue is
+        // stored, not the shutdown limit
+        let limits = Limits {
+            shutdown: Duration::from_secs(120),
+            ..quick()
+        };
+        let (w, reports) = writer_with(Box::new(SqliteStore::open(&path).expect("open")), limits);
         for id in 1..=20 {
             w.write(Write::Match(a_match(id))).expect("queued");
         }
         w.write(Write::ClearHolds("moth".into(), 50))
             .expect("queued");
-    }
+        reports // the writer is dropped here, after storing the queue
+    };
     let mut s = SqliteStore::open(&path).expect("reopen");
     assert_eq!(s.next_match_id().expect("read"), 21);
+    assert!(reports.lock().expect("lock").is_empty());
 }
 
 #[test]
