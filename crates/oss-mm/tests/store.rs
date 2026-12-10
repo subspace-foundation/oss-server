@@ -401,10 +401,12 @@ fn a_write_no_store_can_keep_is_handed_back_not_queued() {
     assert!(reports.lock().expect("lock").is_empty());
 }
 
-/// A store whose writes each wait for a go-ahead, to hold the writer busy.
+/// A store whose holds each wait for a go-ahead, to hold the writer busy;
+/// it says when it is waiting.
 struct Gate {
     inner: MemoryStore,
     go: mpsc::Receiver<()>,
+    waiting: mpsc::Sender<()>,
 }
 
 impl Store for Gate {
@@ -430,6 +432,7 @@ impl Store for Gate {
         self.inner.get_match(id)
     }
     fn put_hold(&mut self, h: &Hold) -> oss_mm::store::Result<()> {
+        let _ = self.waiting.send(());
         self.go
             .recv()
             .map_err(|_| StoreError::permanent("the gate is gone"))?;
@@ -446,57 +449,58 @@ impl Store for Gate {
 #[test]
 fn a_full_queue_hands_writes_back_and_reads_time_out() {
     let (go, rx) = mpsc::channel();
+    let (waiting, at_gate) = mpsc::channel();
     let gate = Gate {
         inner: MemoryStore::new(),
         go: rx,
+        waiting,
     };
     let limits = Limits {
         capacity: 2,
         ..quick()
     };
     let (w, _) = writer_with(Box::new(gate), limits);
-    // the thread takes a write and waits at the gate; the queue fills
-    // behind it (two or three are taken, as the thread is quick or not)
-    let mut taken = Vec::new();
-    for p in ["a", "b", "c", "d", "e"] {
-        match w.write(Write::Hold(hold(p))) {
-            Ok(()) => taken.push(p),
-            Err(Refused::Full(back)) => {
-                assert_eq!(*back, Write::Hold(hold(p)), "handed back whole");
-                break;
-            }
-            Err(e) => panic!("{e:?}"),
-        }
+    // the thread takes "a" and waits at the gate; "b" and "c" fill the
+    // queue, and "d" is handed back whole
+    w.write(Write::Hold(hold("a"))).expect("queued");
+    at_gate.recv_timeout(WAIT).expect("at the gate");
+    for p in ["b", "c"] {
+        w.write(Write::Hold(hold(p))).expect("queued");
     }
-    assert!((2..=3).contains(&taken.len()), "{taken:?}");
-    // with three taken the queue is surely full; with two the thread may
-    // take one in the meantime
-    if taken.len() == 3 {
-        assert_eq!(w.read(WAIT, |_| ()), Err(ReadError::Full));
-    }
-    // a read behind a write held at the gate times out
-    let read = |timeout| {
-        let start = Instant::now();
-        loop {
-            match w.read(timeout, |s: &mut dyn Store| {
-                ["a", "b", "c"]
-                    .iter()
-                    .filter(|p| !s.holds_since(p, 0).expect("read").is_empty())
-                    .count()
-            }) {
-                Err(ReadError::Full) if start.elapsed() < WAIT => {
-                    std::thread::sleep(Duration::from_millis(5))
-                }
-                r => break r,
+    let Err(Refused::Full(back)) = w.write(Write::Hold(hold("d"))) else {
+        panic!("the queue should be full");
+    };
+    assert_eq!(*back, Write::Hold(hold("d")), "handed back whole");
+    assert_eq!(w.read(WAIT, |_| ()), Err(ReadError::Full));
+    // let "a" through: the thread takes "b" and waits again, leaving room
+    // for a read, which times out behind it
+    go.send(()).expect("go");
+    at_gate.recv_timeout(WAIT).expect("at the gate");
+    let count = |s: &mut dyn Store| {
+        ["a", "b", "c", "d"]
+            .iter()
+            .filter(|p| !s.holds_since(p, 0).expect("read").is_empty())
+            .count()
+    };
+    assert_eq!(
+        w.read(Duration::from_millis(100), count),
+        Err(ReadError::Timeout)
+    );
+    // open the gate: everything taken is stored, in order
+    // (the timed-out read keeps its place in the queue until it runs, so
+    // wait for room)
+    go.send(()).expect("go");
+    go.send(()).expect("go");
+    let start = Instant::now();
+    let stored = loop {
+        match w.read(WAIT, count) {
+            Err(ReadError::Full) if start.elapsed() < WAIT => {
+                std::thread::sleep(Duration::from_millis(5))
             }
+            r => break r,
         }
     };
-    assert_eq!(read(Duration::from_millis(100)), Err(ReadError::Timeout));
-    // open the gate: everything taken is stored, in order
-    for _ in &taken {
-        go.send(()).expect("go");
-    }
-    assert_eq!(read(WAIT), Ok(taken.len()));
+    assert_eq!(stored, Ok(3));
 }
 
 #[test]
