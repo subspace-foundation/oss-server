@@ -153,6 +153,75 @@ fn c_requestsub(zone: &mut Zone, inv: &Invocation<'_>) {
     reply(zone, inv, out);
 }
 
+fn c_duelstats(zone: &mut Zone, inv: &Invocation<'_>) {
+    let asked = inv.params.trim();
+    let name = if asked.is_empty() {
+        zone.players
+            .get(inv.sender)
+            .map(|p| p.name.clone())
+            .unwrap_or_default()
+    } else {
+        asked.to_owned()
+    };
+    let text = match super::ratings(zone).duel_stats(zone, &name) {
+        Some(d) => duel_stats_text(&d),
+        None => format!("{name} has played no rated duels."),
+    };
+    say(zone, inv.sender, &text);
+}
+
+/// Wins-losses, with draws when there are any: `12-5` or `12-5-2`.
+fn record(d: &super::DuelStats) -> String {
+    if d.draws > 0 {
+        format!("{}-{}-{}", d.wins, d.losses, d.draws)
+    } else {
+        format!("{}-{}", d.wins, d.losses)
+    }
+}
+
+fn rating_text(d: &super::DuelStats) -> String {
+    match d.rating {
+        Some(r) => format!("rating {r}"),
+        None => format!(
+            "rating shown after {} more rated duel{}",
+            d.placement_left,
+            if d.placement_left == 1 { "" } else { "s" }
+        ),
+    }
+}
+
+/// The line each player gets after a rated duel: `Duel: rating 1520
+/// (+14), 12-5`.
+pub(crate) fn duel_line(d: &super::DuelStats, change: i16) -> String {
+    let rating = match d.rating {
+        Some(r) => format!("rating {r} ({change:+})"),
+        None => rating_text(d),
+    };
+    format!("Duel: {rating}, {}", record(d))
+}
+
+/// `?duelstats`.
+pub(crate) fn duel_stats_text(d: &super::DuelStats) -> String {
+    let rating = match d.rating {
+        Some(r) => format!("rating {r} +/-{}", d.uncertainty),
+        None => rating_text(d),
+    };
+    let best = d
+        .best_rating
+        .map_or(String::new(), |b| format!(" (best {b})"));
+    format!(
+        "{}: {} rated duel{}, {}, {} kills, {} deaths; {rating}{best}; streak {} (best {}).",
+        d.name,
+        d.played,
+        if d.played == 1 { "" } else { "s" },
+        record(d),
+        d.kills,
+        d.deaths,
+        d.streak,
+        d.best_streak
+    )
+}
+
 fn c_mm(zone: &mut Zone, inv: &Invocation<'_>) {
     let admin = zone
         .iface::<dyn Capabilities>()
@@ -235,7 +304,7 @@ pub(crate) fn install(zone: &mut Zone, me: Owner) {
     let help = |args: &str, what: &str| {
         format!("Module: matchmaking\nTargets: none\nArgs: {args}\n{what}\n")
     };
-    let cmds: [(&str, String, Handler); 8] = [
+    let cmds: [(&str, String, Handler); 9] = [
         (
             "next",
             help(
@@ -282,6 +351,14 @@ pub(crate) fn install(zone: &mut Zone, me: Owner) {
             "requestsub",
             help("none", "Opens your slot in your match for a substitute."),
             c_requestsub,
+        ),
+        (
+            "duelstats",
+            help(
+                "[<name>]",
+                "Shows a player's rated duel record, or yours: duels, wins, losses, draws, kills, deaths, rating and streak.",
+            ),
+            c_duelstats,
         ),
         (
             "mm",

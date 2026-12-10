@@ -1,6 +1,6 @@
--- Lives duel: a matchmade one against one. Matchmaking gathers the two
+-- Duel: a matchmade one against one. Matchmaking gathers the two
 -- players and puts them in ships; the module plays the match type
--- "lives-duel" (a queue whose Mode is lives-duel). Each player has Lives
+-- "duel" (a queue whose Mode is duel). Each player has Lives
 -- lives, and every death in the match costs one, wherever it happens and
 -- whoever made it: the player left with lives wins. The first team's player
 -- starts in SpawnA and the second's in SpawnB, and each comes back there
@@ -13,14 +13,14 @@
 --
 -- Written from the Lua server API (lua-server-api.md) alone. The spawns are
 -- `region` settings: a map region the arena's map has, or an owner's
--- rectangle, which reaches the module as the region "lives-duel:SpawnA" or
--- "lives-duel:SpawnB". Either way the module only ever uses the name
+-- rectangle, which reaches the module as the region "duel:SpawnA" or
+-- "duel:SpawnB". Either way the module only ever uses the name
 -- `settings` gives it.
 
-local TYPE = 'lives-duel'
+local TYPE = 'duel'
 
 if not mm then
-  error('lives-duel: this zone gives the module no matchmaking')
+  error('duel: this zone gives the module no matchmaking')
 end
 
 local S = {
@@ -30,7 +30,7 @@ local S = {
 
 for i = 1, 2 do
   if not map.region(S.spawn[i]) then
-    error('lives-duel: the map has no region ' .. S.spawn[i])
+    error('duel: the map has no region ' .. S.spawn[i])
   end
 end
 
@@ -52,12 +52,12 @@ end
 
 local function show()
   if not M then
-    hud.state({ phase = 'none', objective = 'Lives duel: waiting for a match' })
+    hud.state({ phase = 'none', objective = 'Duel: waiting for a match' })
     return
   end
   hud.state({
     phase = M.result and 'over' or 'playing',
-    objective = 'Lives duel: the last one alive wins',
+    objective = 'Duel: the last one alive wins',
     scores = { [M.freq[1]] = M.lives[1], [M.freq[2]] = M.lives[2] },
   })
 end
@@ -87,11 +87,11 @@ end
 local function on_start(m)
   -- an error ends the match at once, as a draw that isn't rated
   if m.arena ~= server.arena() then
-    error('lives-duel: the match is in ' .. m.arena .. ', not here')
+    error('duel: the match is in ' .. m.arena .. ', not here')
   elseif #m.teams ~= 2 or #m.teams[1].players ~= 1 or #m.teams[2].players ~= 1 then
-    error('lives-duel: a match is two teams of one player')
+    error('duel: a match is two teams of one player')
   elseif M then
-    error('lives-duel: a duel is being played here already')
+    error('duel: a duel is being played here already')
   end
   M = { id = m.id, freq = {}, pid = {}, name = {}, lives = {} }
   for i = 1, 2 do
@@ -104,7 +104,7 @@ local function on_start(m)
     mm.lives(M.id, pid, S.lives)
     spawn(i)
   end
-  tell('Lives duel: ' .. M.name[1] .. ' against ' .. M.name[2] .. ', ' .. S.lives .. ' lives each.')
+  tell('Duel: ' .. M.name[1] .. ' against ' .. M.name[2] .. ', ' .. S.lives .. ' lives each.')
   show()
 end
 
@@ -195,18 +195,18 @@ local matched = mm.play(TYPE, {
       return
     end
     M = nil
-    server.arena_message('Lives duel over (' .. reason .. ').')
+    server.arena_message('Duel over (' .. reason .. ').')
     show()
   end,
 })
 assert(matched)
 
-command.add('duel', 'The lives duel score', function(p)
+command.add('duel', 'The duel score', function(p)
   if not M then
-    server.message(p.pid, 'Lives duel: waiting for a match.')
+    server.message(p.pid, 'Duel: waiting for a match.')
     return
   end
-  server.message(p.pid, string.format('Lives duel: %s %d, %s %d', M.name[1], M.lives[1], M.name[2], M.lives[2]))
+  server.message(p.pid, string.format('Duel: %s %d, %s %d', M.name[1], M.lives[1], M.name[2], M.lives[2]))
 end)
 
 show()

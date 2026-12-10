@@ -371,13 +371,15 @@ base: any number of teams fight over one region, and a second counts for a
 team only while its ships alone are in it. It finds who is inside each second
 with `server.players()` and `map.contains`.
 
-[`examples/lua/lives-duel`](../examples/lua/lives-duel/README.md) is a
-[matchmaking](matchmaking.md) game mode: it plays the match type
-`lives-duel` with `mm.play`, a one against one where every death costs a life
-(`mm.lives`) and the last player alive wins (`mm.finish`). Its spawns are
-`region` settings too.
+[`examples/lua/duel`](../examples/lua/duel/README.md) is Duel, a
+[matchmaking](matchmaking.md) game mode: it plays the match type `duel` with
+`mm.play`, a one against one where every death costs a life (`mm.lives`) and
+the last player alive wins (`mm.finish`). Duels are rated, and matchmaking
+keeps each player's duel record (`?duelstats`). Its spawns are `region`
+settings too. It was called `lives-duel`; that name still works as a
+queue's `Mode` and in `mm.play`.
 
-No arena runs `ctf`, `hold-base` or `lives-duel` by default; name one in an
+No arena runs `ctf`, `hold-base` or `duel` by default; name one in an
 arena's `[Lua] Modules`.
 
 [`examples/lua/streaks`](../examples/lua/streaks/README.md) announces kill

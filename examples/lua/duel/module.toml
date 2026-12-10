@@ -1,8 +1,8 @@
-id = "lives-duel"
-name = "Lives duel"
+id = "duel"
+name = "Duel"
 version = "0.1.0"
 # A spawn an arena's owner draws (API 0.9.0) reaches the module as a region named
-# "lives-duel:SpawnA" or "lives-duel:SpawnB", which it reads like any other region.
+# "duel:SpawnA" or "duel:SpawnB", which it reads like any other region.
 api = "0.9.0"
 summary = "A matchmade 1v1: each player has a few lives, and the last one alive wins."
 uses = ["matchmaking"]

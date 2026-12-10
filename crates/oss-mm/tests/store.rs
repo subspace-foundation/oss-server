@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use oss_mm::rating::Rating;
 use oss_mm::store::{
-    Hold, Limits, MatchPlayer, MatchRecord, MemoryStore, PlayerRating, ReadError, Refused,
-    SCHEMA_VERSION, Snapshot, SqliteStore, Store, StoreError, Write, Writer,
+    DuelStats, Hold, Limits, MatchPlayer, MatchRecord, MemoryStore, PlayerRating, ReadError,
+    Refused, SCHEMA_VERSION, Snapshot, SqliteStore, Store, StoreError, Write, Writer,
 };
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -360,7 +360,14 @@ fn the_sqlite_file_is_created_versioned_and_kept() {
     };
     assert_eq!(
         tables,
-        ["hold", "match", "match_player", "rating", "season"]
+        [
+            "duel_stats",
+            "hold",
+            "match",
+            "match_player",
+            "rating",
+            "season"
+        ]
     );
 }
 
@@ -735,4 +742,67 @@ fn dropping_a_writer_whose_store_keeps_failing_gives_up_in_time() {
         assert!(start.elapsed() < WAIT, "{got:?}");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+fn duel(player: &str, played: u32) -> DuelStats {
+    DuelStats {
+        player: player.into(),
+        group: "duel-1v1".into(),
+        played,
+        wins: played - 1,
+        losses: 1,
+        draws: 0,
+        kills: 3 * played,
+        deaths: 2,
+        best_rating: Some(612),
+        streak: 2,
+        best_streak: 4,
+    }
+}
+
+fn keeps_duel_stats(s: &mut dyn Store) {
+    assert_eq!(s.duel_stats("ace").expect("read"), None);
+    s.put_duel_stats(&duel("ace", 5)).expect("write");
+    s.put_duel_stats(&duel("ace", 6)).expect("write");
+    let mut none = duel("bo", 1);
+    none.best_rating = None;
+    s.put_duel_stats(&none).expect("write");
+    assert_eq!(s.duel_stats("ace").expect("read"), Some(duel("ace", 6)));
+    let snap = s.snapshot(0).expect("snapshot");
+    assert_eq!(snap.duel_stats, vec![duel("ace", 6), none]);
+    // and in a batch, with a match
+    s.apply_batch(&[Write::Match(a_match(9)), Write::DuelStats(duel("cy", 2))])
+        .expect("batch");
+    assert_eq!(s.duel_stats("cy").expect("read"), Some(duel("cy", 2)));
+}
+
+#[test]
+fn both_stores_keep_duel_stats() {
+    keeps_duel_stats(&mut MemoryStore::new());
+    keeps_duel_stats(&mut SqliteStore::open_in_memory().expect("open"));
+}
+
+#[test]
+fn a_version_1_file_gains_duel_stats_and_keeps_its_ratings() {
+    let dir = temp_dir();
+    let path = dir.0.join("v1.db");
+    {
+        let mut s = SqliteStore::open(&path).expect("create");
+        s.put_rating(&rating("ace", "s0", 27.0, 3)).expect("write");
+    }
+    {
+        // back to version 1, as a server before duel stats left it
+        let db = rusqlite::Connection::open(&path).expect("open");
+        db.execute_batch("DROP TABLE duel_stats; PRAGMA user_version = 1;")
+            .expect("downgrade");
+    }
+    let mut s = SqliteStore::open(&path).expect("migrate");
+    assert_eq!(s.schema_version().expect("version"), SCHEMA_VERSION);
+    assert_eq!(SCHEMA_VERSION, 2);
+    assert_eq!(
+        s.rating("ace", "2v2").expect("read"),
+        Some(rating("ace", "s0", 27.0, 3))
+    );
+    s.put_duel_stats(&duel("ace", 3)).expect("write");
+    assert_eq!(s.duel_stats("ace").expect("read"), Some(duel("ace", 3)));
 }

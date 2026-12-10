@@ -1,4 +1,4 @@
-//! The lives duel example module (`examples/lua/lives-duel`) in a zone with
+//! The Duel example module (`examples/lua/duel`) in a zone with
 //! matchmaking, on an invented map with two spawns, played by test players
 //! matched in a 1v1 queue: lives count down with every death (one in your
 //! own spawn too), the last player alive wins through `mm.finish`, a player
@@ -23,8 +23,8 @@ use oss_server::runtime::ServerBuilder;
 use oss_server::time::Ticks;
 use oss_server::zone::Zone;
 
-const MAIN: &str = include_str!("../../../examples/lua/lives-duel/main.lua");
-const MANIFEST: &str = include_str!("../../../examples/lua/lives-duel/module.toml");
+const MAIN: &str = include_str!("../../../examples/lua/duel/main.lua");
+const MANIFEST: &str = include_str!("../../../examples/lua/duel/module.toml");
 
 /// The map's spawns: tiles 100–109 square and 200–209 square.
 const SPAWN_A: std::ops::Range<i16> = 100..110;
@@ -72,25 +72,22 @@ fn level_with(regions: &[(&str, std::ops::Range<u32>, std::ops::Range<u32>)]) ->
 /// A `duel-1v1` queue whose mode is the module's type, one player a side.
 const QUEUE: &str = "[Matchmaking]\nQueues = duel-1v1\nArriveSeconds = 10\nReadySeconds = 10\n\
 CountdownSeconds = 2\nReturnSeconds = 5\nSubPrioritySeconds = 0\n\
-[Queue.duel-1v1]\nTeams = 2\nTeamSize = 1\nArena = 0\nMode = lives-duel\nTimeLimitSeconds = 120\n";
+[Queue.duel-1v1]\nTeams = 2\nTeamSize = 1\nArena = 0\nMode = duel\nTimeLimitSeconds = 120\n";
 
 /// Two lives each, on the map's spawns.
 const RULES: &str = "Lives = 2\nSpawnA = spawn-a\nSpawnB = spawn-b\n";
 
-/// A zone whose default arena runs the module with the `[lives-duel]` lines
+/// A zone whose default arena runs the module with the `[duel]` lines
 /// `section`, with `global` in the zone's global configuration.
 fn zone(section: &str, global: &str) -> TempDir {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let n = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-    let dir =
-        std::env::temp_dir().join(format!("oss-lives-duel-{}-{nanos}-{n}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("oss-duel-{}-{nanos}-{n}", std::process::id()));
     std::fs::create_dir(&dir).expect("a directory of this name already exists");
     let owned = TempDir(dir);
-    let arena = format!(
-        "[General]\nMap = duel-test.lvl\n[Lua]\nModules = lives-duel\n[lives-duel]\n{section}"
-    );
+    let arena = format!("[General]\nMap = duel-test.lvl\n[Lua]\nModules = duel\n[duel]\n{section}");
     let files: Vec<(String, Vec<u8>)> = vec![
         (
             "conf/global.conf".into(),
@@ -108,11 +105,8 @@ fn zone(section: &str, global: &str) -> TempDir {
         ),
         ("conf/staff.conf".into(), Vec::new()),
         ("arenas/(default)/arena.conf".into(), arena.into_bytes()),
-        ("lua/lives-duel/main.lua".into(), MAIN.as_bytes().to_vec()),
-        (
-            "lua/lives-duel/module.toml".into(),
-            MANIFEST.as_bytes().to_vec(),
-        ),
+        ("lua/duel/main.lua".into(), MAIN.as_bytes().to_vec()),
+        ("lua/duel/module.toml".into(), MANIFEST.as_bytes().to_vec()),
         (
             "maps/duel-test.lvl".into(),
             level_with(&[
@@ -316,7 +310,7 @@ impl H {
         self.command(p, "?duel");
         let (chat, _) = self.take(p);
         chat.into_iter()
-            .find(|t| t.starts_with("Lives duel: "))
+            .find(|t| t.starts_with("Duel: "))
             .expect("?duel")
     }
 
@@ -384,7 +378,7 @@ fn lives_count_down_and_the_last_player_alive_wins() {
     let mut h = H::new(&dir);
     let a = h.join("alpha-pilot");
     let b = h.join("beta-pilot");
-    assert_eq!(h.duel(a), "Lives duel: waiting for a match.");
+    assert_eq!(h.duel(a), "Duel: waiting for a match.");
     let (id, (one, w1), (two, w2)) = h.matched(a, b);
     assert!(w1.iter().any(|&t| inside(&SPAWN_A, t)), "{w1:?}");
     assert!(w2.iter().any(|&t| inside(&SPAWN_B, t)), "{w2:?}");
@@ -399,7 +393,7 @@ fn lives_count_down_and_the_last_player_alive_wins() {
     h.die(one, two);
     assert_eq!(h.lives(id, one), Some(1));
     assert!(h.heard(two, &format!("{n1} died: 1 life left.")));
-    assert_eq!(h.duel(two), format!("Lives duel: {n1} 1, {n2} 2"));
+    assert_eq!(h.duel(two), format!("Duel: {n1} 1, {n2} 2"));
     h.take(one);
     h.tick(10 * SEC);
     let (_, warps) = h.take(one);
@@ -420,7 +414,7 @@ fn lives_count_down_and_the_last_player_alive_wins() {
         (r[0].winner, r[0].reason),
         (Some(h.freq(two)), mm::EndReason::Decided)
     );
-    assert_eq!(h.duel(a), "Lives duel: waiting for a match.");
+    assert_eq!(h.duel(a), "Duel: waiting for a match.");
 }
 
 #[test]
@@ -570,7 +564,7 @@ fn a_reload_ends_the_match_unrated_and_the_next_one_plays() {
     );
     let r = h.results();
     assert!(r.iter().all(|r| !r.rated), "{r:?}");
-    assert_eq!(h.duel(a), "Lives duel: waiting for a match.");
+    assert_eq!(h.duel(a), "Duel: waiting for a match.");
 
     h.tick(5 * SEC);
     let (id, (one, _), (two, _)) = h.matched(a, b);
@@ -584,7 +578,7 @@ fn without_matchmaking_the_module_stays_off() {
     let a = h.join("alpha-pilot");
     let st = h.status(a);
     assert!(
-        st.contains("lives-duel: this zone gives the module no matchmaking"),
+        st.contains("duel: this zone gives the module no matchmaking"),
         "{st}"
     );
 }

@@ -97,13 +97,22 @@ A queue name is 1–16 bytes. A queue with a bad setting is skipped, with a warn
 - **Seasons:** off unless the group is in `MonthlySeasons`, which starts a new season on the first of each month (UTC). Staff start one by hand with `?mm season new <group>`. A new season keeps each player's mean, raises their uncertainty and starts their 5 placement matches again.
 - **Substitutes:** each slot counts once in its team's strength, as the time-weighted mix of the players who held it. A player who played a share of the match counts for that share of their mean and of their variance, so their rating changes by that share of a full match's change. Under 1% of the match, it doesn't change.
 
+**Duel records:** for the match type `duel` (the [Duel](../examples/lua/duel/README.md) mode), each player's record is kept with their ratings.
+- Only rated duels count: played, wins, losses, draws, kills and deaths (the player's own, in the match's arena while they played in it), the best displayed rating after a duel, and the current and best run of wins. A loss or a draw ends a run.
+- An unrated end (a reload, a stopped mode, a cancelled match, a team nobody played for) counts for nothing.
+- After each rated duel, each player is told their rating, its change and their record: `Duel: rating 1520 (+14), 12-5` (draws, when there are any, as `12-5-2`). While placing, the line says how many rated duels are left before the rating shows.
+- `?duelstats [<name>]` shows a record: also the rating's uncertainty (one standard deviation, in display points) and the streaks.
+- The record keeps the rating group of the player's last duel, where its current rating is read.
+- For a zone link to serve later, the record has a stable shape (`DuelStats`) and the op is to be called `duel_stats`; it is not in the zone-link spec yet.
+- The mode was called `lives-duel`. A queue's `Mode` and a module's `mm.play` still take that name and play `duel`; ratings belong to the rating group, so they carry on.
+
 **Holds:** a held player can't search, and `?next` tells them how long is left.
 - **A match falling through before play** (not arriving or not readying in time, or leaving): 3 minutes.
 - **Leaving during play** for good (not returning in time): 5 minutes, then 15, then 60 for each further leave within 24 hours.
 - **No hold** for leaving once the match's outcome is decided, or for a player who used `?requestsub` and was replaced.
 - Staff end a player's holds with `?mm hold clear <name>`. They stay on record and still count toward the next leave's hold.
 
-**The store:** ratings, matches and holds are kept in `Database`, an SQLite file, so they last through a restart.
+**The store:** ratings, matches, holds and duel records are kept in `Database`, an SQLite file, so they last through a restart.
 - It is read once when the module loads; after that the game loop works from memory, and a separate thread writes. A match and its players' ratings are written in one transaction.
 - **If the store falls behind,** writes wait in memory and are handed over each second. At most 100,000 wait; past that the oldest are dropped. A warning is logged at most once a minute.
 - **If it can't be opened or read,** ratings and holds are kept in memory only, with an error in the log, so a stored file is never overwritten with empty ratings.
@@ -123,6 +132,7 @@ A queue name is 1–16 bytes. A queue with a bad setting is skipped, with a warn
 | `?return` | Takes your slot back after lagging out. |
 | `?sub [<match>]` | Takes an open slot in a match being played in this arena. |
 | `?requestsub` | Offers your slot to a substitute; you play on until one takes it. |
+| `?duelstats [<name>]` | A player's rated duel record, or yours. |
 | `?mm [queues]` | Staff: each queue's size, arena, mode, searchers and matches. |
 | `?mm cancel <match>` | Staff: ends a match, unrated. |
 | `?mm rating <name> [<group>]` | Staff: a player's rating in one rating group, or in every queue's: season, displayed rating or placement, mean, uncertainty and matches. |

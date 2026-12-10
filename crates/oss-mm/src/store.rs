@@ -1,4 +1,5 @@
-//! What matchmaking keeps: ratings, matches and their players, and holds.
+//! What matchmaking keeps: ratings, matches and their players, holds, and
+//! duel records.
 //!
 //! [`Store`] is the interface, so a later backend (such as a PostgreSQL
 //! stats database) can stand in. [`SqliteStore`] keeps everything in one
@@ -153,6 +154,33 @@ pub struct Hold {
     pub reason: String,
 }
 
+/// A player's duel record (match type `duel`): rated duels only.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DuelStats {
+    /// The player's authenticated name.
+    pub player: String,
+    /// The rating group of their last duel, where their rating is read.
+    pub group: String,
+    /// Rated duels played.
+    pub played: u32,
+    /// Of those, won.
+    pub wins: u32,
+    /// Lost.
+    pub losses: u32,
+    /// Drawn.
+    pub draws: u32,
+    /// Kills in rated duels.
+    pub kills: u32,
+    /// Deaths in rated duels.
+    pub deaths: u32,
+    /// The best displayed rating after a duel, once there was one.
+    pub best_rating: Option<u16>,
+    /// Duels won in a row, up to the last.
+    pub streak: u32,
+    /// The longest such run.
+    pub best_streak: u32,
+}
+
 /// Where matchmaking's records are kept.
 pub trait Store: Send {
     /// The player's rating in `group` in its latest season, if any.
@@ -176,6 +204,15 @@ pub trait Store: Send {
     /// Ends every hold the player has that is still running at `now`, so
     /// they can queue; the holds stay on record.
     fn clear_holds(&mut self, player: &str, now: u64) -> Result<()>;
+    /// The player's duel record, if any.
+    fn duel_stats(&mut self, _player: &str) -> Result<Option<DuelStats>> {
+        Ok(None)
+    }
+    /// Stores a duel record (one row per player). A store that keeps none
+    /// refuses it.
+    fn put_duel_stats(&mut self, _s: &DuelStats) -> Result<()> {
+        Err(StoreError::permanent("this store keeps no duel stats"))
+    }
     /// Applies `writes` together: all of them, or (on an error) none. The
     /// default applies them one by one, which a store whose writes can't
     /// fail part-way may keep.
@@ -202,6 +239,8 @@ pub struct Snapshot {
     pub holds: Vec<Hold>,
     /// Each group's manual season count, where staff have started one.
     pub manual_seasons: Vec<(String, u32)>,
+    /// Every player's duel record.
+    pub duel_stats: Vec<DuelStats>,
     /// [`Store::next_match_id`].
     pub next_match_id: u64,
 }
@@ -225,6 +264,11 @@ const MIGRATIONS: &[&str] = &[
         at INTEGER NOT NULL, until INTEGER NOT NULL, reason TEXT NOT NULL);
      CREATE INDEX hold_player ON hold (player, at);
      CREATE TABLE season (rating_group TEXT PRIMARY KEY, manual INTEGER NOT NULL);",
+    // 1 -> 2: duel stats
+    "CREATE TABLE duel_stats (player TEXT PRIMARY KEY, rating_group TEXT NOT NULL,
+        played INTEGER NOT NULL, wins INTEGER NOT NULL, losses INTEGER NOT NULL,
+        draws INTEGER NOT NULL, kills INTEGER NOT NULL, deaths INTEGER NOT NULL,
+        best_rating INTEGER, streak INTEGER NOT NULL, best_streak INTEGER NOT NULL);",
 ];
 
 /// The schema version this crate writes.
@@ -535,6 +579,37 @@ impl Store for SqliteStore {
         Ok(())
     }
 
+    fn duel_stats(&mut self, player: &str) -> Result<Option<DuelStats>> {
+        let mut st = self.db.prepare_cached(DUEL_SELECT_ONE)?;
+        let mut rows = st.query_map([player], duel_row)?;
+        Ok(rows.next().transpose()?)
+    }
+
+    fn put_duel_stats(&mut self, d: &DuelStats) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO duel_stats (player, rating_group, played, wins, losses, draws, kills,
+               deaths, best_rating, streak, best_streak)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT (player) DO UPDATE SET rating_group = ?2, played = ?3, wins = ?4,
+               losses = ?5, draws = ?6, kills = ?7, deaths = ?8, best_rating = ?9,
+               streak = ?10, best_streak = ?11",
+            rusqlite::params![
+                d.player,
+                d.group,
+                d.played,
+                d.wins,
+                d.losses,
+                d.draws,
+                d.kills,
+                d.deaths,
+                d.best_rating,
+                d.streak,
+                d.best_streak
+            ],
+        )?;
+        Ok(())
+    }
+
     fn snapshot(&mut self, holds_since: u64) -> Result<Snapshot> {
         let mut st = self.db.prepare_cached(
             "SELECT player, rating_group, season, mu, sigma, games, last_played FROM rating r
@@ -579,10 +654,16 @@ impl Store for SqliteStore {
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         drop(st);
+        let mut st = self.db.prepare_cached(DUEL_SELECT_ALL)?;
+        let duel_stats = st
+            .query_map([], duel_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(st);
         Ok(Snapshot {
             ratings,
             holds,
             manual_seasons,
+            duel_stats,
             next_match_id: self.next_match_id()?,
         })
     }
@@ -590,6 +671,25 @@ impl Store for SqliteStore {
     fn as_dyn(&mut self) -> &mut dyn Store {
         self
     }
+}
+
+const DUEL_SELECT_ONE: &str = "SELECT player, rating_group, played, wins, losses, draws, kills, deaths, best_rating, streak, best_streak FROM duel_stats WHERE player = ?1";
+const DUEL_SELECT_ALL: &str = "SELECT player, rating_group, played, wins, losses, draws, kills, deaths, best_rating, streak, best_streak FROM duel_stats ORDER BY player";
+
+fn duel_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DuelStats> {
+    Ok(DuelStats {
+        player: r.get(0)?,
+        group: r.get(1)?,
+        played: r.get(2)?,
+        wins: r.get(3)?,
+        losses: r.get(4)?,
+        draws: r.get(5)?,
+        kills: r.get(6)?,
+        deaths: r.get(7)?,
+        best_rating: r.get(8)?,
+        streak: r.get(9)?,
+        best_streak: r.get(10)?,
+    })
 }
 
 // ---- in memory ------------------------------------------------------------
@@ -605,6 +705,7 @@ pub struct MemoryStore {
     seasons: BTreeMap<String, u32>,
     matches: BTreeMap<u64, MatchRecord>,
     holds: Vec<Hold>,
+    duels: BTreeMap<String, DuelStats>,
     failing: u32,
     failing_transient: bool,
     /// Calls to let through before `failing` starts.
@@ -731,6 +832,17 @@ impl Store for MemoryStore {
         Ok(())
     }
 
+    fn duel_stats(&mut self, player: &str) -> Result<Option<DuelStats>> {
+        self.call()?;
+        Ok(self.duels.get(player).cloned())
+    }
+
+    fn put_duel_stats(&mut self, d: &DuelStats) -> Result<()> {
+        self.call()?;
+        self.duels.insert(d.player.clone(), d.clone());
+        Ok(())
+    }
+
     /// All or none: on an error the store is put back as it was (the
     /// calls count and any failures still told stay as they are). Only a
     /// store told to fail can fail part-way, so only then is it copied
@@ -772,6 +884,7 @@ impl Store for MemoryStore {
             ratings: latest.into_values().map(|(_, r)| r).collect(),
             holds,
             manual_seasons: self.seasons.iter().map(|(g, n)| (g.clone(), *n)).collect(),
+            duel_stats: self.duels.values().cloned().collect(),
             next_match_id: self.matches.keys().next_back().map_or(1, |m| m + 1),
         })
     }
@@ -822,6 +935,8 @@ pub enum Write {
     ClearHolds(String, u64),
     /// [`Store::set_manual_season`]: group, count.
     ManualSeason(String, u32),
+    /// [`Store::put_duel_stats`].
+    DuelStats(DuelStats),
     /// [`Store::apply_batch`]: these writes together, in one transaction
     /// (one commit to disk), such as a match and its players' ratings.
     Batch(Vec<Write>),
@@ -835,7 +950,7 @@ impl Write {
             Self::Match(m) => check_match(m),
             Self::Hold(h) => check_hold(h),
             Self::ClearHolds(_, now) => to_i64(*now).map(drop),
-            Self::ManualSeason(..) => Ok(()),
+            Self::ManualSeason(..) | Self::DuelStats(_) => Ok(()),
             Self::Batch(ws) => ws.iter().try_for_each(Write::check),
         }
     }
@@ -848,6 +963,7 @@ impl Write {
             Self::Hold(h) => s.put_hold(h),
             Self::ClearHolds(p, now) => s.clear_holds(p, *now),
             Self::ManualSeason(g, n) => s.set_manual_season(g, *n),
+            Self::DuelStats(d) => s.put_duel_stats(d),
             Self::Batch(ws) => s.apply_batch(ws),
         }
     }
@@ -860,6 +976,7 @@ impl Write {
             Self::Hold(h) => format!("a hold on {}", h.player),
             Self::ClearHolds(p, _) => format!("clearing the holds on {p}"),
             Self::ManualSeason(g, _) => format!("the season of {g}"),
+            Self::DuelStats(d) => format!("the duel stats of {}", d.player),
             Self::Batch(ws) => match ws.first() {
                 Some(w) if ws.len() > 1 => format!("{} and {} more", w.what(), ws.len() - 1),
                 Some(w) => w.what(),
