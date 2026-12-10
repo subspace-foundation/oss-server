@@ -226,7 +226,9 @@ pub(crate) fn tell(zone: &mut Zone, p: PlayerId, text: &str) {
     }
 }
 
-/// A chat line always sent: a reply to the player's own command.
+/// A chat line always sent: a reply to the player's own command, or news a
+/// matchmaking pack has no message for (which arena to go to, why a match
+/// was cancelled, how to get back in).
 pub(crate) fn say(zone: &mut Zone, p: PlayerId, text: &str) {
     super::super::chat::message(zone, p, text);
 }
