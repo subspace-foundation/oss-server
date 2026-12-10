@@ -137,6 +137,10 @@ impl LiveZone<'_> {
 }
 
 impl ZoneView for LiveZone<'_> {
+    fn play_url(&mut self) -> Option<String> {
+        super::play_url(self.zone.cfg.global().get("ZoneLink", "PlayUrl")).ok()?
+    }
+
     fn zone_name(&mut self) -> String {
         self.zone
             .cfg

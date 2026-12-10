@@ -4,7 +4,9 @@ The `zonelink` module links a zone to a creator site: a website where owners
 look at, and change, their arenas without logging in to the server. It
 implements the `zone-link` 0.5.0 spec of
 [subspace-extensions](https://github.com/subspace-foundation/subspace-extensions)
-(`spec/zone-link.md`).
+(`spec/zone-link.md`), with `zone_info`'s `play_url` from 0.7.0 and owner
+pack ids from 0.8.0. The bot ops of 0.6.0 (`list_bots`, `set_bots`) are not
+implemented yet.
 
 - **The zone dials out.** It opens a WebSocket (`wss://`) to the site and keeps
   it open. The zone opens no port and works behind NAT.
@@ -108,13 +110,31 @@ Taking someone out of a group takes effect on their next request.
 
 | Operation | Gives |
 |---|---|
-| `zone_info` | the zone's `[Directory] Name`, software, player count |
+| `zone_info` | the zone's `[Directory] Name`, software, player count, and `play_url` when `[ZoneLink] PlayUrl` is set ([Join links](#join-links)) |
 | `list_arenas` | arenas with a folder under `arenas/` plus running ones (not template folders such as `(default)`), players, whether you may open each, map name, size and SHA-256 |
 | `get_settings` | an arena's settings after includes, except all of `[Modules]` and `General:Map`, `General:LevelFiles`, `General:ScoreGroup`, `General:NeedCap` and `Misc:LevelFiles` |
 | `get_map` | the arena's map file, up to 2 MiB |
 | `list_files` | the arena's level files with size and SHA-256 |
 
 Keep passwords and tokens out of arena configuration: `get_settings` sends it.
+
+### Join links
+
+If players can play the zone from a web page, set where in `global.conf`:
+
+```ini
+[ZoneLink]
+PlayUrl = https://play.example.org/zone
+```
+
+`zone_info` then has `play_url` in every scope (zone-link 0.7.0), and the
+site links a player into an arena as `<PlayUrl>?arena=<name>` (`&arena=`
+when it already has a `?`). It has no default. A `PlayUrl` must be
+`https://` in lower case, with a host of letters, digits, `.` and `-`, and
+optionally a port from 1 to 65535. It may have no credentials and no `#`,
+and must be 9 to 512 characters of printable ASCII with no space (anything
+else percent-encoded). A value that breaks these rules is left out of
+`zone_info`, with a warning in the log when the link module loads.
 
 ## Unlinking
 

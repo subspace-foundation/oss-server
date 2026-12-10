@@ -381,6 +381,63 @@ pub fn parse_frame(text: &str, max_bytes: usize) -> Result<Frame, FrameError> {
     }
 }
 
+/// Whether `s` is a valid `zone_info` `play_url` (zone-link 0.7.0): 9–512
+/// bytes of printable ASCII with no space, `https://` in lower case, an
+/// authority of a host of 1–253 of `A`–`Z`, `a`–`z`, `0`–`9`, `.` and `-`
+/// with an optional port from 1 to 65535 without leading zeros, and no
+/// `#`.
+pub fn is_play_url(s: &str) -> bool {
+    if !(9..=512).contains(&s.len()) || !s.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        return false;
+    }
+    let Some(rest) = s.strip_prefix("https://") else {
+        return false;
+    };
+    if s.contains('#') {
+        return false;
+    }
+    let authority = rest.split(['/', '?']).next().unwrap_or_default();
+    let (host, port) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    let host_ok = (1..=253).contains(&host.len())
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    let port_ok = port.is_none_or(|p| {
+        !p.is_empty()
+            && !p.starts_with('0')
+            && p.len() <= 5
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && p.parse::<u32>().is_ok_and(|n| (1..=65535).contains(&n))
+    });
+    host_ok && port_ok
+}
+
+/// The link into `arena` from a valid `play_url` (zone-link 0.7.0,
+/// `join_link`): `?arena=` (`&arena=` when it has a `?`) and the name with
+/// every byte but `A`–`Z`, `a`–`z`, `0`–`9`, `-`, `.`, `_` and `~` as `%XX`.
+pub fn join_link(play_url: &str, arena: &str) -> Option<String> {
+    if !is_play_url(play_url) {
+        return None;
+    }
+    let mut out = String::from(play_url);
+    out.push_str(if play_url.contains('?') {
+        "&arena="
+    } else {
+        "?arena="
+    });
+    for b in arena.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    Some(out)
+}
+
 /// Puts a code in normal form, or `None` if it is not a code.
 pub fn normalize_code(code: &str) -> Option<String> {
     let out: String = code

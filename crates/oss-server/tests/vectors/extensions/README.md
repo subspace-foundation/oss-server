@@ -112,3 +112,8 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `owner-packs.json` and `tests/zonelink_features_vectors.rs` its feature
   case. `bots.json` and `join.json` are not vendored: the zone doesn't
   implement them yet.
+- `zone-link/join.json` (copied at commit
+  `e34914ddd0105dba22eeba4d9d371a0dcbfe0953`, zone-link 0.7.0): `join_link`, through
+  `oss_server::modules::zonelink::proto::join_link`, and the zone's own
+  `[ZoneLink] PlayUrl` check against each case; `tests/zonelink_play_url.rs`
+  runs them and checks the case count.
