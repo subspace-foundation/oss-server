@@ -127,7 +127,13 @@ struct H {
 
 impl H {
     fn new(dir: &TempDir) -> Self {
+        Self::with(dir, &[])
+    }
+
+    /// A zone with `extra` modules loaded too (before `bots`).
+    fn with(dir: &TempDir, extra: &[&str]) -> Self {
         let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
+        modules.extend(extra);
         modules.extend(["extension", "bots"]);
         let mut zone = ServerBuilder::new(&dir.0)
             .modules(modules)
@@ -193,13 +199,22 @@ impl H {
     }
 
     fn enter(&mut self, p: PlayerId, ship: u8) {
+        self.go(p, ship, "");
+    }
+
+    /// Sends `p` to the arena named `arena` (`""`: the default one).
+    fn go(&mut self, p: PlayerId, ship: u8, arena: &str) {
         let mut buf = Vec::new();
         GoArena {
             ship,
             x_res: 1024,
             y_res: 768,
-            arena_type: -1,
-            arena: FixedStr::new(b""),
+            arena_type: if arena.is_empty() {
+                -1
+            } else {
+                c2s::arena_type::NAMED
+            },
+            arena: FixedStr::new(arena.as_bytes()),
             ..Default::default()
         }
         .encode(&mut buf);
@@ -1522,4 +1537,126 @@ fn who_plays_vectors_in_a_zone() {
         assert_eq!(running, play, "{id}: one program per playing bot");
     }
     assert_eq!(cases.len(), 12);
+}
+
+/// The example zone's grant: `arenaowner` has `managebots`, and an owner has
+/// that group only in their own arena. They manage bots there, and nowhere
+/// else; another player in their arena doesn't.
+#[test]
+fn an_arena_owner_manages_bots_in_their_own_arena_only() {
+    let dir = temp_zone(false, "IdleLeave = 600");
+    let w = |p: &str, data: &[u8]| {
+        let p = dir.0.join(p);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, data).expect("write");
+    };
+    let grant = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../zone/conf/groupdef.dir/arenaowner"),
+    )
+    .expect("the example zone's arenaowner group");
+    w(
+        "conf/groupdef.conf",
+        format!("[default]\ncmd_go\n[arenaowner]\ncmd_go\n{grant}\n").as_bytes(),
+    );
+    // The owner signs in with a password, so the zone gives them their groups.
+    w(
+        "conf/passwd.conf",
+        format!(
+            "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n[users]\nowner-pilot = {}\n",
+            oss_server::modules::auth_file::hash_password("owner-pilot", "x")
+        )
+        .as_bytes(),
+    );
+    w(
+        "arena-templates/default/arena.conf",
+        b"[Bots]\nBurst = 50\n",
+    );
+    w("arenas/elsewhere/arena.conf", b"[Bots]\nBurst = 50\n");
+    w("arenas/(default)/arena.conf", b"[Bots]\nBurst = 50\n");
+    let mut h = H::with(&dir, &["arenaown"]);
+    let bindings: std::collections::BTreeMap<String, String> =
+        [("b_owner".to_owned(), "owner-pilot".to_owned())].into();
+    let args: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_value(serde_json::json!({"name": "duel", "pitch": "a place to duel"}))
+            .expect("args");
+    let scopes = ["read".to_owned(), "arenas".to_owned()];
+    let (res, events) = oss_server::modules::arenaown::answer(
+        &mut h.zone,
+        &bindings,
+        &scopes,
+        0,
+        "r1",
+        "request_arena",
+        "b_owner",
+        &args,
+    );
+    let res = serde_json::to_value(res).expect("res");
+    assert!(res["error"].is_null(), "{res}");
+    oss_server::modules::arenaown::publish(&mut h.zone, &events);
+
+    let owner = h.join("owner-pilot", true);
+    let guest = h.join("guest-pilot", true);
+    h.go(owner, 8, "duel");
+    h.go(guest, 8, "duel");
+    h.take(owner);
+    h.take(guest);
+
+    // In their own arena: the owner may, a guest there may not.
+    h.add(owner, 1, Behaviour::Idle, 0, "Sparrow");
+    assert_eq!(h.take(owner)[0], result(kind::ADD_REQ, code::DONE));
+    assert_eq!(h.started.get(0).0.arena, "duel");
+    h.add(guest, 1, Behaviour::Idle, 0, "Heron");
+    h.request(
+        guest,
+        &BotsMessage::RemoveReq {
+            name: "Sparrow".into(),
+        },
+    );
+    let got: Vec<BotsMessage> = h
+        .take(guest)
+        .into_iter()
+        .filter(|m| matches!(m, BotsMessage::Result { .. }))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            result(kind::ADD_REQ, code::NOT_ALLOWED),
+            result(kind::REMOVE_REQ, code::NOT_ALLOWED),
+        ]
+    );
+    h.request(guest, &BotsMessage::ListReq);
+    assert!(
+        matches!(
+            h.take(guest).pop(),
+            Some(BotsMessage::List { manage: false, .. })
+        ),
+        "the guest sees the list, without the controls"
+    );
+
+    // Anywhere else, the owner is a player like any other.
+    for arena in ["elsewhere", ""] {
+        h.go(owner, 8, arena);
+        h.take(owner);
+        h.request(owner, &BotsMessage::ListReq);
+        assert!(
+            matches!(
+                h.take(owner).pop(),
+                Some(BotsMessage::List { manage: false, .. })
+            ),
+            "{arena:?}"
+        );
+        h.add(owner, 1, Behaviour::Idle, 0, "Heron");
+        h.request(owner, &BotsMessage::RemoveAllReq);
+        assert_eq!(
+            h.take(owner),
+            vec![
+                result(kind::ADD_REQ, code::NOT_ALLOWED),
+                result(kind::REMOVE_ALL_REQ, code::NOT_ALLOWED),
+            ],
+            "{arena:?}"
+        );
+    }
+    assert_eq!(h.started.len(), 1);
+    assert!(h.started.get(0).1.load(Ordering::SeqCst), "the bot stays");
 }

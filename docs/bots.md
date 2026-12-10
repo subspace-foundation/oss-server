@@ -24,6 +24,8 @@ Every player in the arena holding the pack sees the arena's bots. Adding, changi
 managebots = 1
 ```
 
+On a zone with owned arenas ([arenaown](arenaown.md)), the example zone also gives `managebots` to the `arenaowner` group, which an owner has only in their own arena: they manage bots there and nowhere else. Every bot they add counts against their `PerPlayer` limit.
+
 A player manages bots only in the arena they are in.
 
 ## What a bot does

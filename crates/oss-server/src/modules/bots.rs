@@ -12,7 +12,8 @@
 //!    10), answered with `RESULT` 2 and the seconds left; later requests in
 //!    the pause are dropped.
 //! 2. **Who may.** Everything but `LIST_REQ` needs the [`CAP_MANAGE`]
-//!    capability (give it to a staff group in `groupdef.conf`), else
+//!    capability (give it to a staff group in `groupdef.conf`, and to
+//!    `arenaowner`, which an arena's owner has only in their own arena), else
 //!    `RESULT` 1. Every player in the arena holding the pack may list the
 //!    bots. A player manages bots only in the arena they are in.
 //! 3. **Not the spectators.** An `ADD_REQ`, `SET_REQ` or `MATCH_REQ` for the
