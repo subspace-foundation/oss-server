@@ -428,3 +428,82 @@ fn a_substitute_takes_over_the_lives_left() {
     let r = h.last_result();
     assert_eq!((r.id, r.reason), (id, EndReason::Decided));
 }
+
+#[test]
+fn an_out_player_cannot_hand_their_slot_to_a_sub() {
+    let mut h = H::new();
+    let (id, teams) = h.play(
+        &["ash-pilot", "birch-pilot", "cedar-pilot", "dune-pilot"],
+        "twos",
+        "2v2",
+    );
+    let (a, b) = (teams[0].clone(), teams[1].clone());
+    h.kill(a[0], b[0]);
+    h.kill(a[0], b[0]);
+    assert_eq!(h.lives(id, b[0]), Some(0));
+    h.heard(b[0]);
+    h.say(b[0], "?requestsub");
+    assert!(
+        h.heard(b[0]).iter().any(|l| l.contains("out of lives")),
+        "refused"
+    );
+    let v = lifecycle::view(&mut h.zone, id).expect("view");
+    assert!(v.teams.iter().flat_map(|t| &t.slots).all(|s| !s.sub_wanted));
+    let sub = h.join("fern-pilot", "twos");
+    h.say(sub, "?sub");
+    assert_eq!(lifecycle::match_of(&mut h.zone, sub), None);
+    // the team still falls when its last player does
+    h.kill(a[0], b[1]);
+    h.kill(a[0], b[1]);
+    let r = h.last_result();
+    assert_eq!(
+        (r.id, r.winner, r.reason),
+        (id, Some(h.ship_freq(a[0]).1), EndReason::Decided)
+    );
+}
+
+#[test]
+fn two_open_slots_on_one_team_each_keep_their_own_lives() {
+    let mut h = H::new();
+    let (id, teams) = h.play(
+        &["ash-pilot", "birch-pilot", "cedar-pilot", "dune-pilot"],
+        "twos",
+        "2v2",
+    );
+    let (a, b) = (teams[0].clone(), teams[1].clone());
+    let fa = h.ship_freq(a[0]).1;
+    h.kill(a[0], b[0]);
+    assert_eq!((h.lives(id, b[0]), h.lives(id, b[1])), (Some(1), Some(2)));
+    // both leave and don't return: two slots open on one team at once
+    core_mod::kick(&mut h.zone, b[0]);
+    core_mod::kick(&mut h.zone, b[1]);
+    h.seconds(3);
+    let v = lifecycle::view(&mut h.zone, id).expect("still on");
+    assert_eq!(
+        v.teams
+            .iter()
+            .flat_map(|t| &t.slots)
+            .filter(|s| s.sub_wanted)
+            .count(),
+        2
+    );
+    let s1 = h.join("fern-pilot", "twos");
+    let s2 = h.join("gale-pilot", "twos");
+    h.say(s1, "?sub");
+    h.say(s2, "?sub");
+    assert_eq!(lifecycle::match_of(&mut h.zone, s1), Some(id));
+    assert_eq!(lifecycle::match_of(&mut h.zone, s2), Some(id));
+    let mut lives = [h.lives(id, s1), h.lives(id, s2)];
+    lives.sort();
+    assert_eq!(lives, [Some(1), Some(2)], "each slot's own lives");
+    // three deaths between them knock the team out: no stale names linger
+    for _ in 0..3 {
+        let target = if h.lives(id, s1) != Some(0) { s1 } else { s2 };
+        h.kill(a[0], target);
+    }
+    let r = h.last_result();
+    assert_eq!(
+        (r.id, r.winner, r.reason),
+        (id, Some(fa), EndReason::Decided)
+    );
+}

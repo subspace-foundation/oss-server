@@ -52,6 +52,9 @@ pub(crate) struct Slot {
     /// While arriving: the player went to spectator after being placed, so
     /// they count as not arrived until they take a ship again.
     parked: bool,
+    /// While it waits for a substitute: who left it, whose place the
+    /// substitute takes (the mode's `subbed` is told).
+    vacated: String,
 }
 
 #[derive(Debug, Clone)]
@@ -229,6 +232,7 @@ pub(crate) fn create(zone: &mut Zone, qi: usize, teams: Vec<Vec<Waiting>>) -> bo
                 played: 0,
                 opened_at: None,
                 parked: false,
+                vacated: String::new(),
             });
         }
         team_states.push(TeamState {
@@ -563,7 +567,7 @@ fn vacate(zone: &mut Zone, id: MatchId, t: usize, i: usize, hold: bool) -> Optio
     ));
     let s = &mut mm.teams[t].slots[i];
     let pid = s.pid.take();
-    s.name.clear();
+    s.vacated = std::mem::take(&mut s.name);
     s.lagged_until = None;
     s.sub_wanted = true;
     s.ready = false;
@@ -709,6 +713,12 @@ pub fn request_sub(zone: &mut Zone, player: PlayerId) -> Outcome {
             "Your slot is already offered to a substitute.",
         );
     }
+    if slot.lives == Some(0) {
+        return Outcome::new(
+            Status::Refused,
+            "You're out of lives: your slot can't go to a substitute.",
+        );
+    }
     if let Some(m) = st(zone).matches.get_mut(&id) {
         let s = &mut m.teams[t].slots[i];
         s.sub_wanted = true;
@@ -830,14 +840,8 @@ pub fn sub(zone: &mut Zone, player: PlayerId, only: Option<MatchId>) -> Outcome 
         let Some(m) = st(zone).matches.get_mut(&id) else {
             return Outcome::new(Status::NoSlot, "No open slot to take.");
         };
-        let replaced = m
-            .former
-            .iter()
-            .rev()
-            .find(|(f, _)| *f == freq)
-            .map(|(_, p)| p.name.clone())
-            .unwrap_or_default();
         let s = &mut m.teams[t].slots[i];
+        let replaced = std::mem::take(&mut s.vacated);
         s.name = name.clone();
         s.pid = Some(player);
         s.sub_wanted = false;

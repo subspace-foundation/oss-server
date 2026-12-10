@@ -45,6 +45,8 @@ struct Game {
     lives: HashMap<String, Option<u8>>,
     /// Each team's score, in team order.
     scores: Vec<(u16, u16)>,
+    /// The lives each player started with.
+    start: Option<u8>,
 }
 
 impl Game {
@@ -192,7 +194,10 @@ struct TeamVersus;
 impl Mode for TeamVersus {
     fn start(&self, zone: &mut Zone, m: &MatchInfo) {
         let lives = start_lives(zone, &m.queue);
-        let mut g = Game::default();
+        let mut g = Game {
+            start: lives,
+            ..Game::default()
+        };
         let mut players = Vec::new();
         for t in &m.teams {
             g.scores.push((t.freq, 0));
@@ -222,7 +227,8 @@ impl Mode for TeamVersus {
         };
         let old = key(replaced);
         g.team.remove(&old);
-        let lives = g.lives.remove(&old).flatten();
+        // the lives left in the slot; a slot the mode didn't know starts full
+        let lives = g.lives.remove(&old).unwrap_or(g.start);
         g.team.insert(name.clone(), freq);
         g.lives.insert(name, lives);
         lifecycle::set_lives(zone, id, player, lives);
@@ -263,6 +269,7 @@ mod tests {
             team: players.iter().map(|&(n, f, _)| (n.into(), f)).collect(),
             lives: players.iter().map(|&(n, _, l)| (n.into(), l)).collect(),
             scores: scores.to_vec(),
+            start: None,
         }
     }
 
