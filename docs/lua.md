@@ -369,8 +369,16 @@ draws.
 [`examples/lua/hold-base`](../examples/lua/hold-base/README.md) is hold the
 base: any number of teams fight over one region, and a second counts for a
 team only while its ships alone are in it. It finds who is inside each second
-with `server.players()` and `map.contains`. No arena runs `ctf` or `hold-base`
-by default; name either in an arena's `[Lua] Modules`.
+with `server.players()` and `map.contains`.
+
+[`examples/lua/lives-duel`](../examples/lua/lives-duel/README.md) is a
+[matchmaking](matchmaking.md) game mode: it plays the match type
+`lives-duel` with `mm.play`, a one against one where every death costs a life
+(`mm.lives`) and the last player alive wins (`mm.finish`). Its spawns are
+`region` settings too.
+
+No arena runs `ctf`, `hold-base` or `lives-duel` by default; name one in an
+arena's `[Lua] Modules`.
 
 [`examples/lua/streaks`](../examples/lua/streaks/README.md) announces kill
 streaks and pays a bonus through the ledger (`wallet.credit`, API 0.6): the

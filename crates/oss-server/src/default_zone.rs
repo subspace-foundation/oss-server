@@ -214,6 +214,19 @@ pub const FILES: &[(&str, &[u8])] = &[
         "lua/hold-base/module.toml",
         include_bytes!("../../../examples/lua/hold-base/module.toml"),
     ),
+    // the lives duel example module, a matchmaking mode; no arena runs it by default
+    (
+        "lua/lives-duel/README.md",
+        include_bytes!("../../../examples/lua/lives-duel/README.md"),
+    ),
+    (
+        "lua/lives-duel/main.lua",
+        include_bytes!("../../../examples/lua/lives-duel/main.lua"),
+    ),
+    (
+        "lua/lives-duel/module.toml",
+        include_bytes!("../../../examples/lua/lives-duel/module.toml"),
+    ),
     // the shop example module, switched off: see its README
     (
         "lua/shop/README.md",
