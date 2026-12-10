@@ -42,6 +42,7 @@ pub mod koth;
 pub mod lagdata;
 pub mod mapdata;
 pub mod mapnewsdl;
+pub mod matchmaking;
 pub mod nameeffects;
 pub mod notify;
 pub mod objects;
@@ -198,6 +199,7 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("voice", &[], || voice::VoiceModule);
     c.register("hill", &[], || hill::HillModule);
     c.register("bots", &[], || bots::BotsModule);
+    c.register("matchmaking", &[], || matchmaking::MatchmakingModule);
     c.register("packsettings", &[], || packsettings::PackSettingsModule);
     c.register("items", &[], || items::ItemsModule);
     c.register("rewards", &[], || rewards::RewardsModule);
