@@ -20,6 +20,7 @@ const GAME_MODES: &str = include_str!("vectors/extensions/lua-server-api/game-mo
 const API_0_4: &str = include_str!("vectors/extensions/lua-server-api/api-0-4.json");
 const API_0_5: &str = include_str!("vectors/extensions/lua-server-api/api-0-5.json");
 const API_0_6: &str = include_str!("vectors/extensions/lua-server-api/api-0-6.json");
+const API_0_7: &str = include_str!("vectors/extensions/lua-server-api/api-0-7.json");
 const SETTINGS: &str = include_str!("vectors/extensions/lua-server-api/settings.json");
 const SANDBOX: [(&str, &str, usize); 5] = [
     (
@@ -107,6 +108,16 @@ fn out_json(o: &Out) -> Json {
             };
             json!({ "send": { "to": to, "payload_hex": hex(payload) } })
         }
+        Out::SendLarge { to, payload } => {
+            use sha2::Digest;
+            let to = match to {
+                Target::Player(p) => json!(p),
+                Target::Arena => json!("arena"),
+            };
+            json!({ "send_large": {
+                "to": to, "len": payload.len(), "sha256_hex": hex(&sha2::Sha256::digest(payload)),
+            } })
+        }
         Out::Message { to, text } => json!({ "message": { "to": to, "text": text } }),
         Out::ArenaMessage { text, sound: 0 } => json!({ "arena_message": text }),
         Out::ArenaMessage { text, sound } => {
@@ -146,11 +157,17 @@ fn out_json(o: &Out) -> Json {
             exp,
             reason,
             notice,
-            ..
-        } => json!({ "wallet": {
-            "pid": pid, "money": money, "exp": exp, "reason": reason,
-            "notice": notice.as_ref().map(|n| json!({ "kind": n.kind, "text": n.text })),
-        } }),
+            txn,
+        } => {
+            let mut w = json!({
+                "pid": pid, "money": money, "exp": exp, "reason": reason,
+                "notice": notice.as_ref().map(|n| json!({ "kind": n.kind, "text": n.text })),
+            });
+            if let Some(t) = txn {
+                w["txn"] = json!(t);
+            }
+            json!({ "wallet": w })
+        }
         Out::Item {
             pid,
             key,
@@ -158,10 +175,16 @@ fn out_json(o: &Out) -> Json {
             delta,
             count,
             reason,
-            ..
-        } => json!({ "item": {
-            "pid": pid, "key": key, "ship": ship, "delta": delta, "count": count, "reason": reason,
-        } }),
+            txn,
+        } => {
+            let mut i = json!({
+                "pid": pid, "key": key, "ship": ship, "delta": delta, "count": count, "reason": reason,
+            });
+            if let Some(t) = txn {
+                i["txn"] = json!(t);
+            }
+            json!({ "item": i })
+        }
     }
 }
 
@@ -335,6 +358,14 @@ fn ledger(host: &Json, s: &mut Shared) {
     let mut book = Book {
         fail: l["fail"].as_bool().unwrap_or(false),
         catalog: l["catalog"]
+            .as_object()
+            .map(|o| {
+                o.iter()
+                    .map(|(k, v)| (k.clone(), v.as_u64().unwrap() as u16))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ids: l["ids"]
             .as_object()
             .map(|o| {
                 o.iter()
@@ -558,6 +589,11 @@ fn server_api_0_5_vectors() {
 #[test]
 fn server_api_0_6_vectors() {
     check("api-0-6", API_0_6, 8);
+}
+
+#[test]
+fn server_api_0_7_vectors() {
+    check("api-0-7", API_0_7, 55);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "lua-server-api",
-  "spec_version": "0.6.0",
+  "spec_version": "0.7.0",
   "description": "0.4.0: the module manifest, its settings schema and types, parse_settings, and settings in a running module.",
   "cases": [
     {
@@ -1971,7 +1971,7 @@
       "section": "module-manifest",
       "op": "parse_settings",
       "input": {
-        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.7.0\"\n"
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.8.0\"\n"
       },
       "expect": {
         "error": "bad_manifest"
@@ -2016,7 +2016,7 @@
       "section": "module-manifest",
       "op": "parse_settings",
       "input": {
-        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.6.1\"\n"
+        "manifest": "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"0.7.1\"\n"
       },
       "expect": {
         "ok": {
