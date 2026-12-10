@@ -61,3 +61,9 @@ that name like any other. It never assumes a map's region names.
 `crates/oss-server/tests/lua_ctf.rs` runs the module in a zone on an invented map: picking up,
 dropping and returning flags, captures and the win, the clock and a draw, a reload handing the flags
 back, a base given as `ctf:BaseA`, and the settings that keep it from starting.
+
+## Versions
+
+- **0.2.0**: each round's win banner carries the winning team's freq, so a HUD pack colours it as
+  that team's and can tell a win from a loss (oss-server#208).
+- **0.1.0**: the first version.

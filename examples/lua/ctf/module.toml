@@ -1,6 +1,6 @@
 id = "ctf"
 name = "Capture the flag"
-version = "0.1.0"
+version = "0.2.0"
 # Written for Lua server API 0.8.0, and runs as it is on 0.9.0: an owner's base rectangle (0.9.0)
 # reaches the module as a region named "ctf:BaseA", which it reads like any other region.
 api = "0.8.0"
