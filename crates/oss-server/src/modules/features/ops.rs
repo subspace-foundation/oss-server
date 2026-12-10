@@ -1524,6 +1524,7 @@ fn write_all(writes: &[(PathBuf, Option<Vec<u8>>)]) -> std::io::Result<()> {
 
 /// The installing stage: journal, then every change; then `starting`.
 fn apply(zone: &mut Zone, p: Paths, tx: Tx, plan: Plan, finish: Done<()>) {
+    let before = last_errors(zone, plan.module.as_deref());
     const STAGE: Option<&str> = Some("installing");
     let prepared = (|| {
         let writes = render(zone, &p, &plan.records)?;
@@ -1605,6 +1606,7 @@ fn apply(zone: &mut Zone, p: Paths, tx: Tx, plan: Plan, finish: Done<()>) {
             journal,
             module,
             targets,
+            before,
             deadline,
             remove_after: plan.remove_after,
             finish,
@@ -1623,9 +1625,23 @@ pub(super) struct Pending {
     journal: Journal,
     module: String,
     targets: Vec<(ArenaId, String)>,
+    /// Each running arena's last error for the module before the op.
+    before: BTreeMap<ArenaId, Option<String>>,
     deadline: u64,
     remove_after: Vec<PathBuf>,
     finish: Done<()>,
+}
+
+/// The module's last error in each running arena that has it now.
+fn last_errors(zone: &Zone, module: Option<&str>) -> BTreeMap<ArenaId, Option<String>> {
+    let (Some(module), Some(status)) = (module, zone.res.get::<StatusSource>()) else {
+        return BTreeMap::new();
+    };
+    let status = status.0.clone();
+    running_with(zone, module)
+        .into_iter()
+        .filter_map(|(id, _)| status.state(zone, id, module).map(|s| (id, s.last_error)))
+        .collect()
 }
 
 /// One look at the starting module; `true` while it should look again.
@@ -1647,14 +1663,13 @@ fn poll(zone: &mut Zone) -> bool {
     let mut waiting = None;
     for (id, name) in &pending.targets {
         match status.state(zone, *id, &pending.module) {
-            Some(ModuleState {
-                running: true,
-                last_error: None,
-            }) => {}
+            // the host keeps a module's last error across reloads, so an
+            // error is this start's only when it differs from before
             Some(ModuleState {
                 running,
                 last_error,
-            }) if !running || last_error.is_some() => {
+            }) if running && last_error == pending.before.get(id).cloned().flatten() => {}
+            Some(ModuleState { last_error, .. }) => {
                 let why = last_error.unwrap_or_else(|| "the module is not running".into());
                 let mut e = OpError::new(
                     "start_failed",

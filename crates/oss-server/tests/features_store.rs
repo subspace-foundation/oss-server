@@ -194,18 +194,35 @@ fn tree(dir: &Path) -> BTreeMap<String, String> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Says {
     Running,
+    /// Running, with an error from long ago.
+    Stale,
+    /// Running, with a new error (a reload that failed keeps the old version).
+    Errored,
     Failed,
     Nothing,
 }
 
-struct Fake(Arc<Mutex<Says>>);
+/// Answers in turn; the last answer repeats.
+struct Fake(Arc<Mutex<Vec<Says>>>);
 
 impl ModuleStatus for Fake {
     fn state(&self, _zone: &Zone, _arena: ArenaId, _module: &str) -> Option<ModuleState> {
-        match *self.0.lock().expect("lock") {
+        let says = {
+            let mut q = self.0.lock().expect("lock");
+            if q.len() > 1 { q.remove(0) } else { q[0] }
+        };
+        match says {
             Says::Running => Some(ModuleState {
                 running: true,
                 last_error: None,
+            }),
+            Says::Stale => Some(ModuleState {
+                running: true,
+                last_error: Some("main.lua:9: an old handler error".into()),
+            }),
+            Says::Errored => Some(ModuleState {
+                running: true,
+                last_error: Some("main.lua:2: the new version's error".into()),
             }),
             Says::Failed => Some(ModuleState {
                 running: false,
@@ -220,7 +237,7 @@ struct H {
     zone: Zone,
     lo: Loopback,
     t: u64,
-    says: Arc<Mutex<Says>>,
+    says: Arc<Mutex<Vec<Says>>>,
 }
 
 type Slot<T> = Arc<Mutex<Option<Result<T, OpError>>>>;
@@ -250,7 +267,7 @@ impl H {
             .modules(modules)
             .build_zone()
             .expect("zone");
-        let says = Arc::new(Mutex::new(Says::Running));
+        let says = Arc::new(Mutex::new(vec![Says::Running]));
         if status {
             zone.res.insert(StatusSource(Arc::new(Fake(says.clone()))));
         }
@@ -263,7 +280,11 @@ impl H {
     }
 
     fn says(&self, s: Says) {
-        *self.says.lock().expect("lock") = s;
+        self.says_in_turn(&[s]);
+    }
+
+    fn says_in_turn(&self, s: &[Says]) {
+        *self.says.lock().expect("lock") = s.to_vec();
     }
 
     fn tick(&mut self, n: u64) {
@@ -1084,4 +1105,37 @@ fn an_installed_pack_is_served_without_a_restart() {
     .expect("installed");
     let late = h.join_as("player-two", "turf", true);
     assert!(h.serves(late, &pack_zip("0.1.0")), "the catalogue has it");
+}
+
+#[test]
+fn an_old_error_does_not_fail_a_good_update_and_a_new_one_does() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    h.join("zone-op", "turf");
+    h.says(Says::Stale);
+    // a new install must start clean
+    let e = h
+        .install(install_req(bundle(&Spec::default()), "0.1.0"))
+        .expect_err("an error on a fresh start");
+    assert_eq!(e.code, "start_failed");
+    h.says(Says::Running);
+    h.install(install_req(bundle(&Spec::default()), "0.1.0"))
+        .expect("installed");
+    let update = |v: &'static str| Update {
+        id: ID.into(),
+        version: v.into(),
+        bundle: bundle(&Spec {
+            version: v,
+            ..Spec::default()
+        }),
+        settings: BTreeMap::new(),
+    };
+    // the module had an error before the update, and the same one after
+    h.says(Says::Stale);
+    h.update(update("0.2.0")).expect("updated");
+    // running, with an error it did not have before: a failed update
+    h.says_in_turn(&[Says::Stale, Says::Errored]);
+    let e = h.update(update("0.3.0")).expect_err("rolled back");
+    assert_eq!((e.code, e.rolled_back), ("start_failed", true));
+    assert!(e.message.contains("new version's error"), "{}", e.message);
 }
