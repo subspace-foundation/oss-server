@@ -153,6 +153,30 @@ impl Module for FeaturesModule {
     }
 }
 
+/// Whether a feature op could still be rolled back: one is applying (waiting
+/// in `starting`), or a journal is on disk (a rollback that has not
+/// finished, or a crash that the next start rolls back). A zone without the
+/// features module has none.
+pub fn may_roll_back(zone: &Zone) -> bool {
+    match zone.res.get::<Store>() {
+        None => false,
+        Some(s) => s.pending.is_some() || ops::paths(zone).journal().exists(),
+    }
+}
+
+/// The operator's reload (the `CheckModifiedFilesInterval` timer,
+/// `POST /api/reload`, `?reloadconf`): re-reads changed config files, then
+/// tells `pack_list` clients of packs the zone's list gained, unless a
+/// feature op could still roll back, in which case its own success
+/// announces them. Returns the number of files re-read.
+pub fn operator_reload(zone: &mut Zone) -> usize {
+    let n = super::arenaman::reload_config(zone);
+    if !may_roll_back(zone) {
+        super::extension::announce_catalogue(zone);
+    }
+    n
+}
+
 fn tell(zone: &mut Zone, to: crate::player::PlayerId, text: &str) {
     super::chat::message(zone, to, text);
 }

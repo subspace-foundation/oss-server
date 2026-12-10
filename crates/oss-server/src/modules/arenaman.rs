@@ -752,7 +752,9 @@ impl Module for ArenaManModule {
         .unwrap_or(1500);
         if interval > 0 {
             zone.set_timer(me, interval, interval, |z| {
-                reload_config(z);
+                // and tell pack_list clients of packs it newly lists,
+                // unless a feature op could still roll back
+                super::features::operator_reload(z);
                 true
             });
         }
