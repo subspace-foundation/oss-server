@@ -196,6 +196,19 @@ pub struct GroupChanged {
 
 impl Event for GroupChanged {}
 
+/// Works `player`'s group out again in the arena they are in, as entering
+/// it would, unless it was set for this session (`?setgroup`). For a change
+/// that alters the answer without the player moving: an owned arena
+/// transferred, suspended or revived.
+pub fn regroup(zone: &mut Zone, player: PlayerId) {
+    if current(zone, player).source == Source::Temp {
+        return;
+    }
+    let arena = zone.players.get(player).and_then(|p| p.arena);
+    let g = compute_group(zone, player, arena);
+    change(zone, player, g);
+}
+
 /// [`store`], raising [`GroupChanged`] if the group is not the one it was.
 fn change(zone: &mut Zone, player: PlayerId, g: GroupData) {
     let changed = current(zone, player).group != g.group;

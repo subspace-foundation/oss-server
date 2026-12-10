@@ -92,12 +92,23 @@ comes first.
 
 ## Where it is kept
 
-`data/arenas.json` holds the records, the whole arena log, when each owned
-arena was last entered, and the names of the players who have logged in (so
-a transfer can check its recipient). It is written to a temporary file and
-renamed over the old one after every change; what players do (logging in,
-entering an arena) is saved once a minute. If the file can't be read, the
-zone does not start, so no record is lost: fix or move the file.
+`data/arenas.json` holds the records and the whole arena log. It is written
+after every change (a few a day): to a temporary file, flushed to disk,
+renamed over the old one, and the folder flushed, so a power cut leaves
+either the old file or the new one. If it can't be read, the zone does not
+start, so no record is lost: fix or move the file.
+
+`data/arenas-seen.json` holds what the zone has seen of players: when each
+owned arena was last entered (for the automatic archive), and the players
+who have logged in, with when they last did (so a transfer can check its
+recipient). It keeps at most 100,000 names, dropping the ones not seen for
+longest. It is written off the game thread, at most once a minute and only
+when it changed. It holds no decisions: if it is damaged, the zone logs a
+warning and starts it afresh.
+
+Archived and suspended arenas keep their folders in `arenas/`, so reviving
+one brings it back as it was. Removing an arena for good is up to the
+operator: delete its folder, and its record stays in the log.
 
 The log is never trimmed: every event since the first stays, so a site can
 always catch up from any point. An event takes a few hundred bytes in the file,

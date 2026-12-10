@@ -75,8 +75,9 @@ fn zone_dir(arenas: &str) -> PathBuf {
     w(
         "conf/passwd.conf",
         format!(
-            "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n[users]\nAlice = {}\n",
-            oss_server::modules::auth_file::hash_password("Alice", "x")
+            "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n[users]\nAlice = {}\nCarol = {}\n",
+            oss_server::modules::auth_file::hash_password("Alice", "x"),
+            oss_server::modules::auth_file::hash_password("Carol", "x")
         )
         .as_bytes(),
     );
@@ -606,6 +607,30 @@ fn transfer() {
 }
 
 #[test]
+fn a_transfer_moves_the_group_of_owners_already_inside() {
+    let mut t = T::new("");
+    t.request("b_alice", "duel");
+    let alice = t.join("Alice", "duel");
+    let carol = t.join("Carol", "duel");
+    let has = |t: &mut T, p: PlayerId| {
+        let cm = t.zone.iface::<dyn Capabilities>().expect("capman");
+        cm.has_capability(&mut t.zone, p, "cmd_owner_thing")
+    };
+    assert!(has(&mut t, alice));
+    assert!(!has(&mut t, carol));
+    t.ok(
+        "b_op",
+        "transfer_arena",
+        json!({"name": "duel", "to": "Carol"}),
+    );
+    assert!(
+        !has(&mut t, alice),
+        "the old owner loses it where they stand"
+    );
+    assert!(has(&mut t, carol), "the new owner gets it where they stand");
+}
+
+#[test]
 fn the_log_lists_and_is_kept() {
     let mut t = T::new("");
     t.request("b_alice", "duel");
@@ -655,23 +680,54 @@ fn the_log_lists_and_is_kept() {
 
 #[test]
 fn a_damaged_store_stops_the_zone_rather_than_losing_records() {
-    let dir = zone_dir("");
-    write(&dir, "data/arenas.json", b"{\"records\": [}");
-    let modules: Vec<&str> = DEFAULT_MODULES
-        .iter()
-        .copied()
-        .chain(["arenaown"])
-        .collect();
-    let built = ServerBuilder::new(&dir).modules(modules).build_zone();
+    let bad_event = json!({"records": [], "log": [{"seq": 1, "at": 1, "arena": "Not A Name",
+        "kind": "requested", "owner": "alice", "by": "alice", "reason": null}]})
+    .to_string();
+    for damaged in ["{\"records\": [}", bad_event.as_str()] {
+        let dir = zone_dir("");
+        write(&dir, "data/arenas.json", damaged.as_bytes());
+        let modules: Vec<&str> = DEFAULT_MODULES
+            .iter()
+            .copied()
+            .chain(["arenaown"])
+            .collect();
+        let built = ServerBuilder::new(&dir).modules(modules).build_zone();
+        assert!(
+            built.is_err(),
+            "the zone does not start without its records"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("data/arenas.json")).expect("kept"),
+            damaged.as_bytes()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn what_the_zone_saw_of_players_is_kept_apart_and_a_damaged_copy_is_only_a_warning() {
+    let mut t = T::new("");
+    t.request("b_alice", "duel");
+    t.join("Alice", "duel");
+    arenaown::sweep(&mut t.zone, now());
+    let dir = t.dir.clone();
+    t.keep = true;
+    drop(t);
+    let seen: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("data/arenas-seen.json")).expect("seen"))
+            .expect("json");
+    assert!(seen["known"]["alice"].is_u64(), "{seen}");
+    assert!(seen["entered"]["duel"].is_u64(), "{seen}");
+    let records: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("data/arenas.json")).expect("records"))
+            .expect("json");
     assert!(
-        built.is_err(),
-        "the zone does not start without its records"
+        records.get("known").is_none(),
+        "the records file holds decisions only"
     );
-    assert_eq!(
-        std::fs::read(dir.join("data/arenas.json")).expect("kept"),
-        b"{\"records\": [}"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
+    write(&dir, "data/arenas-seen.json", b"not json");
+    let again = T::open(dir);
+    assert_eq!(again.state("duel").as_deref(), Some("active"));
 }
 
 // ---- catching up (0.3.1) --------------------------------------------------------
@@ -713,6 +769,12 @@ fn a_reconnect_catches_up_exactly_the_missed_events() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     arenaown::subscribe(&mut t.zone, tx, Some(10)).expect("sub");
     assert_eq!(seqs(&mut rx), Vec::<u64>::new());
+    // a site ahead of the zone (its store restored from a backup) still
+    // gets what comes next
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    arenaown::subscribe(&mut t.zone, tx, Some(50)).expect("sub");
+    t.ok("b_op", "revive_arena", json!({"name": "duel"}));
+    assert_eq!(seqs(&mut rx), [11]);
 }
 
 #[test]

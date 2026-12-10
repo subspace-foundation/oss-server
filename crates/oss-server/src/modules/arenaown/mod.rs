@@ -18,7 +18,8 @@
 //! Reserved =               ; names nobody may request, besides the built-in ones
 //! ```
 //!
-//! The records and the whole log are kept in `data/arenas.json`.
+//! The records and the whole log are kept in `data/arenas.json`; what the
+//! zone has seen of players, in `data/arenas-seen.json`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -50,17 +51,43 @@ const DEFAULT_ARENA: &str = "0";
 /// in ticks (one minute).
 const SWEEP: u64 = 6000;
 
-/// What is saved.
+/// The records and the log: written durably, on the game thread, after
+/// each change (a few a day; never trimmed).
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Saved {
     records: Vec<Record>,
     log: Vec<Event>,
-    /// Arena → when someone last entered it.
+}
+
+/// What the zone has seen of players, kept apart from the records: when
+/// each owned arena was last entered, and the players that have logged in
+/// (for `transfer_arena`), with when they last did. Written off the game
+/// thread, once a minute at most, only when it changed. A damaged file is
+/// only a warning: it holds no decisions.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct Seen {
     #[serde(default)]
     entered: BTreeMap<String, u64>,
-    /// Every player name (lower case) that has logged in.
     #[serde(default)]
-    known: BTreeSet<String>,
+    known: BTreeMap<String, u64>,
+}
+
+/// The most player names `Seen` keeps; the ones not seen for longest go
+/// first.
+pub const MAX_KNOWN: usize = 100_000;
+
+impl Seen {
+    fn login(&mut self, name: String, at: u64) {
+        self.known.insert(name, at);
+        if self.known.len() > MAX_KNOWN {
+            let mut by_age: Vec<(u64, String)> =
+                self.known.iter().map(|(n, t)| (*t, n.clone())).collect();
+            by_age.sort();
+            for (_, n) in by_age.into_iter().take(self.known.len() - MAX_KNOWN) {
+                self.known.remove(&n);
+            }
+        }
+    }
 }
 
 /// A site's connection that gets the arena log as it grows.
@@ -71,14 +98,59 @@ struct Sub {
     last: u64,
 }
 
+/// Writes [`Seen`] on its own thread, the newest copy only; finishes the
+/// last write when dropped.
+struct SeenWriter {
+    tx: Option<std::sync::mpsc::Sender<Vec<u8>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SeenWriter {
+    fn start(path: PathBuf) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let thread = std::thread::Builder::new()
+            .name("arenaown-seen".into())
+            .spawn(move || {
+                while let Ok(mut bytes) = rx.recv() {
+                    while let Ok(newer) = rx.try_recv() {
+                        bytes = newer;
+                    }
+                    if let Err(e) = write_durably(&path, &bytes) {
+                        tracing::warn!(target: "arenaown", file = %path.display(), "can't save what the zone has seen of players: {e}");
+                    }
+                }
+            })
+            .ok();
+        Self {
+            tx: Some(tx),
+            thread,
+        }
+    }
+
+    fn write(&self, bytes: Vec<u8>) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(bytes);
+        }
+    }
+}
+
+impl Drop for SeenWriter {
+    fn drop(&mut self) {
+        self.tx = None;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 /// The module's state, a zone resource.
 pub struct ArenaOwn {
     book: Book,
-    entered: BTreeMap<String, u64>,
-    known: BTreeSet<String>,
+    seen: Seen,
     file: Option<PathBuf>,
-    /// `entered` or `known` changed since the last save.
-    dirty: bool,
+    seen_writer: Option<SeenWriter>,
+    /// `seen` changed since it was last written.
+    seen_dirty: bool,
     subs: Vec<Sub>,
     next_sub: u64,
 }
@@ -89,28 +161,39 @@ impl ArenaOwn {
         &self.book
     }
 
-    fn save(&mut self) {
-        self.dirty = false;
+    fn save_book(&self) {
         let Some(p) = &self.file else { return };
         let saved = Saved {
             records: self.book.records.values().cloned().collect(),
             log: self.book.log.clone(),
-            entered: self.entered.clone(),
-            known: self.known.clone(),
         };
-        if let Err(e) = write_atomic(p, &saved) {
+        let written = serde_json::to_vec(&saved)
+            .map_err(std::io::Error::other)
+            .and_then(|b| write_durably(p, &b));
+        if let Err(e) = written {
             tracing::error!(target: "arenaown", file = %p.display(), "can't save the arena records: {e}");
+        }
+    }
+
+    fn save_seen(&mut self) {
+        self.seen_dirty = false;
+        // only owned arenas' times are worth keeping
+        let book = &self.book;
+        self.seen
+            .entered
+            .retain(|a, _| book.records.contains_key(a));
+        if let (Some(w), Ok(b)) = (&self.seen_writer, serde_json::to_vec(&self.seen)) {
+            w.write(b);
         }
     }
 }
 
-fn write_atomic(p: &Path, saved: &Saved) -> std::io::Result<()> {
-    if let Some(dir) = p.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = p.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(saved)?)?;
-    std::fs::rename(&tmp, p)
+fn write_durably(p: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    crate::modules::features::store::write_durably(p, bytes)
+}
+
+fn seen_path(p: &Path) -> PathBuf {
+    p.with_file_name("arenas-seen.json")
 }
 
 fn load_file(p: &Path) -> Result<Saved, String> {
@@ -121,11 +204,25 @@ fn load_file(p: &Path) -> Result<Saved, String> {
             let s: Saved = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
             let ordered = s.log.windows(2).all(|w| w[1].seq == w[0].seq + 1)
                 && s.log.first().is_none_or(|e| e.seq == 1);
-            if !ordered || !s.records.iter().all(Record::valid) {
+            if !ordered || !s.records.iter().all(Record::valid) || !s.log.iter().all(Event::valid) {
                 return Err("records or the log are damaged".into());
             }
             Ok(s)
         }
+    }
+}
+
+fn load_seen(p: &Path) -> Seen {
+    match std::fs::read(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Seen::default(),
+        Err(e) => {
+            tracing::warn!(target: "arenaown", file = %p.display(), "can't read what the zone has seen of players: {e}; starting afresh");
+            Seen::default()
+        }
+        Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
+            tracing::warn!(target: "arenaown", file = %p.display(), "what the zone has seen of players is damaged: {e}; starting afresh");
+            Seen::default()
+        }),
     }
 }
 
@@ -227,7 +324,7 @@ impl ArenaWorld for World<'_> {
         self.zone
             .res
             .get::<ArenaOwn>()
-            .is_some_and(|s| s.known.contains(name))
+            .is_some_and(|s| s.seen.known.contains_key(name))
             || self.bindings.values().any(|b| b.eq_ignore_ascii_case(name))
             || self
                 .zone
@@ -265,7 +362,10 @@ fn copy_template(root: &Path, template: &str, name: &str) -> Result<(), String> 
     }
     let tmp = root.join("arenas").join(format!(".{name}.making"));
     let _ = std::fs::remove_dir_all(&tmp);
-    copy_dir(&from, &tmp).map_err(|e| e.to_string())?;
+    if let Err(e) = copy_dir(&from, &tmp) {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(e.to_string());
+    }
     std::fs::rename(&tmp, &to).map_err(|e| {
         let _ = std::fs::remove_dir_all(&tmp);
         e.to_string()
@@ -403,10 +503,34 @@ pub fn answer(
     if let Some(s) = zone.res.get_mut::<ArenaOwn>() {
         s.book = book;
         if !a.events.is_empty() {
-            s.save();
+            s.save_book();
         }
     }
+    regroup(zone, &a.events);
     (a.res, a.events)
+}
+
+/// Works the group out again for everyone in the arenas these events
+/// changed: an owner who lost an arena loses `arenaowner` there, and one
+/// who gained it (or got it back) gets it, without leaving.
+fn regroup(zone: &mut Zone, events: &[Event]) {
+    let changed: BTreeSet<&str> = events.iter().map(|e| e.arena.as_str()).collect();
+    if changed.is_empty() {
+        return;
+    }
+    let ids: Vec<_> = zone
+        .arenas
+        .iter()
+        .filter(|a| changed.contains(a.basename.to_ascii_lowercase().as_str()))
+        .map(|a| a.id)
+        .collect();
+    let players: Vec<PlayerId> = ids
+        .into_iter()
+        .flat_map(|id| zone.players.in_arena(id).map(|p| p.id).collect::<Vec<_>>())
+        .collect();
+    for p in players {
+        crate::modules::capman::regroup(zone, p);
+    }
 }
 
 /// Sends each event as an `arena_event` on every subscribed connection that
@@ -440,7 +564,10 @@ pub fn subscribe(
     after: Option<u64>,
 ) -> Option<u64> {
     let s = zone.res.get_mut::<ArenaOwn>()?;
-    let mut last = after.unwrap_or(0);
+    // a site ahead of this zone's log (a restored store) still gets what
+    // comes next
+    let newest = s.book.log.last().map_or(0, |e| e.seq);
+    let mut last = after.unwrap_or(0).min(newest);
     if let Some(after) = after {
         for f in s.book.catch_up(after) {
             if let Frame::ArenaEvent { event, .. } = &f {
@@ -482,7 +609,7 @@ pub fn sweep(zone: &mut Zone, at: u64) {
                 .rev()
                 .find(|e| e.arena == r.name && matches!(e.kind, Kind::Created | Kind::Revived))
                 .map_or(0, |e| e.at)
-                .max(s.entered.get(&r.name).copied().unwrap_or(0));
+                .max(s.seen.entered.get(&r.name).copied().unwrap_or(0));
             if at.saturating_sub(since) >= limit {
                 due.push(r.name.clone());
             }
@@ -506,11 +633,15 @@ pub fn sweep(zone: &mut Zone, at: u64) {
             events.push(e);
         }
     }
-    if let Some(s) = zone.res.get_mut::<ArenaOwn>()
-        && (s.dirty || !events.is_empty())
-    {
-        s.save();
+    if let Some(s) = zone.res.get_mut::<ArenaOwn>() {
+        if !events.is_empty() {
+            s.save_book();
+        }
+        if s.seen_dirty {
+            s.save_seen();
+        }
     }
+    regroup(zone, &events);
     publish(zone, &events);
 }
 
@@ -531,6 +662,11 @@ impl Module for ArenaOwnModule {
                 reason: format!("{}: {e}; fix or move it", p.display()),
             })?,
         };
+        let seen = file
+            .as_deref()
+            .map(|p| load_seen(&seen_path(p)))
+            .unwrap_or_default();
+        let seen_writer = file.as_deref().map(|p| SeenWriter::start(seen_path(p)));
         zone.res.insert(ArenaOwn {
             book: Book {
                 records: saved
@@ -540,10 +676,10 @@ impl Module for ArenaOwnModule {
                     .collect(),
                 log: saved.log,
             },
-            entered: saved.entered,
-            known: saved.known,
+            seen,
             file,
-            dirty: false,
+            seen_writer,
+            seen_dirty: false,
             subs: Vec::new(),
             next_sub: 0,
         });
@@ -562,8 +698,8 @@ impl Module for ArenaOwnModule {
                     && let Some(s) = z.res.get_mut::<ArenaOwn>()
                     && s.book.records.contains_key(&b)
                 {
-                    s.entered.insert(b, now());
-                    s.dirty = true;
+                    s.seen.entered.insert(b, now());
+                    s.seen_dirty = true;
                 }
             }
             Action::Connect => {
@@ -574,9 +710,9 @@ impl Module for ArenaOwnModule {
                     .map(|p| p.name.to_ascii_lowercase());
                 if let Some(n) = name
                     && let Some(s) = z.res.get_mut::<ArenaOwn>()
-                    && s.known.insert(n)
                 {
-                    s.dirty = true;
+                    s.seen.login(n, now());
+                    s.seen_dirty = true;
                 }
             }
             _ => {}
@@ -590,7 +726,28 @@ impl Module for ArenaOwnModule {
 
     fn unload(&self, zone: &mut Zone, _me: Owner) {
         if let Some(mut s) = zone.res.remove::<ArenaOwn>() {
-            s.save();
+            s.save_book();
+            s.save_seen();
+            // dropping the writer finishes the write
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_players_seen_are_bounded_and_the_oldest_go_first() {
+        let mut seen = Seen::default();
+        for i in 0..MAX_KNOWN as u64 {
+            seen.known.insert(format!("p{i}"), 1000 + i);
+        }
+        seen.login("p0".into(), 5000);
+        seen.login("newcomer".into(), 6000);
+        assert_eq!(seen.known.len(), MAX_KNOWN);
+        assert!(seen.known.contains_key("p0"), "seen again, so kept");
+        assert!(!seen.known.contains_key("p1"), "the oldest went");
+        assert!(seen.known.contains_key("newcomer"));
     }
 }
