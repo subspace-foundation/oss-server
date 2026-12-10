@@ -201,6 +201,19 @@ pub const FILES: &[(&str, &[u8])] = &[
         "lua/flag-announcer/module.toml",
         include_bytes!("../../../examples/lua/flag-announcer/module.toml"),
     ),
+    // the hold the base example module; no arena runs it by default
+    (
+        "lua/hold-base/README.md",
+        include_bytes!("../../../examples/lua/hold-base/README.md"),
+    ),
+    (
+        "lua/hold-base/main.lua",
+        include_bytes!("../../../examples/lua/hold-base/main.lua"),
+    ),
+    (
+        "lua/hold-base/module.toml",
+        include_bytes!("../../../examples/lua/hold-base/module.toml"),
+    ),
     // the shop example module, switched off: see its README
     (
         "lua/shop/README.md",
