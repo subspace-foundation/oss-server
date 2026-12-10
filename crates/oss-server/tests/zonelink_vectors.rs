@@ -22,6 +22,7 @@ fn load(name: &str) -> Vec<Value> {
         "owner-packs" => include_str!("vectors/extensions/zone-link/owner-packs.json"),
         "bots" => include_str!("vectors/extensions/zone-link/bots.json"),
         "comods" => include_str!("vectors/extensions/zone-link/comods.json"),
+        "owner-settings" => include_str!("vectors/extensions/zone-link/owner-settings.json"),
         _ => include_str!("vectors/extensions/zone-link/answer.json"),
     };
     let v: Value = serde_json::from_str(text).expect("json");
@@ -146,6 +147,14 @@ fn owner_policy(i: &Value) -> OwnerPolicy {
         "FeaturesMax" => get("features_max"),
         _ => None,
     });
+    // zone-link 0.14.0: the [OwnerSettingText] section's keys and values
+    let mut policy = policy;
+    if let Some(text) = i["policy"]["owner_setting_text"].as_object() {
+        policy.read_text(
+            text.iter()
+                .map(|(k, v)| (k.as_str(), v.as_str().expect("text"))),
+        );
+    }
     policy
 }
 
@@ -1015,6 +1024,52 @@ fn arena_answer(i: &Value) -> Value {
 /// use, `transfer_arena` and `list_my_arenas` with co-mods, and `comods` in
 /// `arena_event`'s record. The feature settings case runs in
 /// `zonelink_features_vectors`.
+/// Owner settings for editors (zone-link 0.14.0): bool and choice, the
+/// operator's label, help and group, and `set_arena_settings`' dry run.
+#[test]
+fn owner_settings_vectors() {
+    let cases = load("owner-settings");
+    assert_eq!(cases.len(), 25);
+    let mut failed = Vec::new();
+    for c in &cases {
+        let i = &c["input"];
+        let op = i["request"]["op"].as_str().unwrap_or_default();
+        let got = if op == "zone_info" {
+            // zone_info with the owner policy, as arena_vectors answers it
+            let (id, op, binding, args) = req(i);
+            let scopes: Vec<String> = serde_json::from_value(i["scopes"].clone()).expect("scopes");
+            let software: Software =
+                serde_json::from_value(i["zone"]["software"].clone()).expect("software");
+            let mut res = ops::answer(
+                &mut Model(i),
+                &software,
+                &scopes,
+                0,
+                &id,
+                &op,
+                &binding,
+                &args,
+            );
+            blank(&mut res);
+            serde_json::to_value(res).expect("value")
+        } else {
+            owner_answer(i)
+        };
+        if !matches(c, &Ok(got.clone())) {
+            failed.push(format!(
+                "{}\n  got: {got}\n  want: {}",
+                c["id"], c["expect"]
+            ));
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} failed:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
 #[test]
 fn comod_vectors() {
     let cases = load("comods");

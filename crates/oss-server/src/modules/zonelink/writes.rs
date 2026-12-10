@@ -61,29 +61,54 @@ const MAX_URL: usize = 2048;
 // ---- policy ------------------------------------------------------------------
 
 /// An owner setting's type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ty {
     /// A whole number from `min` to `max`.
     Int { min: i64, max: i64 },
     /// Text of at most `max` characters, no control characters.
     Text { max: usize },
+    /// `0` or `1` (zone-link 0.14.0).
+    Bool,
+    /// One of the options, compared exactly (zone-link 0.14.0).
+    Choice(Vec<String>),
 }
 
 impl Ty {
-    fn json(self) -> Value {
+    fn json(&self) -> Value {
         match self {
             Ty::Int { min, max } => json!({"type": "int", "min": min, "max": max}),
             Ty::Text { max } => json!({"type": "text", "max": max}),
+            Ty::Bool => json!({"type": "bool"}),
+            Ty::Choice(options) => json!({"type": "choice", "options": options}),
         }
     }
 
     /// Whether `v` fits.
-    pub fn fits(self, v: &str) -> bool {
+    pub fn fits(&self, v: &str) -> bool {
         match self {
-            Ty::Int { min, max } => int_value(v).is_some_and(|n| (min..=max).contains(&n)),
-            Ty::Text { max } => v.chars().count() <= max && !v.chars().any(char::is_control),
+            Ty::Int { min, max } => int_value(v).is_some_and(|n| (*min..=*max).contains(&n)),
+            Ty::Text { max } => v.chars().count() <= *max && !v.chars().any(char::is_control),
+            Ty::Bool => v == "0" || v == "1",
+            Ty::Choice(options) => options.iter().any(|o| o == v),
         }
     }
+}
+
+/// A choice's options: `a|b|c`, 2–32 options of 1–64 of `A–Z a–z 0–9 _ - .`,
+/// none twice.
+fn choice_options(word: &str) -> Option<Vec<String>> {
+    let options: Vec<String> = word.split('|').map(str::to_owned).collect();
+    let ok = (2..=32).contains(&options.len())
+        && options.iter().all(|o| {
+            (1..=64).contains(&o.len())
+                && o.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+        })
+        && options
+            .iter()
+            .enumerate()
+            .all(|(i, o)| !options[..i].contains(o));
+    ok.then_some(options)
 }
 
 /// An int value: an optional `-`, then `0` or a digit 1–9 and more digits;
@@ -109,11 +134,34 @@ pub struct OwnerSetting {
     /// As the entry writes it.
     pub key: String,
     pub ty: Ty,
+    /// The operator's words for players (zone-link 0.14.0,
+    /// `[OwnerSettingText]`), each `None` when not set.
+    pub label: Option<String>,
+    pub help: Option<String>,
+    pub group: Option<String>,
 }
 
 impl OwnerSetting {
     fn is(&self, section: &str, key: &str) -> bool {
         self.section.eq_ignore_ascii_case(section) && self.key.eq_ignore_ascii_case(key)
+    }
+
+    /// As `zone_info` reports it, or `arena_content` with `value`.
+    fn json(&self, value: Option<Option<String>>) -> Value {
+        let mut o = json!({"section": self.section, "key": self.key, "type": self.ty.json()});
+        for (name, v) in [
+            ("label", &self.label),
+            ("help", &self.help),
+            ("group", &self.group),
+        ] {
+            if let Some(v) = v {
+                o[name] = v.clone().into();
+            }
+        }
+        if let Some(value) = value {
+            o["value"] = json!(value);
+        }
+        o
     }
 }
 
@@ -147,6 +195,8 @@ fn owner_setting(entry: &str) -> Option<OwnerSetting> {
             }
             Ty::Text { max: max as usize }
         }
+        "bool" => Ty::Bool,
+        "choice" => Ty::Choice(choice_options(words.next()?)?),
         _ => return None,
     };
     if words.next().is_some() {
@@ -156,6 +206,9 @@ fn owner_setting(entry: &str) -> Option<OwnerSetting> {
         section: section.to_owned(),
         key: key.to_owned(),
         ty,
+        label: None,
+        help: None,
+        group: None,
     })
 }
 
@@ -213,7 +266,7 @@ impl OwnerPolicy {
         {
             match owner_setting(e) {
                 None => warn.push(format!(
-                    "Arenas:OwnerSettings entry {e:?} is not section:key int <min> <max> or text <max>: ignored"
+                    "Arenas:OwnerSettings entry {e:?} is not section:key int <min> <max>, text <max>, bool or choice <a|b|...>: ignored"
                 )),
                 Some(s) if super::ops::denied(&s.section, &s.key) => warn.push(format!(
                     "Arenas:OwnerSettings entry {e:?} is a setting the link never touches: ignored"
@@ -265,14 +318,54 @@ impl OwnerPolicy {
         )
     }
 
+    /// Reads the owner setting text (zone-link 0.14.0): `entries` are the
+    /// keys and values of `[OwnerSettingText]`, each key
+    /// `<section>.<key>.<Label|Help|Group>`. Returns a warning for each one
+    /// the zone ignores.
+    pub fn read_text<'a>(
+        &mut self,
+        entries: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Vec<String> {
+        let mut warn = Vec::new();
+        for (k, v) in entries {
+            let parts: Vec<&str> = k.split('.').collect();
+            let v = v.trim();
+            let Some(s) = (parts.len() == 3)
+                .then(|| self.settings.iter_mut().find(|s| s.is(parts[0], parts[1])))
+                .flatten()
+            else {
+                warn.push(format!(
+                    "OwnerSettingText:{k} is not <section>.<key>.<Label|Help|Group> of an owner setting: ignored"
+                ));
+                continue;
+            };
+            let (slot, max) = match parts[2].to_ascii_lowercase().as_str() {
+                "label" => (&mut s.label, 40),
+                "help" => (&mut s.help, 300),
+                "group" => (&mut s.group, 32),
+                _ => {
+                    warn.push(format!(
+                        "OwnerSettingText:{k} ends in neither Label, Help nor Group: ignored"
+                    ));
+                    continue;
+                }
+            };
+            let n = v.chars().count();
+            if !(1..=max).contains(&n) || v.chars().any(char::is_control) {
+                warn.push(format!(
+                    "OwnerSettingText:{k} is not 1 to {max} characters without control characters: ignored"
+                ));
+                continue;
+            }
+            *slot = Some(v.to_owned());
+        }
+        warn
+    }
+
     /// The members `zone_info`'s `arenas` gains.
     pub fn report(&self, into: &mut Value) {
         into["owner_writes"] = json!(self.writes);
-        into["owner_settings"] = self
-            .settings
-            .iter()
-            .map(|s| json!({"section": s.section, "key": s.key, "type": s.ty.json()}))
-            .collect();
+        into["owner_settings"] = self.settings.iter().map(|s| s.json(None)).collect();
         into["writes_per_minute"] = self.writes_per_minute.into();
         into["map_max_bytes"] = self.map_max_bytes.into();
         into["files_max"] = self.files_max.into();
@@ -586,7 +679,7 @@ pub enum Begun {
 /// The args each op takes: (name, required).
 fn takes(op: &str) -> &'static [(&'static str, bool)] {
     match op {
-        "set_arena_settings" => &[("name", true), ("changes", true)],
+        "set_arena_settings" => &[("name", true), ("changes", true), ("dry_run", false)],
         "set_arena_map" | "add_arena_file" => &[
             ("name", true),
             ("file", true),
@@ -610,6 +703,8 @@ fn is_sha(s: &str) -> bool {
 struct Args {
     name: String,
     changes: Vec<(String, String, Option<String>)>,
+    /// `set_arena_settings`' `dry_run` (zone-link 0.14.0).
+    dry_run: bool,
     file: Option<String>,
     url: Option<String>,
     sha256: Option<String>,
@@ -656,6 +751,10 @@ fn parse_args(op: &str, args: &Map<String, Value>) -> Option<Args> {
             changes.push((section.to_owned(), key.to_owned(), value));
         }
     }
+    let dry_run = match args.get("dry_run") {
+        None => false,
+        Some(v) => v.as_bool()?,
+    };
     let ext = if op == "set_arena_map" { "lvl" } else { "lvz" };
     let file = match args.get("file") {
         None => None,
@@ -698,6 +797,7 @@ fn parse_args(op: &str, args: &Map<String, Value>) -> Option<Args> {
     Some(Args {
         name,
         changes,
+        dry_run,
         file,
         url,
         sha256,
@@ -724,7 +824,7 @@ pub fn content_json(
                 .iter()
                 .find(|(sec, key, _)| s.is(sec, key))
                 .map(|(_, _, v)| v.clone());
-            json!({"section": s.section, "key": s.key, "type": s.ty.json(), "value": value})
+            s.json(Some(value))
         })
         .collect();
     json!({
@@ -736,6 +836,40 @@ pub fn content_json(
         "pack": c.owner_pack.as_ref().map(PackInfo::json),
         "features": features,
     })
+}
+
+/// `set_arena_settings`' answer with `dry_run` (zone-link 0.14.0): each
+/// change that would be made and differs from the arena's own value, and
+/// each refused one, with every change checked.
+fn dry_run(
+    policy: &OwnerPolicy,
+    name: &str,
+    changes: &[(String, String, Option<String>)],
+    c: Option<&Content>,
+) -> Value {
+    let mut made = Vec::new();
+    let mut refused = Vec::new();
+    for (section, key, value) in changes {
+        let refuse = |code: &str| json!({"section": section, "key": key, "code": code});
+        let Some(s) = policy.setting(section, key) else {
+            refused.push(refuse("forbidden"));
+            continue;
+        };
+        if value.as_deref().is_some_and(|v| !s.ty.fits(v)) {
+            refused.push(refuse("bad_value"));
+            continue;
+        }
+        let from = c.and_then(|c| {
+            c.settings
+                .iter()
+                .find(|(sec, k, _)| s.is(sec, k))
+                .map(|(_, _, v)| v.clone())
+        });
+        if from != *value {
+            made.push(json!({"section": s.section, "key": s.key, "from": from, "to": value}));
+        }
+    }
+    json!({"arena": name, "dry_run": true, "changes": made, "refused": refused})
 }
 
 /// The kind of owner write an op is (`None` for `arena_content`).
@@ -812,6 +946,8 @@ pub fn begin(
     let mut changes = Vec::new();
     for (section, key, value) in &a.changes {
         match policy.setting(section, key) {
+            // a dry run refuses the row rather than the request
+            None if a.dry_run => {}
             None => {
                 return done(err(
                     "forbidden",
@@ -837,6 +973,15 @@ pub fn begin(
     // 1. the record is active
     if record.state != State::Active {
         return done(err("wrong_state", "Only an active arena can be changed."));
+    }
+    // a dry run (0.14.0) stops here: not begun, not counted, nothing changed
+    if a.dry_run {
+        let ok = dry_run(policy, &a.name, &a.changes, world.content(&a.name).as_ref());
+        return Begun::Done(Frame::Res {
+            id: id.to_owned(),
+            ok: ok.as_object().cloned(),
+            error: None,
+        });
     }
     // 2. the per-minute limit; the write is begun once it passes
     let now = world.now();
@@ -1518,6 +1663,31 @@ mod tests {
         assert_eq!(p.writes, ["settings", "map", "pack"]);
         assert_eq!(p.settings.len(), 2);
         assert_eq!(warn.len(), 6, "{warn:?}");
+    }
+
+    #[test]
+    fn bool_choice_and_their_words() {
+        let (mut p, warn) = OwnerPolicy::from_settings(|k| {
+            (k == "OwnerSettings").then(|| {
+                "Flag:Drop bool, Soccer:Mode choice 0|1|2, Misc:A bool 1, Misc:B choice x, Misc:C choice a|A".into()
+            })
+        });
+        assert_eq!(p.settings.len(), 3, "a|A are two options");
+        assert_eq!(warn.len(), 2, "{warn:?}");
+        assert!(p.settings[0].ty.fits("1") && !p.settings[0].ty.fits("true"));
+        assert!(p.settings[1].ty.fits("2") && !p.settings[1].ty.fits("3"));
+        let warn = p.read_text([
+            ("flag.drop.LABEL", "  Drop flags  "),
+            ("Soccer.Mode.Group", "Scoring"),
+            ("Soccer.Mode.Title", "x"),
+            ("Misc.Other.Label", "x"),
+            ("Flag.Drop", "x"),
+            ("Flag.Drop.Help", ""),
+        ]);
+        assert_eq!(warn.len(), 4, "{warn:?}");
+        assert_eq!(p.settings[0].label.as_deref(), Some("Drop flags"));
+        assert_eq!(p.settings[1].group.as_deref(), Some("Scoring"));
+        assert_eq!(p.settings[0].help, None);
     }
 
     #[test]
