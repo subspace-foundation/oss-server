@@ -1,0 +1,141 @@
+id = "base-duel"
+name = "Base duel"
+version = "0.1.0"
+# An owner's spawn or win point drawn as a rectangle (API 0.9.0) reaches the module as a region
+# named "base-duel:SpawnA", "base-duel:GoalB" and so on, which it reads like any other region.
+api = "0.9.0"
+summary = "Two teams start in their own bases: break into the other base, or wipe the other team out, to win the round."
+
+# ---- Map ----
+
+[[setting]]
+key = "SpawnA"
+type = "region"
+label = "First team's spawn"
+help = "Where the first team starts each round, and comes back after a death when respawn is on."
+group = "Map"
+
+[[setting]]
+key = "SpawnB"
+type = "region"
+label = "Second team's spawn"
+help = "Where the second team starts each round, and comes back after a death when respawn is on."
+group = "Map"
+
+[[setting]]
+key = "GoalA"
+type = "region"
+label = "First team's win point"
+help = "At the second team's base: the first team wins the round when one of its pilots reaches it. A region, a safe zone or a single tile."
+group = "Map"
+default = "base-duel:SpawnB"
+
+[[setting]]
+key = "GoalB"
+type = "region"
+label = "Second team's win point"
+help = "At the first team's base: the second team wins the round when one of its pilots reaches it. A region, a safe zone or a single tile."
+group = "Map"
+default = "base-duel:SpawnA"
+
+[[setting]]
+key = "WinBy"
+type = "choice"
+label = "Reaching the win point"
+help = "touch: being anywhere in it wins. flag: a flag of the defending team stands at its centre (a flag spot's tile), and touching the flag wins."
+group = "Map"
+choices = ["touch", "flag"]
+default = "touch"
+
+# ---- Teams ----
+
+[[setting]]
+key = "TeamA"
+type = "freq"
+label = "First team's frequency"
+group = "Teams"
+default = 0
+
+[[setting]]
+key = "TeamB"
+type = "freq"
+label = "Second team's frequency"
+group = "Teams"
+default = 1
+
+[[setting]]
+key = "NameA"
+type = "text"
+label = "First team's name"
+group = "Teams"
+max = 16
+default = "Red"
+
+[[setting]]
+key = "NameB"
+type = "text"
+label = "Second team's name"
+group = "Teams"
+max = 16
+default = "Blue"
+
+# ---- Rules ----
+
+[[setting]]
+key = "Respawn"
+type = "bool"
+label = "Respawn"
+help = "On: dead pilots come back at their spawn, and only the win point ends a round. Off: a dead pilot sits out the round, and a team with no pilot left loses it."
+group = "Rules"
+default = true
+
+[[setting]]
+key = "WinsNeeded"
+type = "int"
+label = "Round wins for the match"
+help = "The first team to win this many rounds wins the match (3 is best of five); then the score starts again."
+group = "Rules"
+min = 1
+max = 9
+default = 2
+
+[[setting]]
+key = "RoundSecs"
+type = "int"
+label = "Round length"
+group = "Rules"
+unit = "seconds"
+min = 30
+max = 3600
+default = 300
+
+[[setting]]
+key = "TimeUp"
+type = "choice"
+label = "When time runs out"
+help = "draw: nobody wins the round. ground: the team with a pilot closest to its win point wins it; level is a draw."
+group = "Rules"
+choices = ["draw", "ground"]
+default = "draw"
+
+[[setting]]
+key = "CountdownSecs"
+type = "int"
+label = "Countdown"
+help = "Both teams wait at their spawns this long before a round starts."
+group = "Rules"
+unit = "seconds"
+min = 1
+max = 30
+default = 5
+
+[[setting]]
+key = "OverSecs"
+type = "int"
+label = "Pause between rounds"
+group = "Rules"
+unit = "seconds"
+min = 1
+max = 60
+default = 8
+advanced = true
