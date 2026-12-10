@@ -285,8 +285,10 @@ Shop = 0          ; default 1
 With `Shop = 0` the arena keeps wallets, `INVENTORY`, `REWARD`, item effects
 and `?money`, but `items` sends no `CATALOG` or cooldowns, answers no
 `CATALOG_REQ`, `BUY`, `SELL` or `USE`, and adds none of `?buy`, `?sell`,
-`?use`, `?shop`, `?iteminfo` and `?shipitems`, so a module may add them. The
-commands are decided when `items` attaches to the arena.
+`?use`, `?shop`, `?iteminfo` and `?shipitems`, so a module may add them. It
+follows the arena's settings live: a reload that changes `Shop` turns the
+native shop's commands and requests off or on at once.
+[`examples/lua/shop`](../examples/lua/shop/README.md) is such a module.
 
 `pstore.get(pid, key)` and `pstore.set(pid, key, value)` keep up to 4 KiB of
 strings (any bytes) per player and module, keyed by the player's name, in the persist
@@ -313,10 +315,19 @@ streaks and pays a bonus through the ledger (`wallet.credit`, API 0.6): the
 smallest example of a module that pays players. It needs the arena's shop
 (`items`) and a `[Ledger.streaks]` section giving it access.
 
+[`examples/lua/shop`](../examples/lua/shop/README.md) runs the `example.shop`
+pack's shop on the ledger (API 0.7) in an arena with `[Items] Shop = 0`: it
+sends the catalogue with `server.send_large`, checks `BUY` and `SELL` in the
+shop page's order and applies each as one `ledger.transact`, and adds `?shop`,
+`?buy` and `?sell` for players without the pack. Its catalogue is a Lua file
+(`scripts/catalog.lua`) naming the zone's items by key. The init zone has it
+in `lua/shop`, switched off.
+
 ## Tests
 
 `crates/oss-server/tests/lua_vectors.rs` runs the spec's conformance vectors
 for the server API, and `crates/oss-server/tests/gamehud_vectors.rs` those of
 the game HUD messages. `crates/oss-server/tests/lua_zone.rs` runs modules in a
 test zone, and `crates/oss-server/tests/lua_ledger.rs` a module using the
-ledger and per-player data.
+ledger and per-player data. `crates/oss-server/tests/lua_shop.rs` runs the
+shop example against the shop pack's messages.
