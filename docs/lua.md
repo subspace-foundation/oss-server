@@ -379,8 +379,15 @@ keeps each player's duel record (`?duelstats`). Its spawns are `region`
 settings too. It was called `lives-duel`; that name still works as a
 queue's `Mode` and in `mm.play`.
 
-No arena runs `ctf`, `hold-base` or `duel` by default; name one in an
-arena's `[Lua] Modules`.
+[`examples/lua/base-duel`](../examples/lua/base-duel/README.md) is base
+duel: two teams start in their own bases, and a team wins the round by
+reaching its win point at the other base (or touching the defenders' flag
+there) or, with respawn off, by wiping the other team out. Its spawns and
+win points are `region` settings, so a map's regions, flag spots or an
+owner's rectangles all work.
+
+No arena runs `ctf`, `hold-base`, `duel` or `base-duel` by default; name one
+in an arena's `[Lua] Modules`.
 
 [`examples/lua/streaks`](../examples/lua/streaks/README.md) announces kill
 streaks and pays a bonus through the ledger (`wallet.credit`, API 0.6): the
