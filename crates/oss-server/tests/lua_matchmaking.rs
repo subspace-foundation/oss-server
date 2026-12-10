@@ -35,7 +35,8 @@ CountdownSeconds = 2\nReturnSeconds = 5\nSubPrioritySeconds = 0\n\
 [Queue.tv]\nTeams = 2\nTeamSize = 1\nArena = duel\nMode = team_versus\nTimeLimitSeconds = 60\n";
 
 const GROUPDEF: &str = "[default]\ncmd_go = 1\ncmd_next = 1\ncmd_cancel = 1\n\
-cmd_ready = 1\ncmd_return = 1\ncmd_sub = 1\ncmd_requestsub = 1\ncmd_luareload = 1\n";
+cmd_ready = 1\ncmd_return = 1\ncmd_sub = 1\ncmd_requestsub = 1\ncmd_luareload = 1\n\
+cmd_win = 1\n";
 
 const MANIFEST: &str = "id = \"duelmode\"\nname = \"Duel mode\"\nversion = \"1.0.0\"\n\
 api = \"0.8.0\"\nuses = [\"matchmaking\"]\n";
@@ -525,4 +526,72 @@ fn mm_calls_from_on_start_and_on_end() {
         "{prints:?}"
     );
     assert!(module_state(&h.zone, h.arena(a), "duelmode").is_some_and(|s| s.running));
+}
+
+/// A mode that finishes its match from a timer (when `timer` is true), an
+/// event (`gg` in chat) or a command (`?win`), printing how and what
+/// `mm.finish` answered, and printing `on_end`.
+fn finisher(timer: bool) -> String {
+    format!(
+        "local cur
+local function win(how)
+  if cur then
+    local id = cur
+    cur = nil
+    print(how, mm.finish(id, 100, 'decided'))
+  end
+end
+mm.play('lua_duel', {{
+  on_start = function(m)
+    cur = m.id
+    if {timer} then timer.after(2500, function() win('timer') end) end
+  end,
+  on_end = function(id, winner, reason) print('end', id, winner, reason) end,
+}})
+on('chat.message', function(p, kind, text) if text == 'gg' then win('event') end end)
+command.add('win', 'Finishes the match', function() win('command') end)"
+    )
+}
+
+/// `on_end` ran once, right after the call that finished the match (the
+/// print of `how`), and the match is over with that result.
+fn ended_at_once(h: &mut H, a: PlayerId, b: PlayerId, id: MatchId, how: &str) {
+    let prints = h.prints(a);
+    let at = prints
+        .iter()
+        .position(|p| p == &format!("{how}\ttrue"))
+        .unwrap_or_else(|| panic!("no {how} finish: {prints:?}"));
+    let end = format!("end\t{id}\t100\tdecided");
+    assert_eq!(prints.get(at + 1), Some(&end), "{prints:?}");
+    assert_eq!(count(&prints, &end), 1, "{prints:?}");
+    let r = h.result(a, b, id);
+    assert_eq!((r.winner, r.reason), (Some(100), EndReason::Decided));
+}
+
+#[test]
+fn mm_finish_from_a_timer_runs_on_end_once_the_timer_returns() {
+    let mut h = H::new(&finisher(true));
+    let (a, b, id) = h.duel();
+    assert!(
+        !h.prints(a).iter().any(|p| p.starts_with("timer")),
+        "not yet"
+    );
+    h.seconds(3);
+    ended_at_once(&mut h, a, b, id, "timer");
+}
+
+#[test]
+fn mm_finish_from_an_event_runs_on_end_once_the_handler_returns() {
+    let mut h = H::new(&finisher(false));
+    let (a, b, id) = h.duel();
+    h.say(a, "gg");
+    ended_at_once(&mut h, a, b, id, "event");
+}
+
+#[test]
+fn mm_finish_from_a_command_runs_on_end_once_it_returns() {
+    let mut h = H::new(&finisher(false));
+    let (a, b, id) = h.duel();
+    h.say(b, "?win");
+    ended_at_once(&mut h, a, b, id, "command");
 }
