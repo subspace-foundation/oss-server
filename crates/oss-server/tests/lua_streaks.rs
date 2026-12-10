@@ -15,6 +15,7 @@ use oss_proto::ext::shop::{self, ShopMessage};
 use oss_proto::ext::{self, Capabilities, Caps, Frame, Message, PackEntry, Via};
 use oss_proto::s2c::{self, S2CChat};
 use oss_proto::wire::FixedStr;
+use oss_server::lua::host::module_state;
 use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::core as core_mod;
 use oss_server::modules::{items, pack_archive};
@@ -124,6 +125,10 @@ fn temp_zone() -> TempDir {
                 "[Ledger]\nMoneyPerCall = 100\n",
             )
             .into(),
+        ),
+        (
+            "arenas/negative/arena.conf",
+            arena(true, "Thresholds = 1 2\nMoney = 10 10\nExp = 1 -5\n", "").into(),
         ),
         ("packs/example.shop-1.0.0.zip", ARCHIVE.clone()),
         ("lua/streaks/main.lua", MAIN.into()),
@@ -493,4 +498,59 @@ fn a_bonus_over_the_cap_is_refused_and_the_streak_still_announced() {
         !got.shop.iter().any(|m| matches!(m, ShopMessage::Reward(_))),
         "{got:?}"
     );
+}
+
+#[test]
+fn a_negative_bonus_stops_the_module_with_a_clear_error() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let a = h.join("alpha", false, Some("negative"), 0);
+    let arena = h.zone.players.get(a).and_then(|p| p.arena).expect("arena");
+    let state = module_state(&h.zone, arena, "streaks").expect("started");
+    assert!(!state.running, "{state:?}");
+    let e = state.last_error.expect("an error");
+    assert!(
+        e.contains("Exp entry 2 is -5") && e.contains("taking experience away isn't supported"),
+        "{e}"
+    );
+}
+
+/// The init zone (`--init-zone`) writes the module's files but turns it on
+/// nowhere: no `[Lua] Modules` line in any of its configuration names it.
+#[test]
+fn the_init_zone_ships_streaks_switched_off() {
+    use oss_server::default_zone::FILES;
+    use oss_server::lua::host::parse_modules;
+    let names: Vec<&str> = FILES.iter().map(|(p, _)| *p).collect();
+    for f in [
+        "lua/streaks/main.lua",
+        "lua/streaks/module.toml",
+        "lua/streaks/README.md",
+    ] {
+        assert!(names.contains(&f), "{f} is written");
+    }
+    for (path, data) in FILES.iter().filter(|(p, _)| p.ends_with(".conf")) {
+        let text = String::from_utf8_lossy(data);
+        let mut section = String::new();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with(';') || line.starts_with('#') {
+                continue;
+            }
+            if let Some(s) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                section = s.trim().to_ascii_lowercase();
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            if section == "lua" && key.trim().eq_ignore_ascii_case("modules") {
+                let value = value.split(';').next().unwrap_or("");
+                assert!(
+                    !parse_modules(value).contains_key("streaks"),
+                    "{path} turns streaks on: {line}"
+                );
+            }
+        }
+    }
 }

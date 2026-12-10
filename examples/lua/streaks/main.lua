@@ -3,7 +3,9 @@
 -- 0.5).
 --
 -- A kill adds one to the killer's streak when the victim is on another
--- team and at least MinPlayers players are in ships in the arena. A streak
+-- team and at least MinPlayers players are in ships in the arena. Bots
+-- (fake players) count like anyone else until lua-server-api 0.6 says which
+-- players are bots (subspace-foundation/subspace-extensions#110). A streak
 -- ends, back to 0, when its owner dies, leaves the arena or goes to
 -- spectator. Streaks are kept in memory only: a reload or a reconnect
 -- starts from 0.
@@ -35,13 +37,23 @@ end
 
 -- The settings, read once: streak counts ascending, each with its bonus.
 -- The n-th Money and Exp entries go with the n-th Thresholds entry, even
--- one that isn't a count; entries that aren't whole numbers of 0 or more
--- pay nothing. A repeated count is kept once (the first).
+-- one that isn't a count; a missing entry pays nothing. A repeated count is
+-- kept once (the first). A bonus entry that isn't a whole number of 0 or
+-- more stops the module with an error saying which: the ledger only pays,
+-- so taking money or experience away isn't supported.
 local function read()
   local money, exp = entries(settings.Money), entries(settings.Exp)
+  for key, list in pairs({ Money = money, Exp = exp }) do
+    for i, e in ipairs(list) do
+      local n = whole(e)
+      if not n or n < 0 then
+        error(key .. ' entry ' .. i .. ' is ' .. e .. ': a bonus is a whole number of 0 or more'
+          .. ' (taking ' .. (key == 'Exp' and 'experience' or 'money') .. " away isn't supported)", 0)
+      end
+    end
+  end
   local function amount(list, i)
-    local n = whole(list[i])
-    return (n and n > 0) and n or 0
+    return whole(list[i]) or 0
   end
   local rows, seen = {}, {}
   for i, e in ipairs(entries(settings.Thresholds)) do
@@ -111,6 +123,9 @@ on('player.kill', function(killer, killed)
   if END_ANNOUNCE > 0 and ended >= END_ANNOUNCE and killer.pid ~= killed.pid then
     server.arena_message(killer.name .. ' ended ' .. killed.name .. "'s " .. ended .. '-kill streak.')
   end
+  -- TODO(subspace-foundation/subspace-extensions#110): with lua-server-api
+  -- 0.6, skip kills of or by bots (`killer.bot`, `killed.bot`) and leave
+  -- bots out of in_ships().
   if killer.pid == killed.pid or killer.freq == killed.freq or in_ships() < MIN_PLAYERS then
     return
   end

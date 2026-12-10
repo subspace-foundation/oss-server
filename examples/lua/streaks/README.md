@@ -10,6 +10,10 @@ counts, and pays a bonus into the player's wallet through the ledger
   arena. A streak ends, back to 0, when its owner dies, leaves the arena or
   goes to spectator. Streaks are kept in memory only, so a reload or a
   reconnect starts from 0.
+- **Bots count.** lua-server-api 0.5 doesn't say which players are bots
+  (fake players), so this module counts bot kills, and bots in ships count
+  toward `MinPlayers`, until lua-server-api 0.6 adds that
+  (subspace-foundation/subspace-extensions#110).
 - **Announcements.** Reaching a streak count announces "`<name>` is on a
   `<n>`-kill streak!" to the arena. Past the last count, with `Repeat` set,
   every `Repeat` more kills announce again. With `EndAnnounce` set, the
@@ -46,8 +50,11 @@ MinPlayers = 2             ; players in ships needed for a kill to count
 
 `Thresholds` may be in any order, and entries that aren't whole numbers
 above 0 are skipped. The n-th `Money` and `Exp` entries go with the n-th
-`Thresholds` entry. A missing entry, or one that isn't a whole number of 0
-or more, pays nothing.
+`Thresholds` entry, and a missing entry pays nothing. `Money` and `Exp`
+entries are whole numbers of 0 or more: the ledger only pays, so taking
+money or experience away isn't supported. A negative or non-numeric entry
+stops the module when it loads, and `?luastatus` shows the error naming
+the entry.
 
 ## Tests
 
