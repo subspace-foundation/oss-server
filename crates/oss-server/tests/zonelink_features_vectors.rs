@@ -242,6 +242,14 @@ fn zone_dir(i: &Value) -> TempDir {
     if !arenas.is_empty() {
         global += &format!("[Arenas]\n{arenas}");
     }
+    // the zone's own pack list (zone-link 0.17.0, One pack per id)
+    if let Some(p) = i.get("zone_packs") {
+        global += &format!(
+            "[Packs]\nRequired = {}\nOptional = {}\n",
+            strings(&p["required"]).join(", "),
+            strings(&p["optional"]).join(", ")
+        );
+    }
     if let Some(r) = i.get("records") {
         let log = i.get("log").cloned().unwrap_or(json!([]));
         w(
@@ -1221,6 +1229,14 @@ fn comod_feature_vectors() {
         .filter(|c| c["input"].get("installed").is_some())
         .collect();
     run_all(cases, 1);
+}
+
+/// zone-link 0.17.0, One pack per id: a feature whose pack the zone's own
+/// `[Packs]` has at another version is refused (`pack_conflict`); the same
+/// version, or other ids, install.
+#[test]
+fn one_pack_vectors() {
+    run_all(load("one-pack"), 4);
 }
 
 fn run_all(cases: Vec<Value>, count: usize) {

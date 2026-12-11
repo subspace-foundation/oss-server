@@ -1,0 +1,946 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "zone-link",
+  "spec_version": "0.17.0",
+  "description": "One pack per id: a feature whose pack the zone's own pack list has at another version is refused with pack_conflict at checking; the same version, or other ids, install.",
+  "cases": [
+    {
+      "id": "install-pack-zone-optional-other-version",
+      "description": "The zone's own list offers example.beacon-hud 0.1.0 as Optional and the feature ships 0.2.0: pack_conflict at checking, nothing installed.",
+      "section": "one-pack-per-id",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/beacon-run-0.2.0.feature.zip": {
+            "archive_file": "zone-link/beacon-run-0.2.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-run-0.3.0.feature.zip": {
+            "archive_file": "zone-link/beacon-run-0.3.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-run-0.3.0-b.feature.zip": {
+            "archive_file": "zone-link/beacon-run-0.3.0-new-module.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-stats-1.0.0.feature.zip": {
+            "archive_file": "zone-link/beacon-stats-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-voice-1.0.0.feature.zip": {
+            "archive_file": "zone-link/beacon-voice-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/broken.feature.zip": {
+            "archive_file": "feature-bundle/pack-hash.feature.zip"
+          }
+        },
+        "keys": [
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601"
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "install_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.beacon-run",
+            "version": "0.2.0",
+            "url": "https://subspacefoundation.com/features/beacon-run-0.2.0.feature.zip",
+            "sha256": "4aa3282598d58928ec879caa9dd6bdc72b127de58de2946e7fcc0b1862cea510",
+            "signature": "feature-bundle-signature 1\nkey 5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601\nsig e6b95fd04ee7cc774ae4e0c6a8b5af77b9530c90bfd62dd4e57b1421d926d98438cc84da6340eec884b8afb9e518e9b341d0132961c28adfa7dcee4f2b340c03\n",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "Goal": "goal_a",
+              "RoundSecs": "240"
+            }
+          }
+        },
+        "zone_packs": {
+          "required": [],
+          "optional": [
+            "example.beacon-hud 0.1.0"
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "fetching"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "checking"
+            },
+            {
+              "type": "res",
+              "id": "r1",
+              "error": {
+                "code": "pack_conflict",
+                "message": "",
+                "stage": "checking",
+                "rolled_back": false
+              }
+            }
+          ],
+          "after": {
+            "features": [],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "install_feature",
+                "id": "example.beacon-run",
+                "from": null,
+                "to": "0.2.0",
+                "sha256": "4aa3282598d58928ec879caa9dd6bdc72b127de58de2946e7fcc0b1862cea510",
+                "result": "pack_conflict"
+              }
+            ]
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "install-pack-zone-required-other-version",
+      "description": "The same with example.beacon-hud 0.1.0 under Required: pack_conflict.",
+      "section": "one-pack-per-id",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/beacon-run-0.2.0.feature.zip": {
+            "archive_file": "zone-link/beacon-run-0.2.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-run-0.3.0.feature.zip": {
+            "archive_file": "zone-link/beacon-run-0.3.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-run-0.3.0-b.feature.zip": {
+            "archive_file": "zone-link/beacon-run-0.3.0-new-module.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-stats-1.0.0.feature.zip": {
+            "archive_file": "zone-link/beacon-stats-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-voice-1.0.0.feature.zip": {
+            "archive_file": "zone-link/beacon-voice-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/broken.feature.zip": {
+            "archive_file": "feature-bundle/pack-hash.feature.zip"
+          }
+        },
+        "keys": [
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601"
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "install_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.beacon-run",
+            "version": "0.2.0",
+            "url": "https://subspacefoundation.com/features/beacon-run-0.2.0.feature.zip",
+            "sha256": "4aa3282598d58928ec879caa9dd6bdc72b127de58de2946e7fcc0b1862cea510",
+            "signature": "feature-bundle-signature 1\nkey 5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601\nsig e6b95fd04ee7cc774ae4e0c6a8b5af77b9530c90bfd62dd4e57b1421d926d98438cc84da6340eec884b8afb9e518e9b341d0132961c28adfa7dcee4f2b340c03\n",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "Goal": "goal_a",
+              "RoundSecs": "240"
+            }
+          }
+        },
+        "zone_packs": {
+          "required": [
+            "example.beacon-hud 0.1.0"
+          ],
+          "optional": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "fetching"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "checking"
+            },
+            {
+              "type": "res",
+              "id": "r1",
+              "error": {
+                "code": "pack_conflict",
+                "message": "",
+                "stage": "checking",
+                "rolled_back": false
+              }
+            }
+          ],
+          "after": {
+            "features": [],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "install_feature",
+                "id": "example.beacon-run",
+                "from": null,
+                "to": "0.2.0",
+                "sha256": "4aa3282598d58928ec879caa9dd6bdc72b127de58de2946e7fcc0b1862cea510",
+                "result": "pack_conflict"
+              }
+            ]
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "install-pack-zone-same-version",
+      "description": "The zone's own list offers example.beacon-hud 0.2.0, the version the feature ships: no conflict, it installs as without the entry.",
+      "section": "one-pack-per-id",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/beacon-run-0.2.0.feature.zip": {
+            "archive_file": "zone-link/beacon-run-0.2.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-run-0.3.0.feature.zip": {
+            "archive_file": "zone-link/beacon-run-0.3.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-run-0.3.0-b.feature.zip": {
+            "archive_file": "zone-link/beacon-run-0.3.0-new-module.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-stats-1.0.0.feature.zip": {
+            "archive_file": "zone-link/beacon-stats-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-voice-1.0.0.feature.zip": {
+            "archive_file": "zone-link/beacon-voice-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/broken.feature.zip": {
+            "archive_file": "feature-bundle/pack-hash.feature.zip"
+          }
+        },
+        "keys": [
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601"
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "install_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.beacon-run",
+            "version": "0.2.0",
+            "url": "https://subspacefoundation.com/features/beacon-run-0.2.0.feature.zip",
+            "sha256": "4aa3282598d58928ec879caa9dd6bdc72b127de58de2946e7fcc0b1862cea510",
+            "signature": "feature-bundle-signature 1\nkey 5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601\nsig e6b95fd04ee7cc774ae4e0c6a8b5af77b9530c90bfd62dd4e57b1421d926d98438cc84da6340eec884b8afb9e518e9b341d0132961c28adfa7dcee4f2b340c03\n",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "Goal": "goal_a",
+              "RoundSecs": "240"
+            }
+          }
+        },
+        "zone_packs": {
+          "required": [],
+          "optional": [
+            "example.beacon-hud 0.2.0"
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "fetching"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "checking"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "installing"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "starting"
+            },
+            {
+              "type": "res",
+              "id": "r1",
+              "ok": {
+                "feature": {
+                  "id": "example.beacon-run",
+                  "version": "0.2.0",
+                  "sha256": "4aa3282598d58928ec879caa9dd6bdc72b127de58de2946e7fcc0b1862cea510",
+                  "name": "Beacon run",
+                  "module": "beacon_run",
+                  "pack": {
+                    "id": "example.beacon-hud",
+                    "version": "0.2.0",
+                    "sha256": "2841708d0324d4aff945900d0dc3345295624818fe4d7be06eae6a1f4b12fe35",
+                    "required": false
+                  },
+                  "scope": "arena",
+                  "arenas": [
+                    "duel"
+                  ],
+                  "uses": {
+                    "ledger": {
+                      "earn_per_player_hour": 500,
+                      "spend_per_player_hour": 0,
+                      "items": [],
+                      "items_per_player_hour": 0
+                    },
+                    "store": "module",
+                    "scope": [
+                      "zone",
+                      "arena"
+                    ]
+                  },
+                  "settings": {
+                    "duel": {
+                      "Goal": "goal_a",
+                      "RoundSecs": "240"
+                    }
+                  },
+                  "status": [
+                    {
+                      "arena": "duel",
+                      "state": "running",
+                      "error": null
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "after": {
+            "features": [
+              {
+                "id": "example.beacon-run",
+                "version": "0.2.0",
+                "sha256": "4aa3282598d58928ec879caa9dd6bdc72b127de58de2946e7fcc0b1862cea510",
+                "name": "Beacon run",
+                "module": "beacon_run",
+                "pack": {
+                  "id": "example.beacon-hud",
+                  "version": "0.2.0",
+                  "sha256": "2841708d0324d4aff945900d0dc3345295624818fe4d7be06eae6a1f4b12fe35",
+                  "required": false
+                },
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": {
+                    "earn_per_player_hour": 500,
+                    "spend_per_player_hour": 0,
+                    "items": [],
+                    "items_per_player_hour": 0
+                  },
+                  "store": "module",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {
+                    "Goal": "goal_a",
+                    "RoundSecs": "240"
+                  }
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "install_feature",
+                "id": "example.beacon-run",
+                "from": null,
+                "to": "0.2.0",
+                "sha256": "4aa3282598d58928ec879caa9dd6bdc72b127de58de2946e7fcc0b1862cea510",
+                "result": "done"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "install-pack-zone-other-id",
+      "description": "The zone's own list offers other packs only: no conflict.",
+      "section": "one-pack-per-id",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/beacon-run-0.2.0.feature.zip": {
+            "archive_file": "zone-link/beacon-run-0.2.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-run-0.3.0.feature.zip": {
+            "archive_file": "zone-link/beacon-run-0.3.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-run-0.3.0-b.feature.zip": {
+            "archive_file": "zone-link/beacon-run-0.3.0-new-module.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-stats-1.0.0.feature.zip": {
+            "archive_file": "zone-link/beacon-stats-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/beacon-voice-1.0.0.feature.zip": {
+            "archive_file": "zone-link/beacon-voice-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/broken.feature.zip": {
+            "archive_file": "feature-bundle/pack-hash.feature.zip"
+          }
+        },
+        "keys": [
+          "5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601"
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "install_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.beacon-run",
+            "version": "0.2.0",
+            "url": "https://subspacefoundation.com/features/beacon-run-0.2.0.feature.zip",
+            "sha256": "4aa3282598d58928ec879caa9dd6bdc72b127de58de2946e7fcc0b1862cea510",
+            "signature": "feature-bundle-signature 1\nkey 5e2e0aa6f5fa6cf91192bf0a45635bfbdc18ab607f28456c63e79ca7aa084601\nsig e6b95fd04ee7cc774ae4e0c6a8b5af77b9530c90bfd62dd4e57b1421d926d98438cc84da6340eec884b8afb9e518e9b341d0132961c28adfa7dcee4f2b340c03\n",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "Goal": "goal_a",
+              "RoundSecs": "240"
+            }
+          }
+        },
+        "zone_packs": {
+          "required": [
+            "example.voice-menu 1.0.0"
+          ],
+          "optional": [
+            "example.lights 0.1.0"
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "fetching"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "checking"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "installing"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "starting"
+            },
+            {
+              "type": "res",
+              "id": "r1",
+              "ok": {
+                "feature": {
+                  "id": "example.beacon-run",
+                  "version": "0.2.0",
+                  "sha256": "4aa3282598d58928ec879caa9dd6bdc72b127de58de2946e7fcc0b1862cea510",
+                  "name": "Beacon run",
+                  "module": "beacon_run",
+                  "pack": {
+                    "id": "example.beacon-hud",
+                    "version": "0.2.0",
+                    "sha256": "2841708d0324d4aff945900d0dc3345295624818fe4d7be06eae6a1f4b12fe35",
+                    "required": false
+                  },
+                  "scope": "arena",
+                  "arenas": [
+                    "duel"
+                  ],
+                  "uses": {
+                    "ledger": {
+                      "earn_per_player_hour": 500,
+                      "spend_per_player_hour": 0,
+                      "items": [],
+                      "items_per_player_hour": 0
+                    },
+                    "store": "module",
+                    "scope": [
+                      "zone",
+                      "arena"
+                    ]
+                  },
+                  "settings": {
+                    "duel": {
+                      "Goal": "goal_a",
+                      "RoundSecs": "240"
+                    }
+                  },
+                  "status": [
+                    {
+                      "arena": "duel",
+                      "state": "running",
+                      "error": null
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "after": {
+            "features": [
+              {
+                "id": "example.beacon-run",
+                "version": "0.2.0",
+                "sha256": "4aa3282598d58928ec879caa9dd6bdc72b127de58de2946e7fcc0b1862cea510",
+                "name": "Beacon run",
+                "module": "beacon_run",
+                "pack": {
+                  "id": "example.beacon-hud",
+                  "version": "0.2.0",
+                  "sha256": "2841708d0324d4aff945900d0dc3345295624818fe4d7be06eae6a1f4b12fe35",
+                  "required": false
+                },
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": {
+                    "earn_per_player_hour": 500,
+                    "spend_per_player_hour": 0,
+                    "items": [],
+                    "items_per_player_hour": 0
+                  },
+                  "store": "module",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {
+                    "Goal": "goal_a",
+                    "RoundSecs": "240"
+                  }
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ]
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "install_feature",
+                "id": "example.beacon-run",
+                "from": null,
+                "to": "0.2.0",
+                "sha256": "4aa3282598d58928ec879caa9dd6bdc72b127de58de2946e7fcc0b1862cea510",
+                "result": "done"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

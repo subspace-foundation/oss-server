@@ -671,6 +671,41 @@ fn owner_pack_clash(checked: &CheckedBundle) -> Result<(), OpError> {
     Ok(())
 }
 
+/// Checking step 2.3 (zone-link 0.17.0, one pack per id): the zone's own
+/// configuration, its global `[Packs]` without the store's lines, doesn't
+/// list the feature's pack id at another version (`pack_conflict`). A
+/// session's pack list can't lose the zone-wide one, and clients run every
+/// pack on it, so the feature's copy would run beside it. The same version
+/// is the archive the zone already serves, and the feature uses it.
+fn zone_pack_clash(zone: &Zone, checked: &CheckedBundle) -> Result<(), OpError> {
+    let Some(pack) = &checked.feature.pack else {
+        return Ok(());
+    };
+    let own = ConfigFile::load(&conf::Stripped(zone.cfg.source()), None, "global.conf");
+    let Some(g) = own else {
+        return Ok(());
+    };
+    for key in ["Required", "Optional"] {
+        for entry in g.get("Packs", key).unwrap_or("").split(',') {
+            let mut w = entry.split_whitespace();
+            if let (Some(id), Some(v)) = (w.next(), w.next())
+                && id == pack.id
+                && v != pack.version
+            {
+                return Err(OpError::new(
+                    "pack_conflict",
+                    Some("checking"),
+                    format!(
+                        "The zone already offers {id} {v} to every player ([Packs] {key} in global.conf), and this feature ships {id} {}; players would get both. Take {id} off the zone's [Packs] {key}, or install the feature version that ships {id} {v}.",
+                        pack.version
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `checking`, steps 1–5. `targets` gives the settings each target will
 /// have from the checked bundle (for an update, after migrating).
 #[allow(clippy::too_many_arguments)]
@@ -700,6 +735,7 @@ fn checking(
         ));
     }
     owner_pack_clash(&checked)?;
+    zone_pack_clash(zone, &checked)?;
     let scope_name = match scope {
         Scope::Zone => "zone",
         Scope::Arenas(_) => "arena",
@@ -2020,6 +2056,7 @@ pub fn owner_install(
         };
         if installed.is_none() {
             owner_pack_clash(&checked)?;
+            zone_pack_clash(zone, &checked)?;
         }
         let module = checked.module.as_ref().map(|m| &m.manifest);
         if installed.is_none() {
@@ -2356,6 +2393,33 @@ pub fn owner_entries(zone: &Zone, arena: &str) -> Vec<(Record, ArenaState)> {
             (r, st)
         })
         .collect()
+}
+
+/// The pack of the installed feature that runs `module` in `arena`: the Lua
+/// host's HUD messages go to it when neither the arena's `[Lua] HudPack` nor
+/// the module's manifest names a HUD pack (oss-server#264), so a mode's own
+/// HUD draws without either. A feature installed in the arena comes before
+/// one installed zone-wide; `None` for a module no installed feature with a
+/// pack carries, or when the records can't be read.
+pub fn module_pack(zone: &Zone, arena: &str, module: &str) -> Option<String> {
+    let records = store::read_records(&paths(zone)).ok()?;
+    let carries = |r: &&Record| {
+        r.pack.is_some()
+            && r.module
+                .as_deref()
+                .is_some_and(|m| m.eq_ignore_ascii_case(module))
+    };
+    let here = || {
+        records
+            .values()
+            .filter(carries)
+            .find(|r| r.arenas.iter().any(|a| a.eq_ignore_ascii_case(arena)))
+    };
+    let zone_wide = || records.values().filter(carries).find(|r| r.scope == "zone");
+    here()
+        .or_else(zone_wide)
+        .and_then(|r| r.pack.as_ref())
+        .map(|p| p.id.clone())
 }
 
 // ---- listing ---------------------------------------------------------------

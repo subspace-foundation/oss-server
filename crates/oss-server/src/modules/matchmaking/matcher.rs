@@ -669,35 +669,80 @@ fn report(f: &Failure<'_>) {
     }
 }
 
+/// Ends a book: hands its writer what it has room for, lets the writer
+/// store its queue (dropping it waits for that, up to the writer's
+/// shutdown limit), and returns the writes still waiting.
+fn retire(zone: &Zone, mut old: Book) -> Vec<Write> {
+    let now = zone.now();
+    let at = old.clock.0 + now.0.saturating_sub(old.clock.1.0) / TICKS_PER_SECOND;
+    flush_book(&mut old, at);
+    let left = std::mem::take(&mut old.pending);
+    drop(old);
+    left.into()
+}
+
+/// When the module unloads: ends the book, so its writer thread stops and
+/// the store's file is closed, and stores the writes that were still
+/// waiting straight in the store.
+pub(crate) fn uninstall(zone: &mut Zone) {
+    let Some(old) = zone.res.remove::<Book>() else {
+        return;
+    };
+    let left = retire(zone, old);
+    if left.is_empty() {
+        return;
+    }
+    match open_store(zone) {
+        Some(mut store) => apply(store.as_mut(), left),
+        None => tracing::error!(target: "matchmaking", writes = left.len(),
+            "the module unloaded with writes waiting, and the store can't be opened: they are not stored"),
+    }
+}
+
+/// Whether the module's ratings store is open in the zone: for tests.
+pub fn store_open(zone: &Zone) -> bool {
+    zone.res.get::<Book>().is_some()
+}
+
+/// The zone's store: SQLite in the zone's directory, or, for a zone with
+/// none, memory. `None` when the file can't be opened (logged).
+fn open_store(zone: &Zone) -> Option<Box<dyn Store>> {
+    let Some(d) = zone.dir.as_ref() else {
+        return Some(Box::new(MemoryStore::new()));
+    };
+    let rel = zone
+        .cfg
+        .global()
+        .get("Matchmaking", "Database")
+        .unwrap_or("data/matchmaking.db")
+        .to_owned();
+    let path = d.root().join(rel);
+    match SqliteStore::open(&path) {
+        Ok(s) => Some(Box::new(s)),
+        Err(e) => {
+            tracing::error!(target: "matchmaking", path = %path.display(), error = %e,
+                "can't open the matchmaking store; ratings and holds are kept in memory only");
+            None
+        }
+    }
+}
+
+fn apply(store: &mut dyn Store, writes: Vec<Write>) {
+    for w in writes {
+        if let Err(e) = w.apply(store) {
+            tracing::error!(target: "matchmaking", what = w.what(), error = %e, "write not stored");
+        }
+    }
+}
+
 /// Opens the store, applies `leftover` (writes an earlier load of the
 /// module never handed over), and reads what the game loop needs.
 fn open(zone: &Zone, now: u64, leftover: Vec<Write>) -> (Box<dyn Store>, Snapshot) {
     let since = now.saturating_sub(HOLD_WINDOW);
-    let mut store: Box<dyn Store> = match zone.dir.as_ref() {
-        Some(d) => {
-            let rel = zone
-                .cfg
-                .global()
-                .get("Matchmaking", "Database")
-                .unwrap_or("data/matchmaking.db")
-                .to_owned();
-            let path = d.root().join(rel);
-            match SqliteStore::open(&path) {
-                Ok(s) => Box::new(s),
-                Err(e) => {
-                    tracing::error!(target: "matchmaking", path = %path.display(), error = %e,
-                        "can't open the matchmaking store; ratings and holds are kept in memory only");
-                    return (Box::new(MemoryStore::new()), Snapshot::default());
-                }
-            }
-        }
-        None => Box::new(MemoryStore::new()),
+    let Some(mut store) = open_store(zone) else {
+        return (Box::new(MemoryStore::new()), Snapshot::default());
     };
-    for w in leftover {
-        if let Err(e) = w.apply(store.as_mut()) {
-            tracing::error!(target: "matchmaking", what = w.what(), error = %e, "write not stored");
-        }
-    }
+    apply(store.as_mut(), leftover);
     match store.snapshot(since) {
         Ok(snap) => (store, snap),
         Err(e) => {
@@ -1108,20 +1153,12 @@ pub(crate) fn install(zone: &mut Zone, me: Owner) {
         zone,
         Arc::new(RatingMatcher::new(f64::from(gap), f64::from(per_second))),
     );
-    // an earlier load's book: hand over what it can, let its writer store
-    // its queue (dropping it waits for that), and keep what's left, so the
-    // snapshot below sees every write
-    let leftover: Vec<Write> = match zone.res.remove::<Book>() {
-        Some(mut old) => {
-            let now = zone.now();
-            let at = old.clock.0 + now.0.saturating_sub(old.clock.1.0) / TICKS_PER_SECOND;
-            flush_book(&mut old, at);
-            let left = std::mem::take(&mut old.pending);
-            drop(old);
-            left.into()
-        }
-        None => Vec::new(),
-    };
+    // an earlier load's book, if `uninstall` didn't end it: its writes
+    // are handed over first, so the snapshot below sees every one
+    let leftover = zone
+        .res
+        .remove::<Book>()
+        .map_or_else(Vec::new, |old| retire(zone, old));
     let now_unix = wall_unix();
     let (store, snap) = open(zone, now_unix, leftover);
     let mut book = Book {
