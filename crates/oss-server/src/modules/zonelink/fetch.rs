@@ -4,6 +4,12 @@
 //! PKI, at most [`MAX_REDIRECTS`] redirects, each to a listed origin,
 //! status 200 only, within a time and a size ([`Limits`]). A body over the
 //! size is refused as it is read, never held whole.
+//!
+//! A listed `http://` origin is always a loopback one (`localhost`,
+//! `127.0.0.1` or `[::1]`, see [`origin`]): it is fetched in plain TCP from
+//! that address on this machine, never through DNS, with the same redirect,
+//! time and size rules. Being local earns it no trust: what it serves is
+//! checked like anything else.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -86,7 +92,13 @@ pub trait Fetch: Send + Sync {
     }
 }
 
-/// The fetcher the zone uses: HTTPS to the web.
+/// A connection a fetch reads from: TLS, or plain TCP to a loopback
+/// address.
+trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+
+/// The fetcher the zone uses: HTTPS to the web, and plain HTTP to a
+/// loopback source.
 pub struct Https;
 
 impl Fetch for Https {
@@ -100,17 +112,23 @@ impl Fetch for Https {
                 Ok(c) => tokio_rustls::TlsConnector::from(Arc::new(c)),
                 Err(e) => return Err(FetchError::failed(e)),
             };
-            let connect = move |host: String, port: u16| {
+            let connect = move |host: String, port: u16, secure: bool| {
                 let tls = tls.clone();
                 async move {
+                    if !secure {
+                        let tcp = loopback(&host, port).await?;
+                        return Ok(Box::new(tcp) as Box<dyn Io>);
+                    }
                     let tcp = tokio::net::TcpStream::connect((host.as_str(), port))
                         .await
                         .map_err(|e| FetchError::failed(format!("can't connect to {host}: {e}")))?;
                     let name = rustls::pki_types::ServerName::try_from(host.clone())
                         .map_err(|_| FetchError::failed(format!("{host} is not a host name")))?;
-                    tls.connect(name, tcp)
+                    let s = tls
+                        .connect(name, tcp)
                         .await
-                        .map_err(|e| FetchError::failed(format!("TLS with {host} failed: {e}")))
+                        .map_err(|e| FetchError::failed(format!("TLS with {host} failed: {e}")))?;
+                    Ok(Box::new(s) as Box<dyn Io>)
                 }
             };
             limited(&url, &sources, limits, connect).await
@@ -118,7 +136,37 @@ impl Fetch for Https {
     }
 }
 
-/// A fetch through `connect` (host, port → a stream), within `limits`.
+/// Plain TCP to a loopback host as an origin writes it, at its fixed
+/// address (`localhost` is 127.0.0.1, then ::1), never looked up.
+async fn loopback(host: &str, port: u16) -> Result<tokio::net::TcpStream, FetchError> {
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+    let v4 = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let v6 = SocketAddr::from((Ipv6Addr::LOCALHOST, port));
+    let addrs: &[SocketAddr] = match host {
+        "localhost" => &[v4, v6],
+        "127.0.0.1" => &[v4],
+        "[::1]" => &[v6],
+        _ => {
+            return Err(FetchError::failed(format!(
+                "{host} is not a loopback host; plain http is only for one."
+            )));
+        }
+    };
+    let mut last = None;
+    for a in addrs {
+        match tokio::net::TcpStream::connect(a).await {
+            Ok(t) => return Ok(t),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(FetchError::failed(format!(
+        "can't connect to {host}:{port}: {}",
+        last.map_or_else(String::new, |e| e.to_string())
+    )))
+}
+
+/// A fetch through `connect` (host, port, TLS or not → a stream), within
+/// `limits`.
 async fn limited<C, F, S>(
     url: &str,
     sources: &[String],
@@ -126,7 +174,7 @@ async fn limited<C, F, S>(
     connect: C,
 ) -> Result<Vec<u8>, FetchError>
 where
-    C: Fn(String, u16) -> F,
+    C: Fn(String, u16, bool) -> F,
     F: Future<Output = Result<S, FetchError>>,
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -152,7 +200,7 @@ async fn follow<C, F, S>(
     connect: C,
 ) -> Result<Vec<u8>, FetchError>
 where
-    C: Fn(String, u16) -> F,
+    C: Fn(String, u16, bool) -> F,
     F: Future<Output = Result<S, FetchError>>,
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -161,9 +209,9 @@ where
         if !allowed(&url, sources) {
             return Err(FetchError::denied(&url));
         }
-        let (host, port, target) = split(&url).ok_or_else(|| FetchError::denied(&url))?;
-        let stream = connect(host.clone(), port).await?;
-        match get(stream, &host, port, &target, max).await? {
+        let t = split(&url).ok_or_else(|| FetchError::denied(&url))?;
+        let stream = connect(t.host.clone(), t.port, t.tls).await?;
+        match get(stream, &t.host, &t.authority, &t.target, max).await? {
             Reply::Body(b) => return Ok(b),
             Reply::Redirect(to) => {
                 url = resolve(&url, &to).ok_or_else(|| FetchError::denied(&to))?
@@ -175,14 +223,32 @@ where
     )))
 }
 
-/// `(host, port, request target)` of an `https` URL, the host as its
-/// origin has it (A-labels, lower case).
-fn split(url: &str) -> Option<(String, u16, String)> {
+/// Where a URL's request goes.
+#[derive(Debug, PartialEq, Eq)]
+struct Target {
+    /// `https`, or plain `http` to a loopback host.
+    tls: bool,
+    /// As its origin has it (A-labels, lower case; `[::1]` in brackets).
+    host: String,
+    port: u16,
+    /// The origin's `host[:port]`, for the `Host` header.
+    authority: String,
+    /// The request target.
+    target: String,
+}
+
+/// Where a listed URL's request goes.
+fn split(url: &str) -> Option<Target> {
     let o = origin(url)?;
-    let authority = o.strip_prefix("https://")?;
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) => (h.to_owned(), p.parse().ok()?),
-        None => (authority.to_owned(), 443),
+    let (tls, authority, default) = match o.strip_prefix("https://") {
+        Some(a) => (true, a, 443),
+        None => (false, o.strip_prefix("http://")?, 80),
+    };
+    let (host, port) = match authority.rfind(':') {
+        Some(i) if !authority[i..].contains(']') => {
+            (authority[..i].to_owned(), authority[i + 1..].parse().ok()?)
+        }
+        _ => (authority.to_owned(), default),
     };
     let rest = &url.split_once("://")?.1;
     let start = rest.find(['/', '?']).unwrap_or(rest.len());
@@ -193,7 +259,13 @@ fn split(url: &str) -> Option<(String, u16, String)> {
     } else {
         target.to_owned()
     };
-    Some((host, port, encode(&target)))
+    Some(Target {
+        tls,
+        host,
+        port,
+        authority: authority.to_owned(),
+        target: encode(&target),
+    })
 }
 
 /// Percent-encodes what may not appear in a request target as is.
@@ -232,16 +304,11 @@ enum Reply {
 async fn get<S: AsyncRead + AsyncWrite + Unpin>(
     mut s: S,
     host: &str,
-    port: u16,
+    host_header: &str,
     target: &str,
     max: usize,
 ) -> Result<Reply, FetchError> {
     let too_big = || too_big_n(max);
-    let host_header = if port == 443 {
-        host.to_owned()
-    } else {
-        format!("{host}:{port}")
-    };
     let req = format!(
         "GET {target} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: oss-server/{}\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
         env!("CARGO_PKG_VERSION")
@@ -457,7 +524,14 @@ mod tests {
             drop(b);
             String::from_utf8_lossy(&req[..n]).into_owned()
         });
-        let r = get(a, "bundles.example", 443, "/a/b.zip", MAX_BYTES).await;
+        let r = get(
+            a,
+            "bundles.example",
+            "bundles.example",
+            "/a/b.zip",
+            MAX_BYTES,
+        )
+        .await;
         (r, server.await.unwrap())
     }
 
@@ -494,22 +568,50 @@ mod tests {
 
     #[test]
     fn targets_and_locations() {
+        let t = |tls: bool, host: &str, port: u16, authority: &str, target: &str| {
+            Some(Target {
+                tls,
+                host: host.into(),
+                port,
+                authority: authority.into(),
+                target: target.into(),
+            })
+        };
         assert_eq!(
             split("https://Bücher.example:8443/a b/ü?q=1#frag"),
-            Some((
-                "xn--bcher-kva.example".into(),
+            t(
+                true,
+                "xn--bcher-kva.example",
                 8443,
-                "/a%20b/%C3%BC?q=1".into()
-            ))
+                "xn--bcher-kva.example:8443",
+                "/a%20b/%C3%BC?q=1"
+            )
         );
         assert_eq!(
             split("https://x.example"),
-            Some(("x.example".into(), 443, "/".into()))
+            t(true, "x.example", 443, "x.example", "/")
         );
         assert_eq!(
             split("https://x.example?q"),
-            Some(("x.example".into(), 443, "/?q".into()))
+            t(true, "x.example", 443, "x.example", "/?q")
         );
+        assert_eq!(
+            split("http://LOCALHOST:8080/f/a.zip"),
+            t(false, "localhost", 8080, "localhost:8080", "/f/a.zip")
+        );
+        assert_eq!(
+            split("http://127.0.0.1/a"),
+            t(false, "127.0.0.1", 80, "127.0.0.1", "/a")
+        );
+        assert_eq!(
+            split("http://[::1]:3000/a"),
+            t(false, "[::1]", 3000, "[::1]:3000", "/a")
+        );
+        assert_eq!(
+            split("http://[::1]/a"),
+            t(false, "[::1]", 80, "[::1]", "/a")
+        );
+        assert_eq!(split("http://files.example/a"), None);
         assert_eq!(
             resolve("https://a.example/x/y", "/z").as_deref(),
             Some("https://a.example/z")
@@ -571,9 +673,10 @@ mod tests {
     ) -> impl Fn(
         String,
         u16,
+        bool,
     )
         -> Pin<Box<dyn Future<Output = Result<tokio::net::TcpStream, FetchError>> + Send>> {
-        move |host, _port| {
+        move |host, _port, _tls| {
             dialled.lock().unwrap().push(host);
             Box::pin(async move {
                 tokio::net::TcpStream::connect(addr)
@@ -739,5 +842,101 @@ mod tests {
             assert_eq!(r.err().map(|e| e.code), Some("source_denied"), "{url}");
         }
         assert!(d.lock().unwrap().is_empty());
+    }
+
+    /// A local server that answers every request with `reply` and keeps
+    /// each request's head.
+    async fn http_server(reply: &'static [u8]) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
+        let heads = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = heads.clone();
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = l.accept().await {
+                let kept = kept.clone();
+                tokio::spawn(async move {
+                    let mut req = vec![0u8; 4096];
+                    let n = c.read(&mut req).await.unwrap_or(0);
+                    kept.lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&req[..n]).into_owned());
+                    let _ = c.write_all(reply).await;
+                });
+            }
+        });
+        (port, heads)
+    }
+
+    #[tokio::test]
+    async fn a_loopback_http_source_is_fetched_in_plain_tcp() {
+        let (port, heads) =
+            http_server(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nbundle").await;
+        for host in ["127.0.0.1", "localhost"] {
+            let src = format!("http://{host}:{port}");
+            let r = Https
+                .fetch(format!("{src}/f/a.zip"), vec![src.clone()])
+                .await;
+            assert_eq!(r.ok(), Some(b"bundle".to_vec()), "{host}");
+            let head = heads.lock().unwrap().pop().unwrap();
+            assert!(
+                head.starts_with(&format!("GET /f/a.zip HTTP/1.1\r\nHost: {host}:{port}\r\n")),
+                "{head}"
+            );
+        }
+        // the same address over https, or a port not listed, is not a source
+        let src = format!("http://127.0.0.1:{port}");
+        for url in [
+            format!("https://127.0.0.1:{port}/f/a.zip"),
+            format!("http://127.0.0.1:{}/f/a.zip", port.wrapping_add(1)),
+        ] {
+            let r = Https.fetch(url.clone(), vec![src.clone()]).await;
+            assert_eq!(r.err().map(|e| e.code), Some("source_denied"), "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_loopback_source_redirects_only_to_listed_origins() {
+        let (port, heads) =
+            http_server(b"HTTP/1.1 302 Found\r\nLocation: https://elsewhere.example/a.zip\r\n\r\n")
+                .await;
+        let src = format!("http://127.0.0.1:{port}");
+        let r = Https.fetch(format!("{src}/a.zip"), vec![src.clone()]).await;
+        let e = r.expect_err("refused");
+        assert_eq!(e.code, "source_denied");
+        assert!(e.message.contains("elsewhere.example"), "{}", e.message);
+        assert_eq!(heads.lock().unwrap().len(), 1);
+        // nor to another loopback port that isn't listed
+        let (port2, heads2) = http_server(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi").await;
+        let (port3, _) = http_server(Box::leak(
+            format!("HTTP/1.1 307 Moved\r\nLocation: http://127.0.0.1:{port2}/a.zip\r\n\r\n")
+                .into_bytes()
+                .into_boxed_slice(),
+        ))
+        .await;
+        let src3 = format!("http://127.0.0.1:{port3}");
+        let r = Https
+            .fetch(format!("{src3}/a.zip"), vec![src3.clone()])
+            .await;
+        assert_eq!(r.err().map(|e| e.code), Some("source_denied"));
+        assert!(heads2.lock().unwrap().is_empty(), "never dialled");
+        // and follows to it once it is listed
+        let r = Https
+            .fetch(
+                format!("{src3}/a.zip"),
+                vec![src3, format!("http://127.0.0.1:{port2}")],
+            )
+            .await;
+        assert_eq!(r.ok(), Some(b"hi".to_vec()));
+    }
+
+    #[tokio::test]
+    async fn the_size_limit_holds_for_a_loopback_source() {
+        let (port, _) = http_server(b"HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n").await;
+        let src = format!("http://127.0.0.1:{port}");
+        let r = Https
+            .fetch_limited(format!("{src}/a.lvz"), vec![src], limits(1000, 30))
+            .await;
+        let e = r.expect_err("refused");
+        assert!(e.message.contains("1000 bytes"), "{}", e.message);
     }
 }
