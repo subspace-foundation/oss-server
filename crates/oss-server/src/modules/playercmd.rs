@@ -1,6 +1,7 @@
 //! `playercmd`: everyday player commands (part of ASSS `playercmd.c`):
 //! `?go`, `?help`, `?version` and `?sheep`, plus `?serverkey`, which is this
-//! server's own.
+//! server's own. `?help section:key` answers as ASSS's `help` module does,
+//! from the `cfghelp` module's data.
 
 use crate::commands::Invocation;
 use crate::module::{Module, ModuleError};
@@ -9,7 +10,7 @@ use crate::registry::Owner;
 use crate::zone::Zone;
 
 use super::arenaman::{GoRequest, go};
-use super::chat::message;
+use super::chat::{message, wrapped_message};
 
 fn c_go(zone: &mut Zone, inv: &Invocation<'_>) {
     let Some(p) = zone.players.get(inv.sender) else {
@@ -31,9 +32,58 @@ fn c_go(zone: &mut Zone, inv: &Invocation<'_>) {
     go(zone, inv.sender, req);
 }
 
+/// ASSS `help.c`'s answer for a topic with a colon: `:` lists the sections,
+/// `section:` its keys, and `section:key` describes the setting.
+fn setting_help(zone: &mut Zone, p: crate::player::PlayerId, topic: &str) {
+    let Some(ch) = zone.iface::<dyn super::cfghelp::CfgHelp>() else {
+        message(zone, p, "Config file settings help isn't loaded.");
+        return;
+    };
+    let (sec, key) = topic.split_once(':').unwrap_or((topic, ""));
+    if sec.is_empty() {
+        message(zone, p, "Known config file sections:");
+        wrapped_message(zone, p, ch.all_section_names());
+        return;
+    }
+    let Some(sh) = ch.find_section(sec) else {
+        message(
+            zone,
+            p,
+            &format!("I don't know anything about section {sec}."),
+        );
+        return;
+    };
+    if key.is_empty() {
+        message(zone, p, &format!("Known keys in section {sec}:"));
+        wrapped_message(zone, p, &sh.all_key_names);
+        return;
+    }
+    let Some(kh) = ch.find_key(sh, key) else {
+        message(zone, p, &format!("I don't know anything about key {key}."));
+        return;
+    };
+    message(zone, p, &format!("Help on setting {}:{}", sh.name, kh.name));
+    if let Some(m) = kh.module {
+        message(zone, p, &format!("  Requires module: {m}"));
+    }
+    message(zone, p, &format!("  Location: {}", kh.loc));
+    message(zone, p, &format!("  Type: {}", kh.ty));
+    if let Some(r) = kh.range {
+        message(zone, p, &format!("  Range: {r}"));
+    }
+    if let Some(d) = kh.default {
+        message(zone, p, &format!("  Default: {d}"));
+    }
+    wrapped_message(zone, p, kh.help);
+}
+
 fn c_help(zone: &mut Zone, inv: &Invocation<'_>) {
     let topic = inv.params.trim_start_matches(['?', '*']);
     let topic = if topic.is_empty() { "help" } else { topic };
+    if topic.contains(':') {
+        setting_help(zone, inv.sender, topic);
+        return;
+    }
     match zone.commands.help(topic) {
         Some(text) => {
             message(zone, inv.sender, &format!("Help on '?{topic}':"));
@@ -113,7 +163,7 @@ impl Module for PlayerCmdModule {
             me,
             "help",
             None,
-            Some("Module: playercmd\nTargets: none\nArgs: <command name>\nShows help on a command.\n"),
+            Some("Module: playercmd\nTargets: none\nArgs: <command name> | <setting name (section:key)>\nDisplays help on a command or config file setting. Use 'section:'\nto list known keys in that section. Use ':' to list known section\nnames.\n"),
             c_help,
         );
         zone.add_command(
