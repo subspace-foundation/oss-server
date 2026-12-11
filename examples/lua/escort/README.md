@@ -151,6 +151,9 @@ with `oss-server --zone <dir>`.
 
 ## Versions
 
+- **0.4.0**: no change to the module. It pairs with the Escort HUD 1.1.0 and its three layouts
+  (oss-client#356), so the Hub's Escort bundle can carry that HUD as 0.4.0: a bundle's version is
+  its module's.
 - **0.3.0**: the module's code is 0.2.0's. An arena's owner may now set the route, its checkpoints
   and both sides' spawns, each spawn stage made of regions or rectangles on the map (oss-server#237),
   when a feature bundle names them in its `[owner]` table.

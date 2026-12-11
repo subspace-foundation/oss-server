@@ -430,9 +430,23 @@ impl Module for ZoneLinkModule {
     }
 }
 
+/// The warning for a link whose `Scopes` has `features` in a zone that
+/// doesn't load the `features` module, whose store every feature op needs.
+fn features_warning(scopes: &[String], loaded: bool) -> Option<&'static str> {
+    (!loaded && scopes.iter().any(|s| s == features::SCOPE)).then_some(
+        "[ZoneLink] Scopes has features, but the features module is not loaded: every feature install will fail. List features before lua in modules.conf.",
+    )
+}
+
 /// Starts the connection's thread once the zone runs (the game loop's handle
 /// exists only then).
 fn start(zone: &mut Zone) {
+    if let Some(l) = zone.res.get::<ZoneLink>() {
+        let loaded = zone.res.get::<crate::modules::features::Store>().is_some();
+        if let Some(w) = features_warning(&l.cfg.scopes, loaded) {
+            tracing::warn!(target: "zonelink", "{w}");
+        }
+    }
     let Some(handle) = zone.res.get::<ZoneHandle>().cloned() else {
         tracing::warn!(target: "zonelink", "no zone handle; the link stays off");
         return;
@@ -479,4 +493,18 @@ pub(crate) fn bindings(shared: &Mutex<Shared>) -> BTreeMap<String, String> {
         .as_ref()
         .map(|s| s.bindings.clone())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warns_when_features_is_a_scope_but_the_module_is_not_loaded() {
+        let scopes = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let w = features_warning(&scopes(&["read", "features"]), false).expect("warns");
+        assert!(w.contains("features before lua"), "{w}");
+        assert_eq!(features_warning(&scopes(&["read", "features"]), true), None);
+        assert_eq!(features_warning(&scopes(&["read", "arenas"]), false), None);
+    }
 }

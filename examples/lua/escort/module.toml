@@ -1,6 +1,6 @@
 id = "escort"
 name = "Escort"
-version = "0.3.0"
+version = "0.4.0"
 api = "0.8.0"
 summary = "Attackers escort a beacon along a route through checkpoints; defenders hold it off until time runs out."
 hud = "foundation.escort-hud"
