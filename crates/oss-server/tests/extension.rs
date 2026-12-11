@@ -1988,3 +1988,100 @@ fn a_pack_global_packs_no_longer_lists_is_arena_only_again() {
         .collect();
     assert_eq!(ids, [("example.owner-skin".to_owned(), false)]);
 }
+
+/// One pack per id (oss-server#265, zone-link 0.17.0): global `[Packs]`
+/// offers `x 1.0.1` and an owner arena lists `x 1.0.0`. A session's list
+/// can't lose the zone-wide one and clients run every pack on it, so the
+/// arena's own copy is never offered: a player in that arena has one `x`.
+#[test]
+fn an_arena_copy_of_a_pack_id_the_zone_offers_is_not_offered() {
+    let new = pack_archive::build_archive("example.x", "1.0.1", "", &[]);
+    let old = pack_archive::build_archive("example.x", "1.0.0", "", &[]);
+    let skin = pack_archive::build_archive("example.owner-skin", "1.0.0", "", &[]);
+    let records = br#"{"records": [{"name": "duel", "owner": "duel owner", "state": "active", "template": "default", "pitch": "Two ships.", "reason": null}], "log": []}"#;
+    let mut files = base_files();
+    files.retain(|(p, _)| *p != "conf/global.conf");
+    files.extend([
+        (
+            "conf/global.conf",
+            &b"[Chat]\nMessageReliable = 1\n[Packs]\nOptional = example.voice-menu 1.0.0, example.x 1.0.1\n"[..],
+        ),
+        ("packs/example.x-1.0.1.zip", &new[..]),
+        ("packs/example.x-1.0.0.zip", &old[..]),
+        ("packs/example.owner-skin-1.0.0.zip", &skin[..]),
+        ("data/arenas.json", &records[..]),
+        (
+            "arenas/duel/arena.conf",
+            b"[Packs]\nOptional = example.x 1.0.0, example.owner-skin 1.0.0\n",
+        ),
+    ]);
+    let dir = temp_zone(&files);
+    let mut h = H::with(&dir, &["arenaown"]);
+    let p = h.login("duel-pilot");
+    let (_, lists) = handshake(
+        &mut h,
+        p,
+        Capabilities {
+            pack_list: true,
+            ..Capabilities::default()
+        },
+    );
+    assert_eq!(
+        listed_ids(&lists),
+        ["example.voice-menu", "example.x"],
+        "the zone's x at login"
+    );
+    h.go(p, Some("duel"));
+    assert_eq!(h.arena_name(p).as_deref(), Some("duel"));
+    let (adds, _) = list_adds(&h.packets(p));
+    let ids: Vec<_> = adds
+        .iter()
+        .flat_map(|a| a.packs.iter().map(|e| (e.pack.id.clone(), e.pack.sha256)))
+        .collect();
+    // the arena's other pack still comes; its x 1.0.0 doesn't
+    assert_eq!(ids, [("example.owner-skin".to_owned(), sha256(&skin))]);
+    h.frame(
+        p,
+        Frame::control(Message::PackWant {
+            sha256: sha256(&old),
+        }),
+    );
+    assert!(
+        matches!(
+            &ext_frames(&h.packets(p))[..],
+            [Frame {
+                message: Message::PackUnavailable { .. },
+                ..
+            }]
+        ),
+        "the arena's x 1.0.0 is not served to its players"
+    );
+
+    // once global [Packs] stops offering x, the arena's own copy is offered
+    std::fs::write(
+        dir.0.join("conf/global.conf"),
+        b"[Chat]\nMessageReliable = 1\n[Packs]\nOptional = example.voice-menu 1.0.0\n",
+    )
+    .expect("global.conf");
+    oss_server::modules::arenaman::reload_config(&mut h.zone);
+    h.tick(5);
+    let late = h.login("late-pilot");
+    handshake(
+        &mut h,
+        late,
+        Capabilities {
+            pack_list: true,
+            ..Capabilities::default()
+        },
+    );
+    h.go(late, Some("duel"));
+    let (adds, _) = list_adds(&h.packets(late));
+    let ids: Vec<_> = adds
+        .iter()
+        .flat_map(|a| a.packs.iter().map(|e| (e.pack.id.clone(), e.pack.sha256)))
+        .collect();
+    assert!(
+        ids.contains(&("example.x".to_owned(), sha256(&old))),
+        "{ids:?}"
+    );
+}

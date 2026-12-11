@@ -480,6 +480,17 @@ fn listed_now(zone: &Zone, pack: &ZonePack) -> bool {
     })
 }
 
+/// The version global `[Packs]` lists `pack_id` at now, if it lists it.
+fn zone_lists_id(zone: &Zone, pack_id: &str) -> Option<String> {
+    read_setting(zone.cfg.global()).ok().and_then(|s| {
+        s.required
+            .iter()
+            .chain(s.optional.iter())
+            .find(|r| r.pack_id == pack_id)
+            .map(|r| r.version.clone())
+    })
+}
+
 fn read_setting(cfg: &crate::config::ConfigFile) -> Result<PacksSetting, PacksError> {
     parse_packs_setting(
         cfg.get("Packs", "Required").unwrap_or(""),
@@ -827,6 +838,14 @@ fn on_arena(zone: &mut Zone, arena: ArenaId, kind: ArenaActionKind) {
                             // arena-only whenever global [Packs] doesn't
                             // list it now, wherever the catalog keeps it
                             let only = p.filter(|p| !listed_now(zone, p));
+                            // one pack per id (zone-link 0.17.0): an
+                            // arena-only copy of a pack id global [Packs]
+                            // offers is kept back (offer_arena_only)
+                            if let Some(p) = &only
+                                && let Some(v) = zone_lists_id(zone, &p.pack_id)
+                            {
+                                tracing::warn!(target: "extension", arena = arena.0, pack = %p.pack_id, version = %r.version, zone_version = %v, "the zone offers this pack id zone-wide; the arena's own copy is not offered while it does");
+                            }
                             needs.only.extend(only);
                         }
                     }
@@ -1146,6 +1165,14 @@ fn offer_arena_only(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
         .into_iter()
         .filter(|p| !s.offers(&p.sha256))
         .map(|p| (p, false))
+        .collect();
+    // one pack per id (zone-link 0.17.0): never an arena-only copy of a pack
+    // id global [Packs] offers now, at any version. A session can't drop the
+    // zone-wide one and clients run every pack on their list, so the
+    // player keeps the zone's.
+    let new = new
+        .into_iter()
+        .filter(|(p, _)| zone_lists_id(zone, &p.pack_id).is_none())
         .collect();
     add_to_list(zone, player, new);
 }
