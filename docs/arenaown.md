@@ -346,7 +346,10 @@ keeps the pack in their list until they reconnect.
 
 ## Owner features
 
-With `[Features] OwnerMay = listed`, the owner of an active arena may
+Owner features need the `features` module, listed before `lua` in
+`conf/modules.conf`, as for any feature bundle ([the zone
+link](zone-link.md#feature-bundles)). With `[Features] OwnerMay = listed`,
+the owner of an active arena may
 install, configure and remove the features on `[Features] OwnerList` in
 their arena (`install_arena_feature`, `set_arena_feature_settings`,
 `remove_arena_feature`, in scope `arenas`). A feature is installable only
