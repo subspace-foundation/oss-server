@@ -642,9 +642,26 @@ pub fn split_command(line: &[u8]) -> (String, Vec<u8>) {
     }
 }
 
+/// A chat client sent a command line (what ASSS's `chatnet->AddHandler`
+/// handlers hear): `command` is its first field in capitals, such as `GO`,
+/// `SEND` or `CHANGEFREQ`. Fired before chatnet handles the line.
+#[derive(Debug, Clone)]
+pub struct ChatNetCommand {
+    /// The chat client.
+    pub player: PlayerId,
+    /// The command, in capitals.
+    pub command: String,
+}
+
+impl crate::registry::Event for ChatNetCommand {}
+
 fn dispatch(zone: &mut Zone, p: PlayerId, line: &[u8]) {
     let (ty, rest) = split_command(line);
     let rest = rest.as_slice();
+    zone.fire(&ChatNetCommand {
+        player: p,
+        command: ty.clone(),
+    });
     match ty.as_str() {
         "LOGIN" => on_login(zone, p, rest),
         "GO" => {

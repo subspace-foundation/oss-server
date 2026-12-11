@@ -40,6 +40,7 @@ pub mod game;
 pub mod game_timer;
 pub mod grants;
 pub mod hill;
+pub mod idle;
 pub mod items;
 pub mod jackpot;
 pub mod koth;
@@ -199,6 +200,7 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("arenaown", &[], || arenaown::ArenaOwnModule);
     c.register("extension", &[], || extension::ExtensionModule);
     c.register("fake", &[], || fake::FakeModule);
+    c.register("idle", &[], || idle::IdleModule);
     c.register("features", &[], || features::FeaturesModule);
     c.register("cmdlist", &[], || cmdlist::CmdListModule);
     c.register("shipvisual", &[], || shipvisual::ShipVisualModule);
