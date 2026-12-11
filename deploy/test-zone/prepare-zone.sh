@@ -15,6 +15,9 @@
 #                   example "Javelin 28 example.big-ship:1". May be repeated.
 #   --open          an open zone: any new name logs in, and the password it
 #                   first uses becomes its own (open-zone.sh; RegisterUnknown)
+#   --offer-feature-packs
+#                   offer zone-wide the packs that the Foundation's official
+#                   features ship too (left out by default; see below)
 #
 # It refuses a <zone-dir> that already holds a zone (conf/global.conf), so it
 # never overwrites a running zone's settings, passwords or data: to re-make
@@ -26,7 +29,11 @@
 # docs/test-zone.md):
 #   [Listen] Port              the game port
 #   [Directory] Name           the zone's name (it announces itself to no directory)
-#   [Packs] Directory/Optional every zip in --packs, offered, none required
+#   [Packs] Directory/Optional every zip in --packs, offered, none required, except
+#                              the packs an official feature ships (FEATURE_PACKS):
+#                              offered zone-wide they would clash with the feature's
+#                              own version (pack_conflict, oss-server#265), so they are
+#                              left out unless --offer-feature-packs
 #   [Extensions]               PositionsExt, PositionDelay, PositionRateRecipients,
 #                              MaxDatagram and Compress, written out at their defaults
 #   [WebStatus] Listen         127.0.0.1:5480, the address the kit's Caddyfile serves
@@ -47,6 +54,10 @@ name="Open SubSpace test zone"
 zone=
 visuals=()
 open=0
+offer_feature_packs=0
+# The packs the Foundation's official features ship, each at its own pinned
+# version: Capture the flag, Hold the base, Escort, Time trial, the round HUD.
+FEATURE_PACKS=" foundation.ctf-hud foundation.hold-base-hud foundation.escort-hud foundation.round-hud foundation.time-trial "
 while [ $# -gt 0 ]; do
 	case $1 in
 	--server) server=${2:?--server needs a path}; shift ;;
@@ -55,6 +66,7 @@ while [ $# -gt 0 ]; do
 	--name) name=${2:?--name needs a text}; shift ;;
 	--ship-visual) visuals+=("${2:?--ship-visual needs \"SHIP RADIUS [PACK:SHEET]\"}"); shift ;;
 	--open) open=1 ;;
+	--offer-feature-packs) offer_feature_packs=1 ;;
 	-h | --help) usage; exit 0 ;;
 	-*) die "unknown option $1 (see --help)" ;;
 	*) [ -z "$zone" ] || die "one zone directory only"; zone=$1 ;;
@@ -80,6 +92,7 @@ command -v "$server" >/dev/null 2>&1 || [ -x "$server" ] || die "no oss-server a
 [ -e "$zone/conf/global.conf" ] && die "$zone already holds a zone; move it aside to make a new one"
 
 offered=
+held=
 if [ -n "$packs" ]; then
 	[ -d "$packs" ] || die "--packs: no folder $packs"
 	command -v unzip >/dev/null || die "--packs needs unzip"
@@ -97,11 +110,19 @@ if [ -n "$packs" ]; then
 		id=$(printf '%s\n' "$manifest" | sed -n 's/^pack_id = "\([a-z0-9.-]*\)"$/\1/p')
 		ver=$(printf '%s\n' "$manifest" | sed -n 's/^version = "\([0-9]*\.[0-9]*\.[0-9]*\)"$/\1/p')
 		[ -n "$id" ] && [ -n "$ver" ] || die "no pack_id or version in $zip's manifest.toml"
+		if [ "$offer_feature_packs" = 0 ]; then
+			case $FEATURE_PACKS in *" $id "*)
+				held="${held:+$held, }$id $ver"
+				continue
+				;;
+			esac
+		fi
 		# The zone reads <pack id>-<version>.zip from its Directory.
 		cp "$zip" "$zone/packs/$id-$ver.zip"
 		offered="${offered:+$offered, }$id $ver"
 	done
-	[ -n "$offered" ] || die "no .zip in $packs"
+	[ -n "$offered$held" ] || die "no .zip in $packs"
+	[ -z "$held" ] || echo "prepare-zone: not offered zone-wide (a feature ships it): $held"
 fi
 
 # set_key <file> <section> <key> <value>: replaces "Key = ..." or its commented

@@ -110,6 +110,18 @@ pub struct RatingMatcher {
     waits: Mutex<HashMap<String, VecDeque<u32>>>,
     /// The tick, and the search steps each queue (lowercase) used in it.
     used: Mutex<(Ticks, HashMap<String, usize>)>,
+    /// Each queue's (lowercase) search of its leading candidates, carried
+    /// over from tick to tick until those candidates change or match.
+    paused: Mutex<HashMap<String, Paused>>,
+}
+
+/// A queue's search, kept between ticks.
+struct Paused {
+    /// The candidates it splits, exactly: each entry's start, players and
+    /// rating sum. A search is resumed only for the same candidates, so it
+    /// never pairs an entry that has left.
+    of: Vec<(Ticks, Vec<PlayerId>, u64)>,
+    search: Search,
 }
 
 impl RatingMatcher {
@@ -120,6 +132,7 @@ impl RatingMatcher {
             gap_per_second,
             waits: Mutex::default(),
             used: Mutex::new((Ticks(u64::MAX), HashMap::new())),
+            paused: Mutex::default(),
         }
     }
 
@@ -184,10 +197,11 @@ impl Matcher for RatingMatcher {
             .saturating_sub(mine)
             .min(TICK_STEPS.saturating_sub(total));
         let start = budget;
+        let mut paused = self.paused.lock().unwrap_or_else(|e| e.into_inner());
+        let mut carried = paused.remove(&key);
         let result = (|| {
             // the longest-waiting entries that fill every team exactly
             let mut cands: Vec<usize> = Vec::new();
-            let mut first = None;
             let mut total = 0;
             for &i in &order {
                 let n = waiting[i].players.len();
@@ -198,27 +212,33 @@ impl Matcher for RatingMatcher {
                 total += n;
                 if total == need {
                     let es: Vec<(usize, f64)> = cands.iter().map(|&i| entry(i)).collect();
-                    let found = search(&es, teams, size, &mut budget, true, None);
-                    if found.best.is_some() {
-                        first = found.best;
-                        break;
-                    }
-                    if found.exhausted {
-                        // out of steps this tick: try again on the next
-                        return None;
+                    let of: Vec<(Ticks, Vec<PlayerId>, u64)> = cands
+                        .iter()
+                        .zip(&es)
+                        .map(|(&i, e)| {
+                            (waiting[i].since, waiting[i].players.clone(), e.1.to_bits())
+                        })
+                        .collect();
+                    // the same candidates as last tick: go on from there
+                    let mut search = match carried.take() {
+                        Some(p) if p.of == of => p.search,
+                        _ => Search::new(es, teams, size),
+                    };
+                    let exhausted = search.run(&mut budget);
+                    if search.best.is_some() || exhausted {
+                        let best = search.best.clone();
+                        paused.insert(key.clone(), Paused { of, search });
+                        // out of steps before any split: try again next tick
+                        return best.map(|b| (cands, b));
                     }
                     // these sizes can't fill the teams: try the next entry
                     cands.pop();
                     total -= n;
                 }
             }
-            let first = first?;
-            let es: Vec<(usize, f64)> = cands.iter().map(|&i| entry(i)).collect();
-            // the first split found seeds the search for the best one
-            let best = search(&es, teams, size, &mut budget, false, Some(first)).best?;
-            Some((cands, best))
+            None
         })();
-        *used.1.entry(key).or_default() += start - budget;
+        *used.1.entry(key.clone()).or_default() += start - budget;
         drop(used);
         let (cands, (assign, gap)) = result?;
         let oldest = cands.iter().map(|&i| waiting[i].since).min()?;
@@ -226,6 +246,9 @@ impl Matcher for RatingMatcher {
         if gap > allowed + 1e-9 {
             return None;
         }
+        // matched: these candidates are leaving the queue
+        paused.remove(&key);
+        drop(paused);
         let mut waits = self.waits.lock().unwrap_or_else(|e| e.into_inner());
         let recent = waits.entry(queue.to_ascii_lowercase()).or_default();
         for &i in &cands {
@@ -265,124 +288,145 @@ impl Matcher for RatingMatcher {
 /// when the sizes can't fill the teams.
 pub fn split(entries: &[(usize, f64)], teams: usize, size: usize) -> Option<(Vec<usize>, f64)> {
     let mut budget = SEARCH_STEPS;
-    search(entries, teams, size, &mut budget, false, None).best
+    let mut s = Search::new(entries.to_vec(), teams, size);
+    s.run(&mut budget);
+    s.best
 }
 
-/// What a [`search`] found.
-struct Found {
-    best: Option<(Vec<usize>, f64)>,
-    /// Whether it stopped for want of steps.
-    exhausted: bool,
-}
-
-/// Searches splits, spending `budget` steps: for the first one only
-/// (`first_only`), or for the best, starting from `seed`.
-fn search(
-    entries: &[(usize, f64)],
-    teams: usize,
-    size: usize,
-    budget: &mut usize,
-    first_only: bool,
-    seed: Option<(Vec<usize>, f64)>,
-) -> Found {
-    if teams == 0 || entries.iter().map(|e| e.0).sum::<usize>() != teams * size {
-        return Found {
-            best: None,
-            exhausted: false,
-        };
-    }
-    // largest entries first: they constrain the most
-    let mut order: Vec<usize> = (0..entries.len()).collect();
-    order.sort_by(|&a, &b| {
-        entries[b]
-            .0
-            .cmp(&entries[a].0)
-            .then(entries[b].1.total_cmp(&entries[a].1))
-    });
-    let mut s = Search {
-        entries,
-        order,
-        size,
-        fill: vec![0; teams],
-        sums: vec![0.0; teams],
-        assign: vec![0; entries.len()],
-        best: seed,
-        budget: *budget,
-        first_only,
-        exhausted: false,
-    };
-    s.go(0);
-    *budget = s.budget;
-    Found {
-        best: s.best,
-        exhausted: s.exhausted,
-    }
-}
-
-struct Search<'a> {
-    entries: &'a [(usize, f64)],
+/// A search for the best split, depth first, that can stop when its steps
+/// run out and go on later from where it stopped: its stack is data, not
+/// calls. One step is one node visited.
+struct Search {
+    entries: Vec<(usize, f64)>,
+    /// Entries in the order they are placed: largest first, as they
+    /// constrain the most.
     order: Vec<usize>,
     size: usize,
     fill: Vec<usize>,
     sums: Vec<f64>,
     assign: Vec<usize>,
     best: Option<(Vec<usize>, f64)>,
-    budget: usize,
-    first_only: bool,
-    exhausted: bool,
+    /// One frame per entry placed so far.
+    stack: Vec<Frame>,
+    /// Whether the next step visits a new node (at depth `stack.len()`).
+    enter: bool,
+    /// Whether every split has been tried, or a gap of 0 found.
+    finished: bool,
 }
 
-impl Search<'_> {
-    /// Whether to stop: out of steps, or done.
-    fn done(&self) -> bool {
-        self.exhausted
-            || self
-                .best
-                .as_ref()
-                .is_some_and(|(_, g)| self.first_only || *g == 0.0)
+/// The teams one entry may go in, in the order tried.
+struct Frame {
+    teams: Vec<usize>,
+    next: usize,
+    tried_empty: bool,
+    /// The team it is in now, while the search is below it.
+    placed: Option<usize>,
+}
+
+impl Search {
+    fn new(entries: Vec<(usize, f64)>, teams: usize, size: usize) -> Self {
+        let possible = teams > 0 && entries.iter().map(|e| e.0).sum::<usize>() == teams * size;
+        let mut order: Vec<usize> = (0..entries.len()).collect();
+        order.sort_by(|&a, &b| {
+            entries[b]
+                .0
+                .cmp(&entries[a].0)
+                .then(entries[b].1.total_cmp(&entries[a].1))
+        });
+        Self {
+            assign: vec![0; entries.len()],
+            entries,
+            order,
+            size,
+            fill: vec![0; teams],
+            sums: vec![0.0; teams],
+            best: None,
+            stack: Vec::new(),
+            enter: possible,
+            finished: !possible,
+        }
     }
 
-    fn go(&mut self, k: usize) {
-        if self.budget == 0 {
-            self.exhausted = true;
-            return;
-        }
-        self.budget -= 1;
-        if k == self.order.len() {
-            let hi = self.sums.iter().copied().fold(f64::MIN, f64::max);
-            let lo = self.sums.iter().copied().fold(f64::MAX, f64::min);
-            let gap = (hi - lo) / self.size as f64;
-            if self.best.as_ref().is_none_or(|(_, g)| gap < *g) {
-                self.best = Some((self.assign.clone(), gap));
-            }
-            return;
-        }
-        let e = self.order[k];
-        let (n, sum) = self.entries[e];
-        // teams with the lowest sum first, so a good split comes early
-        let mut ts: Vec<usize> = (0..self.fill.len()).collect();
-        ts.sort_by(|&a, &b| self.sums[a].total_cmp(&self.sums[b]));
-        let mut tried_empty = false;
-        for t in ts {
-            if self.fill[t] + n > self.size {
-                continue;
-            }
-            if self.fill[t] == 0 {
-                // empty teams are alike: try one
-                if tried_empty {
+    /// Searches on, spending at most `budget` steps. Whether it stopped
+    /// for want of steps (`false` when it has finished).
+    fn run(&mut self, budget: &mut usize) -> bool {
+        while !self.finished {
+            if self.enter {
+                if *budget == 0 {
+                    return true;
+                }
+                *budget -= 1;
+                self.enter = false;
+                if self.stack.len() == self.order.len() {
+                    self.leaf();
                     continue;
                 }
-                tried_empty = true;
+                // teams with the lowest sum first, so a good split comes early
+                let mut teams: Vec<usize> = (0..self.fill.len()).collect();
+                teams.sort_by(|&a, &b| self.sums[a].total_cmp(&self.sums[b]));
+                self.stack.push(Frame {
+                    teams,
+                    next: 0,
+                    tried_empty: false,
+                    placed: None,
+                });
             }
-            self.fill[t] += n;
-            self.sums[t] += sum;
-            self.assign[e] = t;
-            self.go(k + 1);
-            self.fill[t] -= n;
-            self.sums[t] -= sum;
-            if self.done() {
-                return;
+            let k = self.stack.len() - 1;
+            let (n, sum) = self.entries[self.order[k]];
+            let f = &mut self.stack[k];
+            if let Some(t) = f.placed.take() {
+                self.fill[t] -= n;
+                self.sums[t] -= sum;
             }
+            let mut chosen = None;
+            while f.next < f.teams.len() {
+                let t = f.teams[f.next];
+                f.next += 1;
+                if self.fill[t] + n > self.size {
+                    continue;
+                }
+                if self.fill[t] == 0 {
+                    // empty teams are alike: try one
+                    if f.tried_empty {
+                        continue;
+                    }
+                    f.tried_empty = true;
+                }
+                chosen = Some(t);
+                break;
+            }
+            match chosen {
+                Some(t) => {
+                    f.placed = Some(t);
+                    self.fill[t] += n;
+                    self.sums[t] += sum;
+                    self.assign[self.order[k]] = t;
+                    self.enter = true;
+                }
+                None => {
+                    self.stack.pop();
+                    if self.stack.is_empty() {
+                        self.finished = true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Every entry is placed: keep the split if it is the best yet.
+    fn leaf(&mut self) {
+        let hi = self.sums.iter().copied().fold(f64::MIN, f64::max);
+        let lo = self.sums.iter().copied().fold(f64::MAX, f64::min);
+        let gap = (hi - lo) / self.size as f64;
+        if self.best.as_ref().is_none_or(|(_, g)| gap < *g) {
+            self.best = Some((self.assign.clone(), gap));
+        }
+        if gap == 0.0 {
+            self.finished = true;
+        }
+        if self.stack.is_empty() {
+            self.finished = true;
         }
     }
 }
@@ -625,35 +669,80 @@ fn report(f: &Failure<'_>) {
     }
 }
 
+/// Ends a book: hands its writer what it has room for, lets the writer
+/// store its queue (dropping it waits for that, up to the writer's
+/// shutdown limit), and returns the writes still waiting.
+fn retire(zone: &Zone, mut old: Book) -> Vec<Write> {
+    let now = zone.now();
+    let at = old.clock.0 + now.0.saturating_sub(old.clock.1.0) / TICKS_PER_SECOND;
+    flush_book(&mut old, at);
+    let left = std::mem::take(&mut old.pending);
+    drop(old);
+    left.into()
+}
+
+/// When the module unloads: ends the book, so its writer thread stops and
+/// the store's file is closed, and stores the writes that were still
+/// waiting straight in the store.
+pub(crate) fn uninstall(zone: &mut Zone) {
+    let Some(old) = zone.res.remove::<Book>() else {
+        return;
+    };
+    let left = retire(zone, old);
+    if left.is_empty() {
+        return;
+    }
+    match open_store(zone) {
+        Some(mut store) => apply(store.as_mut(), left),
+        None => tracing::error!(target: "matchmaking", writes = left.len(),
+            "the module unloaded with writes waiting, and the store can't be opened: they are not stored"),
+    }
+}
+
+/// Whether the module's ratings store is open in the zone: for tests.
+pub fn store_open(zone: &Zone) -> bool {
+    zone.res.get::<Book>().is_some()
+}
+
+/// The zone's store: SQLite in the zone's directory, or, for a zone with
+/// none, memory. `None` when the file can't be opened (logged).
+fn open_store(zone: &Zone) -> Option<Box<dyn Store>> {
+    let Some(d) = zone.dir.as_ref() else {
+        return Some(Box::new(MemoryStore::new()));
+    };
+    let rel = zone
+        .cfg
+        .global()
+        .get("Matchmaking", "Database")
+        .unwrap_or("data/matchmaking.db")
+        .to_owned();
+    let path = d.root().join(rel);
+    match SqliteStore::open(&path) {
+        Ok(s) => Some(Box::new(s)),
+        Err(e) => {
+            tracing::error!(target: "matchmaking", path = %path.display(), error = %e,
+                "can't open the matchmaking store; ratings and holds are kept in memory only");
+            None
+        }
+    }
+}
+
+fn apply(store: &mut dyn Store, writes: Vec<Write>) {
+    for w in writes {
+        if let Err(e) = w.apply(store) {
+            tracing::error!(target: "matchmaking", what = w.what(), error = %e, "write not stored");
+        }
+    }
+}
+
 /// Opens the store, applies `leftover` (writes an earlier load of the
 /// module never handed over), and reads what the game loop needs.
 fn open(zone: &Zone, now: u64, leftover: Vec<Write>) -> (Box<dyn Store>, Snapshot) {
     let since = now.saturating_sub(HOLD_WINDOW);
-    let mut store: Box<dyn Store> = match zone.dir.as_ref() {
-        Some(d) => {
-            let rel = zone
-                .cfg
-                .global()
-                .get("Matchmaking", "Database")
-                .unwrap_or("data/matchmaking.db")
-                .to_owned();
-            let path = d.root().join(rel);
-            match SqliteStore::open(&path) {
-                Ok(s) => Box::new(s),
-                Err(e) => {
-                    tracing::error!(target: "matchmaking", path = %path.display(), error = %e,
-                        "can't open the matchmaking store; ratings and holds are kept in memory only");
-                    return (Box::new(MemoryStore::new()), Snapshot::default());
-                }
-            }
-        }
-        None => Box::new(MemoryStore::new()),
+    let Some(mut store) = open_store(zone) else {
+        return (Box::new(MemoryStore::new()), Snapshot::default());
     };
-    for w in leftover {
-        if let Err(e) = w.apply(store.as_mut()) {
-            tracing::error!(target: "matchmaking", what = w.what(), error = %e, "write not stored");
-        }
-    }
+    apply(store.as_mut(), leftover);
     match store.snapshot(since) {
         Ok(snap) => (store, snap),
         Err(e) => {
@@ -1064,20 +1153,12 @@ pub(crate) fn install(zone: &mut Zone, me: Owner) {
         zone,
         Arc::new(RatingMatcher::new(f64::from(gap), f64::from(per_second))),
     );
-    // an earlier load's book: hand over what it can, let its writer store
-    // its queue (dropping it waits for that), and keep what's left, so the
-    // snapshot below sees every write
-    let leftover: Vec<Write> = match zone.res.remove::<Book>() {
-        Some(mut old) => {
-            let now = zone.now();
-            let at = old.clock.0 + now.0.saturating_sub(old.clock.1.0) / TICKS_PER_SECOND;
-            flush_book(&mut old, at);
-            let left = std::mem::take(&mut old.pending);
-            drop(old);
-            left.into()
-        }
-        None => Vec::new(),
-    };
+    // an earlier load's book, if `uninstall` didn't end it: its writes
+    // are handed over first, so the snapshot below sees every one
+    let leftover = zone
+        .res
+        .remove::<Book>()
+        .map_or_else(Vec::new, |old| retire(zone, old));
     let now_unix = wall_unix();
     let (store, snap) = open(zone, now_unix, leftover);
     let mut book = Book {
@@ -1114,4 +1195,66 @@ pub(crate) fn install(zone: &mut Zone, me: Owner) {
             true
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn solos(ids: &[u16]) -> Vec<Waiting> {
+        ids.iter()
+            .map(|&i| Waiting {
+                players: vec![PlayerId(i)],
+                since: Ticks(u64::from(i)),
+            })
+            .collect()
+    }
+
+    fn paused_players(m: &RatingMatcher, queue: &str) -> Option<Vec<PlayerId>> {
+        let p = m.paused.lock().unwrap();
+        p.get(queue)
+            .map(|p| p.of.iter().flat_map(|(_, ps, _)| ps.clone()).collect())
+    }
+
+    #[test]
+    fn a_paused_search_belongs_to_its_candidates_only() {
+        let m = RatingMatcher::new(0.0, 0.0);
+        let r: Vec<Vec<Option<u16>>> = [1000u16, 1100, 1300, 1700]
+            .iter()
+            .map(|&r| vec![Some(r)])
+            .collect();
+        let a = solos(&[1, 2, 3, 4]);
+        assert_eq!(m.pick(Ticks(0), "q", 2, 2, &a, &r), None);
+        let ids = |v: &[u16]| v.iter().map(|&i| PlayerId(i)).collect::<Vec<_>>();
+        assert_eq!(paused_players(&m, "q"), Some(ids(&[1, 2, 3, 4])));
+        // player 3 leaves; 5 comes: the old search is gone, not resumed
+        let b = solos(&[1, 2, 4, 5]);
+        assert_eq!(m.pick(Ticks(1), "q", 2, 2, &b, &r), None);
+        assert_eq!(paused_players(&m, "q"), Some(ids(&[1, 2, 4, 5])));
+        // a match ends it
+        let wide = RatingMatcher::new(1000.0, 0.0);
+        assert!(wide.pick(Ticks(2), "q", 2, 2, &b, &r).is_some());
+        assert_eq!(paused_players(&wide, "q"), None);
+    }
+
+    #[test]
+    fn a_search_in_many_small_budgets_finds_what_one_large_one_does() {
+        let es: Vec<(usize, f64)> = [752.0, 1926.0, 1875.0, 1829.0, 330.0, 953.0, 1927.0, 499.0]
+            .iter()
+            .enumerate()
+            .map(|(i, &r)| (1 + i % 2, r))
+            .collect();
+        let whole = split(&es, 2, 6).expect("a split");
+        let mut s = Search::new(es, 2, 6);
+        let mut slices = 0;
+        loop {
+            let mut budget = 7;
+            if !s.run(&mut budget) {
+                break;
+            }
+            slices += 1;
+        }
+        assert!(slices > 1);
+        assert_eq!(s.best, Some(whole));
+    }
 }
