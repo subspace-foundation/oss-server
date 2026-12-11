@@ -100,6 +100,16 @@ The zone has these settings:
   `lua/base-duel` and `lua/escort`. There the install is refused with `module_taken`: delete
   `lua/<id>/` before installing the feature (first take its name out of any arena's
   `[Lua] Modules`).
+- **The official modes' packs:** `prepare-zone.sh --packs` offers every zip in the folder
+  zone-wide except the packs those features ship: `foundation.ctf-hud`,
+  `foundation.hold-base-hud`, `foundation.escort-hud`, `foundation.round-hud` and
+  `foundation.time-trial`. It names the ones it left out in one line. Each feature brings
+  its own pinned version of its pack, and the zone refuses a feature whose pack it already
+  offers zone-wide at another version (`pack_conflict`, oss-server#265), because a player
+  would otherwise run both. To try a HUD without its feature, pass
+  `--offer-feature-packs` (to `prepare-zone.sh` or `local-test.sh`). A zone made before
+  oss-server#268 offers them: take those entries out of `[Packs] Optional` in
+  `conf/global.conf` (then restart it) before installing the feature.
 - **An open zone:** `prepare-zone.sh --open`, or `deploy/test-zone/open-zone.sh <zone dir>`
   on a zone that already exists (then restart it), removes the zone password and sets
   `RegisterUnknown = yes` in `conf/passwd.conf`. Anyone then picks a name and a password and
@@ -269,10 +279,14 @@ matches on the test zone, with Escort as a second game mode:
 3. **The arenas:**
    - `arenas/duel2v2/arena.conf` with `#include arenas/(default)/arena.conf` and
      `[Team] DesiredTeams = 2`.
-   - In `arenas/escort/arena.conf`, uncomment `[ Lua ] Modules = escort` and the
+   - Copy `examples/lua/escort` into `lua/` (the zone keeps it outside `lua/`, so the
+     official Escort feature can install), then in `arenas/escort/arena.conf` uncomment
+     `[ Lua ] Modules = escort` and the
      `[ escort ]` route lines, and add `MatchType = escort` under `[ escort ]` and
      `[Team] MaxFrequency = 102`, so the arena holds one match at a time. Escort's setup
-     counts toward the queue's time limit, so leave room for it and the round.
+     counts toward the queue's time limit, so leave room for it and the round. For its
+     beacon and HUD, make the zone with `--offer-feature-packs`, which offers
+     `foundation.escort-hud` zone-wide.
 4. **The pack:** `prepare-zone.sh --packs ../oss-client/examples` already offers
    `example.matchmaking`, the pack the module serves by default.
 5. **Staff:** `?mm` (queues, ratings, cancelling a match, clearing holds) needs a staff
