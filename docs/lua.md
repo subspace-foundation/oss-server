@@ -358,8 +358,10 @@ out with `--init-zone`, uncomment them, and run it with `--zone`.
 mode: one team escorts a beacon along a route through checkpoints while the
 other holds it off. It declares its settings in a manifest, reads the map's
 regions for its spawns, and draws the beacon and its progress with
-`hud.marker` and `hud.track`. The bundled zone's `escort` arena runs it the
-same way as `ctf` runs the announcer.
+`hud.marker` and `hud.track`. The bundled zone's `escort` arena is set up for
+it like `ctf` is for the announcer, but `--init-zone` writes the module to
+`examples/lua/escort`: copy it into `lua/` first, or install the
+Foundation's Escort feature instead.
 
 [`examples/lua/ctf`](../examples/lua/ctf/README.md) is capture the flag: two
 teams, a flag each in its base, run with `flags.take`. Its bases are `region`
@@ -387,7 +389,12 @@ win points are `region` settings, so a map's regions, flag spots or an
 owner's rectangles all work.
 
 No arena runs `ctf`, `hold-base`, `duel` or `base-duel` by default; name one
-in an arena's `[Lua] Modules`.
+in an arena's `[Lua] Modules`. These four and `escort` are the modules of the
+Foundation's official game modes, so `--init-zone` writes them to
+`examples/lua/`, outside `[Lua] Directory`. A folder `lua/<id>/` would be a
+module the zone already runs, and installing that feature from the site would
+be refused with `module_taken`. To run one by hand, copy its folder into
+`lua/`.
 
 [`examples/lua/streaks`](../examples/lua/streaks/README.md) announces kill
 streaks and pays a bonus through the ledger (`wallet.credit`, API 0.6): the

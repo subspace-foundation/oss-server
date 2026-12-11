@@ -102,6 +102,144 @@ fn init_zone_writes_a_runnable_copy() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A signed bundle shaped like the Foundation's `foundation.ctf` (0.2.0 and
+/// later): its `server/` is `examples/lua/ctf`, module id `ctf`, and the
+/// bundle carries the module's version. Returns the bundle, the version and
+/// the signing key.
+fn ctf_bundle() -> (oss_server::modules::features::ops::Bundle, String, String) {
+    use oss_server::modules::pack_archive::{hex, sha256, stored_zip};
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let key = Ed25519KeyPair::from_seed_unchecked(&[9; 32]).expect("seed");
+    let ex = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/lua/ctf");
+    let read = |f: &str| std::fs::read(ex.join(f)).expect(f);
+    let (module, main) = (read("module.toml"), read("main.lua"));
+    let version = String::from_utf8_lossy(&module)
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("version = \"")?
+                .strip_suffix('"')
+                .map(str::to_owned)
+        })
+        .expect("module version");
+    let feature = format!(
+        "id = \"foundation.ctf\"\nversion = \"{version}\"\nname = \"Capture the flag\"\n\
+summary = \"Two teams, a flag each.\"\nlicense = \"GPL-2.0-or-later\"\nmodule = \"server/\"\n\
+[requires]\nserver_api = \">=0.8, <1\"\n[uses]\nstore = \"none\"\nscope = [\"arena\"]\n"
+    );
+    let zip = stored_zip(&[
+        ("feature.toml", feature.as_bytes()),
+        ("server/module.toml", &module),
+        ("server/main.lua", &main),
+    ]);
+    let h = hex(&sha256(&zip));
+    let sig = key.sign(format!("feature-bundle/1 sign\n{h}\n").as_bytes());
+    let public = hex(key.public_key().as_ref());
+    let bundle = oss_server::modules::features::ops::Bundle {
+        signature: format!(
+            "feature-bundle-signature 1\nkey {public}\nsig {}\n",
+            hex(sig.as_ref())
+        ),
+        sha256: h,
+        bytes: zip,
+    };
+    (bundle, version, public)
+}
+
+/// A zone written by `--init-zone` can install the official game modes
+/// (oss-server#261): the example modules they ship as (`ctf`, `hold-base`,
+/// `duel`, `base-duel`, `escort`) are written to `examples/lua/`, outside
+/// `[Lua] Directory`, so the zone doesn't already run a module of that id
+/// and resolving `foundation.ctf` finds no `module_taken`.
+#[test]
+fn an_init_zone_resolves_the_official_ctf_with_no_module_taken() {
+    use oss_server::default_zone::OFFICIAL_MODULES;
+    use oss_server::modules::features::ops::{self, Install, Scope};
+    let dir = std::env::temp_dir().join(format!("oss-init-zone-261-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    oss_server::default_zone::write_to(&dir).expect("write");
+    for id in OFFICIAL_MODULES {
+        assert!(
+            !dir.join("lua").join(id).exists(),
+            "lua/{id} would be module_taken"
+        );
+        assert!(
+            dir.join("examples/lua").join(id).join("main.lua").is_file(),
+            "{id} kept as an example"
+        );
+        // the list is the examples' own ids, which the bundles ship under
+        let toml = std::fs::read_to_string(dir.join("examples/lua").join(id).join("module.toml"))
+            .expect("module.toml");
+        assert!(
+            toml.lines().any(|l| l == format!("id = \"{id}\"")),
+            "{id}'s module.toml"
+        );
+    }
+    assert!(dir.join("examples/lua/README.md").is_file());
+    // the other examples stay where the bundled arenas' comments expect them
+    for id in ["flag-announcer", "shop", "streaks"] {
+        assert!(
+            dir.join("lua").join(id).join("main.lua").is_file(),
+            "lua/{id}"
+        );
+    }
+
+    let (bundle, version, public) = ctf_bundle();
+    let global = dir.join("conf/global.conf");
+    let mut g = std::fs::read_to_string(&global).expect("global.conf");
+    g.push_str(&format!("\n[Features]\nKeys = {public}\n"));
+    std::fs::write(&global, g).expect("write");
+    let zone = ServerBuilder::new(&dir)
+        .build_zone()
+        .expect("zone from disk");
+    let facts = ops::facts(&zone);
+    for id in OFFICIAL_MODULES {
+        assert!(
+            !facts.modules.contains_key(*id),
+            "the zone runs no {id}: {:?}",
+            facts.modules
+        );
+    }
+    let req = Install {
+        id: "foundation.ctf".into(),
+        version: version.clone(),
+        bundle,
+        scope: Scope::Arenas(vec!["ctf".into()]),
+        settings: Default::default(),
+        pack_required: false,
+    };
+    // resolving passes; what's left is the bases, which the bundled ctf map
+    // has no regions for (an owner draws them, or the operator names them)
+    if let Err(e) = ops::check(&zone, &req) {
+        assert!(
+            e.detail.unmet.is_empty(),
+            "foundation.ctf {version} is unmet: {e:?}"
+        );
+        let keys: Vec<&str> = e.detail.settings.iter().map(|p| p.key.as_str()).collect();
+        assert_eq!(
+            (e.code, keys),
+            ("bad_settings", vec!["BaseA", "BaseB"]),
+            "{e:?}"
+        );
+    }
+
+    // a zone written before #261 has lua/ctf, and the same check finds it taken
+    let old = dir.join("examples/lua/ctf");
+    std::fs::create_dir_all(dir.join("lua")).expect("mkdir");
+    std::fs::rename(&old, dir.join("lua/ctf")).expect("move");
+    let zone = ServerBuilder::new(&dir)
+        .build_zone()
+        .expect("zone from disk");
+    let e = ops::check(&zone, &req).expect_err("taken");
+    assert!(
+        e.detail
+            .unmet
+            .iter()
+            .any(|u| u.kind == "module_taken" && u.name.as_deref() == Some("ctf")),
+        "{e:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The ctf arena runs the warzone flag game on its own map, and its Lua
 /// setup is there to uncomment.
 #[test]
