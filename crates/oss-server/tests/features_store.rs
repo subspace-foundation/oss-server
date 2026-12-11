@@ -1971,6 +1971,64 @@ fn a_feature_never_takes_an_owner_pack_id() {
     assert_eq!(tree(&dir.0), before);
 }
 
+/// One pack per id (oss-server#265, zone-link 0.17.0): a feature whose pack
+/// the zone's own global `[Packs]` lists at another version is refused
+/// (`pack_conflict`) at `checking`, changing nothing: players would get both
+/// copies. The same version installs (the zone already serves that archive),
+/// and an update over the store's own line for the earlier version installs
+/// too: that line is the store's, not the zone's.
+#[test]
+fn a_feature_whose_pack_the_zone_offers_at_another_version_is_refused() {
+    let dir = temp_zone();
+    let global = dir.0.join("conf/global.conf");
+    let own = std::fs::read_to_string(&global).expect("global.conf");
+    std::fs::write(&global, format!("{own}[Packs]\nOptional = {PACK} 9.0.0\n")).expect("write");
+    let mut h = H::new(&dir);
+    let before = tree(&dir.0);
+    let with_pack = |version| {
+        bundle(&Spec {
+            version,
+            pack: true,
+            ..Spec::default()
+        })
+    };
+    let e = h
+        .install(install_req(with_pack("0.1.0"), "0.1.0"))
+        .expect_err("refused");
+    assert_eq!((e.code, e.stage), ("pack_conflict", Some("checking")));
+    assert!(
+        e.message.contains(&format!("{PACK} 9.0.0"))
+            && e.message.contains(&format!("{PACK} 0.1.0")),
+        "{}",
+        e.message
+    );
+    assert_eq!(tree(&dir.0), before);
+    // check_feature says the same
+    let e = ops::check(&h.zone, &install_req(with_pack("0.1.0"), "0.1.0")).expect_err("check");
+    assert_eq!(e.code, "pack_conflict");
+
+    // the zone offering the same version is no conflict
+    std::fs::write(&global, format!("{own}[Packs]\nOptional = {PACK} 0.1.0\n")).expect("write");
+    std::fs::create_dir_all(dir.0.join("packs")).expect("mkdir");
+    std::fs::write(
+        dir.0.join(format!("packs/{PACK}-0.1.0.zip")),
+        pack_zip("0.1.0"),
+    )
+    .expect("zip");
+    oss_server::modules::arenaman::reload_config(&mut h.zone);
+    h.install(install_req(with_pack("0.1.0"), "0.1.0"))
+        .expect("the same version installs");
+
+    // a zone without its own entry: the store lists 0.1.0, and 0.2.0 updates
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    h.install(install_req(with_pack("0.1.0"), "0.1.0"))
+        .expect("0.1");
+    assert!(read(&dir, "conf/global.conf").contains(&format!("{PACK} 0.1.0")));
+    h.update(update_req("0.2.0"))
+        .expect("the store's own line is no conflict");
+}
+
 /// `arena_content` lists an arena's owner features in the order they were
 /// first installed in it, not by id.
 #[test]
