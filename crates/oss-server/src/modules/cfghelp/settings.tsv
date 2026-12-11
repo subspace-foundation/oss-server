@@ -1,0 +1,500 @@
+All	AfterburnerEnergy	Arena	Integer				Amount of energy required to have 'Afterburners' activated
+All	AntiWarpEnergy	Arena	Integer				Amount of energy required to have 'Anti-Warp' activated (thousanths per tick)
+All	AntiWarpStatus	Arena	Integer	0-2			Whether ships are allowed to receive 'Anti-Warp' 0=no 1=yes 2=yes/start-with
+All	AttachBounty	Arena	Integer				Bounty required by ships to attach as a turret
+All	BombBounceCount	Arena	Integer				Number of times a ship's bombs bounce before they explode on impact
+All	BombFireDelay	Arena	Integer				delay that ship waits after a bomb is fired until another weapon may be fired (in ticks)
+All	BombFireEnergy	Arena	Integer				Amount of energy it takes a ship to fire a single bomb
+All	BombFireEnergyUpgrade	Arena	Integer				Extra amount of energy it takes a ship to fire an upgraded bomb. i.e. L2 = BombFireEnergy+BombFireEnergyUpgrade
+All	BombSpeed	Arena	Integer				How fast bombs travel
+All	BombThrust	Arena	Integer				Amount of back-thrust you receive when firing a bomb
+All	BrickMax	Arena	Integer				Maximum number of Bricks allowed in ships
+All	BulletFireDelay	Arena	Integer				Delay that ship waits after a bullet is fired until another weapon may be fired (in ticks)
+All	BulletFireEnergy	Arena	Integer				Amount of energy it takes a ship to fire a single L1 bullet
+All	BulletSpeed	Arena	Integer				How fast bullets travel
+All	BurstMax	Arena	Integer				Maximum number of Bursts allowed in ships
+All	BurstShrapnel	Arena	Integer				Number of bullets released when a 'Burst' is activated
+All	BurstSpeed	Arena	Integer				How fast the burst shrapnel is for this ship
+All	CloakEnergy	Arena	Integer				Amount of energy required to have 'Cloak' activated (thousanths per tick)
+All	CloakStatus	Arena	Integer	0-2			Whether ships are allowed to receive 'Cloak' 0=no 1=yes 2=yes/start-with
+All	DamageFactor	Arena	Integer				How likely a the ship is to take damamage (ie. lose a prize) (0=special-case-never, 1=extremely likely, 5000=almost never)
+All	DecoyMax	Arena	Integer				Maximum number of Decoys allowed in ships
+All	DisableFastShooting	Arena	Boolean				If firing bullets, bombs, or thors is disabled after using afterburners (1=enabled) (Cont .36+)
+All	DoubleBarrel	Arena	Boolean				Whether ships fire with double barrel bullets
+All	EmpBomb	Arena	Boolean				Whether ships fire EMP bombs
+All	Gravity	Arena	Integer				How strong of an effect the wormhole has on this ship (0 = none)
+All	GravityTopSpeed	Arena	Integer				Ship are allowed to move faster than their maximum speed while effected by a wormhole.  This determines how much faster they can go (0 = no extra speed)
+All	InitialBombs	Arena	Other	0-3			Initial level a ship's bombs fire
+All	InitialBounty	Arena	Integer				Number of 'Greens' given to ships when they start
+All	InitialBrick	Arena	Integer				Initial number of Bricks given to ships when they start
+All	InitialBurst	Arena	Integer				Initial number of Bursts given to ships when they start
+All	InitialDecoy	Arena	Integer				Initial number of Decoys given to ships when they start
+All	InitialEnergy	Arena	Integer				Initial amount of energy that the ship can have
+All	InitialGuns	Arena	Integer	0-3			Initial level a ship's guns fire
+All	InitialPortal	Arena	Integer				Initial number of Portals given to ships when they start
+All	InitialRecharge	Arena	Integer				Initial recharge rate, or how quickly this ship recharges its energy
+All	InitialRepel	Arena	Integer				Initial number of Repels given to ships when they start
+All	InitialRocket	Arena	Integer				Initial number of Rockets given to ships when they start
+All	InitialRotation	Arena	Integer				Initial rotation rate of the ship (0 = can't rotate, 400 = full rotation in 1 second)
+All	InitialSpeed	Arena	Integer				Initial speed of ship (0 = can't move)
+All	InitialThor	Arena	Integer				Initial number of Thor's Hammers given to ships when they start
+All	InitialThrust	Arena	Integer				Initial thrust of ship (0 = none)
+All	LandmineFireDelay	Arena	Integer				Delay that ship waits after a mine is fired until another weapon may be fired (in ticks)
+All	LandmineFireEnergy	Arena	Integer				Amount of energy it takes a ship to place a single L1 mine
+All	LandmineFireEnergyUpgrade	Arena	Integer				Extra amount of energy it takes to place an upgraded landmine. i.e. L2 = LandmineFireEnergy+LandmineFireEnergyUpgrade
+All	LimitPerTeam	Arena	Integer		enf_shipcount	-1	The maximum number of this ship on any given frequency. -1 means no limit.
+All	MaxBombs	Arena	Integer	0-3			Maximum level a ship's bombs can fire
+All	MaxGuns	Arena	Integer	0-3			Maximum level a ship's guns can fire
+All	MaximumEnergy	Arena	Integer				Maximum amount of energy that the ship can have
+All	MaximumRecharge	Arena	Integer				Maximum recharge rate, or how quickly this ship recharges its energy
+All	MaximumRotation	Arena	Integer				Maximum rotation rate of the ship (0 = can't rotate, 400 = full rotation in 1 second)
+All	MaximumSpeed	Arena	Integer				Maximum speed of ship (0 = can't move)
+All	MaximumThrust	Arena	Integer				Maximum thrust of ship (0 = none)
+All	MaxMines	Arena	Integer				Maximum number of mines allowed in ships
+All	MultiFireAngle	Arena	Integer				Angle spread between multi-fire bullets and standard forward firing bullets (111 = 1 degree, 1000 = 1 ship-rotation-point)
+All	MultiFireDelay	Arena	Integer				Delay that ship waits after a multifire bullet is fired until another weapon may be fired (in ticks)
+All	MultiFireEnergy	Arena	Integer				Amount of energy it takes a ship to fire multifire L1 bullets
+All	PortalMax	Arena	Integer				Maximum number of Portals allowed in ships
+All	PrizeShareLimit	Arena	Integer				Maximum bounty that ships receive Team Prizes
+All	Radius	Arena	Integer	0-255		14	The ship's radius from center to outside, in pixels. (Cont .37+)
+All	RepelMax	Arena	Integer				Maximum number of Repels allowed in ships
+All	RocketMax	Arena	Integer				Maximum number of Rockets allowed in ships
+All	RocketTime	Arena	Integer				How long a Rocket lasts (in ticks)
+All	SeeBombLevel	Arena	Integer	0-4			If ship can see bombs on radar (0=Disabled, 1=All, 2=L2 and up, 3=L3 and up, 4=L4 bombs only)
+All	SeeMines	Arena	Boolean				Whether ships see mines on radar
+All	ShieldsTime	Arena	Integer				How long Shields lasts on the ship (in ticks) 
+All	ShrapnelMax	Arena	Integer				Maximum amount of shrapnel released from a ship's bomb
+All	ShrapnelRate	Arena	Integer				Amount of additional shrapnel gained by a 'Shrapnel Upgrade' prize.
+All	SoccerBallFriction	Arena	Integer				Amount the friction on the soccer ball (how quickly it slows down -- higher numbers mean faster slowdown)
+All	SoccerBallProximity	Arena	Integer				How close the player must be in order to pick up ball (in pixels)
+All	SoccerBallSpeed	Arena	Integer				Initial speed given to the ball when fired by the carrier
+All	SoccerThrowTime	Arena	Integer				Time player has to carry soccer ball (in ticks)
+All	StealthEnergy	Arena	Integer				Amount of energy required to have 'Stealth' activated (thousanths per tick)
+All	StealthStatus	Arena	Integer	0-2			Whether ships are allowed to receive 'Stealth' 0=no 1=yes 2=yes/start-with
+All	SuperTime	Arena	Integer				How long Super lasts on the ship (in ticks)
+All	ThorMax	Arena	Integer				Maximum number of Thor's Hammers allowed in ships
+All	TurretLimit	Arena	Integer				Number of turrets allowed on a ship
+All	TurretSpeedPenalty	Arena	Integer				Amount the ship's speed is decreased with a turret riding
+All	TurretThrustPenalty	Arena	Integer				Amount the ship's thrust is decreased with a turret riding
+All	UpgradeEnergy	Arena	Integer				Amount added per 'Energy Upgrade' Prize
+All	UpgradeRecharge	Arena	Integer				Amount added per 'Recharge Rate' Prize
+All	UpgradeRotation	Arena	Integer				Amount added per 'Rotation' Prize
+All	UpgradeSpeed	Arena	Integer				Amount added per 'Speed' Prize
+All	UpgradeThrust	Arena	Integer				Amount added per 'Thruster' Prize
+All	XRadarEnergy	Arena	Integer				Amount of energy required to have 'X-Radar' activated (thousanths per tick)
+All	XRadarStatus	Arena	Integer	0-2			Whether ships are allowed to receive 'X-Radar' 0=no 1=yes 2=yes/start-with
+Arenas	PermanentArenas	Global	String				A list of the names of arenas to permanently set up when asss is started up.
+Billing	GroupID	Global	Integer			1	GroupID identifying zone to user database server.
+Billing	HonorScoreResetRequests	Global	Boolean			1	Whether to reset scores when the billing server says it is time to
+Billing	IP	Global	String				The ip address of the user database server (no dns hostnames allowed).
+Billing	LocalChatPrefix	Global	String				Secret prefix to prepend to local chats
+Billing	Password	Global	String				The password to log in to the user database server with.
+Billing	Port	Global	Integer			1850	The port to connect to on the user database server.
+Billing	Proxy	Global	String				This setting allows you to specify an external program that will handle the billing server connection. The program should be prepared to speak the asss billing protocol over its standard input and output. It will get two command line arguments, which are the ip and port of the billing server, as specified in the Billing:IP and Billing:Port settings. The program name should either be an absolute pathname or be located on your $PATH.
+Billing	RetryInterval	Global	Integer			180	How many seconds to wait between tries to connect to the user database server.
+Billing	ScoreID	Global	Integer			0	Score realm.
+Billing	ServerID	Global	Integer			0	ServerID identifying zone to user database server.
+Billing	ServerName	Global	String				The server name to send to the user database server.
+Billing	ServerNetwork	Global	String				The network name to send to the billing server. A network name should identify a group of servers (e.g., SSCX).
+Billing	StaffChatPrefix	Global	String				Secret prefix to prepend to staff chats
+Billing	StaffChats	Global	String				Comma separated staff zone local list.
+Bomb	BBombDamagePercent	Arena	Integer				Percentage of normal damage applied to a bouncing bomb (in 0.1%)
+Bomb	BombAliveTime	Arena	Integer				Time bomb is alive (in ticks)
+Bomb	BombDamageLevel	Arena	Integer				Amount of damage a bomb causes at its center point (for all bomb levels)
+Bomb	BombExplodeDelay	Arena	Integer				How long after the proximity sensor is triggered before bomb explodes
+Bomb	BombExplodePixels	Arena	Integer				Blast radius in pixels for an L1 bomb (L2 bombs double this, L3 bombs triple this)
+Bomb	BombSafety	Arena	Boolean				Whether proximity bombs have a firing safety.  If enemy ship is within proximity radius, will it allow you to fire
+Bomb	EBombDamagePercent	Arena	Integer				Percentage of normal damage applied to an EMP bomb (in 0.1%)
+Bomb	EBombShutdownTime	Arena	Integer				Maximum time recharge is stopped on players hit with an EMP bomb
+Bomb	JitterTime	Arena	Integer				How long the screen jitters from a bomb hit (in ticks)
+Bomb	ProximityDistance	Arena	Integer				Radius of proximity trigger in tiles (each bomb level adds 1 to this amount)
+Brick	AntibrickwarpDistance	Arena	Integer			0	Squared smallest distance allowed between players and new bricks before new bricks are cancelled to prevent brickwarping. 0 disables antibrickwarp feature.
+Brick	BrickMode	Arena	Enumerated			BRICK_VIE	How bricks behave when they are dropped (BRICK_VIE=improved vie style, BRICK_AHEAD=drop in a line ahead of player, BRICK_LATERAL=drop laterally across player, BRICK_CAGE=drop 4 bricks simultaneously to create a cage)
+Brick	BrickSpan	Arena	Integer			10	The maximum length of a dropped brick.
+Brick	BrickTime	Arena	Integer				How long bricks last (in ticks)
+Brick	CountBricksAsWalls	Arena	Boolean			1	Whether bricks snap to the edges of other bricks (as opposed to only snapping to walls)
+Bullet	BulletAliveTime	Arena	Integer				How long bullets live before disappearing (in ticks)
+Bullet	BulletDamageLevel	Arena	Integer				Maximum amount of damage that a L1 bullet will cause
+Bullet	BulletDamageUpgrade	Arena	Integer				Amount of extra damage each bullet level will cause
+Bullet	ExactDamage	Arena	Boolean			0	Whether to use exact bullet damage (Cont .36+)
+Burst	BurstDamageLevel	Arena	Integer				Maximum amount of damage caused by a single burst bullet
+Chat	CommandLimit	Global	Integer			5	How many commands are allowed on a single line.
+Chat	FilterMode	Global	Boolean				If true, replace obscene words with garbage characters, otherwise suppress whole line.
+Chat	FloodLimit	Global	Integer			10	How many messages needed to be sent in a short period of time (about a second) to qualify for chat flooding.
+Chat	FloodShutup	Global	Integer			60	How many seconds to disable chat for a player that is flooding chat messages.
+Chat	ForceFilter	Global	Boolean				If true, players will always start with the obscenity filter on by default. If false, use their preference.
+Chat	MessageReliable	Global	Boolean			1	Whether to send chat messages reliably.
+Chat	Obscene	Global	String				A space-separated list of obscene words to filter. Words starting with a question mark are encoded with rot-13.
+Chat	RestrictChat	Arena	Integer			0	This specifies an initial chat mask for the arena. Don't use this unless you know what you're doing.
+Config	CheckModifiedFilesInterval	Global	Integer			1500	How often to check for modified config files on disk (in ticks).
+Config	FlushDirtyValuesInterval	Global	Integer			500	How often to write modified config settings back to disk (in ticks).
+Cost	AntiWarp	Arena	Integer			0	Points cost for AntiWarp Ability. 0 to disallow purchase.
+Cost	Bomb	Arena	Integer			0	Points cost for Bomb Upgrade. 0 to disallow purchase.
+Cost	Bounce	Arena	Integer			0	Points cost for Bouncing Bullets. 0 to disallow purchase.
+Cost	Brick	Arena	Integer			0	Points cost for Brick. 0 to disallow purchase.
+Cost	Burst	Arena	Integer			0	Points cost for Burst. 0 to disallow purchase.
+Cost	Cloak	Arena	Integer			0	Points cost for Cloak Ability. 0 to disallow purchase.
+Cost	Decoy	Arena	Integer			0	Points cost for Decoy. 0 to disallow purchase.
+Cost	Energy	Arena	Integer			0	Points cost for Energy Upgrade. 0 to disallow purchase.
+Cost	Gun	Arena	Integer			0	Points cost for Gun Upgrade. 0 to disallow purchase.
+Cost	MultiFire	Arena	Integer			0	Points cost for MultiFire. 0 to disallow purchase.
+Cost	Portal	Arena	Integer			0	Points cost for Portal. 0 to disallow purchase.
+Cost	Prox	Arena	Integer			0	Points cost for Proximity Bombs. 0 to disallow purchase.
+Cost	PurchaseAnytime	Arena	Boolean			0	Whether players can buy items outside a safe zone.
+Cost	Recharge	Arena	Integer			0	Points cost for Recharge Upgrade. 0 to disallow purchase.
+Cost	Repel	Arena	Integer			0	Points cost for Repel. 0 to disallow purchase.
+Cost	Rocket	Arena	Integer			0	Points cost for Rocket. 0 to disallow purchase.
+Cost	Rotation	Arena	Integer			0	Points cost for Rotation Upgrade. 0 to disallow purchase.
+Cost	Shield	Arena	Integer			0	Points cost for Shields. 0 to disallow purchase.
+Cost	Shrap	Arena	Integer			0	Points cost for Shrapnel Upgrade. 0 to disallow purchase.
+Cost	Speed	Arena	Integer			0	Points cost for Top Speed. 0 to disallow purchase.
+Cost	Stealth	Arena	Integer			0	Points cost for Stealth Ability. 0 to disallow purchase.
+Cost	Super	Arena	Integer			0	Points cost for Super. 0 to disallow purchase.
+Cost	Thor	Arena	Integer			0	Points cost for Thor. 0 to disallow purchase.
+Cost	Thrust	Arena	Integer			0	Points cost for Thrust Upgrade. 0 to disallow purchase.
+Cost	XRadar	Arena	Integer			0	Points cost for XRadar. 0 to disallow purchase.
+Directory	Description	Global	String				The server description to send to the directory server. See Directory:Name for more information about the section name. 
+Directory	Name	Global	String				The server name to send to the directory server. Virtual servers will use section name 'Directory-<vs-name>' for this and other settings in this section, and will fall back to 'Directory' if that section doesn't exist. See Net:Listen help for how to identify virtual servers.
+Directory	Password	Global	String			cane	The password used to send information to the directory server. Don't change this.
+Directory	Port	Global	Integer			4991	The port to connect to for the directory server.
+Door	DoorDelay	Arena	Integer				How often doors attempt to switch their state
+Door	DoorMode	Arena	Integer				Door mode (-2=all doors completely random, -1=weighted random (some doors open more often than others), 0-255=fixed doors (1 bit of byte for each door specifying whether it is open or not)
+DPrizeWeight	AllWeapons	Arena	Integer				Likelihood of 'Super!' prize appearing
+DPrizeWeight	AntiWarp	Arena	Integer				Likelihood of 'AntiWarp' prize appearing
+DPrizeWeight	Bomb	Arena	Integer				Likelihood of 'Bomb Upgrade' prize appearing
+DPrizeWeight	BouncingBullets	Arena	Integer				Likelihood of 'Bouncing Bullets' prize appearing
+DPrizeWeight	Brick	Arena	Integer				Likelihood of 'Brick' prize appearing
+DPrizeWeight	Burst	Arena	Integer				Likelihood of 'Burst' prize appearing
+DPrizeWeight	Cloak	Arena	Integer				Likelihood of 'Cloak' prize appearing
+DPrizeWeight	Decoy	Arena	Integer				Likelihood of 'Decoy' prize appearing
+DPrizeWeight	Energy	Arena	Integer				Likelihood of 'Energy Upgrade' prize appearing
+DPrizeWeight	Glue	Arena	Integer				Likelihood of 'Engine Shutdown' prize appearing
+DPrizeWeight	Gun	Arena	Integer				Likelihood of 'Gun Upgrade' prize appearing
+DPrizeWeight	MultiFire	Arena	Integer				Likelihood of 'MultiFire' prize appearing
+DPrizeWeight	MultiPrize	Arena	Integer				Likelihood of 'Multi-Prize' prize appearing
+DPrizeWeight	Portal	Arena	Integer				Likelihood of 'Portal' prize appearing
+DPrizeWeight	Proximity	Arena	Integer				Likelihood of 'Proximity Bomb' prize appearing
+DPrizeWeight	QuickCharge	Arena	Integer				Likelihood of 'Recharge' prize appearing
+DPrizeWeight	Recharge	Arena	Integer				Likelihood of 'Full Charge' prize appearing (not 'Recharge')
+DPrizeWeight	Repel	Arena	Integer				Likelihood of 'Repel' prize appearing
+DPrizeWeight	Rocket	Arena	Integer				Likelihood of 'Rocket' prize appearing
+DPrizeWeight	Rotation	Arena	Integer				Likelihood of 'Rotation' prize appearing
+DPrizeWeight	Shields	Arena	Integer				Likelihood of 'Shields' prize appearing
+DPrizeWeight	Shrapnel	Arena	Integer				Likelihood of 'Shrapnel Upgrade' prize appearing
+DPrizeWeight	Stealth	Arena	Integer				Likelihood of 'Stealth' prize appearing
+DPrizeWeight	Thor	Arena	Integer				Likelihood of 'Thor' prize appearing
+DPrizeWeight	Thruster	Arena	Integer				Likelihood of 'Thruster' prize appearing
+DPrizeWeight	TopSpeed	Arena	Integer				Likelihood of 'Speed' prize appearing
+DPrizeWeight	Warp	Arena	Integer				Likelihood of 'Warp' prize appearing
+DPrizeWeight	XRadar	Arena	Integer				Likelihood of 'XRadar' prize appearing
+Flag	CarryFlags	Arena	Integer				Whether the flags can be picked up and carried (0=no, 1=yes, 2=yes-one at a time, 3=yes-two at a time, 4=three, etc..)
+Flag	DropCenter	Arena	Boolean			0	Whether flags dropped normally go in the center of the map, as opposed to near the player.
+Flag	DropOwned	Arena	Boolean			1	Whether flags you drop are owned by your team.
+Flag	DropRadius	Arena	Integer			2	How far from a player do dropped flags appear (in tiles).
+Flag	EnterGameFlaggingDelay	Arena	Integer				Time a new player must wait before they are allowed to see flags
+Flag	FlagBlankDelay	Arena	Integer				Amount of time that a user can get no data from server before flags are hidden from view for 10 seconds
+Flag	FlagCount	Arena	Other	0-256		0	How many flags are present in this arena.
+Flag	FlagDropDelay	Arena	Integer				Time before flag is dropped by carrier (0=never)
+Flag	FlagDropResetReward	Arena	Integer				Minimum kill reward that a player must get in order to have his flag drop timer reset
+Flag	FlaggerBombFireDelay	Arena	Integer				Delay given to flaggers for firing bombs (zero is ships normal firing rate) (do not set this number less than 20)
+Flag	FlaggerBombUpgrade	Arena	Boolean				Whether the flaggers get a bomb upgrade
+Flag	FlaggerDamagePercent	Arena	Integer				Percentage of normal damage received by flaggers (in 0.1%)
+Flag	FlaggerFireCostPercent	Arena	Integer				Percentage of normal weapon firing cost for flaggers (in 0.1%)
+Flag	FlaggerGunUpgrade	Arena	Boolean				Whether the flaggers get a gun upgrade
+Flag	FlaggerKillMultiplier	Arena	Integer				Number of times more points are given to a flagger (1 = double points, 2 = triple points)
+Flag	FlaggerOnRadar	Arena	Boolean				Whether the flaggers appear on radar in red
+Flag	FlaggerSpeedAdjustment	Arena	Integer				Amount of speed adjustment player carrying flag gets (negative numbers mean slower)
+Flag	FlaggerThrustAdjustment	Arena	Integer				Amount of thrust adjustment player carrying flag gets (negative numbers mean less thrust)
+Flag	FlagReward	Arena	Integer		points_flag	5000	The basic flag reward is calculated as (players in arena)^2 * reward / 1000.
+Flag	FriendlyTransfer 	Arena	Boolean			1	Whether you get a teammates flags when you kill him.
+Flag	NeutCenter	Arena	Boolean			0	Whether flags that are neut-droped go in the center, as opposed to near the player who dropped them.
+Flag	NeutOwned	Arena	Boolean			0	Whether flags you neut-drop are owned by your team.
+Flag	NoDataFlagDropDelay	Arena	Integer				Amount of time that a user can get no data from server before flags he is carrying are dropped
+Flag	ResetDelay	Arena	Integer			0	The length of the delay between flag games.
+Flag	SafeCenter	Arena	Boolean			0	Whether flags dropped from a safe zone spawn in the center, as opposed to near the safe zone player.
+Flag	SafeOwned	Arena	Boolean			1	Whether flags dropped from a safe zone are owned by your team, as opposed to neutral.
+Flag	SpawnRadius	Arena	Integer			50	How far from the spawn center that new flags spawn (in tiles).
+Flag	SpawnX	Arena	Integer			512	The X coordinate that new flags spawn at (in tiles).
+Flag	SpawnY	Arena	Integer			512	The Y coordinate that new flags spawn at (in tiles).
+Flag	SplitPoints	Arena	Boolean			0	Whether to split a flag reward between the members of a freq or give them each the full amount.
+Flag	TeamChangeGrace	Arena	Integer			1000	Period of time during which players are allowed to switch back to the winning team after leaving it.
+Flag	TKCenter	Arena	Boolean			0	Whether flags dropped by a team-kill spawn in the center, as opposed to near the killed player.
+Flag	TKOwned	Arena	Boolean			1	Whether flags dropped by a team-kill are owned by your team, as opposed to neutral.
+Flag	WinDelay	Arena	Integer			200	The delay between dropping the last flag and winning (ticks).
+General	AllowUnknown	File: passwd.conf	Boolean		auth_file	1	Determines whether to allow players not listed in the password file.
+General	DesiredPlaying	Arena	Integer		ap_multipub	15	This controls when the server will create new public arenas.
+General	ExtraLevelFilesKeys	Arena	Integer	0-15		0	How many extra keys (LevelFiles1, LevelFiles2, etc.) to use to generate the final arena LVZ list.
+General	LevelFiles	Arena	String				The main LVZ list for the arena.
+General	Map	Arena	String				The name of the level file for this arena.
+General	MaxPlaying	Arena	Integer			100	This is the most players that will be allowed to play in the arena at once. Zero means no limit.
+General	NeedCap	Arena	String		arenaperm		If this setting is present for an arena, any player entering the arena must have the capability specified this setting. This can be used to restrict arenas to certain groups of players.
+General	NewsFile	Global	String			news.txt	The filename of the news file.
+General	NewsRefreshMinutes	Global	Integer			5	How often to check for an updated news.txt.
+General	PublicArenas	Global	String		ap_multipub		A list of public arena types that the server will place people in when they don't request a specific arena.
+General	RequireAuthenticationToSetPassword	File: passwd.conf	Boolean		auth_file	1	If true, you must be authenticated (have used a correct password) according to this module or some other module before using ?local_password to change your local password.
+General	ScoreGroup	Arena	String				If this is set, it will be used as the score identifier for shared scores for this arena (unshared scores, e.g. per-game scores, always use the arena name as the identifier). Setting this to the same value in several different arenas will cause them to share scores.
+Kill	BountyIncreaseForKill	Arena	Integer				Number of points added to players bounty each time he kills an opponent
+Kill	EnterDelay	Arena	Integer				How long after a player dies before he can re-enter the game (in ticks)
+Kill	FixedKillReward	Arena	Integer			-1	If -1 use the bounty of the killed player to calculate kill reward. Otherwise use this fixed value */
+Kill	FlagMinimumBounty	Arena	Integer			0	The minimum bounty the killing player must have to get any bonus kill points for flags transferred, carried or owned.
+Kill	JackpotBountyPercent	Arena	Integer			0	The percent of a player's bounty added to the jackpot on each kill. Units: 0.1%.
+Kill	MaxBonus	Arena	Integer				FIXME: fill this in
+Kill	MaxPenalty	Arena	Integer				FIXME: fill this in
+Kill	PointsPerCarriedFlag	Arena	Integer			0	The number of extra points to give for each flag the killing player is carrying. Note that flags that were transfered to the killer as part of the kill are counted here, so adjust PointsPerKilledFlag accordingly.
+Kill	PointsPerKilledFlag	Arena	Integer			100	The number of extra points to give for each flag a killed player was carrying. Note that the flags don't actually have to be transferred to the killer to be counted here.
+Kill	PointsPerTeamFlag	Arena	Integer			0	The number of extra points to give for each flag owned by the killing team. Note that flags that were transfered to the killer as part of the kill are counted here, so adjust PointsPerKilledFlag accordingly.
+Kill	RewardBase	Arena	Integer				FIXME: fill this in
+Lag	C2SLossToDisallowFlags	Arena	Integer			50	The C2S packetloss when a player isn't allowed to pick up flags or balls. Units 0.1%.
+Lag	C2SLossToSpec	Arena	Integer			150	The C2S packetloss at which to force a player to spec. Units 0.1%.
+Lag	CheckInterval	Global	Integer			300	How often to check each player for out-of-bounds lag values (in ticks).
+Lag	PingToDisallowFlags	Arena	Integer			500	The average ping when a player isn't allowed to pick up flags or balls.
+Lag	PingToIgnoreAllWeapons	Arena	Integer			1000	The average ping when all weapons should be ignored.
+Lag	PingToSpec	Arena	Integer			600	The average ping at which to force a player to spec.
+Lag	PingToStartIgnoringWeapons	Arena	Integer			300	The average ping to start ignoring weapons at.
+Lag	S2CLossToDisallowFlags	Arena	Integer			50	The S2C packetloss when a player isn't allowed to pick up flags or balls. Units 0.1%.
+Lag	S2CLossToIgnoreAllWeapons	Arena	Integer			500	The S2C packetloss when all weapons should be ignored. Units 0.1%.
+Lag	S2CLossToSpec	Arena	Integer			150	The S2C packetloss at which to force a player to spec. Units 0.1%.
+Lag	S2CLossToStartIgnoringWeapons	Arena	Integer			40	The S2C packetloss to start ignoring weapons at. Units 0.1%.
+Lag	SpikeToSpec	Arena	Integer			3000	The amount of time the server can get no data from a player before forcing him to spectator mode (in ms).
+Lag	WeaponLossToDisallowFlags	Arena	Integer			50	The weapon packetloss when a player isn't allowed to pick up flags or balls. Units 0.1%.
+Lag	WeaponLossToIgnoreAllWeapons	Arena	Integer			500	The weapon packetloss when all weapons should be ignored. Units 0.1%.
+Lag	WeaponLossToSpec	Arena	Integer			150	The weapon packetloss at which to force a player to spec. Units 0.1%.
+Lag	WeaponLossToStartIgnoringWeapons	Arena	Integer			40	The weapon packetloss to start ignoring weapons at. Units 0.1%.
+Latency	ClientSlowPacketSampleSize	Arena	Integer				Number of packets to sample S2C before checking for kickout
+Latency	ClientSlowPacketTime	Arena	Integer				Amount of latency S2C that constitutes a slow packet
+Latency	S2CNoDataKickoutDelay	Arena	Integer				Amount of time a user can receive no data from server before connection is terminated
+Latency	SendRoutePercent	Arena	Integer				Percentage of the ping time that is spent on the C2S portion of the ping (used in more accurately syncronizing clocks)
+Legalship	ArenaMask	Arena	Integer	0-255	enf_legalship	255	The ship mask of allowed ships in the arena. 1=warbird, 2=javelin, etc.
+Legalship	Freq0Mask	Arena	Integer	0-255	enf_legalship	255	The ship mask allowed on freq 0. Ships must also be allowed on the arena mask. You can define a mask for any freq (FreqXMask).
+Legalship	Freq1Mask	Arena	Integer	0-255	enf_legalship	255	The ship mask allowed on freq 1. Ships must also be allowed on the arena mask. You can define a mask for any freq (FreqXMask).
+Listen	AllowCont	Global	Boolean			1	Whether Continuum clients are allowed to connect to this port.
+Listen	AllowVIE	Global	Boolean			1	Whether VIE protocol clients (i.e., Subspace 1.34 and bots) are allowed to connect to this port.
+Listen	BindAddress	Global	String				The interface address to bind to. This is optional, and if omitted, the server will listen on all available interfaces.
+Listen	ConnectAs	Global	String				This setting allows you to treat clients differently depending on which port they connect to. It serves as a virtual server identifier for the rest of the server. The standard arena placement module will use this as the name of a default arena to put clients who connect through this port in.
+Listen	Port	Global	Integer				The port that the game protocol listens on. Sections named Listen1 through Listen9 are also supported. All Listen sections must contain a port setting.
+Log	DatedLogsPath	Global	String			log	If using dated log files, the path to put the files in.
+Log	FileFlushPeriod	Global	Integer			10	How often to flush the log file to disk (in minutes).
+Log	LogFile	Global	String			asss.log	The name of the log file. Has no effect when using dated log files.
+Log	NewFilePeriod	Global	Integer			3	How often to open a new log file (in days). Has no effect when writing to an undated log file. If less than 1, the same file will be used until the server restarts.
+Log	UseDatedLogs	Global	Boolean			0	Whether to use filenames in the format YYMMDD.log
+log_staff	commands	Arena	String		log_staff	'warn kick setcm'	A list of commands that trigger messages to all logged-in staff.
+Message	AllowAudioMessages	Arena	Boolean				Whether players can send audio messages
+Mine	MineAliveTime	Arena	Integer				Time that mines are active (in ticks)
+Mine	TeamMaxMines	Arena	Integer				Maximum number of mines allowed to be placed by an entire team
+Misc	ActivateAppShutdownTime	Arena	Integer				Amount of time a ship is shutdown after application is reactivated
+Misc	AllowSavedShips	Arena	Integer				Whether saved ships are allowed (do not allow saved ship in zones where sub-arenas may have differing parameters)
+Misc	AntiwarpFlagShipChange	Arena	Integer				prevents players with flags from changing ships while antiwarped.
+Misc	AntiWarpSettleDelay	Arena	Integer				How many ticks to activate a fake antiwarp after attaching, portaling, or warping.
+Misc	AntiwarpShipChange	Arena	Integer				prevents players without flags from changing ships while antiwarped.
+Misc	BounceFactor	Arena	Integer				How bouncy the walls are (16 = no speed loss)
+Misc	DecoyAliveTime	Arena	Integer				Time a decoy is alive (in ticks)
+Misc	DisableScreenshot	Arena	Boolean			0	Whether to disable Continuum's screenshot feature (Cont .37+)
+Misc	ExtraPositionData	Arena	Integer				Whether regular players receive sysop data about a ship
+Misc	FrequencyShift	Arena	Integer				Amount of random frequency shift applied to sounds in the game
+Misc	GreetMessage	Arena	String				The message to send to each player on entering the arena.
+Misc	MaxResArea	Arena	Integer			0	Maximum screen area (x*y) allowed in the arena, Zero means no limit.
+Misc	MaxXres	Arena	Integer			0	Maximum screen width allowed in the arena. Zero means no limit.
+Misc	MaxYres	Arena	Integer			0	Maximum screen height allowed in the arena. Zero means no limit.
+Misc	NearDeathLevel	Arena	Integer				Amount of energy that constitutes a near-death experience (ships bounty will be decreased by 1 when this occurs -- used for dueling zone)
+Misc	NoSafeAntiwarp	Arena	Integer			0	Disables antiwarp on players in safe zones.
+Misc	PeriodicMessage0	Arena	String				10 20 periodic message. 10 is the interval and 20 is the initial delay (in minutes)
+Misc	PeriodicMessage1	Arena	String				10 20 periodic message. 10 is the interval and 20 is the initial delay (in minutes)
+Misc	PeriodicMessage2	Arena	String				10 20 periodic message. 10 is the interval and 20 is the initial delay (in minutes)
+Misc	PeriodicMessage3	Arena	String				10 20 periodic message. 10 is the interval and 20 is the initial delay (in minutes)
+Misc	PeriodicMessage4	Arena	String				10 20 periodic message. 10 is the interval and 20 is the initial delay (in minutes)
+Misc	PeriodicMessage5	Arena	String				10 20 periodic message. 10 is the interval and 20 is the initial delay (in minutes)
+Misc	PeriodicMessage6	Arena	String				10 20 periodic message. 10 is the interval and 20 is the initial delay (in minutes)
+Misc	PeriodicMessage7	Arena	String				10 20 periodic message. 10 is the interval and 20 is the initial delay (in minutes)
+Misc	PeriodicMessage8	Arena	String				10 20 periodic message. 10 is the interval and 20 is the initial delay (in minutes)
+Misc	PeriodicMessage9	Arena	String				10 20 periodic message. 10 is the interval and 20 is the initial delay (in minutes)
+Misc	RegionCheckInterval	Arena	Integer			100	How often to check for region enter/exit events (in ticks).
+Misc	SafetyLimit	Arena	Integer				Amount of time that can be spent in the safe zone (in ticks)
+Misc	SeeEnergy	Arena	Enumerated			SEE_NONE	Whose energy levels everyone can see: SEE_NONE means nobody else's, SEE_ALL is everyone's, SEE_TEAM is only teammates.
+Misc	SelfScoreReset	Arena	Boolean			0	Whether players can reset their own scores using ?scorereset. */
+Misc	SendPositionDelay	Arena	Integer				Amount of time between position packets sent by client
+Misc	SheepMessage	Arena	String				The message that appears when someone says ?sheep
+Misc	ShipChangeInterval	Arena	Integer			500	The allowable interval between player ship changes, in ticks.
+Misc	SlowFrameCheck	Arena	Integer				Whether to check for slow frames on the client (possible cheat technique) (flawed on some machines, do not use)
+Misc	SpecSeeEnergy	Arena	Enumerated			SEE_NONE	Whose energy levels spectators can see. The options are the same as for Misc:SeeEnergy, with one addition: SEE_SPEC means only the player you're spectating.
+Misc	SpecSeeExtra	Arena	Boolean			1	Whether spectators can see extra data for the person they're spectating.
+Misc	TeamKillPoints	Arena	Boolean			0	Whether points are awarded for a team-kill.
+Misc	TickerDelay	Arena	Integer				Amount of time between ticker help messages
+Misc	TimedGame	Arena	Integer			0	How long the game timer lasts (in ticks). Zero to disable.
+Misc	VictoryMusic	Arena	Integer				Whether the zone plays victory music or not
+Misc	WarpPointDelay	Arena	Integer				How long a portal is active
+Misc	WarpRadiusLimit	Arena	Integer				When ships are randomly placed in the arena, this parameter will limit how far from the center of the arena they can be placed (1024=anywhere)
+Misc	WarpTresholdDelta	Arena	Integer			320	The amount of change in a players position that is considered a warp (only while he is flashing). value is in pixels
+Modules	AttachModules	Arena	String				This is a list of modules that you want to take effect in this arena. Not all modules need to be attached to arenas to function, but some do.
+mysql	database	Global	String		mysql		The database on the mysql server to use.
+mysql	hostname	Global	String		mysql		The name of the mysql server.
+mysql	password	Global	String		mysql		The password to log in to the mysql server as.
+mysql	user	Global	String		mysql		The mysql user to log in to the server as.
+Net	AntiWarpSendPercent	Arena	Integer			5	Percent of position packets with antiwarp enabled to send to the whole arena.
+Net	BulletPixels	Arena	Integer			1500	How far away to always send bullets (in pixels)
+Net	ChatListen	Global	String		chatnet		Where to listen for chat protocol connections. Either 'port' or 'ip:port'. Net:Listen will be used if this is missing.
+Net	ChatMessageDelay	Global	Integer			20 mod: chatnet	The delay between sending messages to clients using the text-based chat protocol. (To limit bandwidth used by non-playing cilents.)
+Net	DropTimeout	Global	Integer			3000	How long to get no data from a client before disconnecting him (in ticks).
+Net	InternalClientPort	Global	String				The bind port for the internal client socket (used to communicate with biller and dirserver). */
+Net	Listen	Global	String				A designation for a port and ip to listen on. Format is one of 'port', 'port:connectas', or 'ip:port:connectas'. Listen1 through Listen9 are also supported. A missing or zero-length 'ip' field means all interfaces. The 'connectas' field can be used to treat clients differently depending on which port or ip they use to connect to the server. It serves as a virtual server identifier for the rest of the server.
+Net	MaxOutlistSize	Global	Integer			500	How many S2C packets the server will buffer for a client before dropping him.
+Net	PositionExtraPixels	Arena	Integer			8000	How far away to send positions of players on radar
+Net	SimplePingPopulationMode	Global	Integer			1	Display what value in the simple ping reponse (used by continuum)? 1 = display total player count (default); 2 = display playing count (in ships); 3 = alternate between 1 and 2
+Net	WeaponPixels	Arena	Integer			2000	How far away to always send weapons (in pixels)
+Peer0	Address	Global	String				Send and receive peer packets to/from this IP address
+Peer0	Arenas	Global	String				A list of arena's that belong to the peer. This server will redirect players that try to ?go to this arena. These arena's will also be used for ?find and will be shown in ?arena. If you are also using Peer0:RenameArenas, you should put the local arena name here; this is the one you would see in the ?arena list if you are in this zone
+Peer0	IncludeInPopulation	Global	Boolean				If set, include the population count of this peer in the ping protocol.
+Peer0	Password	Global	String				Peers must agree upon a common password
+Peer0	Port	Global	Integer				Send and receive peer packets to/from this UDP port
+Peer0	ProvidesDefaultArenas	Global	Boolean				If set, any arena that would normally end up as (default) will be redirected to this peer zone
+Peer0	ReceiveMessages	Global	Boolean				If set, display the zone (*zone) and alert messages from this peer
+Peer0	RelayArenas	Global	String				A list of arena's of this peer that will be relayed to other peers.
+Peer0	RenameArenas	Global	String				A list of arena's that belong to the peer which should be renamed to a different name locally. For example `foo=bar,0=twpublic` will display the remote `foo` arena as `bar` instead
+Peer0	SendDummyArenas	Global	String				A list of arena's that we send to the peer with a single dummy player. Instead of the full player list. This will keep the arena in the arena list of the peer with a fixed count of 1
+Peer0	SendMessages	Global	Boolean				If set, forward alert and zone (?z) messages to the peer
+Peer0	SendOnly	Global	Boolean				If set, we send data to our peer but we reject any that we might receive
+Peer0	SendPlayerList	Global	Boolean				If set, send a full arena and player list to the peer. Otherwise only send a summary of our population
+Peer0	SendZeroPlayerCount	Global	Boolean				If set and SendPlayerList is not set, always send a population count of 0
+Periodic	RewardDelay	Arena	Integer			0	The interval between periodic rewards (in ticks). Zero to disable.
+Periodic	RewardMinimumPlayers	Arena	Integer			0	The minimum players necessary in the arena to give out periodic rewards.
+Periodic	RewardPoints	Arena	Integer		points_periodic	100	Periodic rewards are calculated as follows: If this setting is positive, you get this many points per flag. If it's negative, you get it's absolute value points per flag, times the number of players in the arena.
+Periodic	SendZeroRewards	Arena	Integer			1	Whether frequencies with zero points will still get a reward notification during the ding.
+Persist	SyncSeconds	Global	Integer			180	The interval at which all persistent data is synced to the database.
+Prize	DeathPrizeTime	Arena	Integer				How long the prize exists that appears after killing somebody
+Prize	DontShareBrick	Arena	Boolean			0	Whether Brick greens don't go to the whole team.
+Prize	DontShareBurst	Arena	Boolean			0	Whether Burst greens don't go to the whole team.
+Prize	DontShareThor	Arena	Boolean			0	Whether Thor greens don't go to the whole team.
+Prize	EngineShutdownTime	Arena	Integer				Time the player is affected by an 'Engine Shutdown' Prize (in ticks)
+Prize	MinimumVirtual	Arena	Integer				Distance from center of arena that prizes/flags/soccer-balls will spawn
+Prize	MultiPrizeCount	Arena	Integer				Number of random greens given with a MultiPrize
+Prize	PrizeDelay	Arena	Integer				How often prizes are regenerated (in ticks)
+Prize	PrizeFactor	Arena	Integer				Number of prizes hidden is based on number of players in game. This number adjusts the formula, higher numbers mean more prizes. (Note: 10000 is max, 10 greens per person)
+Prize	PrizeHideCount	Arena	Integer				Number of prizes that are regenerated every PrizeDelay
+Prize	PrizeMaxExist	Arena	Integer				Maximum amount of time that a hidden prize will remain on screen. (actual time is random)
+Prize	PrizeMinExist	Arena	Integer				Minimum amount of time that a hidden prize will remain on screen. (actual time is random)
+Prize	PrizeNegativeFactor	Arena	Integer				Odds of getting a negative prize.  (1 = every prize, 32000 = extremely rare)
+Prize	TakePrizeReliable	Arena	Integer				Whether prize packets are sent reliably (C2S)
+Prize	TeamkillPrize	Arena	Integer			0	The prize # to give for a teamkill, if Prize:UseTeamkillPrize=1.
+Prize	UpgradeVirtual	Arena	Integer				Amount of additional distance added to MinimumVirtual for each player that is in the game
+Prize	UseDeathPrizeWeights	Arena	Boolean			0	Whether to use the DPrizeWeight section for death prizes instead of the PrizeWeight section.
+Prize	UseTeamkillPrize	Arena	Integer			0	Whether to use a special prize for teamkills. Prize:TeamkillPrize specifies the prize #.
+PrizeWeight	AllWeapons	Arena	Integer				Likelihood of 'Super!' prize appearing
+PrizeWeight	AntiWarp	Arena	Integer				Likelihood of 'AntiWarp' prize appearing
+PrizeWeight	Bomb	Arena	Integer				Likelihood of 'Bomb Upgrade' prize appearing
+PrizeWeight	BouncingBullets	Arena	Integer				Likelihood of 'Bouncing Bullets' prize appearing
+PrizeWeight	Brick	Arena	Integer				Likelihood of 'Brick' prize appearing
+PrizeWeight	Burst	Arena	Integer				Likelihood of 'Burst' prize appearing
+PrizeWeight	Cloak	Arena	Integer				Likelihood of 'Cloak' prize appearing
+PrizeWeight	Decoy	Arena	Integer				Likelihood of 'Decoy' prize appearing
+PrizeWeight	Energy	Arena	Integer				Likelihood of 'Energy Upgrade' prize appearing
+PrizeWeight	Glue	Arena	Integer				Likelihood of 'Engine Shutdown' prize appearing
+PrizeWeight	Gun	Arena	Integer				Likelihood of 'Gun Upgrade' prize appearing
+PrizeWeight	MultiFire	Arena	Integer				Likelihood of 'MultiFire' prize appearing
+PrizeWeight	MultiPrize	Arena	Integer				Likelihood of 'Multi-Prize' prize appearing
+PrizeWeight	Portal	Arena	Integer				Likelihood of 'Portal' prize appearing
+PrizeWeight	Proximity	Arena	Integer				Likelihood of 'Proximity Bomb' prize appearing
+PrizeWeight	QuickCharge	Arena	Integer				Likelihood of 'Recharge' prize appearing
+PrizeWeight	Recharge	Arena	Integer				Likelihood of 'Full Charge' prize appearing (not 'Recharge')
+PrizeWeight	Repel	Arena	Integer				Likelihood of 'Repel' prize appearing
+PrizeWeight	Rocket	Arena	Integer				Likelihood of 'Rocket' prize appearing
+PrizeWeight	Rotation	Arena	Integer				Likelihood of 'Rotation' prize appearing
+PrizeWeight	Shields	Arena	Integer				Likelihood of 'Shields' prize appearing
+PrizeWeight	Shrapnel	Arena	Integer				Likelihood of 'Shrapnel Upgrade' prize appearing
+PrizeWeight	Stealth	Arena	Integer				Likelihood of 'Stealth' prize appearing
+PrizeWeight	Thor	Arena	Integer				Likelihood of 'Thor' prize appearing
+PrizeWeight	Thruster	Arena	Integer				Likelihood of 'Thruster' prize appearing
+PrizeWeight	TopSpeed	Arena	Integer				Likelihood of 'Speed' prize appearing
+PrizeWeight	Warp	Arena	Integer				Likelihood of 'Warp' prize appearing
+PrizeWeight	XRadar	Arena	Integer				Likelihood of 'XRadar' prize appearing
+Radar	MapZoomFactor	Arena	Integer				A number representing how much the map is zoomed out for radar. (48 = whole map on radar, 49+ = effectively disable radar)
+Radar	RadarMode	Arena	Integer				Radar mode (0=normal, 1=half/half, 2=quarters, 3=half/half-see team mates, 4=quarters-see team mates)
+Radar	RadarNeutralSize	Arena	Integer				Size of area between blinded radar zones (in pixels)
+Redirects	<name>	Global	String				Settings in the Redirects section correspond to arena names. If a player tries to ?go to an arena name listed in this section, they will be redirected to the zone specified as the value of the setting. The format of values is 'ip:port[:arena]'. */
+Repel	RepelDistance	Arena	Integer				Number of pixels from the player that are affected by a repel
+Repel	RepelSpeed	Arena	Integer				Speed at which players are repelled
+Repel	RepelTime	Arena	Integer				Time players are affected by the repel (in ticks)
+Rocket	RocketSpeed	Arena	Integer				Speed value given while a rocket is active
+Rocket	RocketThrust	Arena	Integer				Thrust value given while a rocket is active
+Security	MaxDeathWithoutFiring	Arena	Integer			5	The number of times a player can die without firing a weapon before being placed in spectator mode.
+Security	SecurityKickoff	Global	Boolean			0	Whether to kick players off of the server for violating security checks.
+SGCompat	TemporarySet	Global	Boolean				If this setting is 0, the `?set` command will be mapped to `?seta`. If this setting is 1, the `?set` command will be mapped to `?seta -t`.
+Shrapnel	InactiveShrapDamage	Arena	Integer				Amount of damage shrapnel causes in it's first 1/4 second of life
+Shrapnel	Random	Arena	Boolean				Whether shrapnel spreads in circular or random patterns
+Shrapnel	ShrapnelDamagePercent	Arena	Integer				Percentage of normal damage applied to shrapnel (relative to bullets of same level) (in 0.1%)
+Shrapnel	ShrapnelSpeed	Arena	Integer				Speed that shrapnel travels
+Soccer	AllowBombs	Arena	Boolean				Whether the ball carrier can fire his bombs
+Soccer	AllowGoalByDeath	Arena	Boolean			0	Whether a goal is scored if a player dies carrying the ball on a goal tile.
+Soccer	AllowGuns	Arena	Boolean				Whether the ball carrier can fire his guns
+Soccer	BallBlankDelay	Arena	Integer				Amount of time a player can receive no data from server and still pick up the soccer ball
+Soccer	BallBounce	Arena	Boolean				Whether the ball bounces off walls
+Soccer	BallCount	Arena	Integer			0	The number of balls in this arena.
+Soccer	BallLocation	Arena	Boolean				Whether the balls location is displayed at all times or not
+Soccer	CapturePoints	Arena	Integer			1	If positive, these points are distributed to each goal/team. When you make a goal, the points get transferred to your goal/team. If one team gets all the points, then they win as well.  If negative, teams are given 1 point for each goal, first team to reach -CapturePoints points wins the game.
+Soccer	DisableBallKilling	Arena	Boolean			0	Whether to disable ball killing in safe zones (Cont .38+)
+Soccer	DisableWallPass	Arena	Boolean			0	Whether to disable ball-passing through walls (Cont .38+)
+Soccer	GoalDelay	Arena	Integer			0	How long after a goal before the ball appears (in ticks).
+Soccer	KillerIgnorePassDelay	Arena	Integer			0	How much 'pass delay' should be trimmed off for someone killing a ball carrier.
+Soccer	MinPlayers	Arena	Integer			0	The minimum number of players who must be playing for soccer points to be awarded.
+Soccer	MinTeams	Arena	Integer			0	The minimum number of teams that must exist for soccer points to be awarded.
+Soccer	Mode	Arena	Enumerated				Goal configuration ($GOAL_ALL, $GOAL_LEFTRIGHT, $GOAL_TOPBOTTOM, $GOAL_CORNERS_3_1, $GOAL_CORNERS_1_3, $GOAL_SIDES_3_1, $GOAL_SIDES_1_3)
+Soccer	NewGameDelay	Arena	Integer			-3000	How long to wait between games. If this is negative, the actual delay is random, between zero and the absolute value. Units: ticks.
+Soccer	PassDelay	Arena	Integer				How long after the ball is fired before anybody can pick it up (in ticks)
+Soccer	Reward	Arena	Integer			0	Negative numbers equal absolute points given, positive numbers use FlagReward formula.
+Soccer	SendTime	Arena	Integer	25-500		100	How often the server sends ball positions (in ticks).
+Soccer	SpawnRadius	Arena	Integer			20	How far from the spawn center the ball can spawn (in tiles).
+Soccer	SpawnX	Arena	Integer	0-1023		512	The X coordinate that the ball spawns at (in tiles).
+Soccer	SpawnX/Y/RadiusN	Arena	Integer			-1	The spawn coordinates and radius for balls other than the first one. N goes from 1 to 7 (0 is take care of by the settings without a number). If there are more balls than spawns defined, the latter balls will repeat the first spawns in order. For example, with 3 spawns, the fourth ball uses the first spawn, the fifth ball uses the second. If only part of a spawn is undefined, that part will default to the first spawn's setting.
+Soccer	SpawnY	Arena	Integer	0-1023		512	The Y coordinate that the ball spawns at (in tiles).
+Soccer	UseFlagger	Arena	Boolean				If player with soccer ball should use the Flag:Flagger* ship adjustments or not
+Soccer	WinBy	Arena	Integer			0	Have to beat other team by this many goals
+Spawn	Team0-Radius	Arena	Integer			0	How large of a circle from the center point freq 0 can start. (Cont .38+)
+Spawn	Team0-X	Arena	Integer			0	If set to a value, this is the X coordinate for the center point where freq 0 will start. (Cont .38+)
+Spawn	Team0-Y	Arena	Integer			0	If set to a value, this is the Y coordinate for the center point where freq 0 will start. (Cont .38+)
+Spawn	Team1-Radius	Arena	Integer			0	How large of a circle from the center point freq 1 can start. (Cont .38+)
+Spawn	Team1-X	Arena	Integer			0	If set to a value, this is the X coordinate for the center point where freq 1 will start. (Cont .38+)
+Spawn	Team1-Y	Arena	Integer			0	If set to a value, this is the Y coordinate for the center point where freq 1 will start. (Cont .38+)
+Spawn	Team2-Radius	Arena	Integer			0	How large of a circle from the center point freq 2 can start. NOTE: if the Team2 settings are 0, Team0 will apply to evens and Team1 will apply to odds. (Cont .38+)
+Spawn	Team2-X	Arena	Integer			0	If set to a value, this is the X coordinate for the center point where freq 2 will start. NOTE: if the Team2 settings are 0, Team0 will apply to evens and Team1 will apply to odds. (Cont .38+)
+Spawn	Team2-Y	Arena	Integer			0	If set to a value, this is the Y coordinate for the center point where freq 2 will start. NOTE: if the Team2 settings are 0, Team0 will apply to evens and Team1 will apply to odds. (Cont .38+)
+Spawn	Team3-Radius	Arena	Integer			0	How large of a circle from the center point freq 3 can start. NOTE: Repeats, freq 4 will use Team0's, freq 5 will use Team1's, etc. (Cont .38+)
+Spawn	Team3-X	Arena	Integer			0	If set to a value, this is the X coordinate for the center point where freq 3 will start. NOTE: Repeats, freq 4 will use Team0's, freq 5 will use Team1's, etc. (Cont .38+)
+Spawn	Team3-Y	Arena	Integer			0	If set to a value, this is the Y coordinate for the center point where freq 3 will start. NOTE: Repeats, freq 4 will use Team0's, freq 5 will use Team1's, etc. (Cont .38+)
+Spectator	HideFlags	Arena	Boolean			0	Whether to show dropped flags to spectators (Cont .36+)
+Spectator	NoXRadar	Arena	Boolean			0	Whether spectators are disallowed from having X radar (Cont .36+)
+Team	AllowFreqOwners	Arena	Boolean			1	Whether to enable the freq ownership feature in this arena.
+Team	BalancedAgainstEnd	Arena	Integer			0	Freqs >= BalancedAgainstStart and < BalancedAgainstEnd will be checked for balance even when players are not changing to or from these freqs. Set End < Start to disable this check.
+Team	BalancedAgainstStart	Arena	Integer			1	Freqs >= BalancedAgainstStart and < BalancedAgainstEnd will be checked for balance even when players are not changing to or from these freqs. Set End < Start to disable this check.
+Team	DesiredTeams	Arena	Integer			2	The number of teams that the freq balancer will form as players enter.
+Team	DisallowTeamSpectators	Arena	Boolean			0	If players are allowed to spectate outside of the spectator frequency.
+Team	ForceEvenTeams	Arena	Integer			0	Whether the default balancer will enforce even teams. Does not apply if a custom balancer module is used.
+Team	IncludeSpectators	Arena	Boolean			0	Whether to include spectators when enforcing maximum freq sizes.
+Team	InitialSpec	Arena	Boolean			0	If players entering the arena are always assigned to spectator mode.
+Team	MaxFrequency	Arena	Integer	1-10000		10000	One more than the highest frequency allowed. Set this below PrivFreqStart to disallow private freqs.
+Team	MaxPerPrivateTeam	Arena	Integer			1000	The maximum number of players on a private freq. Zero means these teams are not accessible.
+Team	MaxPerTeam	Arena	Integer			1000	The maximum number of players on a public freq. Zero means these teams are not accessible
+Team	MaxTeamDifference	Arena	Integer			1	How many players difference the balancer should tolerate. Does not apply if a custom balancer module is used.
+Team	PrivFreqStart	Arena	Integer	0-9999		100	Freqs above this value are considered private freqs.
+Team	RequiredTeams	Arena	Integer			0	The number of teams that the freq manager will keep in memory. Must be at least as high as RequiredTeams.
+Team	SpectatorFrequency	Arena	Integer	0-9999		8025	The frequency that spectators are assigned to, by default.
+Toggle	AntiWarpPixels	Arena	Integer				Distance Anti-Warp affects other players (in pixels) (note: enemy must also be on radar)
+TurfReward	MinFlags	Arena	Integer			1	The minimum number of flags needed to be owned by a freq for that team to be eligable to recieve points.
+TurfReward	MinFlagsPercent	Arena	Integer			0	The minimum percent of flags needed to be owned by a freq for that team to be eligable to recieve points. (ex. 18532 means 18.532%)
+TurfReward	MinPercent	Arena	Integer			0	The minimum percent of points needed to be owned by a freq for that team to be eligable to recieve points. (ex. 18532 means 18.532%)
+TurfReward	MinPlayersArena	Arena	Integer			6	The minimum number of players needed in the arena for anyone to be eligable to recieve points.
+TurfReward	MinPlayersTeam	Arena	Integer			3	The minimum number of players needed on a team for players on that team to be eligable to recieve points.
+TurfReward	MinTeams	Arena	Integer			2	The minimum number of teams needed in the arena for anyone to be eligable to recieve points.
+TurfReward	MinWeights	Arena	Integer			1	The minimum number of weights needed to be owned by a freq for that team to be eligable to recieve points.
+TurfReward	MinWeightsPercent	Arena	Integer			0	The minimum percent of weights needed to be owned by a freq for that team to be eligable to recieve points. (ex. 18532 means 18.532%)
+TurfReward	RecoverDings	Arena	Integer			1	After losing a flag, the number of dings allowed to pass before a freq loses the chance to recover.  0 means you have no chance of recovery after it dings (to recover, you must recover before any ding occurs),  1 means it is allowed to ding once and you still have a chance to recover (any ding after that you lost chance of full recovery), ...
+TurfReward	RecoverMax	Arena	Integer			-1	Maximum number of times a flag may be recovered. (-1 means no max)
+TurfReward	RecoverTime	Arena	Integer			300	After losing a flag, the time (seconds) allowed to pass before a freq loses the chance to recover.
+TurfReward	RecoveryCutoff	Arena	Enumerated			TR_RECOVERY_DINGS	Style of recovery cutoff to be used. TR_RECOVERY_DINGS - recovery cutoff based on RecoverDings. TR_RECOVERY_TIME - recovery cutoff based on RecoverTime. TR_RECOVERY_DINGS_AND_TIME - recovery cutoff based on both RecoverDings and RecoverTime.
+TurfReward	RewardModifier	Arena	Integer			200	Modifies the number of points to award.  Meaning varies based on reward algorithm being used. For $REWARD_STD: jackpot = # players * RewardModifer
+TurfReward	RewardStyle	Arena	Enumerated			TR_STYLE_DISABLED	The reward algorithm to be used.  Built in algorithms include: TR_STYLE_DISABLED: disable scoring, TR_STYLE_PERIODIC: normal periodic scoring but with the all the extra stats, TR_STYLE_STANDARD: see souce code documenation (complex formula) + jackpot based on # players TR_STYLE_STD_BTY: standard + jackpot based on bounty exchanged TR_STYLE_FIXED_PTS: each team gets a fixed # of points based on 1st, 2nd, 3rd,... place TR_STYLE_WEIGHTS: number of points to award equals number of weights owned
+TurfReward	SafeRecievePoints	Arena	Boolean			0	Whether players in safe zones recieve reward points.
+TurfReward	SetWeights	Arena	Integer			0	How many weights to set from cfg (16 means you want to specify Weight0 to Weight15). If set to 0, then by default one weight is set with a value of 1.
+TurfReward	SpecRecievePoints	Arena	Boolean			0	Whether players in spectator mode recieve reward points.
+TurfReward	TimerInitial	Arena	Integer			6000	Inital turf_reward ding timer period.
+TurfReward	TimerInterval	Arena	Integer			6000	Subsequent turf_reward ding timer period.
+TurfReward	WeightCalc	Arena	Enumerated			TR_WEIGHT_DINGS	The method weights are calculated: TR_WEIGHT_TIME means each weight stands for one minute (ex: Weight004 is the weight for a flag owned for 4 minutes). TR_WEIGHT_DINGS means each weight stands for one ding of ownership (ex: Weight004 is the weight for a flag that was owned during 4 dings).
+Wormhole	GravityBombs	Arena	Boolean				Whether a wormhole affects bombs
+Wormhole	SwitchTime	Arena	Integer				How often the wormhole switches its destination

@@ -20,6 +20,7 @@ pub mod bricks;
 pub mod brickwriter;
 pub mod buy;
 pub mod capman;
+pub mod cfghelp;
 pub mod chat;
 pub mod chatnet;
 pub mod clientset;
@@ -198,6 +199,7 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("sendfile", &[], || filetrans::SendFileModule);
     c.register("arenaperm", &[], || arenaperm::ArenaPermModule);
     c.register("arenaown", &[], || arenaown::ArenaOwnModule);
+    c.register("cfghelp", &[], || cfghelp::CfgHelpModule);
     c.register("extension", &[], || extension::ExtensionModule);
     c.register("fake", &[], || fake::FakeModule);
     c.register("idle", &[], || idle::IdleModule);
