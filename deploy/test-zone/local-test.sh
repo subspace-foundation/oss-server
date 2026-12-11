@@ -12,6 +12,9 @@
 #   --ship-visual V passed to prepare-zone.sh (see its --help); may be repeated
 #   --open          an open zone (prepare-zone.sh --open): any new name, any
 #                   password, kept from then on; no zone password
+#   --offer-feature-packs
+#                   passed to prepare-zone.sh: offer the official features'
+#                   packs zone-wide too
 #   workdir         where the zone, page, certificate and logs go
 #                   (default $TMPDIR/oss-test-zone, the zone made afresh each run)
 #
@@ -45,6 +48,7 @@ web_port=8000
 work=
 visuals=()
 open_arg=()
+feat_arg=()
 while [ $# -gt 0 ]; do
 	case $1 in
 	--packs) packs=${2:?--packs needs a folder}; shift ;;
@@ -54,6 +58,7 @@ while [ $# -gt 0 ]; do
 	--port) port=${2:?--port needs a number}; shift ;;
 	--ship-visual) visuals+=(--ship-visual "${2:?--ship-visual needs a value}"); shift ;;
 	--open) open_arg=(--open) ;;
+	--offer-feature-packs) feat_arg=(--offer-feature-packs) ;;
 	-h | --help) usage; exit 0 ;;
 	-*) die "unknown option $1 (see --help)" ;;
 	*) work=$1 ;;
@@ -88,7 +93,8 @@ wait_for() {
 say "zone on 127.0.0.1:$port (in $work/zone)"
 rm -rf "$work/zone"
 "$here/prepare-zone.sh" --server "$server" --packs "$packs" --port "$port" \
-	"${visuals[@]+"${visuals[@]}"}" "${open_arg[@]+"${open_arg[@]}"}" "$work/zone"
+	"${visuals[@]+"${visuals[@]}"}" "${open_arg[@]+"${open_arg[@]}"}" \
+	"${feat_arg[@]+"${feat_arg[@]}"}" "$work/zone"
 "$server" --zone "$work/zone" --bind "127.0.0.1:$port" >"$work/zone.log" 2>&1 &
 zone_pid=$!
 pids+=("$zone_pid")
