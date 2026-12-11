@@ -197,6 +197,57 @@ fn zone_mechanisms(
 /// A remote address on one of the listen sockets.
 type Endpoint = (usize, SocketAddr);
 
+/// The server's own datagram counts as they stood when each client's latest
+/// time-sync report arrived, so packet loss divides one instant by the same
+/// instant (ASSS `net.c` fills both sides inside its time-sync handler).
+///
+/// Read once a second instead, the server's side ran up to a second ahead of
+/// the client's report. On a first visit that downloads a pack the zone sends
+/// hundreds of datagrams in that second, which read as ~99.8% S2C loss and
+/// moved a player on loopback to spectator (oss-server#284).
+#[derive(Debug, Default)]
+struct SyncSnapshots(HashMap<Endpoint, Snapshot>);
+
+/// One client's report, with the server's (sent, received) when it arrived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Snapshot {
+    peer: (u32, u32),
+    sent: u64,
+    received: u64,
+}
+
+impl SyncSnapshots {
+    /// After a datagram from `addr`: when it carried a new report (`peer`),
+    /// keep the server's counts as of now beside it.
+    fn note(&mut self, addr: Endpoint, peer: Option<(u32, u32)>, sent: u64, received: u64) {
+        let Some(peer) = peer else { return };
+        if self.0.get(&addr).is_some_and(|s| s.peer == peer) {
+            return;
+        }
+        self.0.insert(
+            addr,
+            Snapshot {
+                peer,
+                sent,
+                received,
+            },
+        );
+    }
+
+    /// The counts to give lagdata for `addr`: the last report with the
+    /// server's counts from its arrival, or the live counts before any.
+    fn counts(&self, addr: &Endpoint, sent: u64, received: u64) -> (u64, u64, Option<(u32, u32)>) {
+        match self.0.get(addr) {
+            Some(s) => (s.sent, s.received, Some(s.peer)),
+            None => (sent, received, None),
+        }
+    }
+
+    fn forget(&mut self, addr: &Endpoint) {
+        self.0.remove(addr);
+    }
+}
+
 /// Transport over the SubSpace core protocol.
 pub struct SubspaceTransport {
     server: Server<Endpoint>,
@@ -206,6 +257,7 @@ pub struct SubspaceTransport {
     addrs: HashMap<PlayerId, Endpoint>,
     listeners: Vec<ListenSpec>,
     last_lag: u64,
+    syncs: SyncSnapshots,
 }
 
 impl SubspaceTransport {
@@ -271,6 +323,7 @@ impl SubspaceTransport {
             addrs: HashMap::new(),
             listeners: Listeners::of(zone),
             last_lag: 0,
+            syncs: SyncSnapshots::default(),
         }
     }
 
@@ -345,6 +398,7 @@ impl SubspaceTransport {
                 }
                 Event::Disconnected(reason) => {
                     self.kinds.remove(&addr);
+                    self.syncs.forget(&addr);
                     if let Some(pid) = self.players.remove(&addr) {
                         self.addrs.remove(&pid);
                         tracing::info!(target: "net", addr = %addr.1, pid = pid.0, ?reason, "connection closed");
@@ -402,6 +456,15 @@ impl Transport for SubspaceTransport {
             p.last_packet = Some(tick);
         }
         self.server.handle_datagram(now, from, data);
+        if let Some(c) = self.server.connection(&from) {
+            let s = c.stats();
+            self.syncs.note(
+                from,
+                c.peer_counts(),
+                s.datagrams_sent,
+                s.datagrams_received,
+            );
+        }
         self.handle_events(zone);
         self.transmit(io);
     }
@@ -448,6 +511,7 @@ impl Transport for SubspaceTransport {
             tracing::debug!(target: "net", addr = %addr.1, pid = d.player.0, reason = %d.reason, "dropping connection");
             self.addrs.remove(&d.player);
             self.players.remove(&addr);
+            self.syncs.forget(&addr);
             self.server.disconnect(&addr);
             touched.remove(&addr);
         }
@@ -472,14 +536,10 @@ impl Transport for SubspaceTransport {
                 if let Some(c) = self.server.connection(addr) {
                     let s = c.stats();
                     let rtt = i32::try_from(c.rtt_ms()).unwrap_or(i32::MAX);
-                    crate::modules::lagdata::transport(
-                        zone,
-                        *pid,
-                        rtt,
-                        s.datagrams_sent,
-                        s.datagrams_received,
-                        c.peer_counts(),
-                    );
+                    let (sent, received, peer) =
+                        self.syncs
+                            .counts(addr, s.datagrams_sent, s.datagrams_received);
+                    crate::modules::lagdata::transport(zone, *pid, rtt, sent, received, peer);
                 }
             }
         }
@@ -947,5 +1007,55 @@ mod tests {
                 "{flags:?}"
             );
         }
+    }
+
+    /// Packet loss pairs the client's time-sync report with the server's
+    /// counts from the moment it arrived, not from the next once-a-second
+    /// read. A first visit that downloads a pack sends hundreds of datagrams
+    /// in that second; read late, they all counted as lost and the player was
+    /// moved to spectator for ~99.8% S2C loss on loopback (oss-server#284).
+    #[test]
+    fn loss_pairs_a_report_with_the_counts_at_its_arrival() {
+        use crate::modules::lagdata::ploss;
+        let a: Endpoint = (0, ([127, 0, 0, 1], 5000).into());
+        let b: Endpoint = (0, ([127, 0, 0, 1], 5001).into());
+        let mut syncs = SyncSnapshots::default();
+
+        // Before any report: the live counts, and no report.
+        assert_eq!(syncs.counts(&a, 7, 6), (7, 6, None));
+        syncs.note(a, None, 7, 6);
+        assert_eq!(syncs.counts(&a, 7, 6), (7, 6, None));
+
+        // The report arrives when the server has sent 240 and the client
+        // says it got 238 of them. A pack transfer then sends 900 more
+        // before the lag check reads the counters.
+        syncs.note(a, Some((230, 238)), 240, 229);
+        syncs.note(a, Some((230, 238)), 700, 231); // a later datagram, same report
+        let (sent, received, peer) = syncs.counts(&a, 1140, 233);
+        assert_eq!(
+            (sent, received),
+            (240, 229),
+            "the counts from the report's arrival"
+        );
+        let (_, c_received) = peer.expect("the report");
+        assert!(
+            ploss(sent, u64::from(c_received)) < 0.01,
+            "an honest client mid-download reads as lost"
+        );
+        assert!(
+            ploss(1140, u64::from(c_received)) > 0.75,
+            "the live count against the old report is what read as loss"
+        );
+
+        // The next report moves the snapshot; real loss still reads.
+        syncs.note(a, Some((300, 400)), 1500, 300);
+        let (sent, _, peer) = syncs.counts(&a, 1600, 310);
+        assert_eq!(sent, 1500);
+        assert!(ploss(sent, u64::from(peer.expect("report").1)) > 0.7);
+
+        // Each connection keeps its own, and a closed one is forgotten.
+        assert_eq!(syncs.counts(&b, 9, 9), (9, 9, None));
+        syncs.forget(&a);
+        assert_eq!(syncs.counts(&a, 5, 5), (5, 5, None));
     }
 }
