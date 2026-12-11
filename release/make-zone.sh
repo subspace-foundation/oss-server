@@ -75,12 +75,16 @@ done <"$list"
 [ -n "$offer" ] || die "$list offers no pack"
 
 # prepare-zone.sh offers every zip in the folder it is given, so hand it only
-# the offered ones, then copy the rest in beside them.
+# the offered ones, then copy the rest in beside them. zone-packs.txt is a
+# deliberate list, so --offer-feature-packs: offer the packs an official
+# feature also ships (time-trial) as the list says, instead of leaving them
+# out as a test zone does.
 offered_dir=$gather/offered
 mkdir -p "$offered_dir"
 for id in $offer; do cp "$gather/$id"-*.zip "$offered_dir/"; done
 
 bash "$kit/prepare-zone.sh" --server "$server" --packs "$offered_dir" --port 5000 \
+	--offer-feature-packs \
 	--name "My SubSpace zone" --open "$zone"
 
 conf=$zone/conf/global.conf

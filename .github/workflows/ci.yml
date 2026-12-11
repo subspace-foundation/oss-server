@@ -109,6 +109,9 @@ jobs:
       - name: test-zone kit (open-zone.sh)
         if: runner.os == 'Linux'
         run: bash deploy/test-zone/test-open-zone.sh
+      - name: test-zone kit (prepare-zone.sh's pack offer)
+        if: runner.os == 'Linux'
+        run: bash deploy/test-zone/test-prepare-zone.sh
       # The zone that ships in the release download (release/make-zone.sh):
       # written, then started and pinged. Its packs come from oss-client.
       - name: release zone kit (make-zone.sh)
