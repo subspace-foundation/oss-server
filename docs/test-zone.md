@@ -93,6 +93,13 @@ The zone has these settings:
   `deploy/test-zone/passwd-hash.sh <name>` prints) and give it a group in `conf/staff.conf`. Don't set `AllowAnyLogin` on a public zone: the
   zone warns against it at every start. For real accounts, run the bundled `oss-biller`
   with registration (see `[Billing]` in `conf/global.conf`).
+- **The official game modes:** the zone `prepare-zone.sh` writes (with `oss-server
+  --init-zone`) keeps the example modules of Capture the flag, Hold the base, Duel, Base duel
+  and Escort in `examples/lua/`, not `lua/`, so those features install from the site.
+  A zone written before oss-server#261 has them in `lua/ctf`, `lua/hold-base`, `lua/duel`,
+  `lua/base-duel` and `lua/escort`. There the install is refused with `module_taken`: delete
+  `lua/<id>/` before installing the feature (first take its name out of any arena's
+  `[Lua] Modules`).
 - **An open zone:** `prepare-zone.sh --open`, or `deploy/test-zone/open-zone.sh <zone dir>`
   on a zone that already exists (then restart it), removes the zone password and sets
   `RegisterUnknown = yes` in `conf/passwd.conf`. Anyone then picks a name and a password and
