@@ -75,6 +75,37 @@ Each bot plays at a **skill**, `easy`, `normal`, `hard` or `expert`, and has **s
 
 A value the module can't read is the default, with a warning when it loads. The settings are read each time a bot starts, so a changed arena default applies to its bots when they next start. A bot gets its own skill and senses from the pack (`ADD_REQ` and `SET_REQ` carry them from bots 0.3.0 and 0.4.0) or from the [creator site](#from-the-creator-site); a bot without them follows the arena's. The pack's `LIST` shows each bot's own skill (`default` when it follows the arena's), the senses it has now, and the arena's default senses and whether it allows machine ones. A changed skill or senses takes effect by starting the bot's program again: a playing bot steps out and comes back 3 to 15 seconds later.
 
+### What a bot knows
+
+A bot is a client. It logs in over the network like a player and knows only what the zone sends a player in its seat:
+
+- the positions the zone sends it, the weapons it sees fired, kills, ship and team changes, the arena's settings and its map;
+- its own ship, which it flies in the same simulation and by the same arena settings as any client.
+
+It knows nothing the zone keeps to itself, and nothing about a player the zone doesn't send it. It never sees a cloaked enemy, nor a stealthed one off its screen. Its world holds the other ships and their shots, so it is hit, loses energy and dies as a player does. It reports its own death, as a client does, and comes back after the arena's `EnterDelay`. The zone checks its positions as it checks anyone's. Nothing in the module tells a bot anything a client isn't sent.
+
+### Delay and reaction time
+
+A bot the zone starts runs on the zone's own host, so its round trip is close to nothing, against a player's tens of milliseconds or more. With `human` senses that advantage is taken away. The bot learns what the network tells it late, by a **perceived delay**, and sees a report as older by that much, so it has to predict where a ship has gone, as a lagged player does. Its own ship is never delayed. It acts on something new (a ship coming into view or changing course) only after a **reaction time**, which varies a little each time. Its **view** is about a screen around it.
+
+| | `human` | `machine` |
+|---|---|---|
+| perceived delay | 100 ms | none |
+| reaction time | 300 ms, give or take up to 80 ms | none |
+| view | 900 pixels | everything the zone sends |
+
+These are the current `oss-bot`'s figures; `oss-bot --help` lists the ones a program has. `machine` senses are for practice against the bot at its fastest, and for testing. They still show it nothing a client wouldn't show. An arena that wants every bot to play like a person sets `AllowMachine = off`.
+
+### Skill levels
+
+The four skills, from `easy` to `expert`, set how well a bot plays with what it knows. They change how good it is, not what it may know: a better bot reacts sooner, aims closer and leads its target more, keeps more energy back, dodges further ahead, and uses more of its weapons and the walls. They never let it see more than a client would. The starting values for each level are in the [skilled bots design](design/bots-skill.md#5-difficulty). `oss-bot` tunes the levels by playing them against each other; the aim is that each beats the one below it about three times in four.
+
+`Skill` is the arena's default and `MaxSkill` its cap: an owner who wants gentle bots in their arena sets `MaxSkill = normal`, and a bot added as `expert` there plays at `normal`. The module passes the level to the program as `--skill`. A program whose `--help` doesn't list `--skill` plays every bot the same way, whatever its level.
+
+### Send rate
+
+The module starts every bot with `--no-extensions`. A bot sends no extension `CAPS`, so the zone treats it as a classic client. It never gets a higher position rate that a modern client may be granted: it sends its position at the arena's `SendPositionDelay`, and at once when it fires, as a classic client does. Players see bots move as smoothly as anyone at that rate, and a bot gains no edge from sending more often. It also offers no packs, so pack DATA never comes from a bot the module started.
+
 ## From the creator site
 
 With the [zone link](zone-link.md#bots) connected and scope `arenas` allowed, the site can list and manage an arena's bots too (`list_bots`, `set_bots`): staff whose global group has `zonelink_arenas` in any arena, and an arena's owner and co-moderators in that arena when `[Arenas] OwnerWrites` has `bots`. The site's requests go by the same limits and rules as the pack's, all of one request or none of it, and count towards the arena's `[Arenas] WritesPerMinute` instead of a burst. Bots added from the site count against the player the site acts for. A suspended or archived arena doesn't run, so `set_bots` for it is `not_running`, even while its players are still being sent out. `set_bots` answers each bot in the state it is really in: a bot whose program couldn't start is `waiting`, and comes back as a waiting bot does. Since zone-link 0.11.0 and 0.12.0 the site gives a bot its own skill and senses with `add` and `set`, and `list_bots` shows each arena's `skills` and `senses`.
