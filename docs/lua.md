@@ -114,7 +114,9 @@ read its own settings.
 - `hud.*` sends the [game HUD](https://github.com/subspace-foundation/subspace-extensions/blob/main/spec/game-hud.md)
   messages to the arena's players who hold the module's HUD pack: the one
   `[Lua] HudPack` names, for every module in the arena; else the one the
-  module's manifest names (`hud = "..."` in `module.toml`); else
+  module's manifest names (`hud = "..."` in `module.toml`); else the pack
+  of the feature bundle installed to run the module in that arena (one
+  installed in the arena before one installed zone-wide); else
   `foundation.round-hud`. Each module's messages go to its own HUD pack, so
   in an arena where two modules name different packs, each pack's holders
   get only that module's state, banners, points, markers and track. Two

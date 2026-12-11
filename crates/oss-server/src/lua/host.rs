@@ -74,7 +74,9 @@ use super::map::{Region, Regions};
 use super::matchmaking::{MatchStart, MmEvent};
 use super::settings::{self, Manifest, SettingsError};
 
-/// The pack game HUD messages go to when `[Lua] HudPack` doesn't say.
+/// The pack game HUD messages go to when nothing else names one: not the
+/// arena's `[Lua] HudPack`, the module's manifest, or the feature that
+/// installed it ([`hud_pack`]).
 pub const DEFAULT_HUD_PACK: &str = "foundation.round-hud";
 /// `print` lines kept per module for `?luastatus`.
 const KEEP_LINES: usize = 5;
@@ -92,6 +94,9 @@ struct Running {
     /// The HUD pack its manifest names (`hud`), for when the arena's
     /// `[Lua] HudPack` names none.
     hud: Option<String>,
+    /// The pack of the installed feature bundle that carries it here, for
+    /// when neither of those names one (oss-server#264).
+    bundle_hud: Option<String>,
     store_path: Option<PathBuf>,
     lines: VecDeque<String>,
     /// Its prints, warnings and errors, for [`module_log`].
@@ -1941,6 +1946,7 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
         .as_ref()
         .and_then(|m| m.as_ref().ok())
         .and_then(|m| m.hud.clone());
+    let bundle_hud = crate::modules::features::ops::module_pack(zone, &arena_name, name);
     // the zone's pack for the module, else the manifest's
     let pack = pack.or_else(|| {
         manifest
@@ -1966,6 +1972,7 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
             if step.result.is_ok() {
                 r.pack = pack.clone();
                 r.hud = hud;
+                r.bundle_hud = bundle_hud;
                 r.warnings.clear();
             }
             Some((step, r.pack.clone()))
@@ -2021,6 +2028,7 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
                     engine,
                     pack: pack.clone(),
                     hud,
+                    bundle_hud,
                     store_path,
                     lines: VecDeque::new(),
                     log: VecDeque::new(),
@@ -2444,9 +2452,11 @@ fn tick(zone: &mut Zone) -> bool {
 const HUD_CHECK_TICKS: u64 = TICKS_PER_SECOND / 10;
 
 /// The pack `module`'s game HUD messages go to in `arena`: the arena's
-/// `[Lua] HudPack`, else the `hud` of the module's manifest, else
-/// [`DEFAULT_HUD_PACK`]. Each module's go to its own pack, so two modules
-/// naming different packs each reach the holders of theirs.
+/// `[Lua] HudPack`, else the `hud` of the module's manifest, else the pack of
+/// the feature bundle installed to run it here (oss-server#264), else
+/// [`DEFAULT_HUD_PACK`]. A name that isn't a valid pack id is passed over.
+/// Each module's go to its own pack, so two modules naming different packs
+/// each reach the holders of theirs.
 fn hud_pack(zone: &Zone, arena: ArenaId, module: &str) -> String {
     let valid = |p: &str| extension::valid_pack_id(p);
     if let Some(p) = zone
@@ -2458,15 +2468,17 @@ fn hud_pack(zone: &Zone, arena: ArenaId, module: &str) -> String {
     {
         return p.to_owned();
     }
-    let manifest = with_zone(zone, |zl| {
+    let (manifest, bundle) = with_zone(zone, |zl| {
         zl.arenas
             .get(&arena)
             .and_then(|m| m.get(module))
-            .and_then(|r| r.hud.clone())
+            .map(|r| (r.hud.clone(), r.bundle_hud.clone()))
     })
-    .flatten();
+    .flatten()
+    .unwrap_or_default();
     manifest
         .filter(|p| valid(p))
+        .or_else(|| bundle.filter(|p| valid(p)))
         .unwrap_or_else(|| DEFAULT_HUD_PACK.to_owned())
 }
 
