@@ -1025,8 +1025,8 @@ fn send_keep_alives(zone: &mut Zone) {
     }
 }
 
-/// Drops the connection and frees the player slot.
-fn free_player(zone: &mut Zone, pid: PlayerId) {
+/// Drops the connection and frees the player slot (ASSS `FreePlayer`).
+pub fn free_player(zone: &mut Zone, pid: PlayerId) {
     zone.disconnect(pid, "left zone");
     zone.fire(&NewPlayer {
         player: pid,

@@ -594,6 +594,19 @@ pub fn player_data(p: &Player) -> PlayerData {
     }
 }
 
+/// Announces `player`, already set up as Playing in their arena by the zone
+/// itself (a fake player: ASSS `CreateFakePlayer`), to everyone else there.
+/// Players entering the arena later are sent them as any other player there.
+pub fn announce_zone_player(zone: &mut Zone, player: PlayerId) {
+    let Some(p) = zone.players.get_mut(player) else {
+        return;
+    };
+    let Some(arena) = p.arena else { return };
+    p.ext.insert(Responded(arena));
+    let me = enter_bytes(p);
+    zone.send_to_arena(arena, Some(player), &me, SendFlags::RELIABLE);
+}
+
 fn enter_bytes(p: &Player) -> Vec<u8> {
     let mut v = Vec::with_capacity(PlayerData::LEN);
     player_data(p).write(&mut v);

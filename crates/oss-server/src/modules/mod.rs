@@ -28,6 +28,7 @@ pub mod cmdman;
 pub mod core;
 pub mod directory;
 pub mod extension;
+pub mod fake;
 pub mod features;
 pub mod fg_turf;
 pub mod fg_wz;
@@ -197,6 +198,7 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("arenaperm", &[], || arenaperm::ArenaPermModule);
     c.register("arenaown", &[], || arenaown::ArenaOwnModule);
     c.register("extension", &[], || extension::ExtensionModule);
+    c.register("fake", &[], || fake::FakeModule);
     c.register("features", &[], || features::FeaturesModule);
     c.register("cmdlist", &[], || cmdlist::CmdListModule);
     c.register("shipvisual", &[], || shipvisual::ShipVisualModule);
