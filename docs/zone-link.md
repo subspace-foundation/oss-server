@@ -25,7 +25,8 @@ arena co-moderators from 0.10.0 and arena controls from 0.16.0.
 
 ## Setting it up
 
-1. Add `zonelink` to `conf/modules.conf`.
+1. Add `zonelink` to `conf/modules.conf`. To manage feature bundles
+   (`features` in `Scopes`, below), also add `features`, before `lua`.
 2. In `conf/global.conf`:
 
    ```ini
@@ -56,8 +57,11 @@ arena co-moderators from 0.10.0 and arena controls from 0.16.0.
 ## Feature bundles
 
 With `Scopes = read, features`, a player whose global group has
-`zonelink_features` can manage feature bundles from the site. The zone
-installs only bundles that are:
+`zonelink_features` can manage feature bundles from the site. The zone must
+load the `features` module, listed before `lua` in `conf/modules.conf` (the
+example zone's file has it commented out); without it every install fails
+with `internal`, and the link warns at start. The zone installs only bundles
+that are:
 
 - fetched from `[Features] Sources` (https origins; default
   `https://subspacefoundation.com`; the zone dials a listed host at whatever
