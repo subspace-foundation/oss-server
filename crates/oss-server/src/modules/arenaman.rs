@@ -79,6 +79,11 @@ pub trait ArenaPlace: Send + Sync {
 /// Marks a player who has been sent the arena response for this arena.
 struct Responded(ArenaId);
 
+/// Where a player should appear in the arena they are going to (ASSS
+/// arenaman's `spawnloc`): set by [`send_to_arena`], cleared by every other
+/// [`go`], and sent as a warp once the player is in.
+struct Spawn(i16, i16);
+
 #[derive(Default)]
 struct ArenaData {
     resurrect: bool,
@@ -463,6 +468,9 @@ pub fn go(zone: &mut Zone, player: PlayerId, req: GoRequest) {
         return;
     }
     let name = clean_arena_name(&req.name);
+    if let Some(p) = zone.players.get_mut(player) {
+        p.ext.remove::<Spawn>();
+    }
     if zone.players.get(player).and_then(|p| p.arena).is_some() {
         leave_arena(zone, player);
     }
@@ -474,6 +482,41 @@ pub fn go(zone: &mut Zone, player: PlayerId, req: GoRequest) {
         p.want_all_lvz = req.want_all_lvz;
         p.accept_audio = req.accept_audio;
         p.obscenity_filter = req.obscenity_filter;
+    }
+}
+
+/// ASSS `SendToArena`: moves `player` to the arena `name`, keeping their
+/// ship and client options (a chat client goes in as a spectator). Once
+/// they are in, a game client is warped to the tile `spawn` when both
+/// coordinates are within 1..=1023; otherwise the arena places them as usual.
+/// Other kinds of player (fake ones) are not moved, as in ASSS.
+pub fn send_to_arena(zone: &mut Zone, player: PlayerId, name: &str, spawn: (i16, i16)) {
+    let Some(p) = zone.players.get(player) else {
+        return;
+    };
+    let req = match p.kind {
+        ClientKind::Vie | ClientKind::Continuum => GoRequest {
+            name: name.to_owned(),
+            ship: p.ship,
+            resolution: p.resolution,
+            want_all_lvz: p.want_all_lvz,
+            accept_audio: p.accept_audio,
+            obscenity_filter: p.obscenity_filter,
+        },
+        ClientKind::Chat => GoRequest {
+            name: name.to_owned(),
+            ship: Ship::SPEC,
+            resolution: (0, 0),
+            want_all_lvz: false,
+            accept_audio: false,
+            obscenity_filter: p.obscenity_filter,
+        },
+        _ => return,
+    };
+    let chat = p.kind == ClientKind::Chat;
+    go(zone, player, req);
+    if !chat && let Some(p) = zone.players.get_mut(player) {
+        p.ext.insert(Spawn(spawn.0, spawn.1));
     }
 }
 
@@ -655,6 +698,19 @@ pub fn send_arena_response(zone: &mut Zone, player: PlayerId) {
         let mut buf = Vec::with_capacity(1);
         EnteringArena {}.encode(&mut buf);
         zone.send(player, &buf, SendFlags::RELIABLE);
+        let spawn = zone
+            .players
+            .get_mut(player)
+            .and_then(|p| p.ext.remove::<Spawn>());
+        if let Some(Spawn(x, y)) = spawn
+            && (1..1024).contains(&x)
+            && (1..1024).contains(&y)
+        {
+            let mut buf = Vec::with_capacity(5);
+            oss_proto::s2c::WarpTo { x, y }.encode(&mut buf);
+            zone.send(player, &buf, SendFlags::RELIABLE);
+            super::anticheat::excuse(zone, player, super::anticheat::Excuse::Jump);
+        }
     }
 }
 
