@@ -68,6 +68,23 @@ that are:
   address its name resolves to, so list only public hosts you trust), and
 - signed by a key in `[Features] Keys`.
 
+`Sources` may also list a plain `http://` origin on the zone's own machine,
+for testing against a Hub or site service running there: the host must be
+written exactly `localhost`, `127.0.0.1` or `[::1]`, with an optional port
+(`http://localhost:8080`), the same loopback rule as `[ZoneLink] Site`'s
+`ws://`. The zone fetches it in plain TCP from that loopback address (it
+never looks the name up), with the same redirect, time and size limits; a
+redirect still goes only to a listed origin. Any other `http://` entry is
+ignored with a warning. Being local earns a source no trust: its bundles must
+still be signed by a key in `Keys`, so a local test lists its own scratch key
+there:
+
+```ini
+[Features]
+Sources = https://subspacefoundation.com, http://localhost:8080
+Keys = <the scratch key's 64 hex digits>
+```
+
 `Keys` is a comma-separated list of Ed25519 public keys, 64 hex digits each.
 When it is not set, the zone trusts the Foundation's feature-signing key, the
 one the official bundles on subspacefoundation.com are signed with:

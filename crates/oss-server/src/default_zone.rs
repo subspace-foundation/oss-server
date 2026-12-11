@@ -290,8 +290,44 @@ pub fn source() -> MemSource {
     MemSource::new(FILES.iter().map(|(p, d)| (*p, *d)))
 }
 
+/// The example Lua modules that the Foundation's official feature bundles
+/// ship under the same module id (`foundation.ctf` runs module `ctf`, and so
+/// on). A zone written by [`write_to`] gets these under `examples/lua/`, not
+/// in `lua/`: a folder `lua/<id>/` is a module the zone already runs, and
+/// installing the bundle would then be refused with `module_taken`.
+pub const OFFICIAL_MODULES: &[&str] = &["base-duel", "ctf", "duel", "escort", "hold-base"];
+
+/// `examples/lua/README.md` in a zone written by [`write_to`].
+const EXAMPLES_README: &str = "\
+# Example Lua modules
+
+These are the example modules that the Foundation's official game modes
+(Capture the flag, Hold the base, Duel, Base duel and Escort) are built
+from. They are kept here, outside `lua/`, so that the zone can install
+those features from the site: a folder in `lua/` with the same name is a
+module the zone already runs, and the install is refused with
+`module_taken`.
+
+To run one by hand instead, without installing the feature, copy its
+folder into `lua/` (for example `cp -r examples/lua/escort lua/`) and name
+it in an arena's `[Lua] Modules`. Delete it from `lua/` again before
+installing the feature.
+";
+
+/// Where [`write_to`] puts a file of [`FILES`]: the [`OFFICIAL_MODULES`]
+/// go under `examples/lua/`, everything else where it is.
+pub fn written_path(rel: &str) -> String {
+    match rel.strip_prefix("lua/") {
+        Some(rest) if OFFICIAL_MODULES.contains(&rest.split('/').next().unwrap_or("")) => {
+            format!("examples/lua/{rest}")
+        }
+        _ => rel.to_owned(),
+    }
+}
+
 /// Writes the default zone into `dir` (creating it). Refuses to touch a
-/// directory that already has a `conf/global.conf`.
+/// directory that already has a `conf/global.conf`. The
+/// [`OFFICIAL_MODULES`] go under `examples/lua/`, with a README.
 pub fn write_to(dir: &Path) -> std::io::Result<()> {
     if dir.join("conf/global.conf").exists() {
         return Err(std::io::Error::new(
@@ -299,7 +335,12 @@ pub fn write_to(dir: &Path) -> std::io::Result<()> {
             format!("{} already contains a zone", dir.display()),
         ));
     }
-    for (rel, data) in FILES {
+    let readme = [("examples/lua/README.md", EXAMPLES_README.as_bytes())];
+    for (rel, data) in FILES
+        .iter()
+        .map(|(r, d)| (written_path(r), *d))
+        .chain(readme.map(|(r, d)| (r.to_owned(), d)))
+    {
         let path = dir.join(rel);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;

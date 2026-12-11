@@ -64,6 +64,9 @@ back, a base given as `ctf:BaseA`, and the settings that keep it from starting.
 
 ## Versions
 
+- **0.2.2**: the manifest names its HUD pack, `hud = "foundation.ctf-hud"`, so the round's HUD
+  messages reach the CTF HUD its feature bundle ships. Before, with no `[Lua] HudPack` in the
+  arena, they went to `foundation.round-hud`, and the CTF HUD drew nothing (oss-server#264).
 - **0.2.1**: no change to the module. It pairs with the CTF HUD 1.1.2 (oss-client#358), which
   draws the layout picked for the arena, so the Hub's Capture the flag bundle can carry that HUD as
   0.2.1: a bundle's version is its module's.
