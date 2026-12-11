@@ -1,10 +1,12 @@
 id = "hold-base"
 name = "Hold the base"
-version = "0.2.0"
+version = "0.2.1"
 # Written for Lua server API 0.8.0, and runs as it is on 0.9.0: an owner's base rectangle (0.9.0)
 # reaches the module as a region named "hold-base:Base", which it reads like any other region.
 api = "0.8.0"
 summary = "Teams fight over one base: a second counts for a team only while its ships alone are inside."
+# Its HUD messages go to the Hold Base HUD, the pack its feature bundle ships (oss-server#264).
+hud = "foundation.hold-base-hud"
 
 # ---- Map ----
 

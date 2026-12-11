@@ -581,5 +581,6 @@ impl Module for MatchmakingModule {
     fn unload(&self, zone: &mut Zone, _me: Owner) {
         zone.res.remove::<queue::State>();
         zone.res.remove::<Hooks>();
+        matcher::uninstall(zone);
     }
 }

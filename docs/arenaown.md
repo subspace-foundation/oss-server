@@ -345,6 +345,18 @@ that global `[Packs]` doesn't list are *arena-only*:
 A session's list never loses an entry, so a player who leaves the arena
 keeps the pack in their list until they reconnect.
 
+One pack per id (oss-server#265, zone-link 0.17.0): the zone never offers an
+arena-only pack whose id global `[Packs]` already offers, at any version. A
+session's list can't lose the zone-wide pack and clients run every pack on
+their list, so a player would otherwise run both. Players in the arena keep
+the zone-wide one, and the zone logs a warning. Once global `[Packs]` stops
+listing that id, the arena's own copy is offered again. A feature whose pack
+the zone's own global `[Packs]` lists at another version is refused with
+`pack_conflict` when it is checked (install, update, `check_feature`, and an owner's
+install of a feature not yet installed). The same version is no conflict, and
+neither is the line the features store wrote for an installed feature's
+earlier version, so an update goes through.
+
 ## Owner features
 
 Owner features need the `features` module, listed before `lua` in

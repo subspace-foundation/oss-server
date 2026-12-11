@@ -180,3 +180,11 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   in the pack's store; `tests/features_vectors.rs`,
   `tests/packsettings_zone_keys.rs` and `tests/zonelink_features_vectors.rs`
   run them and check the case counts.
+- `zone-link/one-pack.json` (copied at commit
+  `1139eca086de0c4480704a136ca3d4b8347f8280`, zone-link 0.17.0): One pack per
+  id, a feature whose pack the zone's own `[Packs]` has at another version
+  refused with `pack_conflict`, through `oss_server::modules::features::ops`;
+  the harness writes the case's `zone_packs` as global `[Packs]`.
+  `tests/zonelink_features_vectors.rs` runs it and checks the case count. The
+  page's other rule, no arena-only copy of a pack id the zone offers, has no
+  vectors; `tests/extension.rs` covers it.

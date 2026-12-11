@@ -1271,6 +1271,152 @@ fn the_arenas_hud_pack_wins_over_the_manifest() {
     );
 }
 
+/// An installed feature's record (data/features/installed.json) carrying
+/// `module` with the pack `pack`: in `arenas`, or zone-wide when empty.
+fn installed(dir: &TempDir, features: &[(&str, &str, &[&str])]) {
+    let records: Vec<String> = features
+        .iter()
+        .enumerate()
+        .map(|(i, (module, pack, arenas))| {
+            let scope = if arenas.is_empty() { "zone" } else { "arena" };
+            let arenas: Vec<String> = arenas.iter().map(|a| format!("\"{a}\"")).collect();
+            format!(
+                "\"example.f{i}\": {{\"id\": \"example.f{i}\", \"version\": \"1.0.0\", \
+                 \"sha256\": \"{z}\", \"name\": \"F{i}\", \"module\": \"{module}\", \
+                 \"pack\": {{\"id\": \"{pack}\", \"version\": \"1.0.0\", \"sha256\": \"{z}\", \"required\": false}}, \
+                 \"scope\": \"{scope}\", \"arenas\": [{}], \"requires_features\": [], \
+                 \"uses\": {{\"ledger\": null, \"store\": \"none\", \"scope\": [\"{scope}\"]}}, \
+                 \"settings\": {{}}}}",
+                arenas.join(", "),
+                z = "0".repeat(64),
+            )
+        })
+        .collect();
+    let path = dir.0.join("data/features/installed.json");
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+    std::fs::write(path, format!("{{{}}}", records.join(", "))).expect("write");
+}
+
+// The fallback order for a module's HUD pack (oss-server#264, lua-server-api
+// "HUD"): the arena's `[Lua] HudPack`, else the manifest's `hud`, else the
+// pack of the feature bundle installed to run the module there, else
+// `foundation.round-hud`. One test for each step; step 4 alone is
+// `the_hud_goes_to_the_default_pack_when_none_is_set`.
+
+/// Step 3: with no `[Lua] HudPack` and no manifest `hud`, the HUD goes to
+/// the pack of the feature bundle installed to run the module in the arena.
+#[test]
+fn with_no_hudpack_or_manifest_hud_the_installed_bundles_pack_gets_the_hud() {
+    let dir = temp_zone("game", &[("game", HUD_MODULE)]);
+    installed(&dir, &[("game", PACK, &["0"])]);
+    let mut h = H::new(&dir);
+    let (e, r) = hud_players(&mut h);
+    h.chat(e, "?hud 4");
+    h.chat(e, "?hud bang");
+    h.tick(10);
+    let got = hud_msgs(&mut h, e);
+    assert_eq!(rounds(&got), vec![4]);
+    assert_eq!(banners(&got).len(), 1);
+    assert!(h.take(r).1.is_empty(), "the round HUD's holder got the HUD");
+}
+
+/// Step 3, zone-wide: a bundle installed for the whole zone counts too.
+#[test]
+fn a_zone_wide_install_counts_as_the_modules_bundle() {
+    let dir = temp_zone("game", &[("game", HUD_MODULE)]);
+    installed(&dir, &[("game", PACK, &[])]);
+    let mut h = H::new(&dir);
+    let (e, r) = hud_players(&mut h);
+    h.chat(e, "?hud 6");
+    h.tick(10);
+    assert_eq!(rounds(&hud_msgs(&mut h, e)), vec![6]);
+    assert!(rounds(&hud_msgs(&mut h, r)).is_empty());
+}
+
+/// Step 3: a bundle installed in the arena comes before one installed
+/// zone-wide, and a bundle that carries another module counts for nothing.
+#[test]
+fn the_arenas_own_install_comes_before_a_zone_wide_one() {
+    let dir = temp_zone("game", &[("game", HUD_MODULE)]);
+    installed(
+        &dir,
+        &[
+            ("game", PACK, &[]),
+            ("game", HUD_PACK, &["0"]),
+            ("other", PACK, &["0"]),
+        ],
+    );
+    let mut h = H::new(&dir);
+    let (e, r) = hud_players(&mut h);
+    h.chat(e, "?hud 7");
+    h.tick(10);
+    assert_eq!(rounds(&hud_msgs(&mut h, r)), vec![7]);
+    assert!(rounds(&hud_msgs(&mut h, e)).is_empty());
+}
+
+/// Step 3: an install in another arena isn't this arena's bundle.
+#[test]
+fn an_install_in_another_arena_is_not_the_modules_bundle_here() {
+    let dir = temp_zone("game", &[("game", HUD_MODULE)]);
+    installed(&dir, &[("game", PACK, &["elsewhere"])]);
+    let mut h = H::new(&dir);
+    let (e, r) = hud_players(&mut h);
+    h.chat(e, "?hud 9");
+    h.tick(10);
+    assert_eq!(rounds(&hud_msgs(&mut h, r)), vec![9]);
+    assert!(rounds(&hud_msgs(&mut h, e)).is_empty());
+}
+
+/// Step 2 before step 3: the manifest's `hud` wins over the bundle's pack.
+#[test]
+fn the_manifest_hud_wins_over_the_installed_bundles_pack() {
+    let dir = temp_zone("game", &[("game", HUD_MODULE)]);
+    manifest(&dir, "game", &hud_manifest("game", HUD_PACK));
+    installed(&dir, &[("game", PACK, &["0"])]);
+    let mut h = H::new(&dir);
+    let (e, r) = hud_players(&mut h);
+    h.chat(e, "?hud 5");
+    h.tick(10);
+    assert_eq!(rounds(&hud_msgs(&mut h, r)), vec![5]);
+    assert!(rounds(&hud_msgs(&mut h, e)).is_empty());
+}
+
+/// Step 1 before step 3: `[Lua] HudPack` wins over the bundle's pack.
+#[test]
+fn the_arenas_hud_pack_wins_over_the_installed_bundles_pack() {
+    let dir = temp_zone_with(
+        "game",
+        &format!("HudPack = {HUD_PACK}\n"),
+        &[("game", HUD_MODULE)],
+    );
+    installed(&dir, &[("game", PACK, &["0"])]);
+    let mut h = H::new(&dir);
+    let (e, r) = hud_players(&mut h);
+    h.chat(e, "?hud 2");
+    h.tick(10);
+    assert_eq!(rounds(&hud_msgs(&mut h, r)), vec![2]);
+    assert!(rounds(&hud_msgs(&mut h, e)).is_empty());
+}
+
+/// A reload picks up an install made after the module started.
+#[test]
+fn a_reload_follows_a_new_install() {
+    let dir = temp_zone("game", &[("game", HUD_MODULE)]);
+    let mut h = H::new(&dir);
+    let (e, r) = hud_players(&mut h);
+    h.chat(e, "?hud 1");
+    h.tick(10);
+    assert_eq!(rounds(&hud_msgs(&mut h, r)), vec![1]);
+    installed(&dir, &[("game", PACK, &["0"])]);
+    h.chat(e, "?luareload");
+    h.take(e);
+    h.take(r);
+    h.chat(e, "?hud 8");
+    h.tick(10);
+    assert_eq!(rounds(&hud_msgs(&mut h, e)), vec![8]);
+    assert!(rounds(&hud_msgs(&mut h, r)).is_empty());
+}
+
 /// A reload picks up a changed manifest `hud`: the new version's HUD goes
 /// to the pack it names now.
 #[test]
