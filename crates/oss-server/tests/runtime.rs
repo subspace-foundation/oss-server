@@ -64,14 +64,30 @@ fn game_loop_runs_and_shuts_down() {
     let game = GameLoop::new(zone, Box::new(Loopback::default()), Arc::new(NoIo), rx);
     let thread = std::thread::spawn(move || game.run());
 
-    let (tx, done) = std::sync::mpsc::channel();
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    assert!(handle.run(move |z| {
-        let _ = tx.send(z.now());
-    }));
-    let now = done
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .expect("closure ran");
+    // Wait for the condition itself, not for a guessed amount of time: ask
+    // the game loop, from its own thread, how far its clock and the
+    // module's timer have got, until both reach 5 ticks. The deadline only
+    // turns a loop that never advances into a failure instead of a hang.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let now = loop {
+        let (tx, done) = std::sync::mpsc::channel();
+        let t = ticks.clone();
+        assert!(handle.run(move |z| {
+            let _ = tx.send((z.now(), t.load(Ordering::Relaxed)));
+        }));
+        let (now, counted) = done
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("closure ran");
+        if now.0 >= 5 && counted >= 5 {
+            break now;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "time advanced: {now:?}, {counted} ticks counted, after 30 s"
+        );
+        // let the loop run a tick before asking again
+        std::thread::yield_now();
+    };
     assert!(now.0 >= 5, "time advanced: {now:?}");
     handle.shutdown();
     let zone = thread.join().expect("game thread");
