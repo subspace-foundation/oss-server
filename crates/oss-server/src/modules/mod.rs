@@ -61,6 +61,7 @@ pub mod persist;
 pub mod playercmd;
 pub mod points_goal;
 pub mod quickfix;
+pub mod record;
 pub mod redirect;
 pub mod rewards;
 pub mod security;
@@ -212,6 +213,7 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("autoturret", &["funky:autoturret"], || {
         autoturret::AutoTurretModule
     });
+    c.register("record", &["funky:record"], || record::Record);
     c.register("idle", &[], || idle::IdleModule);
     c.register("features", &[], || features::FeaturesModule);
     c.register("cmdlist", &[], || cmdlist::CmdListModule);

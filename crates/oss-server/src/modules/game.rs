@@ -399,6 +399,24 @@ fn update_regions(zone: &mut Zone, pid: PlayerId, arena: ArenaId, x: i32, y: i32
     }
 }
 
+/// ASSS `FakeKill`: announces that `killer` killed `killed` for `pts`
+/// points and `flags` flags, without the kill callbacks (no stats, no prize).
+pub fn fake_kill(zone: &mut Zone, killer: PlayerId, killed: PlayerId, pts: i16, flags: i16) {
+    let Some(arena) = zone.players.get(killer).and_then(|p| p.arena) else {
+        return;
+    };
+    let mut buf = Vec::with_capacity(11);
+    S2CKill {
+        green: 0,
+        killer: killer.0 as i16,
+        killed: killed.0 as i16,
+        bounty: pts,
+        flags,
+    }
+    .encode(&mut buf);
+    zone.send_to_arena(arena, None, &buf, SendFlags::RELIABLE);
+}
+
 /// ASSS `FakePosition`: handles `pos` as if fake player `pid` had sent it,
 /// through this module only (other modules' position handlers, such as
 /// anticheat's, don't see it).
