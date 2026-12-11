@@ -55,6 +55,10 @@ counting, the win, the clock with its leader and its draw, a reload starting afr
 
 ## Versions
 
+- **0.2.1**: the manifest names its HUD pack, `hud = "foundation.hold-base-hud"`, so the round's
+  HUD messages reach the Hold Base HUD its feature bundle ships. Before, with no `[Lua] HudPack` in
+  the arena, they went to `foundation.round-hud`, and the Hold Base HUD drew nothing
+  (oss-server#264).
 - **0.2.0**: no change to the module. It pairs with the Hold Base HUD 1.1.0 and its three layouts
   (oss-client#357), so the Hub's Hold the base bundle can carry that HUD as 0.2.0: a bundle's
   version is its module's.
