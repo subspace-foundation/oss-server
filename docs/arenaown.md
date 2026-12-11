@@ -233,7 +233,7 @@ Sources = https://subspacefoundation.com
 | `MapMaxBytes` | Largest map (at most 2 MiB). |
 | `FilesMax` | Most level files an owner adds to one arena (0–65535). |
 | `FileMaxBytes` | Largest level file (at most 8 MiB). |
-| `Sources` | The `https` origins the zone fetches owners' files from, comma-separated, as for `[Features] Sources`. The zone dials a listed host at whatever address its name resolves to, so list only public hosts you trust. |
+| `Sources` | The `https` origins the zone fetches owners' files from, comma-separated, as for `[Features] Sources`. The zone dials a listed host at whatever address its name resolves to, so list only public hosts you trust. For testing, an `http://` origin on the zone's own machine (`localhost`, `127.0.0.1` or `[::1]`, with an optional port) is taken too, as for `[Features] Sources` ([the zone link](zone-link.md#feature-bundles)). |
 
 ### Words for the settings
 
@@ -285,7 +285,8 @@ In the arena's folder the zone keeps:
 A write is checked in the spec's order: the record is active, the
 per-minute limit, then the write's own checks. A file is fetched only from
 `Sources`, over HTTPS with the certificate checked, never from an IP
-address, following redirects only to listed origins, within 30 seconds in
+address (or, from a loopback `http://` source, in plain TCP from that
+address on the zone's own machine), following redirects only to listed origins, within 30 seconds in
 all, and never read past its limit; then its SHA-256 and size must be the
 ones the request named. A map must be a map file (an optional tileset, then
 whole tiles, each in the map); a level file must be one whose headers all

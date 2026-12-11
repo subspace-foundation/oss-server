@@ -64,13 +64,20 @@ fn staged(op: &str, args: &Map<String, Value>) -> bool {
 /// scheme `https`, no user name or password, a DNS name (never an IP address
 /// in any form, never ending in `.`) after IDNA processing and in lower
 /// case, port 443 left out. `None` for a URL without one.
+///
+/// Also `http://<loopback>[:<port>]`, for a Hub or site service on the
+/// zone's own machine: the host exactly `localhost`, `127.0.0.1` or
+/// `[::1]` (see `loopback_origin`), port 80 left out.
 pub fn origin(url: &str) -> Option<String> {
     let (scheme, rest) = url.split_once("://")?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    if scheme.eq_ignore_ascii_case("http") {
+        return loopback_origin(authority);
+    }
     if !scheme.eq_ignore_ascii_case("https") {
         return None;
     }
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..end];
     if authority.contains('@') || authority.starts_with('[') {
         return None;
     }
@@ -94,6 +101,41 @@ pub fn origin(url: &str) -> Option<String> {
         format!("https://{host}")
     } else {
         format!("https://{host}:{port}")
+    })
+}
+
+/// The origin of an `http` URL's authority: only a loopback host, written
+/// `localhost` (any case), `127.0.0.1` or `[::1]`, with an optional port
+/// (1–65535). Any other host, other forms of those addresses (`127.1`,
+/// `0x7f000001`, `[0:0:0:0:0:0:0:1]`) and user names are refused, so a
+/// plain-text fetch never leaves the machine.
+fn loopback_origin(authority: &str) -> Option<String> {
+    if authority.contains('@') {
+        return None;
+    }
+    // the host, then the rest: "" or ":<port>"
+    let (host, port) = match authority.strip_prefix("[::1]") {
+        Some(rest) => ("[::1]", rest),
+        None => authority.split_at(authority.find(':').unwrap_or(authority.len())),
+    };
+    let host = if host.eq_ignore_ascii_case("localhost") {
+        "localhost"
+    } else if host == "127.0.0.1" || host == "[::1]" {
+        host
+    } else {
+        return None;
+    };
+    let port = match port.strip_prefix(':') {
+        None if port.is_empty() => 80,
+        Some(p) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
+            p.parse::<u16>().ok().filter(|&n| n != 0)?
+        }
+        _ => return None,
+    };
+    Some(if port == 80 {
+        format!("http://{host}")
+    } else {
+        format!("http://{host}:{port}")
     })
 }
 
@@ -605,8 +647,34 @@ mod tests {
             o("https://bücher.example/x").as_deref(),
             Some("https://xn--bcher-kva.example")
         );
+        assert_eq!(
+            o("http://localhost:8080/a").as_deref(),
+            Some("http://localhost:8080")
+        );
+        assert_eq!(o("HTTP://LocalHost/a").as_deref(), Some("http://localhost"));
+        assert_eq!(
+            o("http://127.0.0.1:80/a").as_deref(),
+            Some("http://127.0.0.1")
+        );
+        assert_eq!(
+            o("http://[::1]:3000?x").as_deref(),
+            Some("http://[::1]:3000")
+        );
         for bad in [
             "http://example.com/a",
+            "http://localhost.example.com/a",
+            "http://127.0.0.2/a",
+            "http://127.1/a",
+            "http://0x7f000001/a",
+            "http://[0:0:0:0:0:0:0:1]/a",
+            "http://[::1]x/a",
+            "http://user@localhost/a",
+            "http://localhost:/a",
+            "http://localhost:0/a",
+            "http://localhost:99999/a",
+            "http://localhost:80:80/a",
+            "http://192.168.1.1/a",
+            "ftp://localhost/a",
             "https://user:pw@example.com/a",
             "https://192.168.1.1/a",
             "https://127.1/a",
@@ -629,5 +697,20 @@ mod tests {
         ));
         assert_eq!(good, ["https://a.example", "https://b.example"]);
         assert_eq!(bad, ["http://c.example", "https://d.example/path"]);
+        let (good, bad) = sources(Some(
+            "http://localhost:8080/, http://127.0.0.1:9000, http://[::1], http://10.0.0.5:8080, http://localhost:8080/hub",
+        ));
+        assert_eq!(
+            good,
+            [
+                "http://localhost:8080",
+                "http://127.0.0.1:9000",
+                "http://[::1]"
+            ]
+        );
+        assert_eq!(bad, ["http://10.0.0.5:8080", "http://localhost:8080/hub"]);
+        assert!(allowed("http://localhost:8080/f/a.zip", &good));
+        assert!(!allowed("https://localhost:8080/f/a.zip", &good));
+        assert!(!allowed("http://localhost:8081/f/a.zip", &good));
     }
 }
