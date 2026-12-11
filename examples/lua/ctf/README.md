@@ -64,6 +64,9 @@ back, a base given as `ctf:BaseA`, and the settings that keep it from starting.
 
 ## Versions
 
+- **0.2.1**: no change to the module. It pairs with the CTF HUD 1.1.2 (oss-client#358), which
+  draws the layout picked for the arena, so the Hub's Capture the flag bundle can carry that HUD as
+  0.2.1: a bundle's version is its module's.
 - **0.2.0**: each round's win banner carries the winning team's freq, so a HUD pack colours it as
   that team's and can tell a win from a loss (oss-server#208).
 - **0.1.0**: the first version.
