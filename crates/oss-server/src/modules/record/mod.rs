@@ -4,7 +4,7 @@
 //! `?gamerecord` (or `?rec`) takes `status | record <file> | play <file> |
 //! pause | stop`, with ASSS's replies and arena messages. Files live in
 //! `recordings/` under the zone directory; a name that already starts with
-//! `recordings/` is used as it is. See [`format`] for the file layout.
+//! `recordings/` is used as it is. See [`mod@format`] for the file layout.
 //!
 //! Recording writes an enter event for each player in the arena, then every
 //! enter, leave, ship and freq change, kill, position packet, and public,
@@ -21,7 +21,7 @@
 //! - file names with `..`, a backslash or a leading `/` are refused (ASSS
 //!   writes wherever the name points);
 //! - the header's `recorded` field is written as 8 bytes, and files with
-//!   either 4 or 8 bytes are read (see [`format`]);
+//!   either 4 or 8 bytes are read (see [`mod@format`]);
 //! - unloading the module or destroying the arena stops recording and
 //!   playback at once (ASSS refuses to unload while either runs);
 //! - only position packets of 22, 24 or 32 bytes are recorded, the lengths
