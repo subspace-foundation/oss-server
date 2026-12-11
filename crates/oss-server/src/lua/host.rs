@@ -76,7 +76,7 @@ use super::settings::{self, Manifest, SettingsError};
 
 /// The pack game HUD messages go to when nothing else names one: not the
 /// arena's `[Lua] HudPack`, the module's manifest, or the feature that
-/// installed it ([`hud_pack`]).
+/// installed it (docs/lua.md).
 pub const DEFAULT_HUD_PACK: &str = "foundation.round-hud";
 /// `print` lines kept per module for `?luastatus`.
 const KEEP_LINES: usize = 5;
