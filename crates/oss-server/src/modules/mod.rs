@@ -10,6 +10,7 @@ pub mod arenaman;
 pub mod arenaown;
 pub mod arenaperm;
 pub mod auth_file;
+pub mod autoturret;
 pub mod autowarp;
 pub mod balls;
 pub mod banners;
@@ -204,6 +205,9 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("quickfix", &[], || quickfix::QuickfixModule);
     c.register("extension", &[], || extension::ExtensionModule);
     c.register("fake", &[], || fake::FakeModule);
+    c.register("autoturret", &["funky:autoturret"], || {
+        autoturret::AutoTurretModule
+    });
     c.register("idle", &[], || idle::IdleModule);
     c.register("features", &[], || features::FeaturesModule);
     c.register("cmdlist", &[], || cmdlist::CmdListModule);
