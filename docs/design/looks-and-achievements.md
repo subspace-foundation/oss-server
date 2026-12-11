@@ -5,16 +5,17 @@ first), the achievements that earn them, and the stats layer those achievements 
 This is a design document; it changes no code. It is written from our own code and the
 subspace-extensions specs only.
 
-Mockups: [plates](../images/looks-plates.png), [marks and name effects](../images/looks-marks.png),
-[afterburner colour and trail](../images/looks-ships.png). Ship art in them is a placeholder.
+Mockups: [marks and name effects](../images/looks-marks.png),
+[afterburner colour and trail](../images/looks-ships.png), and the deferred
+[plate](../images/looks-plates.png). Ship art in them is a placeholder.
 
 ## Goal
 
 A player who plays well should be seen to. The zone notices what they did, gives them a
 **look**, and every other player sees it:
 
-- a 2:1 kill/death ratio over 1000 public kills engraves their name into a slim **gold plate**,
-  which the other team sees as a **steel-blue plate** of the same style;
+- a 2:1 kill/death ratio over 1000 public kills gives a **flame name effect**, kept only while
+  the ratio holds;
 - a kill from extreme range puts a small **sniper mark** before their name;
 - a Duel rating of 1500 gives an **afterburner colour**;
 - five wins of a match type in a row gives a **ship trail**.
@@ -23,12 +24,10 @@ The zone gives these on its own when a player earns them; staff can give and tak
 shop can sell some. Looks change only drawing, never play: a look never hides a ship, a name or
 which team someone is on.
 
-![The honour plate: plain names today, then the name engraved in a slim gold plate as the player's own team sees it and in steel blue as the enemy sees it, at game size and enlarged](../images/looks-plates.png)
-
 Three layers, each usable without the ones above it:
 
 ```
-  looks           what is drawn: name effects, plates, marks, trails, exhaust colours
+  looks           what is drawn: name effects, marks, titles, trails, exhaust colours
     ▲ grants (kind per slot)       ▲ shop scripts, staff, site
   achievements    rules over stats and game events → grant or revoke a look
     ▲ reads
@@ -61,7 +60,6 @@ none). Each slot is a grants kind.
 | Slot (grants kind) | What it is | Drawn by | New drawing needed |
 |---|---|---|---|
 | `name-effect` | Animated effect round the name: sparkles, flames, frost, orbit | the name-fx pack (today) | none |
-| `name-plate` | A slim plate the name is engraved into: gold, steel, carbon, jade… | a looks pack, in place of the client's label | pack art, and a client API to replace a label |
 | `name-mark` | A small glyph before or after the name: sniper scope, multi-kill pips, Thor bolt, star | a looks pack, beside `label` | pack art only |
 | `title` | A short word under the name or on the player card: "Marksman", "Duelist" | a looks pack, and the player card | pack art only |
 | `trail` | A thin ribbon behind the ship that fades within a second | the client, from a style the zone gives | **client drawing** (see below) |
@@ -77,41 +75,14 @@ hide which side a player is on. A look may come in **two tones**, drawn by the v
 - the **friend tone** for players on the viewer's frequency (yellow names), and
 - the **enemy tone** for the others (blue names).
 
-The gold plate is the friend tone of the "honour plate" look, and the steel-blue plate is its
-enemy tone. The pack decides which to draw from the player's `freq` and the viewer's own, both of
+A sniper mark, for example, can be gold for the viewer's own team and steel blue for the others.
+The pack decides which to draw from the player's `freq` and the viewer's own, both of
 which it already sees. The server sends one look id; it never sends different looks to different
 viewers. A look that has only one tone keeps that tone's lightness and saturation low enough not
 to read as the other side's colour, which the pack review checks (see [Budgets](#budgets)).
 
 Marks and name effects sit **beside or round** the label, which the client draws in its usual
 colour over them.
-
-### The engraved plate
-
-A plate is **slim**: it is barely larger than the name's own letters, one pixel above and below
-the letters' height and two pixels each side, with corners rounded by a pixel or two. It is not a
-frame round the name. The name looks **engraved**, pressed into the plate: its letters are in a
-darker ink of the plate's own metal, with a light edge of a fraction of a pixel below each stroke,
-where light would catch the cut. See the [mockup](../images/looks-plates.png) at game size and
-enlarged pixel for pixel.
-
-Because the letters are cut into the plate, a plate **replaces** the client's label for that
-player instead of sitting behind it, and its tone does the job the label's colour did: gold for the
-viewer's own team, steel blue for the other teams. This is the one look allowed to replace the
-name's colour, and only under these rules, which the looks spec and the pack review enforce:
-
-- the plate draws exactly the name the client would draw, at the client's font size, in the
-  client's label box (`label` in `visible_players()`), never moved, shortened or restyled beyond
-  the engraving;
-- the friend tone is a warm yellow metal and the enemy tone a cool blue one, so friend and foe
-  read as they do today;
-- the client draws its own label again whenever the pack doesn't draw the plate (pack off,
-  "Show cosmetics" off, the player not on screen, the pack's draw failing), so a name is never
-  missing;
-- this needs a small client API addition: a pack may ask the client not to draw the label of a
-  player it draws a plate for (`oss.replace_label(pid)`, valid for one draw), only on the
-  under layer's slot for that `label` box. The client keeps drawing the label if the pack drew
-  nothing there.
 
 ### Why trails and exhaust are client drawing
 
@@ -133,7 +104,7 @@ full strength.
 ### What the wire carries
 
 `name-effects` 0.1.0 sends one effect per player. The looks a pack draws (`name-effect`,
-`name-plate`, `name-mark`, `title`) go in a new spec page, **`looks`** 0.1.0, shaped the same way:
+`name-mark`, `title`) go in a new spec page, **`looks`** 0.1.0, shaped the same way:
 `HELLO`, `ALL`, `SET`, but each entry is `(pid, slot, look)` so one message carries every slot.
 A pack that speaks only `name-effects` keeps working: the server goes on sending `name-effects` to
 the name-fx pack, and the looks module sends `looks` to the looks pack. Later the name-fx pack can
@@ -175,7 +146,7 @@ Every count is kept **per arena kind**, not per arena:
 | `owned` | owner arenas ([arenaown](../arenaown.md)) |
 | `private` | every other arena (`#name`, staff and event arenas) |
 
-Achievements that mean something to everyone (the 2:1 plate) read `public` (and maybe `match`)
+Achievements that mean something to everyone (two for one) read `public` (and maybe `match`)
 only. An owner arena can never earn a zone-wide look, because its owner controls who plays there.
 
 ### Periods
@@ -224,9 +195,9 @@ Declared in a server pack's manifest or a zone's config, evaluated by a small na
 
 ```toml
 [[achievement]]
-id = "honour-plate"
+id = "two-for-one"
 name = "Two for one"
-look = "name-plate:honour"        # slot:look
+look = "name-effect:flames"       # slot:look
 kind = ["public"]
 when = { ratio = ["kills", "deaths"], at_least = 2.0, sample = { stat = "kills", min = 1000 } }
 hold = "while"                    # kept only while the rule holds
@@ -279,7 +250,7 @@ native recorder already counts it; scripts are for what it doesn't.
 
 | Achievement | Rule | Look | Hold |
 |---|---|---|---|
-| 2:1 over a large sample | ratio kills/deaths ≥ 2.0, kills ≥ 1000, `public` | gold / steel plate | while held, lose below 1.8 |
+| 2:1 over a large sample | ratio kills/deaths ≥ 2.0, kills ≥ 1000, `public` | flame name effect | while held, lose below 1.8 |
 | Duel rating 1500 | rating `duel` ≥ 1500 | exhaust colour | while held (rating can fall) or kept: the zone chooses |
 | Five wins in a row | streak `wins:<type>` ≥ 5 | trail | kept |
 | Quadruple / quintuple kill | event `multi_kill` ≥ 4 / 5 | multi-kill mark (4 or 5 pips) | kept, or shown for a week then a title |
@@ -307,7 +278,7 @@ for scripts, `module:<id>`; for the shop, `shop:<item>`.
 The shop stays a server pack script calling the native ledger (ADR 0001). A look for sale is an
 item the script sells for money: on purchase the script debits the wallet and calls
 `looks.grant(pid, slot, look, "shop:<item>")` with an optional expiry. One look can be both earned
-and sold, or the zone can mark it `earned_only` so the honour plate can't be bought. The looks
+and sold, or the zone can mark it `earned_only` so Two for one's flames can't be bought. The looks
 config says which.
 
 ## 5. Fairness
@@ -338,7 +309,7 @@ An achievement is only worth something if it can't be farmed.
 
 ## 6. What other players see
 
-- **Clients with the looks pack** see plates, marks, titles and name effects; clients granted
+- **Clients with the looks pack** see name effects, marks and titles; clients granted
   `ship_visual` see trails and exhaust colours. "Show cosmetics" off turns all of them off for
   that viewer.
 - **Classic clients**, Continuum included, and clients without the pack see plain names and stock
@@ -351,8 +322,7 @@ An achievement is only worth something if it can't be farmed.
 
 - **Wire:** `looks` messages fit the default frame limit (at most 120 entries of 5 bytes). A
   player's looks are sent on arena entry and on change only, never per frame.
-- **Drawing:** looks pack art passes the cosmetic pack review: a plate at most 1 px above and
-  below the letters' height and 2 px each side of the name, with the name engraved as above; a mark no larger than 12 × 12 at 1×, no flashing faster than 3 Hz, never a
+- **Drawing:** looks pack art passes the cosmetic pack review: a mark no larger than 12 × 12 at 1×, no flashing faster than 3 Hz, never a
   full-strength friend or enemy hue in a one-tone look. Trails are at most 64 world pixels of
   ribbon, drawn by the client within its own cost limit.
 - **Server:** stats recording is O(1) per event; rules run after the flush, not per kill;
@@ -367,7 +337,7 @@ An achievement is only worth something if it can't be farmed.
 - **Arena owners** choose, per owned arena, whether looks are shown there
   (`[Looks] Show = all|names|none`, an owner control as in zone-link 0.16.0). They cannot grant
   zone looks; an owner arena may have its own arena-only looks pack, granted only there.
-- **A name tag creator in the Hub suite** (future): a player designs a plate or mark on the site,
+- **A name tag creator in the Hub suite** (future): a player designs a mark or title on the site,
   the site renders it to a small signed asset, and it reaches the client as a **personal look**
   through the personal packs of subspace-extensions#165. The zone decides whether personal looks
   are shown at all (the `personal_packs` capability), and they never replace an earned look: a
@@ -390,7 +360,7 @@ These are proposals, not decisions:
 - **Saviour:** kill an enemy within 2 seconds of them hitting a teammate who is below a
   quarter of their energy, 50 times. Mark. (Needs damage reports, which a classic client sends only while the server asks: `watchdamage`. Costly to ask of everyone; may not be worth it.)
 - **Veteran:** 100 hours played. Title, kept.
-- **Seasonal plate:** top 10 by rating in a season, plate for the next season only (`while`, with
+- **Seasonal look:** top 10 by rating in a season, a name effect for the next season only (`while`, with
   expiry at season end).
 - **Squad looks:** a squad whose members together win 50 matches gets a squad mark (needs squad
   grants; later).
@@ -404,10 +374,11 @@ achievements are enough to show earning, holding, losing and review, for example
 - **Repel 1000 players** (a stat total, kept): a frost name effect;
 - **Quadruple kill** (an event count, kept): a sparkle name effect;
 - **Two for one**, 2:1 over 1000 public kills (a ratio with a sample, held while it holds, staff
-  review): a flame name effect, until the plate lands in a later phase;
+  review): a flame name effect;
 - **Duel rating 1500**, once ratings are recorded (#8): an orbit name effect.
 
-The rest of the maintainer's examples, the plate and the marks, follow in later phases.
+The rest of the maintainer's examples (the marks, the exhaust colour and the trail) follow in
+later phases. The plate is [deferred](#deferred-the-engraved-plate) and is in no phase.
 
 | # | Repo | Issue | Depends on |
 |---|---|---|---|
@@ -417,7 +388,7 @@ The rest of the maintainer's examples, the plate and the marks, follow in later 
 | 4 | a feature bundle | Phase 1 set: three to five achievements with the name-fx pack's effects (above) | 3 |
 | 5 | subspace-extensions | `looks` 0.1.0 spec page: slots, `(pid, slot, look)` entries, friend and enemy tones, art rules | — |
 | 6 | oss-server | `looks` module: slots as grants kinds, `?look` to choose, sends `looks` | 2, 5 |
-| 7 | oss-client | Looks pack: engraved plates (two tones), marks, titles; the client's `replace_label` call | 5 |
+| 7 | oss-client | Looks pack: marks and titles, in two tones | 5 |
 | 8 | oss-server | Records: weapon class, kills per Thor, ratings and match streaks | 1 |
 | 9 | subspace-extensions | `lua-server-api`: kill detail (`distance`, `weapon`, `multi`), `player.repel`, `records.get`, checked `looks.grant`/`looks.revoke` | 5 |
 | 10 | oss-server | Lua host: the calls of #9 | 8, 9 |
@@ -427,8 +398,45 @@ The rest of the maintainer's examples, the plate and the marks, follow in later 
 | 14 | oss-server | Owner control `[Looks] Show` per arena (zone-link) | 6 |
 | 15 | subspace-extensions | Personal looks through personal packs (with #165) | 5, #165 |
 
-Issues 1, 2, 5 and 11 can start at once. Phase 1 is 1 to 4. Plates and marks (the maintainer's
-gold plate and sniper mark) are 5 to 8. Trails and exhaust are 11 to 13.
+Issues 1, 2, 5 and 11 can start at once. Phase 1 is 1 to 4. Marks (the maintainer's sniper,
+multi-kill and Thor marks) are 5 to 8. Trails and exhaust are 11 to 13.
+
+## Deferred: the engraved plate
+
+The maintainer has deferred the plate: it is not planned, and no phase or issue above includes it,
+nor the client API it would need (`oss.replace_label`). This section keeps the design so it can be
+picked up later. Until then, 2:1 earns a name effect.
+
+![Deferred: the name engraved in a slim gold plate as the player's own team would see it and in steel blue as the enemy would, at game size and enlarged](../images/looks-plates.png)
+
+A plate would be **slim**: it is barely larger than the name's own letters, one pixel above and below
+the letters' height and two pixels each side, with corners rounded by a pixel or two. It is not a
+frame round the name. The name looks **engraved**, pressed into the plate: its letters are in a
+darker ink of the plate's own metal, with a light edge of a fraction of a pixel below each stroke,
+where light would catch the cut. See the [mockup](../images/looks-plates.png) at game size and
+enlarged pixel for pixel.
+
+Because the letters are cut into the plate, a plate would **replace** the client's label for that
+player instead of sitting behind it, and its tone does the job the label's colour did: gold for the
+viewer's own team, steel blue for the other teams. It would be the one look allowed to replace the
+name's colour, and only under these rules, which the looks spec and the pack review would enforce:
+
+- the plate draws exactly the name the client would draw, at the client's font size, in the
+  client's label box (`label` in `visible_players()`), never moved, shortened or restyled beyond
+  the engraving;
+- the friend tone is a warm yellow metal and the enemy tone a cool blue one, so friend and foe
+  read as they do today;
+- the client would draw its own label again whenever the pack doesn't draw the plate (pack off,
+  "Show cosmetics" off, the player not on screen, the pack's draw failing), so a name is never
+  missing;
+- it would need a small client API addition: a pack may ask the client not to draw the label of a
+  player it draws a plate for (`oss.replace_label(pid)`, valid for one draw), only on the
+  under layer's slot for that `label` box. The client would keep drawing the label if the pack drew
+  nothing there.
+
+It would be a `name-plate` slot (grants kind) in the `looks` spec, drawn by the looks pack, with
+an art rule of at most 1 px above and below the letters' height and 2 px each side. A seasonal
+plate (top 10 by rating, for the next season) is one idea that could use it.
 
 ## Open questions
 
