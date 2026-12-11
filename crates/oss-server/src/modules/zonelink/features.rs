@@ -67,7 +67,7 @@ fn staged(op: &str, args: &Map<String, Value>) -> bool {
 ///
 /// Also `http://<loopback>[:<port>]`, for a Hub or site service on the
 /// zone's own machine: the host exactly `localhost`, `127.0.0.1` or
-/// `[::1]` (see [`loopback_origin`]), port 80 left out.
+/// `[::1]` (see `loopback_origin`), port 80 left out.
 pub fn origin(url: &str) -> Option<String> {
     let (scheme, rest) = url.split_once("://")?;
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
