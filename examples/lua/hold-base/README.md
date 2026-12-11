@@ -52,3 +52,10 @@ like any other. It never assumes a map's region names.
 holder scoring, a contested and an empty base scoring nothing, dead ships and spectators not
 counting, the win, the clock with its leader and its draw, a reload starting afresh, a base given as
 `hold-base:Base`, and a base the map lacks keeping it from starting.
+
+## Versions
+
+- **0.2.0**: no change to the module. It pairs with the Hold Base HUD 1.1.0 and its three layouts
+  (oss-client#357), so the Hub's Hold the base bundle can carry that HUD as 0.2.0: a bundle's
+  version is its module's.
+- **0.1.0**: the first version.
