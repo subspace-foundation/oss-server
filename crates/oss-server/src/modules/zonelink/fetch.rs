@@ -665,17 +665,15 @@ mod tests {
         addr
     }
 
+    /// A test connection being made.
+    type Dialling = Pin<Box<dyn Future<Output = Result<tokio::net::TcpStream, FetchError>> + Send>>;
+
     /// Every host reaches the local server, in plain TCP; the hosts dialled
     /// are kept.
     fn to_local(
         addr: std::net::SocketAddr,
         dialled: Arc<std::sync::Mutex<Vec<String>>>,
-    ) -> impl Fn(
-        String,
-        u16,
-        bool,
-    )
-        -> Pin<Box<dyn Future<Output = Result<tokio::net::TcpStream, FetchError>> + Send>> {
+    ) -> impl Fn(String, u16, bool) -> Dialling {
         move |host, _port, _tls| {
             dialled.lock().unwrap().push(host);
             Box::pin(async move {
