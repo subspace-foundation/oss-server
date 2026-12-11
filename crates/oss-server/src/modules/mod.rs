@@ -10,6 +10,7 @@ pub mod arenaman;
 pub mod arenaown;
 pub mod arenaperm;
 pub mod auth_file;
+pub mod autowarp;
 pub mod balls;
 pub mod banners;
 pub mod bans;
@@ -180,6 +181,7 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("game_timer", &[], || game_timer::GameTimerModule);
     c.register("watchdamage", &[], || watchdamage::WatchDamageModule);
     c.register("ap_multipub", &[], || ap_multipub::ApMultiPubModule);
+    c.register("autowarp", &["funky:autowarp"], || autowarp::AutoWarpModule);
     c.register("turf_reward", &["turf:turf_reward"], || {
         turf_reward::TurfRewardModule
     });
