@@ -1301,6 +1301,48 @@ fn reloading_the_module_hands_over_every_write_first() {
 }
 
 #[test]
+fn unloading_the_module_stores_every_write_and_closes_the_store() {
+    let mut h = H::new();
+    let a = h.join("ace-pilot", "duel");
+    // the store, behind a gate, falls behind with holds queued and waiting
+    let path = h.dir.0.join("data/matchmaking.db");
+    let (go, rx) = mpsc::channel();
+    matcher::use_store(
+        &mut h.zone,
+        Box::new(Gate {
+            inner: Box::new(oss_mm::store::SqliteStore::open(&path).expect("open")),
+            go: rx,
+        }),
+        1,
+    );
+    for i in 0..5 {
+        StoredHolds.record(&mut h.zone, &format!("pilot-{i}"), HoldKind::NotReady);
+    }
+    assert!(matcher::pending_writes(&mut h.zone) >= 2);
+    assert!(matcher::store_open(&h.zone));
+    // the gate opens while the writer finishes
+    let opener = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        for _ in 0..5 {
+            let _ = go.send(());
+        }
+    });
+    h.say(a, "?rmmod matchmaking");
+    opener.join().expect("opener");
+    assert!(!matcher::store_open(&h.zone), "the store is closed");
+    // every hold is in the file, with the module still unloaded
+    let mut s = oss_mm::store::SqliteStore::open(&path).expect("open");
+    let held = (0..5)
+        .filter(|i| {
+            !oss_mm::store::Store::holds_since(&mut s, &format!("pilot-{i}"), 0)
+                .expect("read")
+                .is_empty()
+        })
+        .count();
+    assert_eq!(held, 5);
+}
+
+#[test]
 fn waiting_writes_are_capped_and_the_oldest_dropped() {
     let mut h = H::new();
     let (go, rx) = mpsc::channel();
