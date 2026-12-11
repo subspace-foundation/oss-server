@@ -2358,6 +2358,33 @@ pub fn owner_entries(zone: &Zone, arena: &str) -> Vec<(Record, ArenaState)> {
         .collect()
 }
 
+/// The pack of the installed feature that runs `module` in `arena`: the Lua
+/// host's HUD messages go to it when neither the arena's `[Lua] HudPack` nor
+/// the module's manifest names a HUD pack (oss-server#264), so a mode's own
+/// HUD draws without either. A feature installed in the arena comes before
+/// one installed zone-wide; `None` for a module no installed feature with a
+/// pack carries, or when the records can't be read.
+pub fn module_pack(zone: &Zone, arena: &str, module: &str) -> Option<String> {
+    let records = store::read_records(&paths(zone)).ok()?;
+    let carries = |r: &&Record| {
+        r.pack.is_some()
+            && r.module
+                .as_deref()
+                .is_some_and(|m| m.eq_ignore_ascii_case(module))
+    };
+    let here = || {
+        records
+            .values()
+            .filter(carries)
+            .find(|r| r.arenas.iter().any(|a| a.eq_ignore_ascii_case(arena)))
+    };
+    let zone_wide = || records.values().filter(carries).find(|r| r.scope == "zone");
+    here()
+        .or_else(zone_wide)
+        .and_then(|r| r.pack.as_ref())
+        .map(|p| p.id.clone())
+}
+
 // ---- listing ---------------------------------------------------------------
 
 /// One arena's state for a feature.
