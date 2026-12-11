@@ -68,6 +68,7 @@ pub mod skins;
 pub mod staffcmd;
 pub mod stats;
 pub mod turf_reward;
+pub mod turf_stats;
 pub mod voice;
 pub mod watchdamage;
 pub mod webstatus;
@@ -190,6 +191,9 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("watchdamage", &[], || watchdamage::WatchDamageModule);
     c.register("ap_multipub", &[], || ap_multipub::ApMultiPubModule);
     c.register("autowarp", &["funky:autowarp"], || autowarp::AutoWarpModule);
+    c.register("turf_stats", &["turf:turf_stats"], || {
+        turf_stats::TurfStatsModule
+    });
     c.register("turf_reward", &["turf:turf_reward"], || {
         turf_reward::TurfRewardModule
     });
