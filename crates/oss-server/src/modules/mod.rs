@@ -17,6 +17,7 @@ pub mod bans;
 pub mod billing_ssc;
 pub mod bots;
 pub mod bricks;
+pub mod brickwriter;
 pub mod buy;
 pub mod capman;
 pub mod chat;
@@ -158,6 +159,9 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("flagcore", &[], || flagcore::FlagCoreModule);
     c.register("balls", &[], || balls::BallsModule);
     c.register("bricks", &[], || bricks::BricksModule);
+    c.register("brickwriter", &["funky:brickwriter"], || {
+        brickwriter::BrickWriterModule
+    });
     c.register("banners", &[], || banners::BannersModule);
     c.register("billing_ssc", &[], || billing_ssc::BillingSscModule);
     c.register("koth", &[], || koth::KothModule);
