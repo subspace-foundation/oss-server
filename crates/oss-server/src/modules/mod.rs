@@ -59,6 +59,7 @@ pub mod periodic;
 pub mod persist;
 pub mod playercmd;
 pub mod points_goal;
+pub mod quickfix;
 pub mod redirect;
 pub mod rewards;
 pub mod security;
@@ -200,6 +201,7 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("arenaperm", &[], || arenaperm::ArenaPermModule);
     c.register("arenaown", &[], || arenaown::ArenaOwnModule);
     c.register("cfghelp", &[], || cfghelp::CfgHelpModule);
+    c.register("quickfix", &[], || quickfix::QuickfixModule);
     c.register("extension", &[], || extension::ExtensionModule);
     c.register("fake", &[], || fake::FakeModule);
     c.register("idle", &[], || idle::IdleModule);

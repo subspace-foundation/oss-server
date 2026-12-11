@@ -152,19 +152,39 @@ pub fn send_file(
             return false;
         }
     };
-    let mut pkt = Vec::with_capacity(17 + data.len());
-    pkt.push(s2c::kind::INCOMING_FILE);
-    let mut n = to_latin1(name);
-    n.resize(16, 0);
-    pkt.extend_from_slice(&n);
-    pkt.extend_from_slice(&data);
-    let bytes: Arc<[u8]> = pkt.into();
-    zone.send_sized(p, bytes);
+    send_data(zone, p, &data, name);
     tracing::info!(target: "filetrans", pid = p.0, file = %path.display(), name, "sending");
     if delete_after && let Err(e) = std::fs::remove_file(path) {
         tracing::warn!(target: "filetrans", file = %path.display(), "can't remove after sending: {e}");
     }
     true
+}
+
+/// Sends `data` to a player as S2C `0x10`, a file named `name` (at most 16
+/// bytes), without a file on the server's disk. False if the player isn't a
+/// game client or the data is too big.
+pub fn send_bytes(zone: &mut Zone, p: PlayerId, data: &[u8], name: &str) -> bool {
+    let standard = zone
+        .players
+        .get(p)
+        .is_some_and(|x| matches!(x.kind, ClientKind::Vie | ClientKind::Continuum));
+    if !standard || data.len() > MAX_FILE {
+        return false;
+    }
+    send_data(zone, p, data, name);
+    tracing::info!(target: "filetrans", pid = p.0, name, bytes = data.len(), "sending");
+    true
+}
+
+fn send_data(zone: &mut Zone, p: PlayerId, data: &[u8], name: &str) {
+    let mut pkt = Vec::with_capacity(17 + data.len());
+    pkt.push(s2c::kind::INCOMING_FILE);
+    let mut n = to_latin1(name);
+    n.resize(16, 0);
+    pkt.extend_from_slice(&n);
+    pkt.extend_from_slice(data);
+    let bytes: Arc<[u8]> = pkt.into();
+    zone.send_sized(p, bytes);
 }
 
 /// Asks a client to upload the file at `client_path` on its own machine
