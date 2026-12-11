@@ -399,6 +399,15 @@ fn update_regions(zone: &mut Zone, pid: PlayerId, arena: ArenaId, x: i32, y: i32
     }
 }
 
+/// ASSS `FakePosition`: handles `pos` as if fake player `pid` had sent it,
+/// through this module only (other modules' position handlers, such as
+/// anticheat's, don't see it).
+pub fn fake_position(zone: &mut Zone, pid: PlayerId, pos: &C2SPosition) {
+    let mut buf = Vec::new();
+    pos.encode(&mut buf);
+    on_position(zone, pid, &buf);
+}
+
 fn on_position(zone: &mut Zone, pid: PlayerId, pkt: &[u8]) {
     if pkt.len() != 22 && pkt.len() != 32 {
         tracing::warn!(target: "game", pid = pid.0, len = pkt.len(), "bad position packet length");
