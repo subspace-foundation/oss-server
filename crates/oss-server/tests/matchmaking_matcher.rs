@@ -666,6 +666,118 @@ fn a_queue_that_never_matches_leaves_the_others_their_share() {
     assert_eq!(teams.len(), 4);
 }
 
+/// Sixteen solo ratings whose one even split (gap 0) the search finds only
+/// after several ticks' share of steps.
+const DEEP: [u16; 16] = [
+    752, 1926, 1875, 1829, 330, 953, 1927, 499, 1361, 1240, 1686, 1858, 1987, 1901, 1069, 1269,
+];
+
+fn solos(ratings: &[u16]) -> (Vec<Waiting>, Vec<Vec<Option<u16>>>) {
+    let waiting = (0..ratings.len())
+        .map(|i| Waiting {
+            players: vec![PlayerId(i as u16 + 1)],
+            since: Ticks(i as u64),
+        })
+        .collect();
+    (waiting, ratings.iter().map(|&r| vec![Some(r)]).collect())
+}
+
+/// Each team's average rating, and the gap between the highest and lowest.
+fn real_gap(teams: &[Vec<usize>], ratings: &[Vec<Option<u16>>], size: usize) -> f64 {
+    let sums: Vec<f64> = teams
+        .iter()
+        .map(|t| t.iter().map(|&i| f64::from(ratings[i][0].unwrap())).sum())
+        .collect();
+    let hi = sums.iter().copied().fold(f64::MIN, f64::max);
+    let lo = sums.iter().copied().fold(f64::MAX, f64::min);
+    (hi - lo) / size as f64
+}
+
+#[test]
+fn a_long_search_goes_on_across_ticks_until_it_finds_the_split() {
+    // gap growth 0: only the even split will do, and it lies deeper than
+    // one tick's share; searching afresh each tick would never reach it
+    let m = RatingMatcher::new(0.0, 0.0);
+    let (waiting, ratings) = solos(&DEEP);
+    let mut matched = None;
+    for tick in 0..50 {
+        let now = Ticks(100_000 + tick);
+        let got = m.pick(now, "2v8", 2, 8, &waiting, &ratings);
+        assert!(
+            m.steps_used(now) <= QUEUE_STEPS,
+            "tick {tick}: its share only"
+        );
+        if let Some(teams) = got {
+            matched = Some((tick, teams));
+            break;
+        }
+    }
+    let (tick, teams) = matched.expect("it matches");
+    assert!(tick > 0, "more than one tick's share was needed");
+    assert!(tick < 20, "within a bounded number of ticks: {tick}");
+    assert!(teams.iter().all(|t| t.len() == 8));
+    assert_eq!(real_gap(&teams, &ratings, 8), 0.0);
+}
+
+#[test]
+fn a_paused_search_never_pairs_an_entry_that_has_left() {
+    let m = RatingMatcher::new(0.0, 0.0);
+    let (mut waiting, mut ratings) = solos(&DEEP);
+    // the search pauses on these sixteen
+    assert_eq!(
+        m.pick(Ticks(200_000), "2v8", 2, 8, &waiting, &ratings),
+        None
+    );
+    // one leaves, and a newcomer with the same rating takes the place
+    let gone = waiting.remove(3).players[0];
+    let r = ratings.remove(3);
+    waiting.push(Waiting {
+        players: vec![PlayerId(99)],
+        since: Ticks(50),
+    });
+    ratings.push(r);
+    let mut matched = None;
+    for tick in 1..50 {
+        if let Some(teams) = m.pick(Ticks(200_000 + tick), "2v8", 2, 8, &waiting, &ratings) {
+            matched = Some(teams);
+            break;
+        }
+    }
+    let teams = matched.expect("it matches");
+    let picked: Vec<PlayerId> = teams
+        .iter()
+        .flatten()
+        .map(|&i| waiting[i].players[0])
+        .collect();
+    assert_eq!(picked.len(), 16);
+    assert!(!picked.contains(&gone), "the player who left");
+    assert!(picked.contains(&PlayerId(99)), "the newcomer");
+    assert_eq!(
+        real_gap(&teams, &ratings, 8),
+        0.0,
+        "split by today's ratings"
+    );
+}
+
+#[test]
+fn a_finished_search_costs_nothing_on_later_ticks() {
+    // four solos with no even split: the search finishes in its first tick,
+    // and later ticks only check the gap again as it widens
+    let m = RatingMatcher::new(0.0, 10.0);
+    let (waiting, ratings) = solos(&[1000, 1100, 1300, 1700]);
+    let now = Ticks(0);
+    assert_eq!(m.pick(now, "2v2", 2, 2, &waiting, &ratings), None);
+    assert!(m.steps_used(now) > 0);
+    let later = Ticks(500);
+    assert_eq!(m.pick(later, "2v2", 2, 2, &waiting, &ratings), None);
+    assert_eq!(m.steps_used(later), 0, "nothing left to search");
+    // after 50 seconds the gap allowed is 500
+    let teams = m
+        .pick(Ticks(5_000), "2v2", 2, 2, &waiting, &ratings)
+        .expect("a match");
+    assert_eq!(real_gap(&teams, &ratings, 2), 150.0, "the best split");
+}
+
 // ---- substitutes' weighting -------------------------------------------------
 
 #[test]
