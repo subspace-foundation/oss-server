@@ -508,6 +508,11 @@ impl OwnerWorld for Live<'_> {
             .map(|(r, st)| crate::modules::zonelink::features::owner_entry(r, arena, st))
             .collect()
     }
+    fn owner_values(&mut self, arena: &str) -> Vec<(String, String, String)> {
+        arena_dir(self.w.zone, arena)
+            .map(|d| load(&d).settings)
+            .unwrap_or_default()
+    }
     fn apply(&mut self, arena: &str, change: &Change) -> Result<(), String> {
         let r = apply(self.w.zone, arena, change, self.staged.as_deref());
         if r.is_ok() {

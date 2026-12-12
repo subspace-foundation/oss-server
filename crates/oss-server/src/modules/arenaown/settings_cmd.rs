@@ -1,0 +1,222 @@
+//! `?ownerset`: an owned arena's owner settings in game (oss-server#322).
+//!
+//! In the arena they are in, the arena's owner, an active co-moderator or
+//! staff (`zonelink_arenas`) lists and changes the settings the zone opens
+//! to owners (`[Arenas] OwnerSettings`), through the same checks as a
+//! site's `set_arena_settings` ([`super::set_settings`]):
+//!
+//! - `?ownerset` lists each owner setting with its value, marking the ones
+//!   the owner set;
+//! - `?ownerset <section>:<key> <value>` sets one;
+//! - `?ownerset <section>:<key> -` removes the owner's value, so the arena
+//!   takes its template's value again.
+//!
+//! Only authenticated players are ever owners. Typing it needs
+//! `cmd_ownerset`, which the default configuration gives the owner and
+//! co-moderator groups (both apply only in their own arena) and sysops.
+
+use crate::modules::chat::message;
+use crate::modules::zonelink::writes::OwnerPolicy;
+use crate::zone::Zone;
+use crate::{commands::Invocation, player::PlayerId};
+
+/// The command's help, in the form `?help` and command discovery read.
+pub const HELP: &str = "Module: arenaown\nTargets: none\nArgs: [<section>:<key> <value>|-]\n\
+Lists or changes the owner settings of the arena you own or co-moderate. \
+A value of - removes yours, so the arena takes its template's again.\n";
+
+/// What `?ownerset` was asked to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ask {
+    List,
+    /// (section, key, value or `None` to remove).
+    Set(String, String, Option<String>),
+}
+
+/// Reads the command's parameters, or says how to use it.
+pub fn parse(params: &str) -> Result<Ask, &'static str> {
+    let params = params.trim();
+    if params.is_empty() {
+        return Ok(Ask::List);
+    }
+    let (setting, value) = params
+        .split_once(char::is_whitespace)
+        .unwrap_or((params, ""));
+    let value = value.trim();
+    let Some((section, key)) = setting.split_once(':') else {
+        return Err("Use ?ownerset <section>:<key> <value>, or - to remove yours.");
+    };
+    if section.is_empty() || key.is_empty() || value.is_empty() {
+        return Err("Use ?ownerset <section>:<key> <value>, or - to remove yours.");
+    }
+    let value = (value != "-").then(|| value.to_owned());
+    Ok(Ask::Set(section.to_owned(), key.to_owned(), value))
+}
+
+/// The lines `?ownerset` lists: each owner setting, its value and whether
+/// the owner set it.
+pub fn list_lines(
+    policy: &OwnerPolicy,
+    now: impl Fn(&str, &str) -> Option<String>,
+    mine: &[(String, String, String)],
+) -> Vec<String> {
+    if policy.settings.is_empty() {
+        return vec!["This zone opens no settings to arena owners.".to_owned()];
+    }
+    policy
+        .settings
+        .iter()
+        .map(|s| {
+            let set = mine.iter().any(|(ms, mk, _)| {
+                ms.eq_ignore_ascii_case(&s.section) && mk.eq_ignore_ascii_case(&s.key)
+            });
+            let v = now(&s.section, &s.key).unwrap_or_else(|| "(unset)".to_owned());
+            format!(
+                "{}:{} = {v}{}",
+                s.section,
+                s.key,
+                if set { "  (yours)" } else { "" }
+            )
+        })
+        .collect()
+}
+
+/// The reply to a change that went through.
+pub fn done_line(section: &str, key: &str, value: Option<&str>, before: Option<&str>) -> String {
+    let was = before.map_or_else(|| "the template's".to_owned(), |b| format!("yours, {b}"));
+    match value {
+        Some(v) => format!("{section}:{key} is now {v} (was {was})."),
+        None => format!("{section}:{key} takes the arena template's value again (was {was})."),
+    }
+}
+
+/// `?ownerset`.
+pub fn c_ownerset(zone: &mut Zone, inv: &Invocation<'_>) {
+    let reply = |zone: &mut Zone, text: &str| message(zone, inv.sender, text);
+    let Some(arena) = inv
+        .arena
+        .and_then(|a| zone.arenas.get(a))
+        .map(|a| a.basename.clone())
+    else {
+        return;
+    };
+    let Some(player) = authenticated_name(zone, inv.sender) else {
+        reply(
+            zone,
+            "Only a logged-in owner can change an arena's settings.",
+        );
+        return;
+    };
+    let ask = match parse(inv.params) {
+        Ok(a) => a,
+        Err(how) => {
+            reply(zone, how);
+            return;
+        }
+    };
+    if let Err(e) = super::may_set_settings(zone, &arena, &player) {
+        reply(zone, &e.message);
+        return;
+    }
+    match ask {
+        Ask::List => {
+            let (policy, _) = super::owner_policy(zone);
+            let mine = super::owner::arena_dir(zone, &arena.to_ascii_lowercase())
+                .map(|d| super::owner::load(&d).settings)
+                .unwrap_or_default();
+            let cfg = zone.cfg.open_arena(&arena).ok();
+            let lines = list_lines(
+                &policy,
+                |s, k| cfg.as_ref().and_then(|c| c.get(s, k)).map(str::to_owned),
+                &mine,
+            );
+            for l in lines {
+                reply(zone, &l);
+            }
+        }
+        Ask::Set(section, key, value) => {
+            match super::set_settings(zone, &arena, &player, &[(section, key, value.clone())]) {
+                Ok(w) => {
+                    let (s, k, before) = &w.before[0];
+                    reply(zone, &done_line(s, k, value.as_deref(), before.as_deref()));
+                }
+                Err(e) => reply(zone, &e.message),
+            }
+        }
+    }
+}
+
+/// The player's name when they are authenticated.
+fn authenticated_name(zone: &Zone, p: PlayerId) -> Option<String> {
+    zone.players
+        .get(p)
+        .filter(|p| p.authenticated)
+        .map(|p| p.name.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_list_set_and_remove() {
+        assert_eq!(parse("  "), Ok(Ask::List));
+        assert_eq!(
+            parse("Misc:GreetMessage  Hello there"),
+            Ok(Ask::Set(
+                "Misc".into(),
+                "GreetMessage".into(),
+                Some("Hello there".into())
+            ))
+        );
+        assert_eq!(
+            parse("Warbird:BombSpeed -"),
+            Ok(Ask::Set("Warbird".into(), "BombSpeed".into(), None))
+        );
+        for bad in ["Warbird:BombSpeed", "BombSpeed 5", ":x 1", "x: 1"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn replies_say_what_it_was() {
+        assert_eq!(
+            done_line("Warbird", "BombSpeed", Some("2400"), Some("2000")),
+            "Warbird:BombSpeed is now 2400 (was yours, 2000)."
+        );
+        assert_eq!(
+            done_line("Warbird", "BombSpeed", None, Some("2400")),
+            "Warbird:BombSpeed takes the arena template's value again (was yours, 2400)."
+        );
+        assert_eq!(
+            done_line("Warbird", "BombSpeed", Some("2400"), None),
+            "Warbird:BombSpeed is now 2400 (was the template's)."
+        );
+    }
+
+    #[test]
+    fn the_list_marks_the_owners_values() {
+        let (p, _) = OwnerPolicy::from_settings(|k| {
+            (k == "OwnerSettings")
+                .then(|| "Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000".to_owned())
+        });
+        let mine = vec![(
+            "misc".to_owned(),
+            "greetmessage".to_owned(),
+            "Hi".to_owned(),
+        )];
+        let now = |s: &str, _: &str| (s == "Misc").then(|| "Hi".to_owned());
+        assert_eq!(
+            list_lines(&p, now, &mine),
+            [
+                "Misc:GreetMessage = Hi  (yours)",
+                "Ship1:InitialSpeed = (unset)"
+            ]
+        );
+        let (none, _) = OwnerPolicy::from_settings(|_| None);
+        assert_eq!(
+            list_lines(&none, now, &[]),
+            ["This zone opens no settings to arena owners."]
+        );
+    }
+}
