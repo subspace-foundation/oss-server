@@ -26,33 +26,35 @@ come in later phases. This design leaves room for them, and its last sections sk
 
 ## Where things stand
 
+Updated 2026-12-12. Most of this design's first phase has landed; the table is what the code does
+today.
+
 | Piece | Where | What it does today |
 |---|---|---|
-| `bots` module | oss-server `crates/oss-server/src/modules/bots.rs`, `docs/bots.md` | Adds, places and removes bots per arena (bots 0.2.0), with match sizes, priorities and limits. Each bot is its own `oss-bot` process, started with `--no-extensions` and a behaviour flag. |
-| Behaviours | oss-client `crates/oss-bot/src/behave.rs` (`Brain`) | `idle`, `roam` (random walk), `chase`, `patrol`, `guard`. Each tick turns what the bot knows into `ShipInput`. |
-| The bot's loop | oss-client `crates/oss-bot/src/main.rs` (`fly`) | Steps a one-ship `oss_sim::World` at 100 Hz, sends positions at the zone's `SendPositionDelay` (sooner when its steering changes), and fires when the brain says so. |
-| Simulation | oss-core `crates/oss-sim` | Deterministic integer simulation of ships, weapons, walls, prizes. It already has remote ships (`set_remote_state`, carried forward by the report's age), remote weapons (`fire_remote`), hits (`Event::ShipHit { ship, shooter, damage }`), kills, and energy. |
-| Remote ships in the client | oss-client `crates/oss-client/src/game/playout.rs`, `sandbox.rs` | The graphical client feeds every report through a jitter buffer into its world, and recreates every weapon packet, so it sees the same shots everyone sees. |
-| Measuring | oss-bot `probe.rs`, `--trace`, `--manoeuvre`, `--die-every` | Records positions sent and received, for netcode measurements. Not a skill benchmark. |
+| `bots` module | oss-server `crates/oss-server/src/modules/bots.rs`, `docs/bots.md` | Adds, places and removes bots per arena (bots 0.4.0: skill and senses), with match sizes, priorities and limits. Each bot is its own `oss-bot` process, started with a behaviour flag, `--skill`, `--senses`, and `--no-packs` (the movement extensions, so the zone grants it a player's position rate, but none of the zone's packs) or, for an older `oss-bot`, `--no-extensions`. |
+| Perception | oss-client `crates/oss-bot/src/perception.rs` | The brain's only view of the other players: reports delayed and blurred by the skill level, ships beyond `aware_px` unseen, enemy energy estimated from the hits it sees. |
+| Behaviours and goals | oss-client `crates/oss-bot/src/behave.rs` (`Brain`), `goals.rs` | `idle`, `roam`, `chase`, `patrol`, `guard`; a few times a second the brain scores its goals (engage, retreat, recharge, …) by utility and turns the chosen one into `ShipInput`. |
+| Aim | oss-client `crates/oss-bot/src/aim.rs` | Lead aim from the target's velocity and the shot's speed, fire discipline, weapon choice, and an aim error set by the skill. |
+| Dodging and walls | oss-client `crates/oss-bot/src/dodge.rs`, `path.rs` | About every 50 ms it flies the chosen controls ahead in the simulation against the shots it knows of and the walls, and picks a safer move; A* on a coarse grid routes it round walls. |
+| Skill | oss-client `crates/oss-bot/src/skill.rs` | `easy`, `normal`, `hard`, `expert`, each a set of the knobs above, tuned so each beats the one below about three times in four. |
+| The bot's loop | oss-client `crates/oss-bot/src/main.rs` (`fly`) | Steps an `oss_sim::World` at 100 Hz with the other ships and their shots in it, takes hits, dies and reports its death as a client does, and sends positions at its granted rate. |
+| Measuring | oss-client `oss-bot bench` (`crates/oss-bot/src/bench/`) | Offline fights on built-in maps or a level file against scripted pilots (straight, circle, jink, stand, probe manoeuvres) and other skill levels, with a ladder and a CI baseline. `--trace` records positions for netcode measurements. |
+| Simulation | oss-core `crates/oss-sim` | Deterministic integer simulation of ships, weapons, walls and prizes, with remote ships and weapons. |
 
-### What a bot does in a fight today
+### What is still missing (measured on a local zone, 2026-12-12)
 
-- **It sees positions only.** For each enemy it keeps the last reported position. It ignores the
-  velocity in the same report and the report's age, so it aims at where the enemy *was*.
-- **It does not see shots.** Weapon packets from other players are not recreated in its world. Its
-  world holds only its own ship.
-- **It cannot be hurt.** With no enemy shots in its world it never takes damage, so it never dies
-  (only the test flag `--die-every` reports a death). A combat bot is, in effect, invulnerable.
-- **It aims straight at the target** and fires its gun when it faces the target within one of the
-  ship's 40 steps and is within 640 px. No lead, no bombs, no other weapons.
-- **It thrusts to close**, stopping 160 px short, and otherwise flies at a velocity it wants
-  (`fly_at`), which is a good, stable base for steering.
-- **It does not know the map** beyond `--guard`'s region: no wall avoidance, no paths, no bounces.
-- **It reacts at once.** A decision every tick (10 ms) from data that is close to current, with no
-  delay and no error.
-- **It never manages energy**: fires whenever it can, never retreats, never recharges on purpose.
+- **Safe zones.** Bots don't know about them: they chase a player resting in one (who can't be
+  hurt there), fire inside, which stops the ship dead, and stay stuck. oss-client#425.
+- **Finding a fight.** With no enemy within `aware_px` a chasing bot random-walks; on a large map
+  it may never find anyone. Hunting by what radar shows, choosing targets by path length, and
+  backing off when stuck on a wall: oss-client#426.
+- **Smooth movement for others.** Fixed by `--no-packs` (oss-client#424, oss-server#314): a bot
+  started with `--no-extensions` sent at the classic `SendPositionDelay` and looked laggy.
 
-## Gaps
+The gaps below are the ones this design started from, kept for its reasoning; 1 to 7 are
+addressed by the pieces above.
+
+## Gaps (at the start of this design)
 
 1. **Bots can't die and can't dodge**, because they don't see shots. This is the first thing to
    fix: no amount of aim makes a fight against an invulnerable opponent fair or fun.
