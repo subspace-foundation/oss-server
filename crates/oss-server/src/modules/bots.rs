@@ -224,6 +224,8 @@ pub struct Takes {
     pub skill: bool,
     /// `--senses`.
     pub senses: bool,
+    /// `--no-packs`: the movement extensions without the zone's packs.
+    pub no_packs: bool,
 }
 
 impl Takes {
@@ -231,6 +233,7 @@ impl Takes {
     pub const ALL: Takes = Takes {
         skill: true,
         senses: true,
+        no_packs: true,
     };
 
     /// What a program's `--help` says it takes.
@@ -238,6 +241,7 @@ impl Takes {
         Self {
             skill: help.contains("--skill "),
             senses: help.contains("--senses "),
+            no_packs: help.contains("--no-packs "),
         }
     }
 }
@@ -272,7 +276,7 @@ pub fn probe(program: &std::path::Path) -> Takes {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                tracing::warn!(target: "bots", program = %program.display(), "the bot program's --help didn't answer: passing it neither --skill nor --senses");
+                tracing::warn!(target: "bots", program = %program.display(), "the bot program's --help didn't answer: passing it none of --skill, --senses and --no-packs");
                 return Takes::default();
             }
         }
@@ -282,7 +286,7 @@ pub fn probe(program: &std::path::Path) -> Takes {
         let _ = out.read_to_string(&mut help);
     }
     let takes = Takes::from_help(&help);
-    tracing::info!(target: "bots", program = %program.display(), skill = takes.skill, senses = takes.senses, "the bot program's flags");
+    tracing::info!(target: "bots", program = %program.display(), skill = takes.skill, senses = takes.senses, no_packs = takes.no_packs, "the bot program's flags");
     takes
 }
 
@@ -352,6 +356,11 @@ impl Launcher for ProgramLauncher {
 /// x,y;x,y` or `--guard <region>`. The wire's waypoints are tiles; oss-bot's
 /// `--patrol` takes pixels, so each goes as its tile's centre
 /// (`16 * tile + 8`). Then `--skill <level>` and `--senses <how>`.
+///
+/// A bot runs none of the zone's packs. With `--no-packs` it still takes
+/// the movement extensions, so the zone grants it `position_rate` and it
+/// moves as smoothly as a player; a program without that flag gets
+/// `--no-extensions` and sends at the arena's `SendPositionDelay`.
 pub fn launch_args(l: &Launch) -> Vec<String> {
     launch_args_taking(l, Takes::ALL)
 }
@@ -367,7 +376,11 @@ pub fn launch_args_taking(l: &Launch, takes: Takes) -> Vec<String> {
         &l.arena,
         "--ship",
         &l.ship.to_string(),
-        "--no-extensions",
+        if takes.no_packs {
+            "--no-packs"
+        } else {
+            "--no-extensions"
+        },
     ]
     .iter()
     .map(|s| s.to_string())
