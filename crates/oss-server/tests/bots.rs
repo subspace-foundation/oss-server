@@ -830,6 +830,8 @@ fn the_program_gets_only_the_flags_its_help_lists() {
     let first = seen(&mut launcher, &launch);
     assert!(first.contains("arg --senses\narg machine\n"), "{first}");
     assert!(!first.contains("--skill"), "{first}");
+    assert!(first.contains("arg --no-extensions\n"), "{first}");
+    assert!(!first.contains("--no-packs"), "{first}");
     launch.senses = Senses::Human;
     let second = seen(&mut launcher, &launch);
     assert!(second.contains("arg --senses\narg human\n"), "{second}");
@@ -839,12 +841,59 @@ fn the_program_gets_only_the_flags_its_help_lists() {
         "asked once"
     );
     assert_eq!(
-        bots::Takes::from_help("  --skill <level>  easy\n  --senses <how>"),
+        bots::Takes::from_help("  --skill <level>  easy\n  --senses <how>\n  --no-packs  x"),
         bots::Takes::ALL
     );
     let all = bots::launch_args(&launch);
     let at = all.iter().position(|a| a == "--skill").unwrap();
     assert_eq!(all[at + 1..], ["hard", "--senses", "human"]);
+}
+
+/// A program whose `--help` lists `--no-packs` is started with it, keeping
+/// the movement extensions (and so `position_rate`) without the zone's
+/// packs, and never with `--no-extensions`.
+#[cfg(unix)]
+#[test]
+fn a_program_that_takes_no_packs_keeps_the_extensions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp_zone(false, "");
+    let out = dir.0.join("seen.txt");
+    let script = dir.0.join("fake-bot.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = --help ]; then printf '  --no-packs             Offer the extensions\\n'; exit 0; fi\nfor a in \"$@\"; do printf 'arg %s\\n' \"$a\"; done > '{}'\n",
+            out.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let launch = Launch {
+        server: "127.0.0.1:5000".parse().unwrap(),
+        name: "Kestrel".into(),
+        password: "invented-pass-0123".into(),
+        arena: "0".into(),
+        ship: 3,
+        behaviour: Behaviour::Chase,
+        route: None,
+        region: None,
+        skill: Skill::Normal,
+        senses: Senses::Human,
+    };
+    let mut launcher = bots::ProgramLauncher {
+        program: script,
+        takes: None,
+    };
+    let mut child = launcher.start(&launch).expect("the script starts");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while child.running() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let seen = std::fs::read_to_string(&out).expect("the script ran");
+    assert!(seen.contains("arg --no-packs\n"), "{seen}");
+    assert!(!seen.contains("--no-extensions"), "{seen}");
+    assert!(seen.contains("arg --chase\n"), "{seen}");
 }
 
 /// Skill and senses over the zone link (zone-link 0.11.0 and 0.12.0): the
