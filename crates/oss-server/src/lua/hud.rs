@@ -2314,19 +2314,25 @@ impl NpcHud {
         }
     }
 
-    /// `p` left the arena: its client drops units, the dialogue, the
-    /// tracker and titles, so it gets the current ones again when it is
-    /// back; its held nodes and its own title go.
+    /// `p` left the arena. Everything about them goes, since their id may
+    /// be given to the next player who connects: their views of the units,
+    /// held nodes, quest tracker, experience, their own title and their
+    /// place in every unit's engaged and target sets. The module sets them
+    /// again if they come back.
     pub fn forget(&mut self, p: PlayerId) {
         self.views.retain(|(q, _), _| *q != p);
         self.held.retain(|(q, _), _| *q != p);
-        if let Some(q) = self.quests.get_mut(&p) {
-            q.delivered = false;
-        }
-        self.quests.retain(|_, q| q.live || q.pending);
+        self.quests.remove(&p);
+        self.progress.remove(&p);
         self.progress_sent.remove(&p);
         self.titles_sent.remove(&p);
         self.titles.remove(&p.0);
+        self.hits.remove(&p);
+        self.picks.remove(&p);
+        for u in self.units.values_mut() {
+            u.engaged.remove(&p);
+            u.targets.remove(&p);
+        }
     }
 }
 
@@ -2626,17 +2632,15 @@ pub(crate) fn tick(zone: &mut Zone) {
     }
 }
 
-/// A `DATA` payload from a client: a `DIALOG_PICK` on a pack it holds that
-/// declares 0.3.0 is taken here (true), and the picks the host acts on go
-/// to the registered handlers. Anything else is left (false).
+/// A `DATA` payload from a client: a `DIALOG_PICK` on the pack its 0.3.0
+/// messages go to ([`npc_pack`]) is taken here (true), and the picks the
+/// host acts on go to the registered handlers. Anything else is left
+/// (false).
 pub(crate) fn on_data(zone: &mut Zone, player: PlayerId, pack: &str, payload: &[u8]) -> bool {
     if payload.first() != Some(&DIALOG_PICK) {
         return false;
     }
-    let declared = extension::held_game_hud(zone, player)
-        .iter()
-        .any(|(p, v)| p == pack && reads_030(*v));
-    if !declared {
+    if npc_pack(zone, player).as_deref() != Some(pack) {
         return false;
     }
     let (Some(arena), Ok(Message::Pick(pick))) = (arena_of(zone, player), decode(payload)) else {

@@ -290,13 +290,59 @@ fn joiners_get_the_current_units_quest_progress_and_titles() {
         )
         .is_empty()
     );
-    // leaving and coming back sends it all again
+    // on coming back the arena's units and titles go again; what was
+    // theirs went when they left
     h.forget(PlayerId(2));
     let m = to(
         &h.due(300, &holders(&[(1, at(0, 0)), (2, at(0, 0))]), no_ships),
         2,
     );
-    assert_eq!(m.len(), 4);
+    assert_eq!(m.len(), 2);
+    assert!(flags_of(&m, 3).is_some());
+    assert!(m.iter().any(|m| matches!(m, Message::Title { pid: 7, .. })));
+}
+
+#[test]
+fn a_player_who_gets_a_leavers_id_gets_none_of_their_state() {
+    let mut h = NpcHud::default();
+    let a = PlayerId(2);
+    h.unit_set(3, unit(4, 0, 0), &[a], &[a], 0).expect("valid");
+    h.quest(
+        a,
+        Some(&Quest {
+            name: b"The Long Haul".to_vec(),
+            stage: vec![],
+            goals: vec![],
+            timers: vec![],
+        }),
+    )
+    .expect("valid");
+    let prog = Progress {
+        track: b"main".to_vec(),
+        level: 3,
+        xp: 10,
+        xp_next: 100,
+        gain: 10,
+        reason: Reason::Kill,
+        level_up: false,
+    };
+    h.progress(a, &prog, true).expect("valid");
+    h.title(a.0, Some(b"Wayfinder")).expect("valid");
+    h.dialog(a, 3, Some(&node(1))).expect("valid");
+    let m = to(&h.due(0, &holders(&[(2, at(0, 0))]), no_ships), 2);
+    assert_eq!(
+        flags_of(&m, 3),
+        Some(unit_flags::ENGAGED | unit_flags::YOU_ARE_TARGET)
+    );
+    // A leaves; B connects and is given the same id
+    h.forget(a);
+    let b = a;
+    let m = to(&h.due(1000, &holders(&[(2, at(0, 0))]), no_ships), 2);
+    assert_eq!(m.len(), 1, "only the arena's unit: {m:?}");
+    assert_eq!(flags_of(&m, 3), Some(0), "not A's engaged or target bits");
+    assert_eq!(h.held_node(b, 3), None);
+    assert_eq!(h.pick(b, pick(3, Some(1), Choice::Option(0)), 1000), None);
+    assert!(h.due(1100, &holders(&[(2, at(0, 0))]), no_ships).is_empty());
 }
 
 #[test]
@@ -454,11 +500,14 @@ fn a_game_hud_field_is_read_from_the_manifest() {
 
 const NEW_PACK: &str = "example.npc-hud";
 const OLD_PACK: &str = "example.old-hud";
+const ALT_PACK: &str = "example.alt-hud";
 
 static NEW_ARCHIVE: LazyLock<Vec<u8>> =
     LazyLock::new(|| pack_archive::build_archive(NEW_PACK, "1.0.0", "game_hud = \"0.3.0\"", &[]));
 static OLD_ARCHIVE: LazyLock<Vec<u8>> =
     LazyLock::new(|| pack_archive::build_archive(OLD_PACK, "1.0.0", "", &[]));
+static ALT_ARCHIVE: LazyLock<Vec<u8>> =
+    LazyLock::new(|| pack_archive::build_archive(ALT_PACK, "1.0.0", "game_hud = \"0.3.1\"", &[]));
 
 struct TempDir(PathBuf);
 
@@ -479,9 +528,9 @@ fn temp_zone() -> TempDir {
     std::fs::create_dir(&dir).expect("a directory of this name already exists");
     let owned = TempDir(dir);
     let global = format!(
-        "[Chat]\nMessageReliable = 1\n[Packs]\nOptional = {NEW_PACK} 1.0.0, {OLD_PACK} 1.0.0\n"
+        "[Chat]\nMessageReliable = 1\n[Packs]\nOptional = {NEW_PACK} 1.0.0, {OLD_PACK} 1.0.0, {ALT_PACK} 1.0.0\n"
     );
-    let files: [(&str, &[u8]); 7] = [
+    let files: [(&str, &[u8]); 8] = [
         ("conf/global.conf", global.as_bytes()),
         (
             "conf/passwd.conf",
@@ -495,6 +544,7 @@ fn temp_zone() -> TempDir {
         ),
         (&format!("packs/{NEW_PACK}-1.0.0.zip"), &NEW_ARCHIVE[..]),
         (&format!("packs/{OLD_PACK}-1.0.0.zip"), &OLD_ARCHIVE[..]),
+        (&format!("packs/{ALT_PACK}-1.0.0.zip"), &ALT_ARCHIVE[..]),
     ];
     for (path, data) in files {
         let p = owned.0.join(path);
@@ -512,6 +562,7 @@ fn sha256(data: &[u8]) -> [u8; 32] {
 /// The `pack_idx` of each pack: the zone offers them in `[Packs]` order.
 const NEW_IDX: u16 = 0;
 const OLD_IDX: u16 = 1;
+const ALT_IDX: u16 = 2;
 
 struct H {
     zone: Zone,
@@ -791,4 +842,22 @@ fn joiners_get_the_units_and_titles_and_a_hit_reaches_only_the_shooter() {
     h.tick(1);
     assert_eq!(h.hud(a).len(), 20);
     assert!(h.hud(b).is_empty(), "a hit goes to the shooter only");
+}
+
+#[test]
+fn a_pick_counts_only_on_the_pack_the_hud_is_sent_to() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    // both declare 0.3.x; the first held is the one sent to
+    let p = h.join("alpha-tester", &[new_pack(), (ALT_PACK, &ALT_ARCHIVE[..])]);
+    assert_eq!(hud::npc_pack(&h.zone, p).as_deref(), Some(NEW_PACK));
+    assert!(hud::dialog(&mut h.zone, p, 12, &node(1)).expect("valid"));
+    h.tick(1);
+    assert!(h.hud(p).iter().all(|(i, _)| *i == NEW_IDX));
+    h.next_second();
+    let ok = pick(12, Some(1), Choice::Option(0));
+    h.pick(p, ALT_IDX, ok);
+    assert!(picks().is_empty(), "a pick on the other pack is ignored");
+    h.pick(p, NEW_IDX, ok);
+    assert_eq!(picks().len(), 1);
 }
