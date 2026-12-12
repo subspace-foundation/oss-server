@@ -864,21 +864,6 @@
       "tags": [
         "negative"
       ]
-    },
-    {
-      "id": "decode-unknown-type-six",
-      "description": "Type 0x06 is not a message of this page.",
-      "section": "payload",
-      "op": "decode",
-      "input": {
-        "payload_hex": "06"
-      },
-      "expect": {
-        "error": "unknown_msg"
-      },
-      "tags": [
-        "negative"
-      ]
     }
   ]
 }

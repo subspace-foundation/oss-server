@@ -94,6 +94,10 @@ pub struct Manifest {
     /// first its default. Empty without the table, and when the table
     /// breaks a rule, which leaves the pack valid.
     pub layouts: Vec<Layout>,
+    /// `game_hud` (game-hud 0.3.0): the version of the game HUD messages a
+    /// HUD pack reads. `None` without the field, and when it isn't a
+    /// version, which leaves the pack valid.
+    pub game_hud: Option<[u16; 3]>,
 }
 
 /// One named HUD layout a pack offers (pack-format 0.4.0, "Layouts").
@@ -598,6 +602,11 @@ pub fn check_manifest(text: &str, api: u8, ext: u8) -> Result<Manifest, PackErro
         files,
         // a broken [[layout]] leaves the pack valid, offering none
         layouts: load_layouts(doc.get("layout")).unwrap_or_default(),
+        game_hud: m
+            .item("game_hud")
+            .and_then(toml::Value::as_str)
+            .filter(|v| is_version(v))
+            .and_then(super::extension::parse_version),
     })
 }
 

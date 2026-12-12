@@ -2131,6 +2131,7 @@ fn stop_all(zone: &mut Zone, arena: ArenaId) {
     for name in running_names(zone, arena) {
         stop(zone, arena, &name);
     }
+    hud::arena_gone(zone, arena);
     if let Some(k) = key(zone) {
         ZONES.with(|z| {
             if let Some(zl) = z.borrow_mut().get_mut(&k) {
@@ -2154,6 +2155,9 @@ fn on_arena(zone: &mut Zone, ev: &ArenaAction) {
 
 fn on_player(zone: &mut Zone, ev: &PlayerAction) {
     let Some(arena) = ev.arena else { return };
+    if ev.action == Action::LeaveArena {
+        hud::left(zone, arena, ev.player);
+    }
     let Some(p) = player_value(zone, ev.player) else {
         return;
     };
@@ -2411,6 +2415,10 @@ fn on_chat(zone: &mut Zone, ev: &ChatMessage) {
 }
 
 fn on_data(zone: &mut Zone, ev: &ExtensionData) {
+    // a game HUD pack's DIALOG_PICK is the HUD host's
+    if hud::on_data(zone, ev.player, &ev.pack_id, &ev.payload) {
+        return;
+    }
     let Some(arena) = ev.arena else { return };
     let Some(p) = player_value(zone, ev.player) else {
         return;
@@ -2434,6 +2442,7 @@ fn tick(zone: &mut Zone) -> bool {
     }
     if zone.now().0.is_multiple_of(HUD_CHECK_TICKS) {
         send_hud_states(zone);
+        hud::tick(zone);
     }
     if zone.now().0.is_multiple_of(TICKS_PER_SECOND) {
         ZONES.with(|z| {

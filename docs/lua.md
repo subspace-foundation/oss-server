@@ -138,6 +138,17 @@ read its own settings.
   it last. The same holds for the state.
   Players without the pack see none of it, so a mode should also say what
   happens in arena messages.
+- The game HUD's 0.3.0 messages (units, hits, telegraphs, experience,
+  loot, dialogue, quests and titles) come from native modules, through the
+  Rust API in `oss_server::lua::hud` (`unit_set`, `hit`, `dialog`, `quest`
+  and the rest), which the `lua` module runs. They go only to a player
+  holding a pack whose manifest declares `game_hud = "0.3.0"` or a later
+  0.x version: the arena's `[Lua] HudPack` if it does, else the first such
+  pack they hold. A `boss` or `quest` banner shows as `info` on an older
+  pack. A player's `DIALOG_PICK` goes to the handler a module registers
+  with `hud::on_dialog_pick`, at most 5 a second, and only for an option
+  the dialogue node last sent them offered enabled (or an open, or a close
+  of that node); other picks are dropped without an answer.
 
 ## Matchmaking modes
 
