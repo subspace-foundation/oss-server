@@ -9,6 +9,7 @@ pub mod ap_multipub;
 pub mod arenaman;
 pub mod arenaown;
 pub mod arenaperm;
+pub mod assistant;
 pub mod auth_file;
 pub mod autoturret;
 pub mod autowarp;
