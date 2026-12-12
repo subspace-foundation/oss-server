@@ -5,7 +5,10 @@ on:
     # delivered for this fork's PRs; a push run attaches its checks to the
     # commit instead. Remove once PR events run again.
     branches: [main, "t/**"]
-  pull_request:
+  # The merge queue tests each group before it reaches main; the required checks must
+  # report on the group's commit too. (No pull_request trigger: the push run on the
+  # task branch already checks the PR's head commit, so it only ran CI twice.)
+  merge_group:
   # Push events for merges to main are not reliably delivered for this fork,
   # so a main commit may have no run. Start one with
   # `gh workflow run ci.yml --ref main`.

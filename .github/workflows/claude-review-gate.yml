@@ -1,0 +1,37 @@
+name: claude-review gate
+# main's merge queue requires `claude-review` on each group's commit. The reviewer posts
+# that status on the PR's head commit (as before); this job carries it into the queue, so
+# a PR that was not reviewed cannot merge. It runs only for queue groups: on a PR the
+# status must come from the reviewer itself.
+#
+# Each queue entry gets its own group commit and ref (named after that entry's PR), so this
+# checks one PR per run. The ruleset merges one entry at a time ("merge limit" 1), so a PR
+# only ever reaches main through its own entry, whose run checked its own review.
+on:
+  merge_group:
+
+permissions:
+  contents: read
+  statuses: read
+  pull-requests: read
+
+jobs:
+  claude-review:
+    name: claude-review
+    runs-on: ubuntu-latest
+    steps:
+      - name: The queued PR's head commit was reviewed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          # head_ref is refs/heads/gh-readonly-queue/<base>/pr-<number>-<base sha>
+          pr=$(printf '%s\n' "$HEAD_REF" | sed -n 's#.*/pr-\([0-9][0-9]*\)-[0-9a-f]*$#\1#p')
+          [ -n "$pr" ] || { echo "no PR number in $HEAD_REF"; exit 1; }
+          sha=$(gh api "repos/$REPO/pulls/$pr" -q .head.sha)
+          # The combined status keeps the latest status per context.
+          state=$(gh api "repos/$REPO/commits/$sha/status" \
+            -q '[.statuses[] | select(.context == "claude-review")][0].state // "missing"')
+          echo "PR #$pr head $sha: claude-review $state"
+          [ "$state" = success ]
