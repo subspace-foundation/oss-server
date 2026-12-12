@@ -72,8 +72,8 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `lua-sandbox/limits.json` is newer, copied at commit
   `2ded7835ed49c5eec79eb83e9f730c09bc20c477` (lua-sandbox 0.3.0: the
   per-second instruction budget).
-- `game-hud/messages.json` and `markers.json` (copied at commit
-  `c4d3b049aea543111720f60592854e628aa49319`, game-hud 0.2.0): `decode` and `encode`, which
+- `game-hud/messages.json`, `markers.json` and `npc.json` (copied at commit
+  `b22373dc270ec7f128a3b2283432bb62edb45f17`, game-hud 0.3.0): `decode` and `encode`, which
   `oss_server::lua::hud` implements; `tests/gamehud_vectors.rs` runs them
   and checks the case counts.
 - `feature-bundle/archive.json`, `manifest.json`, `signature.json`,

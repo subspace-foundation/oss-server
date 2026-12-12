@@ -282,6 +282,8 @@ pub struct ZonePack {
     pub sha256: [u8; 32],
     /// The manifest says `cosmetic = true`: never required.
     pub cosmetic: bool,
+    /// The manifest's `game_hud`: the game HUD version a HUD pack reads.
+    pub game_hud: Option<[u16; 3]>,
     /// The complete `PACK_BLOB` frame, sent as a sized transfer.
     blob: Arc<[u8]>,
 }
@@ -383,6 +385,7 @@ fn load_pack_as(
     };
     let sha256 = checked.archive_sha256;
     let cosmetic = checked.manifest.cosmetic;
+    let game_hud = checked.manifest.game_hud;
     let required = if required && cosmetic {
         tracing::warn!(target: "extension", pack = %r.pack_id, version = %r.version, "required pack is cosmetic; offered as optional");
         false
@@ -407,6 +410,7 @@ fn load_pack_as(
         version,
         sha256,
         cosmetic,
+        game_hud,
         blob,
     });
     tracing::info!(target: "extension", pack = %r.pack_id, version = %r.version, arena_only, "pack loaded");
@@ -1609,6 +1613,23 @@ pub fn read_pack_archive(zone: &Zone, sha256: &[u8; 32]) -> Option<Vec<u8>> {
         return None;
     }
     Some(zip)
+}
+
+/// The packs `player` holds (or was sent) whose manifest declares
+/// `game_hud`, with that version, in `pack_idx` order.
+pub fn held_game_hud(zone: &Zone, player: PlayerId) -> Vec<(String, [u16; 3])> {
+    let Some(s) = zone
+        .players
+        .get(player)
+        .and_then(|p| p.ext.get::<Session>())
+    else {
+        return Vec::new();
+    };
+    s.offered
+        .iter()
+        .filter(|p| s.has(&p.sha256))
+        .filter_map(|p| Some((p.pack_id.clone(), p.game_hud?)))
+        .collect()
 }
 
 /// Whether `player` completed the handshake and holds (or was sent) `pack_id`.

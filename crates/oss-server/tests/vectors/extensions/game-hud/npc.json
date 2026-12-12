@@ -1,0 +1,4248 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "game-hud",
+  "spec_version": "0.3.0",
+  "description": "0.3.0: HUD_UNIT, HUD_HIT, HUD_TELEGRAPH, HUD_PROGRESS, HUD_LOOT, HUD_DIALOG, DIALOG_PICK, HUD_QUEST, HUD_TITLE and the boss and quest banner styles, decoded and encoded, at their limits, with their errors.",
+  "cases": [
+    {
+      "id": "decode-unit-worked-example",
+      "description": "HUD_UNIT: the page's example, a prominence-4 unit in phase 2 of 3 with two notches.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290001ffff0820081f0400140011d0200000e02e000002035f00025555aaaa065665737065720f54686520526966742057617264656e"
+      },
+      "expect": {
+        "ok": {
+          "msg": "unit",
+          "id": 41,
+          "op": "set",
+          "pid": null,
+          "x": 8200,
+          "y": 7944,
+          "prominence": 4,
+          "attitude": "hostile",
+          "level": 20,
+          "marker": "none",
+          "flags": [
+            "engaged",
+            "you_are_target"
+          ],
+          "hp": 8400,
+          "hp_max": 12000,
+          "phase": 2,
+          "phases": 3,
+          "enrage_s": 95,
+          "notches": [
+            21845,
+            43690
+          ],
+          "name": "Vesper",
+          "title": "The Rift Warden"
+        }
+      }
+    },
+    {
+      "id": "encode-unit-worked-example",
+      "description": "HUD_UNIT: the page's example, a prominence-4 unit in phase 2 of 3 with two notches.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "unit",
+          "id": 41,
+          "op": "set",
+          "pid": null,
+          "x": 8200,
+          "y": 7944,
+          "prominence": 4,
+          "attitude": "hostile",
+          "level": 20,
+          "marker": "none",
+          "flags": [
+            "engaged",
+            "you_are_target"
+          ],
+          "hp": 8400,
+          "hp_max": 12000,
+          "phase": 2,
+          "phases": 3,
+          "enrage_s": 95,
+          "notches": [
+            21845,
+            43690
+          ],
+          "name": "Vesper",
+          "title": "The Rift Warden"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "06290001ffff0820081f0400140011d0200000e02e000002035f00025555aaaa065665737065720f54686520526966742057617264656e"
+        }
+      }
+    },
+    {
+      "id": "decode-unit-on-a-ship",
+      "description": "HUD_UNIT on a ship: pid given, x and y 0, a friendly name tag with a marker and no phases.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "060700018200000000000102020100d0070000d00700000000ffff0009446f636b2048616e6400"
+      },
+      "expect": {
+        "ok": {
+          "msg": "unit",
+          "id": 7,
+          "op": "set",
+          "pid": 130,
+          "x": 0,
+          "y": 0,
+          "prominence": 1,
+          "attitude": "friendly",
+          "level": 2,
+          "marker": "offer",
+          "flags": [],
+          "hp": 2000,
+          "hp_max": 2000,
+          "phase": 0,
+          "phases": 0,
+          "enrage_s": null,
+          "notches": [],
+          "name": "Dock Hand",
+          "title": ""
+        }
+      }
+    },
+    {
+      "id": "encode-unit-on-a-ship",
+      "description": "HUD_UNIT on a ship: pid given, x and y 0, a friendly name tag with a marker and no phases.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "unit",
+          "id": 7,
+          "op": "set",
+          "pid": 130,
+          "x": 0,
+          "y": 0,
+          "prominence": 1,
+          "attitude": "friendly",
+          "level": 2,
+          "marker": "offer",
+          "flags": [],
+          "hp": 2000,
+          "hp_max": 2000,
+          "phase": 0,
+          "phases": 0,
+          "enrage_s": null,
+          "notches": [],
+          "name": "Dock Hand",
+          "title": ""
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "060700018200000000000102020100d0070000d00700000000ffff0009446f636b2048616e6400"
+        }
+      }
+    },
+    {
+      "id": "decode-unit-largest",
+      "description": "HUD_UNIT at its largest: every flag, 7 notches, a 32-byte name and title, extreme values; 108 bytes.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06feff01ffffff3fff3f030163033f00000000ffffffff0808000007010002000300040005000600ffff20c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9207878787878787878787878787878787878787878787878787878787878787878"
+      },
+      "expect": {
+        "ok": {
+          "msg": "unit",
+          "id": 65534,
+          "op": "set",
+          "pid": null,
+          "x": 16383,
+          "y": 16383,
+          "prominence": 3,
+          "attitude": "neutral",
+          "level": 99,
+          "marker": "shop",
+          "flags": [
+            "engaged",
+            "shielded",
+            "enraged",
+            "defeated",
+            "you_are_target",
+            "elite"
+          ],
+          "hp": 0,
+          "hp_max": 4294967295,
+          "phase": 8,
+          "phases": 8,
+          "enrage_s": 0,
+          "notches": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            65535
+          ],
+          "name": "éééééééééééééééé",
+          "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      }
+    },
+    {
+      "id": "encode-unit-largest",
+      "description": "HUD_UNIT at its largest: every flag, 7 notches, a 32-byte name and title, extreme values; 108 bytes.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "unit",
+          "id": 65534,
+          "op": "set",
+          "pid": null,
+          "x": 16383,
+          "y": 16383,
+          "prominence": 3,
+          "attitude": "neutral",
+          "level": 99,
+          "marker": "shop",
+          "flags": [
+            "engaged",
+            "shielded",
+            "enraged",
+            "defeated",
+            "you_are_target",
+            "elite"
+          ],
+          "hp": 0,
+          "hp_max": 4294967295,
+          "phase": 8,
+          "phases": 8,
+          "enrage_s": 0,
+          "notches": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            65535
+          ],
+          "name": "éééééééééééééééé",
+          "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "06feff01ffffff3fff3f030163033f00000000ffffffff0808000007010002000300040005000600ffff20c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9207878787878787878787878787878787878787878787878787878787878787878"
+        }
+      }
+    },
+    {
+      "id": "decode-unit-remove",
+      "description": "A remove carries only the id.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "unit",
+          "id": 41,
+          "op": "remove"
+        }
+      }
+    },
+    {
+      "id": "encode-unit-remove",
+      "description": "A remove carries only the id.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "unit",
+          "id": 41,
+          "op": "remove"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "06290000"
+        }
+      }
+    },
+    {
+      "id": "decode-unit-remove-ignores-rest",
+      "description": "Bytes after a remove's op byte are ignored.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290000ffff0820"
+      },
+      "expect": {
+        "ok": {
+          "msg": "unit",
+          "id": 41,
+          "op": "remove"
+        }
+      }
+    },
+    {
+      "id": "decode-unit-trailing-bytes",
+      "description": "Bytes after the title are ignored.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290001ffff0820081f0400140011d0200000e02e000002035f00025555aaaa065665737065720f54686520526966742057617264656eabcd"
+      },
+      "expect": {
+        "ok": {
+          "msg": "unit",
+          "id": 41,
+          "op": "set",
+          "pid": null,
+          "x": 8200,
+          "y": 7944,
+          "prominence": 4,
+          "attitude": "hostile",
+          "level": 20,
+          "marker": "none",
+          "flags": [
+            "engaged",
+            "you_are_target"
+          ],
+          "hp": 8400,
+          "hp_max": 12000,
+          "phase": 2,
+          "phases": 3,
+          "enrage_s": 95,
+          "notches": [
+            21845,
+            43690
+          ],
+          "name": "Vesper",
+          "title": "The Rift Warden"
+        }
+      }
+    },
+    {
+      "id": "decode-unit-short",
+      "description": "A HUD_UNIT one byte short of its title is truncated.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290001ffff0820081f0400140011d0200000e02e000002035f00025555aaaa065665737065720f5468652052696674205761726465"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-no-title-length",
+      "description": "A HUD_UNIT ending after its name is truncated.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290001ffff0820081f0400140011d0200000e02e000002035f00025555aaaa06566573706572"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-notches-short",
+      "description": "A HUD_UNIT whose notches end early is truncated.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290001ffff0820081f0400140011d0200000e02e000002035f00025555"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-type-only",
+      "description": "Since 0.3.0 a lone 0x06 is a truncated HUD_UNIT, not an unknown type.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-id-only",
+      "description": "A HUD_UNIT with no op byte is truncated.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "062900"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-id-ffff",
+      "description": "Unit id 0xFFFF is malformed.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06ffff01ffff0820081f0400140011d0200000e02e000002035f00025555aaaa065665737065720f54686520526966742057617264656e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-op-2",
+      "description": "Op 2 is malformed.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290002ffff0820081f0400140011d0200000e02e000002035f00025555aaaa065665737065720f54686520526966742057617264656e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-x-16384",
+      "description": "x 16384 is malformed.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290001ffff0040081f0400140011d0200000e02e000002035f00025555aaaa065665737065720f54686520526966742057617264656e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-y-16384",
+      "description": "y 16384 is malformed.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290001ffff082000400400140011d0200000e02e000002035f00025555aaaa065665737065720f54686520526966742057617264656e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-prominence-5",
+      "description": "Prominence 5 is malformed.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290001ffff0820081f0500140011d0200000e02e000002035f00025555aaaa065665737065720f54686520526966742057617264656e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-attitude-3",
+      "description": "Attitude 3 is malformed.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290001ffff0820081f0403140011d0200000e02e000002035f00025555aaaa065665737065720f54686520526966742057617264656e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-level-100",
+      "description": "Level 100 is malformed.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290001ffff0820081f0400640011d0200000e02e000002035f00025555aaaa065665737065720f54686520526966742057617264656e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-marker-4",
+      "description": "Marker 4 is malformed.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290001ffff0820081f0400140411d0200000e02e000002035f00025555aaaa065665737065720f54686520526966742057617264656e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-unknown-flag",
+      "description": "Flag bit 6 is unknown.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290001ffff0820081f0400140041d0200000e02e000002035f00025555aaaa065665737065720f54686520526966742057617264656e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-hp-max-zero",
+      "description": "hp_max 0 is malformed.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290001ffff0820081f0400140011d02000000000000002035f00025555aaaa065665737065720f54686520526966742057617264656e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-hp-over-max",
+      "description": "hp above hp_max is malformed.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290001ffff0820081f0400140011e12e0000e02e000002035f00025555aaaa065665737065720f54686520526966742057617264656e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-phases-9",
+      "description": "More than 8 phases is malformed.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290001ffff0820081f0400140011d0200000e02e000002095f00025555aaaa065665737065720f54686520526966742057617264656e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-phase-over-phases",
+      "description": "Phase 4 of 3 is malformed.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290001ffff0820081f0400140011d0200000e02e000004035f00025555aaaa065665737065720f54686520526966742057617264656e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-phase-zero-with-phases",
+      "description": "Phase 0 while there are phases is malformed.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290001ffff0820081f0400140011d0200000e02e000000035f00025555aaaa065665737065720f54686520526966742057617264656e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-notches-8",
+      "description": "Eight notches is malformed.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290001ffff0820081f0400140011d0200000e02e000002035f00085555aaaa065665737065720f54686520526966742057617264656e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-notches-out-of-order",
+      "description": "Notches not strictly increasing are malformed.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290001ffff0820081f0400140011d0200000e02e000002035f0002aaaa5555065665737065720f54686520526966742057617264656e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-name-empty",
+      "description": "An empty name is malformed.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290001ffff0820081f0400140011d0200000e02e000002035f00025555aaaa005665737065720f54686520526966742057617264656e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-xy-with-pid",
+      "description": "A unit on a ship with a nonzero x is malformed.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "060700018200010000000102020100d0070000d00700000000ffff0009446f636b2048616e6400"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-name-33",
+      "description": "A 33-byte name is malformed.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290001ffff0820081f0400140011d0200000e02e000002035f00025555aaaa215665737065720f54686520526966742057617264656e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-title-33",
+      "description": "A 33-byte title is malformed.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290001ffff0820081f0400140011d0200000e02e000002035f00025555aaaa0656657370657221787878787878787878787878787878787878787878787878787878787878787878"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-name-not-utf8",
+      "description": "A name that is not UTF-8 is malformed.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "06290001ffff0820081f0400140011d0200000e02e000002035f00025555aaaa06ff65737065720f54686520526966742057617264656e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unit-phase-without-phases",
+      "description": "A phase when there are no phases is malformed.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "decode",
+      "input": {
+        "payload_hex": "060700018200000000000102020100d0070000d00700000100ffff0009446f636b2048616e6400"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-unit-flags-out-of-order",
+      "description": "Encoding takes flags in the table's order.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "unit",
+          "id": 41,
+          "op": "set",
+          "pid": null,
+          "x": 8200,
+          "y": 7944,
+          "prominence": 4,
+          "attitude": "hostile",
+          "level": 20,
+          "marker": "none",
+          "flags": [
+            "you_are_target",
+            "engaged"
+          ],
+          "hp": 8400,
+          "hp_max": 12000,
+          "phase": 2,
+          "phases": 3,
+          "enrage_s": 95,
+          "notches": [
+            21845,
+            43690
+          ],
+          "name": "Vesper",
+          "title": "The Rift Warden"
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-unit-unknown-flag",
+      "description": "Encoding refuses an unknown flag.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "unit",
+          "id": 41,
+          "op": "set",
+          "pid": null,
+          "x": 8200,
+          "y": 7944,
+          "prominence": 4,
+          "attitude": "hostile",
+          "level": 20,
+          "marker": "none",
+          "flags": [
+            "engaged",
+            "stunned"
+          ],
+          "hp": 8400,
+          "hp_max": 12000,
+          "phase": 2,
+          "phases": 3,
+          "enrage_s": 95,
+          "notches": [
+            21845,
+            43690
+          ],
+          "name": "Vesper",
+          "title": "The Rift Warden"
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-unit-hp-over-max",
+      "description": "Encoding refuses hp above hp_max.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "unit",
+          "id": 41,
+          "op": "set",
+          "pid": null,
+          "x": 8200,
+          "y": 7944,
+          "prominence": 4,
+          "attitude": "hostile",
+          "level": 20,
+          "marker": "none",
+          "flags": [
+            "engaged",
+            "you_are_target"
+          ],
+          "hp": 12001,
+          "hp_max": 12000,
+          "phase": 2,
+          "phases": 3,
+          "enrage_s": 95,
+          "notches": [
+            21845,
+            43690
+          ],
+          "name": "Vesper",
+          "title": "The Rift Warden"
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-unit-xy-with-pid",
+      "description": "Encoding refuses a position beside a pid.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "unit",
+          "id": 7,
+          "op": "set",
+          "pid": 130,
+          "x": 5,
+          "y": 0,
+          "prominence": 1,
+          "attitude": "friendly",
+          "level": 2,
+          "marker": "offer",
+          "flags": [],
+          "hp": 2000,
+          "hp_max": 2000,
+          "phase": 0,
+          "phases": 0,
+          "enrage_s": null,
+          "notches": [],
+          "name": "Dock Hand",
+          "title": ""
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-unit-notches-8",
+      "description": "Encoding refuses eight notches.",
+      "section": "hud_unit-s2c-0x06",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "unit",
+          "id": 41,
+          "op": "set",
+          "pid": null,
+          "x": 8200,
+          "y": 7944,
+          "prominence": 4,
+          "attitude": "hostile",
+          "level": 20,
+          "marker": "none",
+          "flags": [
+            "engaged",
+            "you_are_target"
+          ],
+          "hp": 8400,
+          "hp_max": 12000,
+          "phase": 2,
+          "phases": 3,
+          "enrage_s": 95,
+          "notches": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8
+          ],
+          "name": "Vesper",
+          "title": "The Rift Warden"
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-hit-worked-example",
+      "description": "HUD_HIT: the page's example, a weak-point hit on part 1.",
+      "section": "hud_hit-s2c-0x07",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0729000101f0000000fe1ffa1e"
+      },
+      "expect": {
+        "ok": {
+          "msg": "hit",
+          "unit": 41,
+          "part": 1,
+          "kind": "weak_point",
+          "amount": 240,
+          "x": 8190,
+          "y": 7930
+        }
+      }
+    },
+    {
+      "id": "encode-hit-worked-example",
+      "description": "HUD_HIT: the page's example, a weak-point hit on part 1.",
+      "section": "hud_hit-s2c-0x07",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "hit",
+          "unit": 41,
+          "part": 1,
+          "kind": "weak_point",
+          "amount": 240,
+          "x": 8190,
+          "y": 7930
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0729000101f0000000fe1ffa1e"
+        }
+      }
+    },
+    {
+      "id": "decode-hit-blocked",
+      "description": "A blocked hit has amount 0.",
+      "section": "hud_hit-s2c-0x07",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0700000002000000000000ff3f"
+      },
+      "expect": {
+        "ok": {
+          "msg": "hit",
+          "unit": 0,
+          "part": 0,
+          "kind": "blocked",
+          "amount": 0,
+          "x": 0,
+          "y": 16383
+        }
+      }
+    },
+    {
+      "id": "encode-hit-blocked",
+      "description": "A blocked hit has amount 0.",
+      "section": "hud_hit-s2c-0x07",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "hit",
+          "unit": 0,
+          "part": 0,
+          "kind": "blocked",
+          "amount": 0,
+          "x": 0,
+          "y": 16383
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0700000002000000000000ff3f"
+        }
+      }
+    },
+    {
+      "id": "decode-hit-kill",
+      "description": "The killing hit, largest values.",
+      "section": "hud_hit-s2c-0x07",
+      "op": "decode",
+      "input": {
+        "payload_hex": "07feff0f03ffffffffff3f0000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "hit",
+          "unit": 65534,
+          "part": 15,
+          "kind": "kill",
+          "amount": 4294967295,
+          "x": 16383,
+          "y": 0
+        }
+      }
+    },
+    {
+      "id": "decode-hit-short",
+      "description": "A HUD_HIT one byte short is truncated.",
+      "section": "hud_hit-s2c-0x07",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0729000101f0000000fe1ffa"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-hit-unit-ffff",
+      "description": "Unit 0xFFFF is malformed.",
+      "section": "hud_hit-s2c-0x07",
+      "op": "decode",
+      "input": {
+        "payload_hex": "07ffff0101f0000000fe1ffa1e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-hit-part-16",
+      "description": "Part 16 is malformed.",
+      "section": "hud_hit-s2c-0x07",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0729001001f0000000fe1ffa1e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-hit-kind-4",
+      "description": "Kind 4 is malformed.",
+      "section": "hud_hit-s2c-0x07",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0729000104f0000000fe1ffa1e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-hit-zero-amount",
+      "description": "A hit of 0 that is not blocked is malformed.",
+      "section": "hud_hit-s2c-0x07",
+      "op": "decode",
+      "input": {
+        "payload_hex": "072900010100000000fe1ffa1e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-hit-blocked-with-amount",
+      "description": "A blocked hit with an amount is malformed.",
+      "section": "hud_hit-s2c-0x07",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0729000102f0000000fe1ffa1e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-hit-x-16384",
+      "description": "x 16384 is malformed.",
+      "section": "hud_hit-s2c-0x07",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0729000101f00000000040fa1e"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-telegraph-worked-example",
+      "description": "HUD_TELEGRAPH: the page's example, a 60-degree danger cone 600 px long facing rotation 10.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0803020029000820081f0a58023c0084032c01"
+      },
+      "expect": {
+        "ok": {
+          "msg": "telegraph",
+          "id": 3,
+          "shape": "cone",
+          "safe": false,
+          "unit": 41,
+          "x": 8200,
+          "y": 7944,
+          "rotation": 10,
+          "size": 600,
+          "size2": 60,
+          "ms": 900,
+          "hold_ms": 300
+        }
+      }
+    },
+    {
+      "id": "encode-telegraph-worked-example",
+      "description": "HUD_TELEGRAPH: the page's example, a 60-degree danger cone 600 px long facing rotation 10.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "telegraph",
+          "id": 3,
+          "shape": "cone",
+          "safe": false,
+          "unit": 41,
+          "x": 8200,
+          "y": 7944,
+          "rotation": 10,
+          "size": 600,
+          "size2": 60,
+          "ms": 900,
+          "hold_ms": 300
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0803020029000820081f0a58023c0084032c01"
+        }
+      }
+    },
+    {
+      "id": "decode-telegraph-line",
+      "description": "A line.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "decode",
+      "input": {
+        "payload_hex": "08070100ffff0820081f0a5802180084032c01"
+      },
+      "expect": {
+        "ok": {
+          "msg": "telegraph",
+          "id": 7,
+          "shape": "line",
+          "safe": false,
+          "unit": null,
+          "x": 8200,
+          "y": 7944,
+          "rotation": 10,
+          "size": 600,
+          "size2": 24,
+          "ms": 900,
+          "hold_ms": 300
+        }
+      }
+    },
+    {
+      "id": "encode-telegraph-line",
+      "description": "A line.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "telegraph",
+          "id": 7,
+          "shape": "line",
+          "safe": false,
+          "unit": null,
+          "x": 8200,
+          "y": 7944,
+          "rotation": 10,
+          "size": 600,
+          "size2": 24,
+          "ms": 900,
+          "hold_ms": 300
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "08070100ffff0820081f0a5802180084032c01"
+        }
+      }
+    },
+    {
+      "id": "decode-telegraph-circle",
+      "description": "A circle.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "decode",
+      "input": {
+        "payload_hex": "08070300ffff0820081f0a5802000084032c01"
+      },
+      "expect": {
+        "ok": {
+          "msg": "telegraph",
+          "id": 7,
+          "shape": "circle",
+          "safe": false,
+          "unit": null,
+          "x": 8200,
+          "y": 7944,
+          "rotation": 10,
+          "size": 600,
+          "size2": 0,
+          "ms": 900,
+          "hold_ms": 300
+        }
+      }
+    },
+    {
+      "id": "encode-telegraph-circle",
+      "description": "A circle.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "telegraph",
+          "id": 7,
+          "shape": "circle",
+          "safe": false,
+          "unit": null,
+          "x": 8200,
+          "y": 7944,
+          "rotation": 10,
+          "size": 600,
+          "size2": 0,
+          "ms": 900,
+          "hold_ms": 300
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "08070300ffff0820081f0a5802000084032c01"
+        }
+      }
+    },
+    {
+      "id": "decode-telegraph-ring",
+      "description": "A ring marked safe.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "decode",
+      "input": {
+        "payload_hex": "08070401ffff0820081f0a5802c80084032c01"
+      },
+      "expect": {
+        "ok": {
+          "msg": "telegraph",
+          "id": 7,
+          "shape": "ring",
+          "safe": true,
+          "unit": null,
+          "x": 8200,
+          "y": 7944,
+          "rotation": 10,
+          "size": 600,
+          "size2": 200,
+          "ms": 900,
+          "hold_ms": 300
+        }
+      }
+    },
+    {
+      "id": "encode-telegraph-ring",
+      "description": "A ring marked safe.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "telegraph",
+          "id": 7,
+          "shape": "ring",
+          "safe": true,
+          "unit": null,
+          "x": 8200,
+          "y": 7944,
+          "rotation": 10,
+          "size": 600,
+          "size2": 200,
+          "ms": 900,
+          "hold_ms": 300
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "08070401ffff0820081f0a5802c80084032c01"
+        }
+      }
+    },
+    {
+      "id": "decode-telegraph-lane",
+      "description": "A lane.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "decode",
+      "input": {
+        "payload_hex": "08070500ffff0820081f0a5802000484032c01"
+      },
+      "expect": {
+        "ok": {
+          "msg": "telegraph",
+          "id": 7,
+          "shape": "lane",
+          "safe": false,
+          "unit": null,
+          "x": 8200,
+          "y": 7944,
+          "rotation": 10,
+          "size": 600,
+          "size2": 1024,
+          "ms": 900,
+          "hold_ms": 300
+        }
+      }
+    },
+    {
+      "id": "encode-telegraph-lane",
+      "description": "A lane.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "telegraph",
+          "id": 7,
+          "shape": "lane",
+          "safe": false,
+          "unit": null,
+          "x": 8200,
+          "y": 7944,
+          "rotation": 10,
+          "size": 600,
+          "size2": 1024,
+          "ms": 900,
+          "hold_ms": 300
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "08070500ffff0820081f0a5802000484032c01"
+        }
+      }
+    },
+    {
+      "id": "decode-telegraph-cancel",
+      "description": "A cancel is sent with unit 0xFFFF and the rest 0.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "decode",
+      "input": {
+        "payload_hex": "080f0000ffff00000000000000000000000000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "telegraph",
+          "id": 15,
+          "shape": "cancel"
+        }
+      }
+    },
+    {
+      "id": "encode-telegraph-cancel",
+      "description": "A cancel is sent with unit 0xFFFF and the rest 0.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "telegraph",
+          "id": 15,
+          "shape": "cancel"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "080f0000ffff00000000000000000000000000"
+        }
+      }
+    },
+    {
+      "id": "decode-telegraph-cancel-ignores-fields",
+      "description": "A cancel's other fields are ignored.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "decode",
+      "input": {
+        "payload_hex": "080f00ff1234ffff99999999ffffffffffffff"
+      },
+      "expect": {
+        "ok": {
+          "msg": "telegraph",
+          "id": 15,
+          "shape": "cancel"
+        }
+      }
+    },
+    {
+      "id": "decode-telegraph-short",
+      "description": "A HUD_TELEGRAPH one byte short is truncated, a cancel too.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "decode",
+      "input": {
+        "payload_hex": "080f00ffff00000000000000000000000000"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-telegraph-id-16",
+      "description": "Telegraph id 16 is malformed.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0810020029000820081f0a58023c0084032c01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-telegraph-shape-6",
+      "description": "Shape 6 is malformed.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0803060029000820081f0a58023c0084032c01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-telegraph-unknown-flag",
+      "description": "Flag bit 1 is unknown.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0803020229000820081f0a58023c0084032c01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-telegraph-x-16384",
+      "description": "x 16384 is malformed.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0803020029000040081f0a58023c0084032c01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-telegraph-rotation-40",
+      "description": "Rotation 40 is malformed.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0803020029000820081f2858023c0084032c01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-telegraph-size-zero",
+      "description": "Size 0 is malformed.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0803020029000820081f0a00003c0084032c01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-telegraph-size-4097",
+      "description": "Size 4097 is malformed.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0803020029000820081f0a01103c0084032c01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-telegraph-cone-361",
+      "description": "A cone of 361 degrees is malformed.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0803020029000820081f0a5802690184032c01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-telegraph-cone-zero",
+      "description": "A cone of 0 degrees is malformed.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0803020029000820081f0a5802000084032c01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-telegraph-ms-10001",
+      "description": "A wind-up over 10 s is malformed.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0803020029000820081f0a58023c0011272c01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-telegraph-hold-10001",
+      "description": "A hold over 10 s is malformed.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0803020029000820081f0a58023c0084031127"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-telegraph-circle-size2",
+      "description": "A circle with a second size is malformed.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0803030029000820081f0a5802010084032c01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-telegraph-ring-inner-not-smaller",
+      "description": "A ring whose inner radius is not below its outer is malformed.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0803040029000820081f0a5802580284032c01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-telegraph-line-1025",
+      "description": "A line wider than 1024 is malformed.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0803010029000820081f0a5802010484032c01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-telegraph-bad-shape",
+      "description": "Encoding refuses an unknown shape.",
+      "section": "hud_telegraph-s2c-0x08",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "telegraph",
+          "id": 3,
+          "shape": "star",
+          "safe": false,
+          "unit": 41,
+          "x": 8200,
+          "y": 7944,
+          "rotation": 10,
+          "size": 600,
+          "size2": 60,
+          "ms": 900,
+          "hold_ms": 300
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-progress-worked-example",
+      "description": "HUD_PROGRESS: the page's example, 35 XP from a kill at level 7.",
+      "section": "hud_progress-s2c-0x09",
+      "op": "decode",
+      "input": {
+        "payload_hex": "09046d61696e07d8040000fc080000230000000100"
+      },
+      "expect": {
+        "ok": {
+          "msg": "progress",
+          "track": "main",
+          "level": 7,
+          "xp": 1240,
+          "xp_next": 2300,
+          "gain": 35,
+          "reason": "kill",
+          "level_up": false
+        }
+      }
+    },
+    {
+      "id": "encode-progress-worked-example",
+      "description": "HUD_PROGRESS: the page's example, 35 XP from a kill at level 7.",
+      "section": "hud_progress-s2c-0x09",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "progress",
+          "track": "main",
+          "level": 7,
+          "xp": 1240,
+          "xp_next": 2300,
+          "gain": 35,
+          "reason": "kill",
+          "level_up": false
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "09046d61696e07d8040000fc080000230000000100"
+        }
+      }
+    },
+    {
+      "id": "decode-progress-refresh",
+      "description": "A refresh with no gain: reason none.",
+      "section": "hud_progress-s2c-0x09",
+      "op": "decode",
+      "input": {
+        "payload_hex": "09046d61696e07d8040000fc080000000000000000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "progress",
+          "track": "main",
+          "level": 7,
+          "xp": 1240,
+          "xp_next": 2300,
+          "gain": 0,
+          "reason": "none",
+          "level_up": false
+        }
+      }
+    },
+    {
+      "id": "encode-progress-refresh",
+      "description": "A refresh with no gain: reason none.",
+      "section": "hud_progress-s2c-0x09",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "progress",
+          "track": "main",
+          "level": 7,
+          "xp": 1240,
+          "xp_next": 2300,
+          "gain": 0,
+          "reason": "none",
+          "level_up": false
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "09046d61696e07d8040000fc080000000000000000"
+        }
+      }
+    },
+    {
+      "id": "decode-progress-level-up",
+      "description": "A level-up from a quest.",
+      "section": "hud_progress-s2c-0x09",
+      "op": "decode",
+      "input": {
+        "payload_hex": "09046d61696e0878000000fc0800006c0200000201"
+      },
+      "expect": {
+        "ok": {
+          "msg": "progress",
+          "track": "main",
+          "level": 8,
+          "xp": 120,
+          "xp_next": 2300,
+          "gain": 620,
+          "reason": "quest",
+          "level_up": true
+        }
+      }
+    },
+    {
+      "id": "encode-progress-level-up",
+      "description": "A level-up from a quest.",
+      "section": "hud_progress-s2c-0x09",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "progress",
+          "track": "main",
+          "level": 8,
+          "xp": 120,
+          "xp_next": 2300,
+          "gain": 620,
+          "reason": "quest",
+          "level_up": true
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "09046d61696e0878000000fc0800006c0200000201"
+        }
+      }
+    },
+    {
+      "id": "decode-progress-max-level",
+      "description": "At the top level xp_next and xp are 0.",
+      "section": "hud_progress-s2c-0x09",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0910736561736f6e2d322d6c616464657231630000000000000000010000000400"
+      },
+      "expect": {
+        "ok": {
+          "msg": "progress",
+          "track": "season-2-ladder1",
+          "level": 99,
+          "xp": 0,
+          "xp_next": 0,
+          "gain": 1,
+          "reason": "other",
+          "level_up": false
+        }
+      }
+    },
+    {
+      "id": "encode-progress-max-level",
+      "description": "At the top level xp_next and xp are 0.",
+      "section": "hud_progress-s2c-0x09",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "progress",
+          "track": "season-2-ladder1",
+          "level": 99,
+          "xp": 0,
+          "xp_next": 0,
+          "gain": 1,
+          "reason": "other",
+          "level_up": false
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0910736561736f6e2d322d6c616464657231630000000000000000010000000400"
+        }
+      }
+    },
+    {
+      "id": "decode-progress-short",
+      "description": "A HUD_PROGRESS one byte short is truncated.",
+      "section": "hud_progress-s2c-0x09",
+      "op": "decode",
+      "input": {
+        "payload_hex": "09046d61696e07d8040000fc0800002300000001"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-progress-track-empty",
+      "description": "An empty track id is malformed.",
+      "section": "hud_progress-s2c-0x09",
+      "op": "decode",
+      "input": {
+        "payload_hex": "09006d61696e07d8040000fc080000230000000100"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-progress-track-17",
+      "description": "A 17-byte track id is malformed.",
+      "section": "hud_progress-s2c-0x09",
+      "op": "decode",
+      "input": {
+        "payload_hex": "09116d61696e07d8040000fc080000230000000100"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-progress-level-zero",
+      "description": "Level 0 is malformed.",
+      "section": "hud_progress-s2c-0x09",
+      "op": "decode",
+      "input": {
+        "payload_hex": "09046d61696e00d8040000fc080000230000000100"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-progress-level-100",
+      "description": "Level 100 is malformed.",
+      "section": "hud_progress-s2c-0x09",
+      "op": "decode",
+      "input": {
+        "payload_hex": "09046d61696e64d8040000fc080000230000000100"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-progress-xp-at-next",
+      "description": "xp equal to xp_next is malformed.",
+      "section": "hud_progress-s2c-0x09",
+      "op": "decode",
+      "input": {
+        "payload_hex": "09046d61696e07fc080000fc080000230000000100"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-progress-reason-5",
+      "description": "Reason 5 is malformed.",
+      "section": "hud_progress-s2c-0x09",
+      "op": "decode",
+      "input": {
+        "payload_hex": "09046d61696e07d8040000fc080000230000000500"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-progress-gain-without-reason",
+      "description": "A gain with reason none is malformed.",
+      "section": "hud_progress-s2c-0x09",
+      "op": "decode",
+      "input": {
+        "payload_hex": "09046d61696e07d8040000fc080000230000000000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-progress-unknown-flag",
+      "description": "Flag bit 1 is unknown.",
+      "section": "hud_progress-s2c-0x09",
+      "op": "decode",
+      "input": {
+        "payload_hex": "09046d61696e07d8040000fc080000230000000102"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-progress-reason-without-gain",
+      "description": "A reason with no gain is malformed.",
+      "section": "hud_progress-s2c-0x09",
+      "op": "decode",
+      "input": {
+        "payload_hex": "09046d61696e07d8040000fc080000000000000100"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-progress-level-up-without-gain",
+      "description": "A level-up with no gain is malformed.",
+      "section": "hud_progress-s2c-0x09",
+      "op": "decode",
+      "input": {
+        "payload_hex": "09046d61696e07d8040000fc080000000000000001"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-progress-xp-at-max-level",
+      "description": "xp above 0 with xp_next 0 is malformed.",
+      "section": "hud_progress-s2c-0x09",
+      "op": "decode",
+      "input": {
+        "payload_hex": "09046d61696e630100000000000000010000000400"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-loot-worked-example",
+      "description": "HUD_LOOT: the page's example, four rows with two rolls.",
+      "section": "hud_loot-s2c-0x0a",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0a29001c0c0656657370657204009b00000000ffff0102010000000a726966742d736861726417230102010000000c77617264656e732d6c656e73580500036c02000000ffff01"
+      },
+      "expect": {
+        "ok": {
+          "msg": "loot",
+          "unit": 41,
+          "share": 3100,
+          "name": "Vesper",
+          "rows": [
+            {
+              "kind": "points",
+              "amount": 155,
+              "item": null,
+              "roll": null,
+              "need": null,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 1,
+              "item": "rift-shard",
+              "roll": 23,
+              "need": 35,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 1,
+              "item": "wardens-lens",
+              "roll": 88,
+              "need": 5,
+              "won": false
+            },
+            {
+              "kind": "xp",
+              "amount": 620,
+              "item": null,
+              "roll": null,
+              "need": null,
+              "won": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-loot-worked-example",
+      "description": "HUD_LOOT: the page's example, four rows with two rolls.",
+      "section": "hud_loot-s2c-0x0a",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "loot",
+          "unit": 41,
+          "share": 3100,
+          "name": "Vesper",
+          "rows": [
+            {
+              "kind": "points",
+              "amount": 155,
+              "item": null,
+              "roll": null,
+              "need": null,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 1,
+              "item": "rift-shard",
+              "roll": 23,
+              "need": 35,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 1,
+              "item": "wardens-lens",
+              "roll": 88,
+              "need": 5,
+              "won": false
+            },
+            {
+              "kind": "xp",
+              "amount": 620,
+              "item": null,
+              "roll": null,
+              "need": null,
+              "won": true
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0a29001c0c0656657370657204009b00000000ffff0102010000000a726966742d736861726417230102010000000c77617264656e732d6c656e73580500036c02000000ffff01"
+        }
+      }
+    },
+    {
+      "id": "decode-loot-largest",
+      "description": "HUD_LOOT at its largest: 8 item rows with 32-byte ids, no unit; 367 bytes.",
+      "section": "hud_loot-s2c-0x0a",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0affff1027207a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a0802ffffffff20797979797979797979797979797979797979797979797979797979797979797964640102ffffffff20797979797979797979797979797979797979797979797979797979797979797964640102ffffffff20797979797979797979797979797979797979797979797979797979797979797964640102ffffffff20797979797979797979797979797979797979797979797979797979797979797964640102ffffffff20797979797979797979797979797979797979797979797979797979797979797964640102ffffffff20797979797979797979797979797979797979797979797979797979797979797964640102ffffffff20797979797979797979797979797979797979797979797979797979797979797964640102ffffffff207979797979797979797979797979797979797979797979797979797979797979646401"
+      },
+      "expect": {
+        "ok": {
+          "msg": "loot",
+          "unit": null,
+          "share": 10000,
+          "name": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+          "rows": [
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-loot-largest",
+      "description": "HUD_LOOT at its largest: 8 item rows with 32-byte ids, no unit; 367 bytes.",
+      "section": "hud_loot-s2c-0x0a",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "loot",
+          "unit": null,
+          "share": 10000,
+          "name": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+          "rows": [
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0affff1027207a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a0802ffffffff20797979797979797979797979797979797979797979797979797979797979797964640102ffffffff20797979797979797979797979797979797979797979797979797979797979797964640102ffffffff20797979797979797979797979797979797979797979797979797979797979797964640102ffffffff20797979797979797979797979797979797979797979797979797979797979797964640102ffffffff20797979797979797979797979797979797979797979797979797979797979797964640102ffffffff20797979797979797979797979797979797979797979797979797979797979797964640102ffffffff20797979797979797979797979797979797979797979797979797979797979797964640102ffffffff207979797979797979797979797979797979797979797979797979797979797979646401"
+        }
+      }
+    },
+    {
+      "id": "decode-loot-no-rows",
+      "description": "A share too small for any drop: no rows.",
+      "section": "hud_loot-s2c-0x0a",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0a030000000b53637261702044726f6e6500"
+      },
+      "expect": {
+        "ok": {
+          "msg": "loot",
+          "unit": 3,
+          "share": 0,
+          "name": "Scrap Drone",
+          "rows": []
+        }
+      }
+    },
+    {
+      "id": "encode-loot-no-rows",
+      "description": "A share too small for any drop: no rows.",
+      "section": "hud_loot-s2c-0x0a",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "loot",
+          "unit": 3,
+          "share": 0,
+          "name": "Scrap Drone",
+          "rows": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0a030000000b53637261702044726f6e6500"
+        }
+      }
+    },
+    {
+      "id": "decode-loot-not-eligible",
+      "description": "A row with no roll that was not won.",
+      "section": "hud_loot-s2c-0x0a",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0a0300c8000b53637261702044726f6e6501019600000000ffff00"
+      },
+      "expect": {
+        "ok": {
+          "msg": "loot",
+          "unit": 3,
+          "share": 200,
+          "name": "Scrap Drone",
+          "rows": [
+            {
+              "kind": "credits",
+              "amount": 150,
+              "item": null,
+              "roll": null,
+              "need": null,
+              "won": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-loot-not-eligible",
+      "description": "A row with no roll that was not won.",
+      "section": "hud_loot-s2c-0x0a",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "loot",
+          "unit": 3,
+          "share": 200,
+          "name": "Scrap Drone",
+          "rows": [
+            {
+              "kind": "credits",
+              "amount": 150,
+              "item": null,
+              "roll": null,
+              "need": null,
+              "won": false
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0a0300c8000b53637261702044726f6e6501019600000000ffff00"
+        }
+      }
+    },
+    {
+      "id": "decode-loot-short",
+      "description": "A HUD_LOOT whose last row ends early is truncated.",
+      "section": "hud_loot-s2c-0x0a",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0a29001c0c0656657370657204009b00000000ffff0102010000000a726966742d736861726417230102010000000c77617264656e732d6c656e73580500036c02000000ffff"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-loot-share-10001",
+      "description": "A share over 10000 is malformed.",
+      "section": "hud_loot-s2c-0x0a",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0a290011270656657370657204009b00000000ffff0102010000000a726966742d736861726417230102010000000c77617264656e732d6c656e73580500036c02000000ffff01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-loot-name-empty",
+      "description": "An empty name is malformed.",
+      "section": "hud_loot-s2c-0x0a",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0a29001c0c0056657370657204009b00000000ffff0102010000000a726966742d736861726417230102010000000c77617264656e732d6c656e73580500036c02000000ffff01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-loot-rows-9",
+      "description": "Nine rows is malformed.",
+      "section": "hud_loot-s2c-0x0a",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0a29001c0c0656657370657209009b00000000ffff0102010000000a726966742d736861726417230102010000000c77617264656e732d6c656e73580500036c02000000ffff01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-loot-kind-4",
+      "description": "Row kind 4 is malformed.",
+      "section": "hud_loot-s2c-0x0a",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0a29001c0c0656657370657204049b00000000ffff0102010000000a726966742d736861726417230102010000000c77617264656e732d6c656e73580500036c02000000ffff01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-loot-amount-zero",
+      "description": "An amount of 0 is malformed.",
+      "section": "hud_loot-s2c-0x0a",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0a29001c0c0656657370657204000000000000ffff0102010000000a726966742d736861726417230102010000000c77617264656e732d6c656e73580500036c02000000ffff01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-loot-roll-without-need",
+      "description": "A roll without a need is malformed.",
+      "section": "hud_loot-s2c-0x0a",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0a29001c0c0656657370657204009b0000000010ff0102010000000a726966742d736861726417230102010000000c77617264656e732d6c656e73580500036c02000000ffff01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-loot-unknown-flag",
+      "description": "Row flag bit 1 is unknown.",
+      "section": "hud_loot-s2c-0x0a",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0a29001c0c0656657370657204009b00000000ffff0302010000000a726966742d736861726417230102010000000c77617264656e732d6c656e73580500036c02000000ffff01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-loot-item-without-id",
+      "description": "An item row with an empty id is malformed.",
+      "section": "hud_loot-s2c-0x0a",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0a29001c0c0656657370657204009b00000000ffff0100010000000a726966742d736861726417230102010000000c77617264656e732d6c656e73580500036c02000000ffff01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-loot-roll-101",
+      "description": "A roll of 101 is malformed.",
+      "section": "hud_loot-s2c-0x0a",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0a29001c0c0656657370657204009b00000000ffff0102010000000a726966742d736861726465230102010000000c77617264656e732d6c656e73580500036c02000000ffff01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-loot-won-flag-wrong",
+      "description": "A won flag that disagrees with roll and need is malformed.",
+      "section": "hud_loot-s2c-0x0a",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0a29001c0c0656657370657204009b00000000ffff0102010000000a726966742d736861726417230002010000000c77617264656e732d6c656e73580500036c02000000ffff01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-loot-id-on-points",
+      "description": "Encoding refuses an item id on a points row.",
+      "section": "hud_loot-s2c-0x0a",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "loot",
+          "unit": 41,
+          "share": 3100,
+          "name": "Vesper",
+          "rows": [
+            {
+              "kind": "points",
+              "amount": 155,
+              "item": "x",
+              "roll": null,
+              "need": null,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 1,
+              "item": "rift-shard",
+              "roll": 23,
+              "need": 35,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 1,
+              "item": "wardens-lens",
+              "roll": 88,
+              "need": 5,
+              "won": false
+            },
+            {
+              "kind": "xp",
+              "amount": 620,
+              "item": null,
+              "roll": null,
+              "need": null,
+              "won": true
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-loot-rows-9",
+      "description": "Encoding refuses nine rows.",
+      "section": "hud_loot-s2c-0x0a",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "loot",
+          "unit": null,
+          "share": 10000,
+          "name": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+          "rows": [
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            },
+            {
+              "kind": "item",
+              "amount": 4294967295,
+              "item": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "roll": 100,
+              "need": 100,
+              "won": true
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-dialog-worked-example",
+      "description": "HUD_DIALOG: the page's example, three options, one disabled with its reason.",
+      "section": "hud_dialog-s2c-0x0b",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0b0c0001001c0050696c6f742e205468652052696674206973207374697272696e672e031357686174277320696e2074686520526966743f01001549276c6c2072756e20746865206c616e7465726e2e00054c7620352b08476f6f646279652e0100"
+      },
+      "expect": {
+        "ok": {
+          "msg": "dialog",
+          "unit": 12,
+          "node": 1,
+          "text": "Pilot. The Rift is stirring.",
+          "options": [
+            {
+              "text": "What's in the Rift?",
+              "enabled": true,
+              "reason": null
+            },
+            {
+              "text": "I'll run the lantern.",
+              "enabled": false,
+              "reason": "Lv 5+"
+            },
+            {
+              "text": "Goodbye.",
+              "enabled": true,
+              "reason": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-dialog-worked-example",
+      "description": "HUD_DIALOG: the page's example, three options, one disabled with its reason.",
+      "section": "hud_dialog-s2c-0x0b",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "dialog",
+          "unit": 12,
+          "node": 1,
+          "text": "Pilot. The Rift is stirring.",
+          "options": [
+            {
+              "text": "What's in the Rift?",
+              "enabled": true,
+              "reason": null
+            },
+            {
+              "text": "I'll run the lantern.",
+              "enabled": false,
+              "reason": "Lv 5+"
+            },
+            {
+              "text": "Goodbye.",
+              "enabled": true,
+              "reason": null
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0b0c0001001c0050696c6f742e205468652052696674206973207374697272696e672e031357686174277320696e2074686520526966743f01001549276c6c2072756e20746865206c616e7465726e2e00054c7620352b08476f6f646279652e0100"
+        }
+      }
+    },
+    {
+      "id": "decode-dialog-largest",
+      "description": "HUD_DIALOG at its largest: 400 bytes of text and six full options; 1002 bytes.",
+      "section": "hud_dialog-s2c-0x0b",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0bfefffeff90017474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747406406f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f00207272727272727272727272727272727272727272727272727272727272727272406f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f00207272727272727272727272727272727272727272727272727272727272727272406f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f00207272727272727272727272727272727272727272727272727272727272727272406f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f00207272727272727272727272727272727272727272727272727272727272727272406f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f00207272727272727272727272727272727272727272727272727272727272727272406f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f00207272727272727272727272727272727272727272727272727272727272727272"
+      },
+      "expect": {
+        "ok": {
+          "msg": "dialog",
+          "unit": 65534,
+          "node": 65534,
+          "text": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+          "options": [
+            {
+              "text": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo",
+              "enabled": false,
+              "reason": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
+            },
+            {
+              "text": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo",
+              "enabled": false,
+              "reason": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
+            },
+            {
+              "text": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo",
+              "enabled": false,
+              "reason": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
+            },
+            {
+              "text": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo",
+              "enabled": false,
+              "reason": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
+            },
+            {
+              "text": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo",
+              "enabled": false,
+              "reason": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
+            },
+            {
+              "text": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo",
+              "enabled": false,
+              "reason": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-dialog-largest",
+      "description": "HUD_DIALOG at its largest: 400 bytes of text and six full options; 1002 bytes.",
+      "section": "hud_dialog-s2c-0x0b",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "dialog",
+          "unit": 65534,
+          "node": 65534,
+          "text": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+          "options": [
+            {
+              "text": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo",
+              "enabled": false,
+              "reason": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
+            },
+            {
+              "text": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo",
+              "enabled": false,
+              "reason": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
+            },
+            {
+              "text": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo",
+              "enabled": false,
+              "reason": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
+            },
+            {
+              "text": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo",
+              "enabled": false,
+              "reason": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
+            },
+            {
+              "text": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo",
+              "enabled": false,
+              "reason": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
+            },
+            {
+              "text": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo",
+              "enabled": false,
+              "reason": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0bfefffeff90017474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747474747406406f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f00207272727272727272727272727272727272727272727272727272727272727272406f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f00207272727272727272727272727272727272727272727272727272727272727272406f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f00207272727272727272727272727272727272727272727272727272727272727272406f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f00207272727272727272727272727272727272727272727272727272727272727272406f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f00207272727272727272727272727272727272727272727272727272727272727272406f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f00207272727272727272727272727272727272727272727272727272727272727272"
+        }
+      }
+    },
+    {
+      "id": "decode-dialog-no-options",
+      "description": "A node with no options.",
+      "section": "hud_dialog-s2c-0x0b",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0b0c00000003002e2e2e00"
+      },
+      "expect": {
+        "ok": {
+          "msg": "dialog",
+          "unit": 12,
+          "node": 0,
+          "text": "...",
+          "options": []
+        }
+      }
+    },
+    {
+      "id": "encode-dialog-no-options",
+      "description": "A node with no options.",
+      "section": "hud_dialog-s2c-0x0b",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "dialog",
+          "unit": 12,
+          "node": 0,
+          "text": "...",
+          "options": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0b0c00000003002e2e2e00"
+        }
+      }
+    },
+    {
+      "id": "decode-dialog-close",
+      "description": "A close carries the unit and node 0xFFFF.",
+      "section": "hud_dialog-s2c-0x0b",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0b0c00ffff"
+      },
+      "expect": {
+        "ok": {
+          "msg": "dialog",
+          "unit": 12,
+          "op": "close"
+        }
+      }
+    },
+    {
+      "id": "encode-dialog-close",
+      "description": "A close carries the unit and node 0xFFFF.",
+      "section": "hud_dialog-s2c-0x0b",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "dialog",
+          "unit": 12,
+          "op": "close"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0b0c00ffff"
+        }
+      }
+    },
+    {
+      "id": "decode-dialog-short",
+      "description": "A HUD_DIALOG whose last option ends early is truncated.",
+      "section": "hud_dialog-s2c-0x0b",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0b0c0001001c0050696c6f742e205468652052696674206973207374697272696e672e031357686174277320696e2074686520526966743f01001549276c6c2072756e20746865206c616e7465726e2e00054c7620352b08476f6f646279652e01"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-dialog-text-short",
+      "description": "A HUD_DIALOG whose text runs past the end is truncated.",
+      "section": "hud_dialog-s2c-0x0b",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0b0c0001001c0050696c6f742e20546865205269"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-dialog-unit-ffff",
+      "description": "Unit 0xFFFF is malformed.",
+      "section": "hud_dialog-s2c-0x0b",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0bffff01001c0050696c6f742e205468652052696674206973207374697272696e672e031357686174277320696e2074686520526966743f01001549276c6c2072756e20746865206c616e7465726e2e00054c7620352b08476f6f646279652e0100"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-dialog-text-empty",
+      "description": "Empty text is malformed.",
+      "section": "hud_dialog-s2c-0x0b",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0b0c000100000050696c6f742e205468652052696674206973207374697272696e672e031357686174277320696e2074686520526966743f01001549276c6c2072756e20746865206c616e7465726e2e00054c7620352b08476f6f646279652e0100"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-dialog-text-401",
+      "description": "A 401-byte text is malformed.",
+      "section": "hud_dialog-s2c-0x0b",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0b0c000100910150696c6f742e205468652052696674206973207374697272696e672e031357686174277320696e2074686520526966743f01001549276c6c2072756e20746865206c616e7465726e2e00054c7620352b08476f6f646279652e0100"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-dialog-options-7",
+      "description": "Seven options is malformed.",
+      "section": "hud_dialog-s2c-0x0b",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0b0c0001001c0050696c6f742e205468652052696674206973207374697272696e672e071357686174277320696e2074686520526966743f01001549276c6c2072756e20746865206c616e7465726e2e00054c7620352b08476f6f646279652e0100"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-dialog-option-empty",
+      "description": "An empty option is malformed.",
+      "section": "hud_dialog-s2c-0x0b",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0b0c0001001c0050696c6f742e205468652052696674206973207374697272696e672e030057686174277320696e2074686520526966743f01001549276c6c2072756e20746865206c616e7465726e2e00054c7620352b08476f6f646279652e0100"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-dialog-unknown-flag",
+      "description": "Option flag bit 1 is unknown.",
+      "section": "hud_dialog-s2c-0x0b",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0b0c0001001c0050696c6f742e205468652052696674206973207374697272696e672e031357686174277320696e2074686520526966743f03001549276c6c2072756e20746865206c616e7465726e2e00054c7620352b08476f6f646279652e0100"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-dialog-reason-on-enabled",
+      "description": "A reason on an enabled option is malformed.",
+      "section": "hud_dialog-s2c-0x0b",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0b0c0001001c0050696c6f742e205468652052696674206973207374697272696e672e031357686174277320696e2074686520526966743f01011549276c6c2072756e20746865206c616e7465726e2e00054c7620352b08476f6f646279652e0100"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-dialog-options-7",
+      "description": "Encoding refuses seven options.",
+      "section": "hud_dialog-s2c-0x0b",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "dialog",
+          "unit": 12,
+          "node": 1,
+          "text": "Pilot. The Rift is stirring.",
+          "options": [
+            {
+              "text": "What's in the Rift?",
+              "enabled": true,
+              "reason": null
+            },
+            {
+              "text": "What's in the Rift?",
+              "enabled": true,
+              "reason": null
+            },
+            {
+              "text": "What's in the Rift?",
+              "enabled": true,
+              "reason": null
+            },
+            {
+              "text": "What's in the Rift?",
+              "enabled": true,
+              "reason": null
+            },
+            {
+              "text": "What's in the Rift?",
+              "enabled": true,
+              "reason": null
+            },
+            {
+              "text": "What's in the Rift?",
+              "enabled": true,
+              "reason": null
+            },
+            {
+              "text": "What's in the Rift?",
+              "enabled": true,
+              "reason": null
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-dialog-pick-worked-example",
+      "description": "DIALOG_PICK: the page's example, the second option of node 1.",
+      "section": "dialog_pick-c2s-0x81",
+      "op": "decode",
+      "input": {
+        "payload_hex": "810c00010001"
+      },
+      "expect": {
+        "ok": {
+          "msg": "dialog_pick",
+          "unit": 12,
+          "node": 1,
+          "action": "pick",
+          "option": 1
+        }
+      }
+    },
+    {
+      "id": "encode-dialog-pick-worked-example",
+      "description": "DIALOG_PICK: the page's example, the second option of node 1.",
+      "section": "dialog_pick-c2s-0x81",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "dialog_pick",
+          "unit": 12,
+          "node": 1,
+          "action": "pick",
+          "option": 1
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "810c00010001"
+        }
+      }
+    },
+    {
+      "id": "decode-dialog-pick-open",
+      "description": "Opening a conversation: node 0xFFFF and option 0xFE.",
+      "section": "dialog_pick-c2s-0x81",
+      "op": "decode",
+      "input": {
+        "payload_hex": "810c00fffffe"
+      },
+      "expect": {
+        "ok": {
+          "msg": "dialog_pick",
+          "unit": 12,
+          "action": "open"
+        }
+      }
+    },
+    {
+      "id": "encode-dialog-pick-open",
+      "description": "Opening a conversation: node 0xFFFF and option 0xFE.",
+      "section": "dialog_pick-c2s-0x81",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "dialog_pick",
+          "unit": 12,
+          "action": "open"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "810c00fffffe"
+        }
+      }
+    },
+    {
+      "id": "decode-dialog-pick-close",
+      "description": "Closing the window on node 1.",
+      "section": "dialog_pick-c2s-0x81",
+      "op": "decode",
+      "input": {
+        "payload_hex": "810c000100ff"
+      },
+      "expect": {
+        "ok": {
+          "msg": "dialog_pick",
+          "unit": 12,
+          "node": 1,
+          "action": "close"
+        }
+      }
+    },
+    {
+      "id": "encode-dialog-pick-close",
+      "description": "Closing the window on node 1.",
+      "section": "dialog_pick-c2s-0x81",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "dialog_pick",
+          "unit": 12,
+          "node": 1,
+          "action": "close"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "810c000100ff"
+        }
+      }
+    },
+    {
+      "id": "decode-dialog-pick-short",
+      "description": "A DIALOG_PICK one byte short is truncated.",
+      "section": "dialog_pick-c2s-0x81",
+      "op": "decode",
+      "input": {
+        "payload_hex": "810c000100"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-dialog-pick-option-6",
+      "description": "Option 6 is malformed.",
+      "section": "dialog_pick-c2s-0x81",
+      "op": "decode",
+      "input": {
+        "payload_hex": "810c00010006"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-dialog-pick-option-fd",
+      "description": "Option 0xFD is malformed.",
+      "section": "dialog_pick-c2s-0x81",
+      "op": "decode",
+      "input": {
+        "payload_hex": "810c000100fd"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-dialog-pick-open-with-node",
+      "description": "Open with a node is malformed.",
+      "section": "dialog_pick-c2s-0x81",
+      "op": "decode",
+      "input": {
+        "payload_hex": "810c000100fe"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-dialog-pick-pick-without-node",
+      "description": "A pick with node 0xFFFF is malformed.",
+      "section": "dialog_pick-c2s-0x81",
+      "op": "decode",
+      "input": {
+        "payload_hex": "810c00ffff01"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-dialog-pick-unit-ffff",
+      "description": "Unit 0xFFFF is malformed.",
+      "section": "dialog_pick-c2s-0x81",
+      "op": "decode",
+      "input": {
+        "payload_hex": "81ffff010001"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-quest-worked-example",
+      "description": "HUD_QUEST: the page's example, a done goal, a counted goal, a hidden optional goal and a timer.",
+      "section": "hud_quest-s2c-0x0c",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0c010f546865204c616e7465726e2052756e27486f6c64207468652062756f79207768696c65207468652062617267652072657374617274732e030100000000165265616368207468652068616c667761792062756f790812001e000d486f6c64207468652062756f790600000000000160d80300010954696d65206c656674"
+      },
+      "expect": {
+        "ok": {
+          "msg": "quest",
+          "op": "set",
+          "name": "The Lantern Run",
+          "stage": "Hold the buoy while the barge restarts.",
+          "goals": [
+            {
+              "text": "Reach the halfway buoy",
+              "done": true,
+              "hidden": false,
+              "optional": false,
+              "count": null,
+              "of": null
+            },
+            {
+              "text": "Hold the buoy",
+              "done": false,
+              "hidden": false,
+              "optional": false,
+              "count": 18,
+              "of": 30
+            },
+            {
+              "text": null,
+              "done": false,
+              "hidden": true,
+              "optional": true,
+              "count": null,
+              "of": null
+            }
+          ],
+          "timers": [
+            {
+              "ms": 252000,
+              "running": true,
+              "up": false,
+              "label": "Time left"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-quest-worked-example",
+      "description": "HUD_QUEST: the page's example, a done goal, a counted goal, a hidden optional goal and a timer.",
+      "section": "hud_quest-s2c-0x0c",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "quest",
+          "op": "set",
+          "name": "The Lantern Run",
+          "stage": "Hold the buoy while the barge restarts.",
+          "goals": [
+            {
+              "text": "Reach the halfway buoy",
+              "done": true,
+              "hidden": false,
+              "optional": false,
+              "count": null,
+              "of": null
+            },
+            {
+              "text": "Hold the buoy",
+              "done": false,
+              "hidden": false,
+              "optional": false,
+              "count": 18,
+              "of": 30
+            },
+            {
+              "text": null,
+              "done": false,
+              "hidden": true,
+              "optional": true,
+              "count": null,
+              "of": null
+            }
+          ],
+          "timers": [
+            {
+              "ms": 252000,
+              "running": true,
+              "up": false,
+              "label": "Time left"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0c010f546865204c616e7465726e2052756e27486f6c64207468652062756f79207768696c65207468652062617267652072657374617274732e030100000000165265616368207468652068616c667761792062756f790812001e000d486f6c64207468652062756f790600000000000160d80300010954696d65206c656674"
+        }
+      }
+    },
+    {
+      "id": "decode-quest-largest",
+      "description": "HUD_QUEST at its largest: five full goals and two timers; 528 bytes.",
+      "section": "hud_quest-s2c-0x0c",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0c01206e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e4073737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373050cffffffff40676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767670cffffffff40676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767670cffffffff40676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767670cffffffff40676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767670cffffffff406767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676702ffffffff03206c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6cffffffff03206c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c"
+      },
+      "expect": {
+        "ok": {
+          "msg": "quest",
+          "op": "set",
+          "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+          "stage": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+          "goals": [
+            {
+              "text": "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg",
+              "done": false,
+              "hidden": false,
+              "optional": true,
+              "count": 65535,
+              "of": 65535
+            },
+            {
+              "text": "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg",
+              "done": false,
+              "hidden": false,
+              "optional": true,
+              "count": 65535,
+              "of": 65535
+            },
+            {
+              "text": "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg",
+              "done": false,
+              "hidden": false,
+              "optional": true,
+              "count": 65535,
+              "of": 65535
+            },
+            {
+              "text": "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg",
+              "done": false,
+              "hidden": false,
+              "optional": true,
+              "count": 65535,
+              "of": 65535
+            },
+            {
+              "text": "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg",
+              "done": false,
+              "hidden": false,
+              "optional": true,
+              "count": 65535,
+              "of": 65535
+            }
+          ],
+          "timers": [
+            {
+              "ms": 4294967295,
+              "running": true,
+              "up": true,
+              "label": "llllllllllllllllllllllllllllllll"
+            },
+            {
+              "ms": 4294967295,
+              "running": true,
+              "up": true,
+              "label": "llllllllllllllllllllllllllllllll"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-quest-largest",
+      "description": "HUD_QUEST at its largest: five full goals and two timers; 528 bytes.",
+      "section": "hud_quest-s2c-0x0c",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "quest",
+          "op": "set",
+          "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+          "stage": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+          "goals": [
+            {
+              "text": "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg",
+              "done": false,
+              "hidden": false,
+              "optional": true,
+              "count": 65535,
+              "of": 65535
+            },
+            {
+              "text": "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg",
+              "done": false,
+              "hidden": false,
+              "optional": true,
+              "count": 65535,
+              "of": 65535
+            },
+            {
+              "text": "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg",
+              "done": false,
+              "hidden": false,
+              "optional": true,
+              "count": 65535,
+              "of": 65535
+            },
+            {
+              "text": "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg",
+              "done": false,
+              "hidden": false,
+              "optional": true,
+              "count": 65535,
+              "of": 65535
+            },
+            {
+              "text": "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg",
+              "done": false,
+              "hidden": false,
+              "optional": true,
+              "count": 65535,
+              "of": 65535
+            }
+          ],
+          "timers": [
+            {
+              "ms": 4294967295,
+              "running": true,
+              "up": true,
+              "label": "llllllllllllllllllllllllllllllll"
+            },
+            {
+              "ms": 4294967295,
+              "running": true,
+              "up": true,
+              "label": "llllllllllllllllllllllllllllllll"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0c01206e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e4073737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373050cffffffff40676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767670cffffffff40676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767670cffffffff40676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767670cffffffff40676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767670cffffffff406767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676702ffffffff03206c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6cffffffff03206c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c"
+        }
+      }
+    },
+    {
+      "id": "decode-quest-hidden-done",
+      "description": "A hidden goal once done shows its text.",
+      "section": "hud_quest-s2c-0x0c",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0c010a546865204e6565646c65000107000000000a556e646572203338207300"
+      },
+      "expect": {
+        "ok": {
+          "msg": "quest",
+          "op": "set",
+          "name": "The Needle",
+          "stage": "",
+          "goals": [
+            {
+              "text": "Under 38 s",
+              "done": true,
+              "hidden": true,
+              "optional": true,
+              "count": null,
+              "of": null
+            }
+          ],
+          "timers": []
+        }
+      }
+    },
+    {
+      "id": "encode-quest-hidden-done",
+      "description": "A hidden goal once done shows its text.",
+      "section": "hud_quest-s2c-0x0c",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "quest",
+          "op": "set",
+          "name": "The Needle",
+          "stage": "",
+          "goals": [
+            {
+              "text": "Under 38 s",
+              "done": true,
+              "hidden": true,
+              "optional": true,
+              "count": null,
+              "of": null
+            }
+          ],
+          "timers": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0c010a546865204e6565646c65000107000000000a556e646572203338207300"
+        }
+      }
+    },
+    {
+      "id": "decode-quest-clear",
+      "description": "A clear removes the tracker.",
+      "section": "hud_quest-s2c-0x0c",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0c00"
+      },
+      "expect": {
+        "ok": {
+          "msg": "quest",
+          "op": "clear"
+        }
+      }
+    },
+    {
+      "id": "encode-quest-clear",
+      "description": "A clear removes the tracker.",
+      "section": "hud_quest-s2c-0x0c",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "quest",
+          "op": "clear"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0c00"
+        }
+      }
+    },
+    {
+      "id": "decode-quest-short",
+      "description": "A HUD_QUEST whose timer ends early is truncated.",
+      "section": "hud_quest-s2c-0x0c",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0c010f546865204c616e7465726e2052756e27486f6c64207468652062756f79207768696c65207468652062617267652072657374617274732e030100000000165265616368207468652068616c667761792062756f790812001e000d486f6c64207468652062756f790600000000000160d80300010954696d65206c6566"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-quest-op-2",
+      "description": "Op 2 is malformed.",
+      "section": "hud_quest-s2c-0x0c",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0c020f546865204c616e7465726e2052756e27486f6c64207468652062756f79207768696c65207468652062617267652072657374617274732e030100000000165265616368207468652068616c667761792062756f790812001e000d486f6c64207468652062756f790600000000000160d80300010954696d65206c656674"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-quest-name-empty",
+      "description": "An empty name is malformed.",
+      "section": "hud_quest-s2c-0x0c",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0c0100546865204c616e7465726e2052756e27486f6c64207468652062756f79207768696c65207468652062617267652072657374617274732e030100000000165265616368207468652068616c667761792062756f790812001e000d486f6c64207468652062756f790600000000000160d80300010954696d65206c656674"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-quest-goals-6",
+      "description": "Six goals is malformed.",
+      "section": "hud_quest-s2c-0x0c",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0c010f546865204c616e7465726e2052756e27486f6c64207468652062756f79207768696c65207468652062617267652072657374617274732e060100000000165265616368207468652068616c667761792062756f790812001e000d486f6c64207468652062756f790600000000000160d80300010954696d65206c656674"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-quest-unknown-goal-flag",
+      "description": "Goal flag bit 4 is unknown.",
+      "section": "hud_quest-s2c-0x0c",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0c010f546865204c616e7465726e2052756e27486f6c64207468652062756f79207768696c65207468652062617267652072657374617274732e031100000000165265616368207468652068616c667761792062756f790812001e000d486f6c64207468652062756f790600000000000160d80300010954696d65206c656674"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-quest-uncounted-with-count",
+      "description": "A count on a goal that is not counted is malformed.",
+      "section": "hud_quest-s2c-0x0c",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0c010f546865204c616e7465726e2052756e27486f6c64207468652062756f79207768696c65207468652062617267652072657374617274732e030101000000165265616368207468652068616c667761792062756f790812001e000d486f6c64207468652062756f790600000000000160d80300010954696d65206c656674"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-quest-count-over-of",
+      "description": "A count above its total is malformed.",
+      "section": "hud_quest-s2c-0x0c",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0c010f546865204c616e7465726e2052756e27486f6c64207468652062756f79207768696c65207468652062617267652072657374617274732e030100000000165265616368207468652068616c667761792062756f79081f001e000d486f6c64207468652062756f790600000000000160d80300010954696d65206c656674"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-quest-of-zero",
+      "description": "A counted goal of 0 is malformed.",
+      "section": "hud_quest-s2c-0x0c",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0c010f546865204c616e7465726e2052756e27486f6c64207468652062756f79207768696c65207468652062617267652072657374617274732e030100000000165265616368207468652068616c667761792062756f7908120000000d486f6c64207468652062756f790600000000000160d80300010954696d65206c656674"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-quest-goal-text-empty",
+      "description": "A shown goal with no text is malformed.",
+      "section": "hud_quest-s2c-0x0c",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0c010f546865204c616e7465726e2052756e27486f6c64207468652062756f79207768696c65207468652062617267652072657374617274732e030100000000165265616368207468652068616c667761792062756f790812001e0000486f6c64207468652062756f790600000000000160d80300010954696d65206c656674"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-quest-hidden-with-text",
+      "description": "A hidden goal not yet done that carries text is malformed.",
+      "section": "hud_quest-s2c-0x0c",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0c010f546865204c616e7465726e2052756e27486f6c64207468652062756f79207768696c65207468652062617267652072657374617274732e030100000000165265616368207468652068616c667761792062756f790812001e000d486f6c64207468652062756f790600000000036162630160d80300010954696d65206c656674"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-quest-timers-3",
+      "description": "Three timers is malformed.",
+      "section": "hud_quest-s2c-0x0c",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0c010f546865204c616e7465726e2052756e27486f6c64207468652062756f79207768696c65207468652062617267652072657374617274732e030100000000165265616368207468652068616c667761792062756f790812001e000d486f6c64207468652062756f790600000000000360d80300010954696d65206c656674"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-quest-unknown-timer-flag",
+      "description": "Timer flag bit 2 is unknown.",
+      "section": "hud_quest-s2c-0x0c",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0c010f546865204c616e7465726e2052756e27486f6c64207468652062756f79207768696c65207468652062617267652072657374617274732e030100000000165265616368207468652068616c667761792062756f790812001e000d486f6c64207468652062756f790600000000000160d80300050954696d65206c656674"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-quest-hidden-with-text",
+      "description": "Encoding refuses text on a hidden goal not yet done.",
+      "section": "hud_quest-s2c-0x0c",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "quest",
+          "op": "set",
+          "name": "The Lantern Run",
+          "stage": "Hold the buoy while the barge restarts.",
+          "goals": [
+            {
+              "text": "Reach the halfway buoy",
+              "done": true,
+              "hidden": false,
+              "optional": false,
+              "count": null,
+              "of": null
+            },
+            {
+              "text": "Hold the buoy",
+              "done": false,
+              "hidden": false,
+              "optional": false,
+              "count": 18,
+              "of": 30
+            },
+            {
+              "text": "Bonus",
+              "done": false,
+              "hidden": true,
+              "optional": true,
+              "count": null,
+              "of": null
+            }
+          ],
+          "timers": [
+            {
+              "ms": 252000,
+              "running": true,
+              "up": false,
+              "label": "Time left"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-title-worked-example",
+      "description": "HUD_TITLE: the page's example.",
+      "section": "hud_title-s2c-0x0d",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0d82000d4c616e7465726e6b6565706572"
+      },
+      "expect": {
+        "ok": {
+          "msg": "title",
+          "pid": 130,
+          "title": "Lanternkeeper"
+        }
+      }
+    },
+    {
+      "id": "encode-title-worked-example",
+      "description": "HUD_TITLE: the page's example.",
+      "section": "hud_title-s2c-0x0d",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "title",
+          "pid": 130,
+          "title": "Lanternkeeper"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0d82000d4c616e7465726e6b6565706572"
+        }
+      }
+    },
+    {
+      "id": "decode-title-none",
+      "description": "No title: length 0.",
+      "section": "hud_title-s2c-0x0d",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0d000000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "title",
+          "pid": 0,
+          "title": null
+        }
+      }
+    },
+    {
+      "id": "encode-title-none",
+      "description": "No title: length 0.",
+      "section": "hud_title-s2c-0x0d",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "title",
+          "pid": 0,
+          "title": null
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0d000000"
+        }
+      }
+    },
+    {
+      "id": "decode-title-longest",
+      "description": "A 32-byte title.",
+      "section": "hud_title-s2c-0x0d",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0dfeff20c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9"
+      },
+      "expect": {
+        "ok": {
+          "msg": "title",
+          "pid": 65534,
+          "title": "éééééééééééééééé"
+        }
+      }
+    },
+    {
+      "id": "encode-title-longest",
+      "description": "A 32-byte title.",
+      "section": "hud_title-s2c-0x0d",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "title",
+          "pid": 65534,
+          "title": "éééééééééééééééé"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0dfeff20c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9"
+        }
+      }
+    },
+    {
+      "id": "decode-title-short",
+      "description": "A HUD_TITLE whose text ends early is truncated.",
+      "section": "hud_title-s2c-0x0d",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0d82000d4c616e7465726e6b65657065"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-title-pid-ffff",
+      "description": "pid 0xFFFF is malformed.",
+      "section": "hud_title-s2c-0x0d",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0dffff0d4c616e7465726e6b6565706572"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-title-33",
+      "description": "A 33-byte title is malformed.",
+      "section": "hud_title-s2c-0x0d",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0d820021616161616161616161616161616161616161616161616161616161616161616161"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-title-empty-string",
+      "description": "Encoding takes no title as null, not an empty string.",
+      "section": "hud_title-s2c-0x0d",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "title",
+          "pid": 1,
+          "title": ""
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-banner-boss",
+      "description": "Since 0.3.0: banner style 3, boss.",
+      "section": "hud_banner-s2c-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0203ffffa00f06564553504552"
+      },
+      "expect": {
+        "ok": {
+          "msg": "banner",
+          "style": "boss",
+          "freq": null,
+          "ms": 4000,
+          "text": "VESPER"
+        }
+      }
+    },
+    {
+      "id": "encode-banner-boss",
+      "description": "Since 0.3.0: banner style 3, boss.",
+      "section": "hud_banner-s2c-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "banner",
+          "style": "boss",
+          "freq": null,
+          "ms": 4000,
+          "text": "VESPER"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0203ffffa00f06564553504552"
+        }
+      }
+    },
+    {
+      "id": "decode-banner-quest",
+      "description": "Since 0.3.0: banner style 4, quest.",
+      "section": "hud_banner-s2c-0x02",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0204ffffb80b0f546865204c616e7465726e2052756e"
+      },
+      "expect": {
+        "ok": {
+          "msg": "banner",
+          "style": "quest",
+          "freq": null,
+          "ms": 3000,
+          "text": "The Lantern Run"
+        }
+      }
+    },
+    {
+      "id": "encode-banner-quest",
+      "description": "Since 0.3.0: banner style 4, quest.",
+      "section": "hud_banner-s2c-0x02",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "banner",
+          "style": "quest",
+          "freq": null,
+          "ms": 3000,
+          "text": "The Lantern Run"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0204ffffb80b0f546865204c616e7465726e2052756e"
+        }
+      }
+    },
+    {
+      "id": "decode-unknown-type-0e",
+      "description": "Type 0x0E is not on this page.",
+      "section": "payload",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e"
+      },
+      "expect": {
+        "error": "unknown_msg"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unknown-type-80",
+      "description": "Type 0x80 is not on this page.",
+      "section": "payload",
+      "op": "decode",
+      "input": {
+        "payload_hex": "800102"
+      },
+      "expect": {
+        "error": "unknown_msg"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unknown-type-82",
+      "description": "Type 0x82 is not on this page.",
+      "section": "payload",
+      "op": "decode",
+      "input": {
+        "payload_hex": "82"
+      },
+      "expect": {
+        "error": "unknown_msg"
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}

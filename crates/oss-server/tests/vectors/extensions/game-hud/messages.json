@@ -731,11 +731,11 @@
     },
     {
       "id": "decode-unknown-type",
-      "description": "Type 0x06 is not on this page.",
+      "description": "Type 0x7F is not on this page.",
       "section": "payload",
       "op": "decode",
       "input": {
-        "payload_hex": "06"
+        "payload_hex": "7f"
       },
       "expect": {
         "error": "unknown_msg"
@@ -1046,12 +1046,12 @@
       ]
     },
     {
-      "id": "decode-banner-style-three",
-      "description": "Style 3 does not exist.",
+      "id": "decode-banner-style-five",
+      "description": "Style 5 does not exist (3 and 4 are defined since 0.3.0).",
       "section": "hud_banner-s2c-0x02",
       "op": "decode",
       "input": {
-        "payload_hex": "0203ffffb80b0148"
+        "payload_hex": "0205ffffb80b0148"
       },
       "expect": {
         "error": "malformed"
