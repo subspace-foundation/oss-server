@@ -370,7 +370,12 @@ async fn arenas(State(st): State<WebState>) -> Result<Response, StatusCode> {
             .filter(|a| super::arenaown::controls::listed_publicly(z, &a.basename))
             .map(|a| ArenaInfo {
                 name: a.name.clone(),
-                players: z.players.in_arena(a.id).count(),
+                // people only: fake players (bots, NPCs) are no population
+                players: z
+                    .players
+                    .in_arena(a.id)
+                    .filter(|p| p.kind != crate::player::ClientKind::Fake)
+                    .count(),
             })
             .collect();
         v.sort_by(|a, b| a.name.cmp(&b.name));
