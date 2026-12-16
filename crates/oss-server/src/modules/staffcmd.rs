@@ -1088,6 +1088,10 @@ fn c_setgroup(zone: &mut Zone, inv: &Invocation<'_>) {
         message(zone, inv.sender, "setgroup: give a group name");
         return;
     };
+    if let Some(why) = owner_group_refusal(zone, group) {
+        message(zone, inv.sender, why);
+        return;
+    }
     let caps = zone.iface::<dyn super::capman::Capabilities>();
     // you need higher_than_<group> to hand out a group, and to touch the target
     let ok = caps.is_some_and(|c| {
@@ -1128,6 +1132,29 @@ fn c_setgroup(zone: &mut Zone, inv: &Invocation<'_>) {
         t,
         &format!("You have been assigned to group {group} by {by}."),
     );
+}
+
+/// Why `?setgroup` won't give `group`, when it is an arena's owner group and the zone runs owned
+/// arenas (the `arenaown` module): those groups come from the ownership book, so one set by hand
+/// would make a player an owner no record names, whom a linked site still shows as staff
+/// (zone-link 0.20.0: a zone SHOULD NOT let staff give them by hand). `?arenaowner` gives an
+/// arena an owner; an owner names their own co-moderators.
+pub fn owner_group_refusal(zone: &Zone, group: &str) -> Option<&'static str> {
+    use super::zonelink::arenas::{COMOD_GROUP, OWNER_GROUP};
+    zone.res.get::<super::arenaown::ArenaOwn>()?;
+    if group.eq_ignore_ascii_case(OWNER_GROUP) {
+        Some(
+            "setgroup: arenaowner comes from the arena's record. \
+             Use ?arenaowner <arena> <player> to give an arena an owner.",
+        )
+    } else if group.eq_ignore_ascii_case(COMOD_GROUP) {
+        Some(
+            "setgroup: arenacomod comes from the arena's record. \
+             The arena's owner names its co-moderators on a linked site.",
+        )
+    } else {
+        None
+    }
 }
 
 fn c_rmgroup(zone: &mut Zone, inv: &Invocation<'_>) {
@@ -1821,7 +1848,7 @@ const COMMANDS: &[(&str, Handler, &str)] = &[
     (
         "setgroup",
         c_setgroup,
-        "Targets: player\nArgs: [-a] [-t] <group>\nSets a player's group (-a global, -t temporary).",
+        "Targets: player\nArgs: [-a] [-t] <group>\nSets a player's group (-a global, -t temporary). Where arenas are owned, arenaowner and arenacomod come from the arenas' records: use ?arenaowner.",
     ),
     (
         "rmgroup",

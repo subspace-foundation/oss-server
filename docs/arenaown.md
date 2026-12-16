@@ -130,9 +130,12 @@ arena named, say, `duel2v2`, rename its folder to a requestable name while
 nobody is in it, then adopt it. Staff there who are not the owner stay
 staff, and keep what their staff group gives them.
 
-Giving someone the `arenaowner` or `arenacomod` group by hand in
-`staff.conf` (or with `?setgroup`) makes no record, so a site still shows
-the arena as having no owner; use `?arenaowner` instead.
+`?setgroup` refuses `arenaowner` and `arenacomod` (permanent or `-t`)
+wherever the zone runs this module, and says to use `?arenaowner`: those
+groups come from the records, and one given by hand would make a player
+an owner no record names, whom a site still shows as staff. An owner
+names their own co-moderators. A line for either group typed into
+`staff.conf` makes no record either; use `?arenaowner` instead.
 
 The owner's group applies only while the record is active, and only in that
 arena. A line for the owner in that arena's section of `conf/staff.conf`
