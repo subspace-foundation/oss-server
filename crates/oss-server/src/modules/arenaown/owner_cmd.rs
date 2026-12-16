@@ -1,5 +1,5 @@
 //! `?arenaowner <arena> <player>`: staff give an arena an owner in game
-//! (oss-server#333, zone-link 0.20.0).
+//! (oss-server#333, zone-link 0.20.1).
 //!
 //! For an arena with an owner's record it is the site's `transfer_arena`;
 //! for one without (an arena from the zone's own configuration) it is
@@ -58,9 +58,10 @@ pub fn reply_line(op: &str, arena: &str, to: &str, res: &Frame) -> String {
         return match e.code.as_str() {
             "not_found" => format!("There is no arena called {arena}."),
             "forbidden" => "Only staff with zonelink_arenas may give arenas owners.".to_owned(),
-            "name_refused" => {
-                format!("{arena} is a public or reserved arena: it can't have an owner.")
-            }
+            "name_refused" => format!(
+                "{arena} can't have an owner: it is public or reserved, or its name isn't one \
+                 players could ask for (rename its folder first)."
+            ),
             "wrong_state" if op == "transfer_arena" => {
                 format!(
                     "{arena} can't go to {to} now: it is waiting for a decision, or is theirs already."
