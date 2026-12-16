@@ -403,7 +403,7 @@ fn one_spectating_bot_per_occupied_arena_that_leaves_with_the_last_player() {
 #[test]
 fn nobody_logs_in_with_the_bots_name() {
     let mut t = T::new(Some("KeyFile = conf/assistant.key"));
-    // a name keeps one trailing space, which looks the same
+    // spaces around the name are trimmed at login, so these are all its name
     for name in [
         "Assistant",
         "assistant",

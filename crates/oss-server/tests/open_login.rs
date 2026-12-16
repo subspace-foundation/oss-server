@@ -580,9 +580,10 @@ fn register_unknown_survives_a_restart() {
     assert!(auth_code::is_ok(h.login("keeper", "first").1));
     // The look-alike that used to take the account over at the next start:
     // "Keeper " would be appended as `users:Keeper  = ...`, and the parser
-    // trims the key back to "keeper", replacing its password.
-    assert_eq!(h.login("Keeper ", "evil").1, auth_code::BAD_NAME);
-    assert_eq!(h.login("keeper ", "evil").1, auth_code::BAD_NAME);
+    // trims the key back to "keeper", replacing its password. Its trailing
+    // space is gone at login now, so it is "keeper", with the wrong password.
+    assert_eq!(h.login("Keeper ", "evil").1, auth_code::BAD_PASSWORD);
+    assert_eq!(h.login("keeper ", "evil").1, auth_code::BAD_PASSWORD);
     drop(h);
     let text = std::fs::read_to_string(dir.join("conf/passwd.conf")).expect("read");
     assert!(
@@ -602,19 +603,23 @@ fn user_entry(h: &mut H, name: &str) -> Option<String> {
     f.get("users", name).map(str::to_owned)
 }
 
-/// A name ending in a space is refused, not registered, and does not touch
-/// the entry of the name it looks like.
+/// A name ending in a space is the name without it: it needs that name's
+/// password, never gets an entry of its own, and does not touch the entry of
+/// the name it looks like.
 #[test]
-fn register_unknown_refuses_a_trailing_space() {
+fn register_unknown_trims_a_trailing_space() {
     let mut h = H::new(OPEN);
     assert!(auth_code::is_ok(h.login("boss", "mine").1));
     let before = user_entry(&mut h, "boss");
-    assert_eq!(h.login("boss ", "other").1, auth_code::BAD_NAME);
-    assert_eq!(h.login("BOSS ", "other").1, auth_code::BAD_NAME);
-    assert_eq!(h.login("fresh ", "other").1, auth_code::BAD_NAME);
+    assert_eq!(h.login("boss ", "other").1, auth_code::BAD_PASSWORD);
+    assert_eq!(h.login("BOSS  ", "other").1, auth_code::BAD_PASSWORD);
+    assert!(auth_code::is_ok(h.login("boss ", "mine").1));
     assert_eq!(user_entry(&mut h, "boss"), before);
+    // a new name with a trailing space is registered without it
+    assert!(auth_code::is_ok(h.login("fresh ", "other").1));
     assert_eq!(user_entry(&mut h, "fresh "), None);
-    assert_eq!(user_entry(&mut h, "fresh"), None);
+    assert!(user_entry(&mut h, "fresh").is_some());
+    assert_eq!(h.login("fresh", "wrong").1, auth_code::BAD_PASSWORD);
 }
 
 /// An empty password would protect nothing, so it is refused.

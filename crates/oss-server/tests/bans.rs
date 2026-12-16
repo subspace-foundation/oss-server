@@ -197,6 +197,7 @@ fn bans_follow_name_machine_and_key() {
     assert!(h.gone(carol));
     // by name (any case), by machine, by key: each is enough
     assert_eq!(h.login("CAROL", 1, None).1, auth_code::LOCKED_OUT);
+    assert_eq!(h.login("carol ", 1, None).1, auth_code::LOCKED_OUT);
     assert_eq!(h.login("other", 777, None).1, auth_code::LOCKED_OUT);
     assert_eq!(h.login("fresh", 4242, Some(key)).1, auth_code::LOCKED_OUT);
     assert_eq!(h.login("fresh", 4242, Some([1; 32])).1, auth_code::OK);
