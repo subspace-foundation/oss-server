@@ -1,7 +1,8 @@
-//! The `npc` module, part one: NPC packs from `[Npc] Packs`, spawn lines,
-//! fake players for bodies and emitters with positions, `SHIP_VISUAL` for an
-//! NPC's radius, reserved ships, the staff commands, teardown and unload.
-//! Every name, pack and map here is invented for the test.
+//! The `npc` module: NPC packs from `[Npc] Packs`, spawn lines, fake players
+//! for bodies and emitters with positions, `SHIP_VISUAL` for an NPC's radius,
+//! reserved ships, the staff commands, teardown and unload; and the combat
+//! outputs: weapons, kills, bounty and messages. Every name, pack and map
+//! here is invented for the test.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -41,6 +42,46 @@ look = { sheet = \"art/warden.png\", sprite = \"warden\", radius = 40 }\n\
 const LOST: &str = "format = 1\nid = \"lost\"\nname = \"Lost\"\nattitude = \"neutral\"\n\
 [stats]\nhp = 0\nship = 12\n\
 [behaviour]\ninitial = \"w\"\nstates = [ { id = \"w\", kind = \"wander\", region = \"nowhere\" } ]\n";
+
+/// A hostile drone: wanders, aggroes, chases and fires, flees when hurt,
+/// and goes home on its leash.
+const HUNTER: &str = "format = 1\nid = \"hunter\"\nname = \"Hunter\"\nattitude = \"hostile\"\n\
+classic_hp_bounty = true\n\
+[stats]\nhp = 100\nship = 1\nspeed = 600\nposition_hz = 20\n\
+[behaviour]\ninitial = \"w\"\naggro_radius = 400\nleash = { radius = 1200 }\n\
+states = [\n\
+  { id = \"w\", kind = \"wander\", region = \"field\" },\n\
+  { id = \"fight\", kind = \"chase\", keep = [100, 300] },\n\
+  { id = \"run\", kind = \"flee\" },\n\
+  { id = \"home\", kind = \"return\", heal = true },\n\
+]\n\
+on = [\n\
+  { from = \"w\", when = \"aggro\", to = \"fight\" },\n\
+  { from = \"*\", when = \"hp < 0.3\", to = \"run\" },\n\
+  { from = \"*\", when = \"leash\", to = \"home\" },\n\
+  { from = \"home\", when = \"home_reached\", to = \"w\" },\n\
+]\n\
+[dialogue]\nbarks = [ { when = \"aggro\", lines = [\"Got you.\"] } ]\n\
+[[skill]]\nid = \"shoot\"\ncooldown_ms = 500\nsteps = [\n\
+  { at_ms = 0, do = \"say\", text = \"Hunt!\", to = \"arena\" },\n\
+  { at_ms = 0, do = \"emit\", pattern = \"aimed\", target = \"top_threat\", weapon = \"bullet\", level = 2 },\n\
+]\n";
+
+/// An idle hostile of the social group `pack`.
+const PUP: &str = "format = 1\nid = \"pup\"\nname = \"Pup\"\nattitude = \"hostile\"\n\
+[stats]\nhp = 100\nship = 2\nspeed = 300\n\
+[behaviour]\ninitial = \"i\"\naggro_radius = 300\nsocial = { group = \"pack\", radius = 600 }\n\
+states = [ { id = \"i\", kind = \"idle\" } ]\n";
+
+/// A sprayer: a ring of 40 every 100 ms from a hidden emitter that stands
+/// in a region, and mines around itself from its body.
+const SPRAY: &str = "format = 1\nid = \"spray\"\nname = \"Spray\"\nattitude = \"hostile\"\n\
+[stats]\nhp = 1000\nship = 4\n\
+[behaviour]\ninitial = \"i\"\naggro_radius = 600\nstates = [ { id = \"i\", kind = \"idle\" } ]\n\
+[[emitter]]\nid = \"vent\"\nship = 6\nat = \"vent\"\n\
+[[skill]]\nid = \"ring\"\nemitters = [\"vent\"]\nsteps = [\n\
+  { at_ms = 0, do = \"emit\", pattern = \"ring\", count = 40, shots = 1000, every_ms = 100 },\n\
+]\n";
 
 const GROUPS: &str = "[default]\ncmd_npc = 1\ncmd_npcstatus = 1\n\
 [smod]\ncmd_npc = 1\ncmd_npcstatus = 1\nmanagenpcs\n";
@@ -113,7 +154,7 @@ fn zone(npc: &str, broken: bool, global: &str) -> TempDir {
         ("arenas/(default)/arena.conf".into(), arena.into_bytes()),
         (
             "maps/npc-test.lvl".into(),
-            level_with(&[("field", 500..520, 500..520)]),
+            level_with(&[("field", 500..520, 500..520), ("vent", 600..601, 500..501)]),
         ),
         (
             "packs/test.npcs/server/npcs/drone.npc.toml".into(),
@@ -122,6 +163,18 @@ fn zone(npc: &str, broken: bool, global: &str) -> TempDir {
         (
             "packs/test.npcs/server/npcs/warden.npc.toml".into(),
             WARDEN.as_bytes().to_vec(),
+        ),
+        (
+            "packs/test.npcs/server/npcs/hunter.npc.toml".into(),
+            HUNTER.as_bytes().to_vec(),
+        ),
+        (
+            "packs/test.npcs/server/npcs/pup.npc.toml".into(),
+            PUP.as_bytes().to_vec(),
+        ),
+        (
+            "packs/test.npcs/server/npcs/spray.npc.toml".into(),
+            SPRAY.as_bytes().to_vec(),
         ),
     ];
     if broken {
@@ -776,4 +829,324 @@ fn a_config_change_applies_position_hz_at_once_and_rebuilds_for_engine_limits() 
     );
     assert_eq!(npc::alive(&h.zone, Some(a)), 1);
     assert_eq!(h.fakes_named("Warden").len(), 1);
+}
+
+/// One NPC as the engine sees it.
+#[derive(Debug, Clone, PartialEq)]
+struct Seen {
+    npc: usize,
+    id: String,
+    state: String,
+    hp: i64,
+    x: i64,
+    y: i64,
+    target: Option<i64>,
+}
+
+impl H {
+    /// The arena's NPCs, living or not, as the engine sees them.
+    fn npcs(&self) -> Vec<Seen> {
+        let a = self.arena();
+        npc::with(&self.zone, |n| {
+            n.arenas.get(&a).map(|st| {
+                st.world
+                    .summary()
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|x| x["alive"].as_bool() == Some(true))
+                    .map(|x| Seen {
+                        npc: x["npc"].as_u64().unwrap_or(0) as usize,
+                        id: x["id"].as_str().unwrap_or("").to_owned(),
+                        state: x["state"].as_str().unwrap_or("").to_owned(),
+                        hp: x["hp"].as_i64().unwrap_or(0),
+                        x: x["x"].as_i64().unwrap_or(0),
+                        y: x["y"].as_i64().unwrap_or(0),
+                        target: x["target"].as_i64(),
+                    })
+                    .collect()
+            })
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    fn npc(&self, id: &str) -> Seen {
+        let all: Vec<Seen> = self.npcs().into_iter().filter(|n| n.id == id).collect();
+        assert_eq!(all.len(), 1, "one living {id}: {all:?}");
+        all[0].clone()
+    }
+
+    /// A player's shot hitting NPC `n`, as the weapon tap will report it.
+    fn hit(&mut self, n: usize, p: PlayerId, damage: i64) {
+        let a = self.arena();
+        npc::with(&self.zone, |w| {
+            w.arenas.get_mut(&a).expect("a world").world.hit(
+                n,
+                i64::from(p.0),
+                None,
+                "bullet",
+                damage,
+            )
+        })
+        .expect("loaded");
+    }
+
+    /// Ticks `n` times with `p` held at (`x`, `y`), keeping what was sent to
+    /// `p`.
+    fn hold(
+        &mut self,
+        p: PlayerId,
+        x: i16,
+        y: i16,
+        n: u64,
+    ) -> Vec<(Vec<u8>, oss_server::net::SendFlags)> {
+        let mut seen = Vec::new();
+        for _ in 0..n {
+            self.move_to(p, x, y);
+            self.tick(1);
+            seen.extend(self.lo.take(p));
+        }
+        seen
+    }
+}
+
+fn dist(a: (i64, i64), b: (i64, i64)) -> i64 {
+    let (dx, dy) = (a.0 - b.0, a.1 - b.1);
+    ((dx * dx + dy * dy) as f64).sqrt() as i64
+}
+
+/// The weapon packets of player `t` in what was sent: (x, y, weapon type, level).
+fn weapons(pkts: &[(Vec<u8>, oss_server::net::SendFlags)], t: PlayerId) -> Vec<(i16, i16, u8, u8)> {
+    pkts.iter()
+        .filter(|(d, _)| d[0] == s2c::kind::WEAPON)
+        .map(|(d, _)| S2CWeapon::decode(d).expect("weapon"))
+        .filter(|w| w.player_id == t.0 && w.weapon.kind() != 0)
+        .map(|w| (w.x, w.y, w.weapon.kind(), w.weapon.level()))
+        .collect()
+}
+
+/// Chat lines (sound, text) in what was sent.
+fn chats(pkts: &[(Vec<u8>, oss_server::net::SendFlags)]) -> Vec<(u8, String)> {
+    pkts.iter()
+        .filter(|(d, _)| d.first() == Some(&s2c::kind::CHAT))
+        .map(|(d, _)| {
+            let c = S2CChat::decode(d).expect("chat").0;
+            (c.sound, String::from_utf8_lossy(&c.text).into_owned())
+        })
+        .collect()
+}
+
+/// The kill packets (killer, killed) in what was sent.
+fn kills(pkts: &[(Vec<u8>, oss_server::net::SendFlags)]) -> Vec<(i16, i16)> {
+    pkts.iter()
+        .filter(|(d, _)| d.first() == Some(&s2c::kind::KILL))
+        .map(|(d, _)| {
+            let k = s2c::Kill::decode(d).expect("kill");
+            (k.killer, k.killed)
+        })
+        .collect()
+}
+
+#[test]
+fn a_wandering_drone_aggroes_chases_fires_and_flees() {
+    let mut h = H::new("Packs = packs/test.npcs\nSpawn1 = hunter 8000 8160\n");
+    let pilot = h.join("pilot", 0, false);
+    let hunter = h.one("Hunter");
+    // out of its aggro radius, it wanders
+    h.hold(pilot, 9000, 8160, 50);
+    assert_eq!(h.npc("hunter").state, "w");
+    // within 400 px: it takes the pilot and closes to its keep range
+    let seen = h.hold(pilot, 8400, 8160, 300);
+    let n = h.npc("hunter");
+    assert_eq!(
+        (n.state.as_str(), n.target),
+        ("fight", Some(i64::from(pilot.0)))
+    );
+    assert!(dist((n.x, n.y), (8400, 8160)) <= 310, "it chased: {n:?}");
+    // and fires level-2 bullets at it, from its body
+    let shots = weapons(&seen, hunter);
+    assert!(shots.len() >= 4, "{shots:?}");
+    assert!(
+        shots
+            .iter()
+            .all(|&(_, _, kind, level)| kind == 1 && level == 1),
+        "{shots:?}"
+    );
+    // hurt below 30 % it flees
+    h.hit(n.npc, pilot, 75);
+    h.hold(pilot, 8400, 8160, 5);
+    let before = dist((h.npc("hunter").x, h.npc("hunter").y), (8400, 8160));
+    h.hold(pilot, 8400, 8160, 100);
+    let n = h.npc("hunter");
+    assert_eq!(n.state, "run");
+    assert!(
+        dist((n.x, n.y), (8400, 8160)) > before + 200,
+        "it fled: {n:?} from {before}"
+    );
+}
+
+#[test]
+fn social_aggro_pulls_its_group() {
+    let mut h = H::new(
+        "Packs = packs/test.npcs\nSpawn1 = pup 8000 8000\nSpawn2 = pup 8500 8000\nSpawn3 = pup 9300 8000\n",
+    );
+    let pilot = h.join("pilot", 0, false);
+    h.hold(pilot, 8100, 8000, 20);
+    let pid = Some(i64::from(pilot.0));
+    let by_x = |h: &H| {
+        let mut v = h.npcs();
+        v.sort_by_key(|n| n.x);
+        v.into_iter().map(|n| n.target).collect::<Vec<_>>()
+    };
+    // the nearest took aggro; the second, 500 px off and out of its own
+    // radius, was pulled; the third, 1300 px off, was not
+    assert_eq!(by_x(&h), vec![pid, pid, None]);
+}
+
+#[test]
+fn leash_returns_it_home_and_heals_it() {
+    let mut h = H::new("Packs = packs/test.npcs\nSpawn1 = hunter 8000 8160\n");
+    let pilot = h.join("pilot", 0, false);
+    h.hold(pilot, 8300, 8160, 100);
+    let n = h.npc("hunter");
+    assert_eq!(n.state, "fight");
+    h.hit(n.npc, pilot, 40);
+    h.tick(2);
+    assert_eq!(h.npc("hunter").hp, 60);
+    // lead it away: it follows past its 1200 px leash, then turns home
+    let mut states = Vec::new();
+    for x in (8300..10_000).step_by(5) {
+        h.hold(pilot, x as i16, 8160, 1);
+        states.push(h.npc("hunter").state);
+    }
+    assert!(states.iter().any(|s| s == "home"), "it was leashed");
+    h.hold(pilot, 10_000, 8160, 600);
+    let n = h.npc("hunter");
+    assert_eq!(n.hp, 100, "healed: {n:?}");
+    assert!(dist((n.x, n.y), (8000, 8160)) < 400, "home: {n:?}");
+}
+
+#[test]
+fn the_emit_budgets_drop_and_count_the_excess() {
+    let mut h = H::new("Packs = packs/test.npcs\nSpawn1 = spray 8160 8160\nEmitsPerNpc = 50\n");
+    let staffer = h.join("staffer", 0, false);
+    let vent = h.one("Spray·vent");
+    // two seconds in its aggro radius, near enough to see the vent's shots
+    let seen = h.hold(staffer, 8600, 8100, 200);
+    let shots = weapons(&seen, vent);
+    // 50 a second (200 ticks touch three of the engine's seconds), each
+    // from the vent's region, not the body
+    assert!((80..=150).contains(&shots.len()), "{}", shots.len());
+    assert!(
+        shots
+            .iter()
+            .all(|&(x, y, _, _)| (9600..9616).contains(&x) && (8000..8016).contains(&y)),
+        "{:?}",
+        &shots[..3]
+    );
+    // between emits the vent stands where it last fired from
+    let (x, y, _) = *positions(&seen, vent).last().expect("the vent's positions");
+    assert!(
+        (9600..9616).contains(&x) && (8000..8016).contains(&y),
+        "{x} {y}"
+    );
+    let said = h.command(staffer, "?npcstatus");
+    let line = said
+        .iter()
+        .find(|l| l.starts_with("Emits "))
+        .unwrap_or_else(|| panic!("{said:?}"));
+    // every ring is 40; what was not sent was dropped and counted
+    let nums: Vec<u64> = line
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|w| w.parse().ok())
+        .collect();
+    let (emits, sent, dropped) = (nums[0], nums[1], nums[2]);
+    assert!(sent >= shots.len() as u64, "{line}");
+    assert!(dropped > sent, "{line}");
+    assert_eq!(sent + dropped, emits * 40, "{line}");
+}
+
+#[test]
+fn a_classic_client_sees_npc_weapons_kills_bounty_and_messages() {
+    let mut h = H::new("Packs = packs/test.npcs\nSpawn1 = hunter 8000 8160\n");
+    let a = h.join("ace", 0, false);
+    let b = h.join("bee", 0, false);
+    let hunter = h.one("Hunter");
+    let mut seen = Vec::new();
+    for _ in 0..200 {
+        h.move_to(b, 8350, 8200);
+        seen.extend(h.hold(a, 8300, 8160, 1));
+    }
+    // a bark to those near, without a sound; its skill's arena message, with one
+    let said = chats(&seen);
+    assert!(
+        said.contains(&(0, "Hunter: Got you.".to_string())),
+        "{said:?}"
+    );
+    assert!(said.contains(&(1, "Hunter: Hunt!".to_string())), "{said:?}");
+    assert!(!weapons(&seen, hunter).is_empty());
+    // its bounty is its health in percent
+    let n = h.npc("hunter");
+    h.hit(n.npc, b, 10);
+    h.hit(n.npc, a, 55);
+    let seen = h.hold(a, 8300, 8160, 20);
+    let bounties: Vec<u8> = seen
+        .iter()
+        .filter(|(d, _)| d[0] == s2c::kind::POSITION)
+        .map(|(d, _)| S2CPosition::decode(d).expect("position"))
+        .filter(|p| u16::from(p.player_id) == hunter.0)
+        .map(|p| p.bounty)
+        .collect();
+    assert_eq!(bounties.last(), Some(&35), "{bounties:?}");
+    // bee lands the killing hit (40 in all), but ace did the most damage
+    // (55): ace's kill
+    h.hit(n.npc, b, 35);
+    let seen = h.hold(a, 8300, 8160, 3);
+    assert_eq!(kills(&seen), vec![(a.0 as i16, hunter.0 as i16)]);
+    assert!(h.fakes_named("Hunter").is_empty());
+}
+
+#[test]
+fn a_staff_kill_sends_no_kill_packet() {
+    let mut h = H::new("Packs = packs/test.npcs\nSpawn1 = hunter 8000 8160\n");
+    let staffer = h.join("staffer", 0, false);
+    h.hold(staffer, 8300, 8160, 50);
+    let n = h.npc("hunter");
+    h.hit(n.npc, staffer, 20);
+    h.tick(2);
+    let mut buf = Vec::new();
+    c2s::C2SChat(ChatBody {
+        kind: chat_type::PUBLIC,
+        sound: 0,
+        pid: 0,
+        text: format!("?npc kill {}", n.npc).into_bytes(),
+    })
+    .encode(&mut buf);
+    h.send(staffer, &buf);
+    let seen = h.hold(staffer, 8300, 8160, 3);
+    assert!(kills(&seen).is_empty());
+    assert!(h.fakes_named("Hunter").is_empty());
+}
+
+#[test]
+fn a_player_killed_is_dead_to_npcs_until_they_respawn() {
+    let mut h = H::new("Packs = packs/test.npcs\nSpawn1 = hunter 8000 8160\n");
+    let pilot = h.join("pilot", 0, false);
+    let hunter = h.one("Hunter");
+    h.hold(pilot, 8300, 8160, 100);
+    assert_eq!(h.npc("hunter").target, Some(i64::from(pilot.0)));
+    // the hunter's shot kills the pilot (as the pilot's client reports it)
+    let mut buf = Vec::new();
+    oss_proto::c2s::Death {
+        killer: hunter.0 as i16,
+        bounty: 0,
+    }
+    .encode(&mut buf);
+    h.send(pilot, &buf);
+    h.hold(pilot, 8300, 8160, 5);
+    assert_eq!(h.npc("hunter").target, None, "the dead leave its table");
+    // back after Kill:EnterDelay (100 ticks), it is taken again
+    h.hold(pilot, 8300, 8160, 120);
+    assert_eq!(h.npc("hunter").target, Some(i64::from(pilot.0)));
 }
