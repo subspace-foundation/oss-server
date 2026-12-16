@@ -178,8 +178,9 @@ pub trait Auth: Send + Sync {
     fn authenticate(&self, zone: &mut Zone, player: PlayerId, login: &LoginRequest);
 }
 
-/// How [`ReservedNames`] holds a name: trimmed (a name keeps one trailing
-/// space, which no one sees) and in lower case.
+/// How [`ReservedNames`] holds a name: trimmed and in lower case. A login
+/// name is already trimmed when it gets here; the trim is for a name a
+/// module reserves.
 pub fn reserved_key(name: &str) -> String {
     name.trim().to_ascii_lowercase()
 }
@@ -473,13 +474,15 @@ fn truncate(s: &str, max_bytes: usize) -> String {
     s.chars().take(max_bytes).collect()
 }
 
-/// ASSS name sanitising: printable ASCII except `:`, runs of spaces
-/// collapsed, leading spaces removed.
+/// Login name sanitising: printable ASCII except `:`, runs of spaces
+/// collapsed, leading and trailing spaces removed.
 ///
-/// That is what ASSS's loop does, not quite what its comment says: the
-/// comment promises trailing spaces go too, but a single trailing space
-/// survives, and so it does here. Every byte outside 32 to 126 is dropped,
-/// so a Latin-1 letter such as `é` is lost rather than kept.
+/// ASSS's loop keeps one trailing space, though its comment promises to drop
+/// it, so `Nova ` there is a different player from `Nova` who looks the same
+/// in every list and chat line. SubspaceServer (`CleanupPlayerName`) trims
+/// the end, and so does this: `Nova ` logs in as `Nova`, through the same
+/// authentication and duplicate-name check. Every byte outside 32 to 126 is
+/// dropped, so a Latin-1 letter such as `é` is lost rather than kept.
 fn clean_name(raw: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(raw.len());
     let mut last = b' ';
@@ -491,6 +494,9 @@ fn clean_name(raw: &[u8]) -> Vec<u8> {
             out.push(c);
             last = c;
         }
+    }
+    if out.last() == Some(&b' ') {
+        out.pop();
     }
     out
 }
@@ -1126,12 +1132,18 @@ mod tests {
     }
 
     #[test]
-    fn names_are_cleaned_like_asss() {
+    fn names_are_cleaned() {
         assert_eq!(
             clean_name(b"  Bob   the:Builder\x01"),
             b"Bob theBuilder".to_vec()
         );
-        assert_eq!(clean_name(b"trailing "), b"trailing ".to_vec());
+        // no trailing space survives, however many there were
+        assert_eq!(clean_name(b"trailing "), b"trailing".to_vec());
+        assert_eq!(clean_name(b"Nova  "), b"Nova".to_vec());
+        assert_eq!(clean_name(b" Nova"), b"Nova".to_vec());
+        assert_eq!(clean_name(b"Nova \x01"), b"Nova".to_vec());
+        assert_eq!(clean_name(b"   "), Vec::<u8>::new());
+        assert_eq!(reserved_key(" Assistant "), "assistant");
         assert_eq!(clean_name(b"\x80\x90"), Vec::<u8>::new());
         assert_eq!(cstr(b"abc\0def", 19), b"abc");
         assert_eq!(cstr(&[b'x'; 30], 19).len(), 19);
