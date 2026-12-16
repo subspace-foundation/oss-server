@@ -62,10 +62,12 @@ How names are found:
   two words matches however it is spaced;
 - then text that could still hide a name is refused outright, and nothing is sent:
   - invisible format characters (zero-width spaces and joiners, the soft hyphen,
-    direction marks);
+    direction marks) and every other default-ignorable code point;
+  - unassigned and private-use code points, and control characters other than tab
+    and line breaks;
   - combining or enclosing marks left after folding;
   - blank fillers (the Hangul fillers, the blank braille pattern, the object
-    replacement character);
+    replacement character, the null notehead);
   - any space other than a plain space, tab or line break;
   - letter blocks that folding leaves alone: small capitals (`ɴᴏᴠᴀ`), IPA and phonetic
     letters, and squared or negative-circled letters and regional indicators
@@ -86,6 +88,10 @@ What it does not catch:
   longer word (`nova` in `novak`) is left alone on purpose;
 - a name misspelled or abbreviated, or written with spaces or visible symbols between
   its letters (`N o v a`, `N.o.v.a`).
+
+The table of those code points (`hiding.rs`) is made from the Unicode 17
+character data by `tools/gen-assistant-hiding.py`, whose `--check` says whether the
+file still matches it.
 
 So the assistant should not be told anything that must stay private, and owners are
 asked in `help` not to type players' names. Requests ask the provider not to store

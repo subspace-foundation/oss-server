@@ -9,7 +9,8 @@
 //!   two words matches however it is spaced.
 //!
 //! Then text that could still hide a name is refused outright, and the
-//! caller sends nothing: format characters, combining and
+//! caller sends nothing: format characters, unassigned, private-use and
+//! control code points, default ignorables, combining and
 //! enclosing marks left after NFKC, blank fillers, any other kind of space,
 //! and letter blocks NFKC leaves alone (small capitals, phonetic letters,
 //! squared and negative-circled letters, regional indicators).
@@ -58,9 +59,16 @@ const LOOKALIKE_BLOCKS: &[(char, char)] = &[
 ];
 
 /// Characters that show as nothing or as a blank: the Hangul and halfwidth
-/// fillers, the blank braille pattern, and the object replacement character.
+/// fillers, the blank braille pattern, the object replacement character and
+/// the null notehead.
 const BLANKS: &[char] = &[
-    '\u{115F}', '\u{1160}', '\u{3164}', '\u{FFA0}', '\u{2800}', '\u{FFFC}',
+    '\u{115F}',
+    '\u{1160}',
+    '\u{3164}',
+    '\u{FFA0}',
+    '\u{2800}',
+    '\u{FFFC}',
+    '\u{1D159}',
 ];
 
 /// Scrubbing could not be done safely: a name may still be in the text.
@@ -119,8 +127,9 @@ fn fold(text: &str) -> Result<String, Unsafe> {
     Ok(spaces(&text))
 }
 
-/// Characters that could hide a name after NFKC: format characters and
-/// combining or enclosing marks ([`hides`]), [`BLANKS`], every space but a
+/// Characters that could hide a name after NFKC: format characters,
+/// combining or enclosing marks, unassigned and private-use code points,
+/// controls but tab and line breaks, and default ignorables ([`hides`]), [`BLANKS`], every space but a
 /// plain one, a tab or a line break, and [`LOOKALIKE_BLOCKS`].
 fn refused(c: char) -> bool {
     hides(c)
@@ -307,9 +316,59 @@ mod tests {
     #[test]
     fn blank_fillers_refuse() {
         for blank in [
-            '\u{3164}', '\u{115F}', '\u{1160}', '\u{FFA0}', '\u{2800}', '\u{FFFC}',
+            '\u{1D159}',
+            '\u{3164}',
+            '\u{115F}',
+            '\u{1160}',
+            '\u{FFA0}',
+            '\u{2800}',
+            '\u{FFFC}',
         ] {
             refuses(&format!("slow No{blank}va down"), &["Nova"]);
+        }
+    }
+
+    #[test]
+    fn unassigned_code_points_refuse() {
+        for c in [
+            '\u{2065}',
+            '\u{FFF0}',
+            '\u{FFF8}',
+            '\u{378}',
+            '\u{FFFE}',
+            '\u{E0FFF}',
+        ] {
+            refuses(&format!("slow No{c}va down"), &["Nova"]);
+        }
+    }
+
+    #[test]
+    fn private_use_refuses() {
+        for c in ['\u{E000}', '\u{F8FF}', '\u{F0000}', '\u{10FFFD}'] {
+            refuses(&format!("slow No{c}va down"), &["Nova"]);
+        }
+    }
+
+    #[test]
+    fn controls_but_tab_and_line_breaks_refuse() {
+        for c in ['\0', '\u{1}', '\u{1B}', '\u{7F}', '\u{80}', '\u{9F}'] {
+            refuses(&format!("slow No{c}va down"), &["Nova"]);
+        }
+        assert_eq!(ok("slow\tNova\r\ndown", &["Nova"]), "slow [pilot] down");
+    }
+
+    #[test]
+    fn default_ignorables_refuse() {
+        // the reserved default ignorables (the rest are format characters,
+        // marks or the fillers, refused above)
+        for c in [
+            '\u{2065}',
+            '\u{FFF0}',
+            '\u{E0000}',
+            '\u{E0080}',
+            '\u{E01F0}',
+        ] {
+            refuses(&format!("slow No{c}va down"), &["Nova"]);
         }
     }
 
