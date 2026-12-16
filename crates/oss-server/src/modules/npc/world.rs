@@ -4,9 +4,12 @@
 //! A world is built only for an arena with `[Npc] Packs`, when the arena is
 //! created (with its `[Npc] SpawnN` NPCs) or when staff spawn an NPC into it.
 //! Each tick the arena's players are passed in, the world steps, and its
-//! events are acted on: `spawn` makes the NPC's fake players, `death` ends
-//! them, `pos` moves them. Combat inputs and outputs come later. A world
+//! events are acted on: `spawn` makes the NPC's fake players, `pos` moves
+//! them, `emit` fires from them, `death` sends its kill and ends them, and
+//! `say`, `bark` and `encounter` send their messages ([`outputs`]). A world
 //! with no NPC for [`TEARDOWN_TICKS`] is dropped.
+//!
+//! [`outputs`]: super::outputs
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -21,6 +24,7 @@ use crate::time::Ticks;
 use crate::zone::Zone;
 
 use super::limits::{self, Limits, TEARDOWN_TICKS};
+use super::outputs::{self, EmitCounts};
 use super::players::{self, NpcDef, NpcFakes};
 
 /// One arena's NPC world.
@@ -41,6 +45,10 @@ pub struct ArenaNpcs {
     pub players: BTreeSet<i64>,
     /// When the world last had no NPC, if it has none now.
     pub empty_since: Option<Ticks>,
+    /// Each living NPC's damage taken, by player pid.
+    pub damage: BTreeMap<usize, BTreeMap<i64, i64>>,
+    /// Its emits so far.
+    pub emits: EmitCounts,
 }
 
 impl ArenaNpcs {
@@ -204,6 +212,8 @@ pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
         t: 0,
         players: BTreeSet::new(),
         empty_since: None,
+        damage: BTreeMap::new(),
+        emits: EmitCounts::default(),
     })
 }
 
@@ -219,7 +229,8 @@ pub fn params(pairs: &[(String, String)]) -> BTreeMap<String, Value> {
 }
 
 /// Passes the arena's players to the world: real players present in it,
-/// alive when in a ship. Players gone since the last step are removed.
+/// alive when in a ship and not dead ([`super::is_dead`]). Players gone
+/// since the last step are removed.
 fn feed_players(zone: &Zone, arena: ArenaId, st: &mut ArenaNpcs) {
     let mut now = BTreeSet::new();
     for p in zone.players.in_arena(arena) {
@@ -237,7 +248,7 @@ fn feed_players(zone: &Zone, arena: ArenaId, st: &mut ArenaNpcs) {
                 ship: i64::from(p.ship.0.min(7)) + 1,
                 freq: i64::from(p.freq),
                 level: 1,
-                alive: !p.ship.is_spec(),
+                alive: !p.ship.is_spec() && !super::is_dead(zone, p.id),
                 present: true,
             },
         );
@@ -273,9 +284,37 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
                 fakes_elsewhere,
             ),
             ("death", Some(n)) => {
+                let tally = st.damage.remove(&n);
                 if let Some(f) = st.fakes.remove(&n) {
+                    let to =
+                        outputs::credit(zone, arena, tally.as_ref(), ev.get("killer").as_int());
+                    outputs::kill(zone, &f, to);
                     players::end(zone, &f);
                 }
+            }
+            ("hit", Some(_)) => outputs::hit(&mut st.damage, &ev),
+            ("emit", Some(n)) => {
+                if let Some(f) = st.fakes.get_mut(&n) {
+                    outputs::emit(zone, f, &ev, &mut st.emits);
+                } else {
+                    st.emits.dropped += ev
+                        .get("dropped")
+                        .as_int()
+                        .and_then(|d| u64::try_from(d).ok())
+                        .unwrap_or(0);
+                }
+            }
+            ("say" | "bark" | "encounter", Some(n)) => {
+                let name = st
+                    .world
+                    .summary()
+                    .as_array()
+                    .and_then(|a| a.iter().find(|x| x["npc"].as_u64() == Some(n as u64)))
+                    .and_then(|x| x["id"].as_str().map(str::to_owned))
+                    .and_then(|id| st.defs.get(&id).map(|d| d.name.clone()))
+                    .unwrap_or_default();
+                let at = st.fakes.get(&n).and_then(NpcFakes::position);
+                outputs::message(zone, arena, &ev, &name, at);
             }
             ("pos", Some(n)) | ("warp", Some(n)) => {
                 let force = ev.ev == "warp";
@@ -304,6 +343,7 @@ fn on_spawn(
         // a respawn of an NPC whose fakes are still up
         players::end(zone, &old);
     }
+    st.damage.remove(&n);
     let Some(def) = id.and_then(|id| st.defs.get(id)).cloned() else {
         return;
     };

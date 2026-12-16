@@ -163,6 +163,22 @@ The owner's group applies only while the record is active, and only in that
 arena. A line for the owner in that arena's section of `conf/staff.conf`
 comes first. The same goes for co-moderators and `arenacomod`.
 
+### Names with a space at either end
+
+Login names are trimmed: `Nova ` logs in as `Nova` (oss-server#336). A record
+saved before that may name an owner or a co-moderator with a space at the
+start or end, and no login matches that name any more. On load the module
+logs one warning for each such name, naming the arena and the role, never
+the name. To fix the record:
+
+1. For the owner, run `?arenaowner <arena> <player>` with the name as the
+   player types it (or `transfer_arena` from a site).
+2. For a co-moderator, the owner (or staff with `zonelink_arenas`) removes
+   the name with `remove_arena_comod` and adds it again with
+   `add_arena_comod`.
+
+Restart the zone; no warnings remain.
+
 ## Co-moderators
 
 An owner may name up to `CoModsMax` players the zone knows (ones who have

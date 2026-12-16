@@ -21,13 +21,14 @@
 //!
 //! Each tick (10 ms, one engine tick) the arena's players are passed to the
 //! world, the world steps, and NPCs' fake players are made, moved and ended
-//! from its events ([`players`]). Zone limits are `[Npc]` keys too
-//! ([`limits`]). Staff with `managenpcs` use `?npc` and `?npcstatus`
-//! ([`commands`]).
+//! from its events ([`players`]). The NPCs' weapons, kills and messages go
+//! out from the same events ([`outputs`]). A player killed is dead to the
+//! NPCs for `Kill:EnterDelay` ticks, or until a ship change. Zone limits are
+//! `[Npc]` keys too ([`limits`]). Staff with `managenpcs` use `?npc` and
+//! `?npcstatus` ([`commands`]).
 //!
-//! Not yet here, to come with combat: players' weapons as NPC inputs, NPC
-//! emits, bricks, kill packets and arena messages, the HUD, encounters and
-//! the spawner queue. The `dialogue`, `rpg` and `quest` submodules are empty
+//! Not yet here: players' weapons as NPC inputs, bricks, the HUD and the
+//! spawner queue. The `dialogue`, `rpg` and `quest` submodules are empty
 //! places for later issues.
 //!
 //! The module needs `fake`; it uses `mapdata`'s regions when loaded, and
@@ -39,17 +40,20 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::arena::ArenaId;
 use crate::module::{Module, ModuleError};
+use crate::player::PlayerId;
 use crate::registry::{Owner, Scope};
+use crate::time::Ticks;
 use crate::zone::Zone;
 
 use super::arenaman::{ArenaAction, ArenaActionKind};
 use super::fake::Fake;
-use super::game::ReservedShips;
+use super::game::{Kill, ReservedShips, ShipFreqChange};
 
 pub mod commands;
 pub mod dialogue;
 pub mod encounter;
 pub mod limits;
+pub mod outputs;
 pub mod players;
 pub mod quest;
 pub mod rpg;
@@ -252,6 +256,38 @@ fn sync(zone: &mut Zone, arena: ArenaId, created: bool) {
     }
 }
 
+/// When a killed player is back, for the NPCs.
+struct DeadUntil(Ticks);
+
+/// Whether `player` was killed and is not back yet: `Kill:EnterDelay` ticks
+/// after the kill, or a ship change before that.
+pub fn is_dead(zone: &Zone, player: PlayerId) -> bool {
+    zone.players
+        .get(player)
+        .and_then(|p| p.ext.get::<DeadUntil>())
+        .is_some_and(|d| zone.now() < d.0)
+}
+
+/// Marks the killed player dead to NPCs: in any arena, so that a world
+/// built meanwhile sees it too.
+fn on_kill(zone: &mut Zone, ev: &Kill) {
+    let delay = zone.arenas.get(ev.arena).map_or(100, |a| {
+        u64::try_from(a.cfg.get_int("Kill", "EnterDelay", 100).max(0)).unwrap_or(0)
+    });
+    let until = Ticks(zone.now().0 + delay);
+    if let Some(p) = zone.players.get_mut(ev.killed) {
+        p.ext.insert(DeadUntil(until));
+    }
+}
+
+fn on_ship_change(zone: &mut Zone, ev: &ShipFreqChange) {
+    if ev.ship != ev.old_ship
+        && let Some(p) = zone.players.get_mut(ev.player)
+    {
+        p.ext.remove::<DeadUntil>();
+    }
+}
+
 fn on_arena(zone: &mut Zone, ev: &ArenaAction) {
     match ev.action {
         ArenaActionKind::Create => sync(zone, ev.arena, true),
@@ -311,6 +347,8 @@ impl Module for NpcModule {
             sync(zone, id, true);
         }
         zone.on::<ArenaAction>(me, Scope::Global, on_arena);
+        zone.on::<Kill>(me, Scope::Global, on_kill);
+        zone.on::<ShipFreqChange>(me, Scope::Global, on_ship_change);
         zone.set_timer(me, 1, 1, |z| {
             tick(z);
             true
