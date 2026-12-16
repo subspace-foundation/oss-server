@@ -212,6 +212,7 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("quickfix", &[], || quickfix::QuickfixModule);
     c.register("extension", &[], || extension::ExtensionModule);
     c.register("fake", &[], || fake::FakeModule);
+    c.register("assistant", &[], || assistant::bot::AssistantModule);
     c.register("npc", &[], || npc::NpcModule);
     c.register("autoturret", &["funky:autoturret"], || {
         autoturret::AutoTurretModule

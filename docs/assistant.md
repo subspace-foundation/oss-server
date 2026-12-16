@@ -7,8 +7,8 @@ proposes exact changes to the arena's owner settings. The bot shows each change
 before and after, and applies nothing until the owner replies `yes`; `undo` puts
 the last change back exactly.
 
-This page describes the module's core (`modules/assistant`). The bot that talks to
-players comes in a later change.
+The module is `assistant`. It needs `arenaown` and `fake`, loaded before it in
+`modules.conf`.
 
 ## It is off unless the operator turns it on
 
@@ -26,6 +26,46 @@ Provider = https://api.openai.com/v1/responses   ; default; https only
 The key is read once at start. It is never logged, printed, or put in an error
 message. A key file that other users can read gets a warning in the log. Keep the
 key file out of any repository.
+
+## The bot
+
+While the assistant is on, each arena with a player in it has a bot named
+**Assistant**. It spectates on the arena's spectator frequency and never plays: if
+anything puts it in a ship, it goes back to spectating. It leaves when the last
+player does. Nobody can log in with its name. Fake players such as the bot are left
+out of player counts: the web status pages, the zone link's player count and arena
+list, the zone list's population and `?arena`.
+
+Players reach it with a private message (`/` in its arena, or `:Assistant:` from
+anywhere) or `?ai <words>` (give `cmd_ai` to the groups that may use it; `?ai`
+alone shows help). It answers these words:
+
+| Word | Who | What it does |
+|---|---|---|
+| `help` | anyone | What the bot does. It asks owners not to type players' names. |
+| `log` | anyone | The arena's recent changes and undos, newest first. |
+| `more` | anyone | The rest of a long reply. |
+| anything else | askers | A request: the bot shows the changes it proposes. |
+| `yes` | askers | Applies the proposal waiting for this player. |
+| `no` | askers | Drops it. |
+| `undo` | askers | Puts the arena's last applied change back. |
+
+The askers are the arena's active owner, staff (who have `zonelink_arenas`), and,
+when the operator turns it on, the arena's active co-moderators:
+
+```text
+[Assistant]
+CoModsMayAsk = 1      ; default 0: co-moderators may not ask
+```
+
+An asker must be logged in with a password. The rights are checked when a request
+arrives and again right before each write, on `yes` and on `undo`: an owner whose
+arena was suspended or given to someone else since, or a co-moderator removed since,
+changes nothing. Anyone else who asks gets a short note at most every ten minutes.
+
+Changes are written as the owner's own, through the same path as `?ownerset` and
+the site, so the zone checks them again and they show in the arena's log with who
+asked. An undo shows there too.
 
 ## What it may change
 
