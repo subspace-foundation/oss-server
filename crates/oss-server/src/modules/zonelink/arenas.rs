@@ -860,7 +860,7 @@ pub fn answer(
         let named = a.player.as_deref().unwrap_or_default();
         let may = r.owner == player
             || world.has_global_cap(&player, CAP_ARENAS)
-            || (op == "remove_arena_comod" && named.eq_ignore_ascii_case(&player));
+            || (op == "remove_arena_comod" && named.trim().eq_ignore_ascii_case(&player));
         if !may {
             return fail(
                 "forbidden",
@@ -1049,7 +1049,12 @@ pub fn answer(
             record(book, &name)
         }
         "add_arena_comod" => {
-            let who = a.player.clone().unwrap_or_default().to_ascii_lowercase();
+            let who = a
+                .player
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
             let r = &book.records[&name];
             // 1. the record is active
             if r.state != State::Active {
@@ -1085,7 +1090,7 @@ pub fn answer(
                 return fail("unknown_player", "This zone knows no player of that name.");
             }
             // 5. room for one more
-            if r.comods().len() >= policy.comods_max as usize {
+            if r.comods().iter().filter(|n| n.trim() != who).count() >= policy.comods_max as usize {
                 return limit_fail(
                     id,
                     "This arena has as many co-moderators as it may.",
@@ -1093,7 +1098,11 @@ pub fn answer(
                 );
             }
             let r = book.records.get_mut(&name).expect("record");
-            r.comods.get_or_insert_with(Vec::new).push(who.clone());
+            let c = r.comods.get_or_insert_with(Vec::new);
+            // a name saved with a space at either end (before logins were
+            // trimmed, oss-server#336) gives way to the name as it is now
+            c.retain(|n| n.trim() != who);
+            c.push(who.clone());
             book.append_change(
                 now,
                 &name,
@@ -1103,7 +1112,12 @@ pub fn answer(
             record(book, &name)
         }
         "remove_arena_comod" => {
-            let who = a.player.clone().unwrap_or_default().to_ascii_lowercase();
+            let who = a
+                .player
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
             let r = &book.records[&name];
             if !matches!(r.state, State::Active | State::Suspended | State::Archived) {
                 return fail(
@@ -1111,12 +1125,14 @@ pub fn answer(
                     "That arena's co-moderators can't be changed now.",
                 );
             }
-            if !r.is_comod(&who) {
+            // the name as typed also removes one saved with a space at
+            // either end, which no login matches any more (oss-server#348)
+            if !r.comods().iter().any(|c| c.trim() == who) {
                 return fail("not_comod", "They aren't a co-moderator of this arena.");
             }
             let r = book.records.get_mut(&name).expect("record");
             if let Some(c) = &mut r.comods {
-                c.retain(|n| *n != who);
+                c.retain(|n| n.trim() != who);
                 if c.is_empty() {
                     r.comods = None;
                 }
@@ -1171,7 +1187,11 @@ pub fn answer(
         }
         _ => {
             // transfer_arena
-            let to = a.to.clone().unwrap_or_default().to_ascii_lowercase();
+            let to =
+                a.to.as_deref()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase();
             let r = &book.records[&name];
             if r.state == State::Requested || r.state == State::Declined || r.owner == to {
                 return fail("wrong_state", "That arena can't be transferred to them.");

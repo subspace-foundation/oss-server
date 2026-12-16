@@ -392,6 +392,37 @@ pub fn is_closed(zone: &Zone, arena: &str) -> bool {
     })
 }
 
+/// Records naming an owner or co-moderator with a space at either end of
+/// the name (oss-server#348), one warning per name: a login name is trimmed
+/// (oss-server#336), so no player matches it. A warning names the arena and
+/// the role, never the name, with the step that fixes the record.
+pub fn padded_name_warnings(zone: &Zone) -> Vec<String> {
+    let Some(s) = zone.res.get::<ArenaOwn>() else {
+        return Vec::new();
+    };
+    let padded = |n: &str| n.trim() != n;
+    let mut warnings = Vec::new();
+    for r in s.book.records.values() {
+        if padded(&r.owner) {
+            warnings.push(format!(
+                "the record for {} names an owner with a space at the start or end of the \
+                 name, which no login matches since names are trimmed: run ?arenaowner {} \
+                 <player> with the name as the player types it",
+                r.name, r.name
+            ));
+        }
+        for _ in r.comods.iter().flatten().filter(|c| padded(c)) {
+            warnings.push(format!(
+                "the record for {} names a co-moderator with a space at the start or end of \
+                 the name, which no login matches since names are trimmed: the owner removes \
+                 it with remove_arena_comod and adds the name again with add_arena_comod",
+                r.name
+            ));
+        }
+    }
+    warnings
+}
+
 /// One warning for each `conf/staff.conf` entry that grants `arenaowner` or
 /// `arenacomod` with no record behind it: a player put in either group in a
 /// section, and a `[GroupPasswords]` entry for either group (oss-server#339).
@@ -1263,6 +1294,10 @@ impl Module for ArenaOwnModule {
         });
         let (_, warnings) = owner_policy(zone);
         for w in warnings {
+            tracing::warn!(target: "arenaown", "{w}");
+        }
+        // owners and co-moderators no login can match any more
+        for w in padded_name_warnings(zone) {
             tracing::warn!(target: "arenaown", "{w}");
         }
         // owner groups in staff.conf that no record is behind
