@@ -1025,11 +1025,23 @@ fn bad_and_repeated_keys_are_left_out_with_a_warning() {
         );
         assert!(ShopMessage::Catalog(cat).encode().is_ok());
     }
-    // A key two items share names neither of them.
+    // A key two items share names neither of them, and one warning names both.
     let (cat, warnings) = keyed_catalogue(["cell", "cell", "frame"]);
     let keys: Vec<Option<&str>> = cat.items.iter().map(|i| i.key.as_deref()).collect();
     assert_eq!(keys, vec![None, None, Some("frame")]);
-    assert_eq!(warnings, vec!["[Item2] Key = cell: used by another item"]);
+    assert_eq!(
+        warnings,
+        vec!["Key = cell: used by [Item1], [Item2]; left off all of them"]
+    );
+    assert!(ShopMessage::Catalog(cat).encode().is_ok());
+    // A key three items share is named for all three, and left off all three.
+    let (cat, warnings) = keyed_catalogue(["cell", "cell", "cell"]);
+    let keys: Vec<Option<&str>> = cat.items.iter().map(|i| i.key.as_deref()).collect();
+    assert_eq!(keys, vec![None, None, None]);
+    assert_eq!(
+        warnings,
+        vec!["Key = cell: used by [Item1], [Item2], [Item3]; left off all of them"]
+    );
     assert!(ShopMessage::Catalog(cat).encode().is_ok());
 }
 
