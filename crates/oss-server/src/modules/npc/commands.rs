@@ -19,6 +19,7 @@ use crate::player::PlayerId;
 use crate::registry::Owner;
 use crate::zone::Zone;
 
+use super::outputs::EmitCounts;
 use super::world::{self, BuildError};
 use super::{CAP_MANAGE, players};
 
@@ -226,22 +227,29 @@ fn c_npcstatus(zone: &mut Zone, inv: &Invocation<'_>) {
         });
     let alive = super::alive(zone, None);
     let fakes = players::count(zone);
-    let counts: Vec<(ArenaId, usize, i64)> = super::with(zone, |n| {
+    let counts: Vec<(ArenaId, usize, i64, EmitCounts)> = super::with(zone, |n| {
         n.arenas
             .iter()
-            .map(|(a, st)| (*a, st.alive(), st.limits.max_per_arena))
+            .map(|(a, st)| (*a, st.alive(), st.limits.max_per_arena, st.emits))
             .collect()
     })
     .unwrap_or_default();
+    let mut total = EmitCounts::default();
     let worlds: Vec<String> = counts
         .into_iter()
-        .map(|(a, alive, max)| {
+        .map(|(a, alive, max, e)| {
+            total.emits += e.emits;
+            total.projectiles += e.projectiles;
+            total.dropped += e.dropped;
             let name = zone
                 .arenas
                 .get(a)
                 .map(|x| x.name.clone())
                 .unwrap_or_default();
-            format!("{name} {alive}/{max}")
+            format!(
+                "{name} {alive}/{max} ({} projectiles, {} dropped)",
+                e.projectiles, e.dropped
+            )
         })
         .collect();
     let lines = [
@@ -264,6 +272,10 @@ fn c_npcstatus(zone: &mut Zone, inv: &Invocation<'_>) {
             } else {
                 worlds.join(", ")
             }
+        ),
+        format!(
+            "Emits {}: {} projectiles sent, {} dropped over the budgets",
+            total.emits, total.projectiles, total.dropped
         ),
         "Spawn queue: empty".to_string(),
     ];
