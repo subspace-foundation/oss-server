@@ -298,7 +298,7 @@ mod tests {
         assert!(!first[0].contains("vega"), "{}", first[0]);
         assert!(first[0].contains("İ want [pilot] faster".to_lowercase().as_str()));
 
-        // a name in a longer case form, in the words or in the history: refused
+        // a name that cannot be checked, in the words or in the history: refused
         let mut a = ask("make STRAUSS faster");
         a.names = vec!["Strauß".into()];
         assert_eq!(
@@ -308,7 +308,7 @@ mod tests {
         let mut a = ask("faster");
         a.names = vec!["Fiona".into()];
         a.history = vec![Turn {
-            request: "slow \u{FB01}ona".into(),
+            request: "slow Fi\u{200B}ona".into(),
             answer: "ok".into(),
         }];
         assert_eq!(

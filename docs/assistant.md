@@ -54,27 +54,42 @@ the asker is sent.
 
 How names are found:
 
-- first, text that could hide a name is refused outright, and nothing is sent: any
-  invisible format character (zero-width spaces and joiners, the soft hyphen,
-  direction marks), any combining or enclosing mark, and any fullwidth or halfwidth
-  letter. So a request typed with combining accents is refused too; type the
-  accented letter itself;
-- every run of spaces, no-break spaces included, counts as one space, so a name of
+- first, the words, each earlier turn and each name are folded with NFKC, so
+  compatibility forms become their plain letters: fullwidth (`Ｎｏｖａ`),
+  mathematical (`𝐍𝐨𝐯𝐚`), circled (`Ⓝⓞⓥⓐ`), superscript and modifier letters
+  (`ⁿova`), ligatures, and accents typed as combining marks (`cafe` and U+0301 become
+  `café`). Every run of spaces, tabs and line breaks counts as one space, so a name of
   two words matches however it is spaced;
-- as whole words, where `_` ends a word like punctuation (`Nova_`), letter by letter with case ignored, also with `'s`, `s` or `es`
-  after them and inside punctuation (`Nova's`, `Novas`, `(Nova)`);
-- letters whose case changes length (such as `İ`) are compared one at a time, so
-  they never stop a name being found;
+- then text that could still hide a name is refused outright, and nothing is sent:
+  - invisible format characters (zero-width spaces and joiners, the soft hyphen,
+    direction marks);
+  - combining or enclosing marks left after folding;
+  - blank fillers (the Hangul fillers, the blank braille pattern, the object
+    replacement character);
+  - any space other than a plain space, tab or line break;
+  - letter blocks that folding leaves alone: small capitals (`ɴᴏᴠᴀ`), IPA and phonetic
+    letters, and squared or negative-circled letters and regional indicators
+    (`🅝🅞🅥🅐`, which also refuses flag emoji). These are rare in chat;
+- names are then matched as whole words, letter by letter with case and accents
+  ignored (`İ` as `i`, `Nóva` as `Nova`). They also match with `'s`, `s` or `es`
+  after them and inside punctuation (`Nova's`, `Novas`, `(Nova)`); `_` ends a word
+  (`Nova_`);
 - a second check looks for each name again with every letter fully expanded (`ß` as
-  `SS`, a ligature as its letters). If a name might still be there, for example
-  `STRAUSS` for a player called `Strauß`, the request is refused and nothing is sent.
+  `SS`). If a name might still be there, for example `STRAUSS` for a player called
+  `Strauß`, the request is refused and nothing is sent.
 
-What it does not catch: a name misspelled or abbreviated, written with spaces or
-visible symbols between its letters (`N o v a`, `N.o.v.a`), written in look-alike letters from another script, or followed by
-a suffix other than those above (`Novaish`). A name inside a longer word (`nova` in
-`novak`) is left alone on purpose. So the assistant should not be told anything that
-must stay private, and owners are asked in `help` not to type players' names. Requests ask the
-provider not to store them (`store: false`).
+What it does not catch:
+
+- look-alike letters from another script (Cyrillic `о` in `Nоva`);
+- letters with a stroke or hook that are not accents (`Nøva`);
+- a name run into other letters or digits (`Nova2`, `Novaish`). A name inside a
+  longer word (`nova` in `novak`) is left alone on purpose;
+- a name misspelled or abbreviated, or written with spaces or visible symbols between
+  its letters (`N o v a`, `N.o.v.a`).
+
+So the assistant should not be told anything that must stay private, and owners are
+asked in `help` not to type players' names. Requests ask the provider not to store
+them (`store: false`).
 
 ## Limits
 

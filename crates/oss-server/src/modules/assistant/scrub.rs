@@ -1,29 +1,41 @@
-//! Names never reach the provider. Each name is replaced with `[pilot]`:
+//! Names never reach the provider. Before matching, the text, each earlier
+//! turn and each name are folded:
 //!
-//! - as a whole word, compared one character at a time with case ignored,
-//!   so the text is never re-cased and its length never matters (`İ` and
-//!   `i` are the same letter here, as are `I` and `i`);
+//! - NFKC, so compatibility forms are their plain letters: fullwidth
+//!   (`Ｎｏｖａ`), mathematical (`𝐍𝐨𝐯𝐚`), circled (`Ⓝⓞⓥⓐ`), superscript and
+//!   modifier letters (`ⁿova`, `Nᵒva`), ligatures, and accents typed as
+//!   combining marks (`cafe` + U+0301 is `café`);
+//! - every run of spaces, tabs and line breaks as one space, so a name of
+//!   two words matches however it is spaced.
+//!
+//! Then text that could still hide a name is refused outright, and the
+//! caller sends nothing ([`refused`]): format characters, combining and
+//! enclosing marks left after NFKC, blank fillers, any other kind of space,
+//! and letter blocks NFKC leaves alone (small capitals, phonetic letters,
+//! squared and negative-circled letters, regional indicators).
+//!
+//! Each name is then replaced with `[pilot]`:
+//!
+//! - as a whole word, compared one character at a time with case and
+//!   accents ignored, so the text is never re-cased and its length never
+//!   matters (`İ`, `I` and `i` are one letter here, as are `ó` and `o`);
 //! - also when a common suffix follows it (`Nova's`, `Novas`, `Novaes`) or
-//!   punctuation surrounds it (`(Nova)`, `<Nova>`), keeping the suffix;
+//!   punctuation surrounds it (`(Nova)`, `Nova_`), keeping the suffix;
 //! - longest names first, so a name inside a longer one is not half
 //!   replaced.
 //!
-//! Then a second, independent check looks for every name again in the
-//! fully case-expanded text, where `ß` is `SS` and a ligature is its
-//! letters. A name still found there (say `STRAUSS` for `Strauß`) means
-//! scrubbing could not be done safely, and [`scrub`] fails: the caller
-//! refuses the request and sends nothing.
+//! Last, a second, independent check looks for every name again in the
+//! fully case-expanded text, where `ß` is `SS`. A name still found there
+//! (say `STRAUSS` for `Strauß`) refuses the request too.
 //!
-//! Before any of that, text that could hide a name from both checks is
-//! refused outright: any format character (zero-width spaces and joiners,
-//! the soft hyphen, direction marks), combining or enclosing mark, or
-//! fullwidth or halfwidth form ([`hiding`](super::hiding)). Every run of
-//! whitespace, no-break spaces included, counts as one space, so a name of
-//! two words matches however it is spaced; `_` ends a word like punctuation.
-//!
-//! A name is still not caught when it is misspelled, spaced out letter by
-//! letter, or written with look-alike letters from another script;
-//! `docs/assistant.md` says so.
+//! What is still not caught is listed in `docs/assistant.md`: look-alike
+//! letters from other scripts (Cyrillic `о` for `o`), letters with strokes
+//! or hooks (`ø`), misspellings, and a name run into other letters or digits
+//! (`Nova2`).
+
+use unicode_normalization::UnicodeNormalization;
+
+use super::hiding::hides;
 
 /// What a name becomes.
 pub const MARK: &str = "[pilot]";
@@ -31,20 +43,41 @@ pub const MARK: &str = "[pilot]";
 /// Suffixes a name may carry and still be the name.
 const SUFFIXES: &[&str] = &["s", "es"];
 
+/// Letter blocks NFKC leaves alone that can spell a name: IPA and phonetic
+/// letters and small capitals (Latin Extended-D to G), and the enclosed
+/// alphanumeric supplement (squared and negative-circled letters, regional
+/// indicators).
+const LOOKALIKE_BLOCKS: &[(char, char)] = &[
+    ('\u{0250}', '\u{02AF}'),
+    ('\u{1D00}', '\u{1DBF}'),
+    ('\u{A720}', '\u{A7FF}'),
+    ('\u{AB30}', '\u{AB6F}'),
+    ('\u{10780}', '\u{107BF}'),
+    ('\u{1DF00}', '\u{1DFFF}'),
+    ('\u{1F100}', '\u{1F1FF}'),
+];
+
+/// Characters that show as nothing or as a blank: the Hangul and halfwidth
+/// fillers, the blank braille pattern, and the object replacement character.
+const BLANKS: &[char] = &[
+    '\u{115F}', '\u{1160}', '\u{3164}', '\u{FFA0}', '\u{2800}', '\u{FFFC}',
+];
+
 /// Scrubbing could not be done safely: a name may still be in the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unsafe;
 
 /// `text` with every name in `names` replaced by [`MARK`], or [`Unsafe`]
-/// when a name may still be in it.
+/// when a name may still be in it. The text comes back NFKC-folded.
 pub fn scrub(text: &str, names: &[String]) -> Result<String, Unsafe> {
-    if text.chars().any(refused) {
-        return Err(Unsafe);
-    }
-    let text = spaces(text);
+    let text = fold(text)?;
     let mut names: Vec<Vec<char>> = names
         .iter()
-        .map(|n| spaces(n.trim()).chars().collect::<Vec<char>>())
+        .map(|n| {
+            spaces(&n.trim().nfkc().collect::<String>())
+                .chars()
+                .collect::<Vec<char>>()
+        })
         .filter(|n| n.iter().any(|&c| !key(c).is_empty()))
         .collect();
     names.sort_by_key(|n| std::cmp::Reverse(n.len()));
@@ -54,9 +87,21 @@ pub fn scrub(text: &str, names: &[String]) -> Result<String, Unsafe> {
     }
     let out: String = out.into_iter().collect();
     // the independent check, on the text with the marks taken out
-    let rest: Vec<char> = out.replace(MARK, " ").chars().flat_map(expand).collect();
+    let rest: Vec<char> = out
+        .replace(MARK, " ")
+        .chars()
+        .flat_map(expand)
+        .collect::<String>()
+        .nfkc()
+        .collect();
     for name in &names {
-        let n: Vec<char> = name.iter().copied().flat_map(expand).collect();
+        let n: Vec<char> = name
+            .iter()
+            .copied()
+            .flat_map(expand)
+            .collect::<String>()
+            .nfkc()
+            .collect();
         if !n.is_empty() && find(&rest, &n, |c| c.to_string()).is_some() {
             return Err(Unsafe);
         }
@@ -64,10 +109,24 @@ pub fn scrub(text: &str, names: &[String]) -> Result<String, Unsafe> {
     Ok(out)
 }
 
-/// Characters that could hide a name: format characters, combining and
-/// enclosing marks, and fullwidth or halfwidth forms.
+/// `text` NFKC-folded with its spacing collapsed, or [`Unsafe`] when what
+/// is left holds a [`refused`] character.
+fn fold(text: &str) -> Result<String, Unsafe> {
+    let text: String = text.nfkc().collect();
+    if text.chars().any(refused) {
+        return Err(Unsafe);
+    }
+    Ok(spaces(&text))
+}
+
+/// Characters that could hide a name after NFKC: format characters and
+/// combining or enclosing marks ([`hides`]), [`BLANKS`], every space but a
+/// plain one, a tab or a line break, and [`LOOKALIKE_BLOCKS`].
 fn refused(c: char) -> bool {
-    super::hiding::hides(c) || ('\u{FF00}'..='\u{FFEF}').contains(&c)
+    hides(c)
+        || BLANKS.contains(&c)
+        || (c.is_whitespace() && !matches!(c, ' ' | '\t' | '\n' | '\r'))
+        || LOOKALIKE_BLOCKS.iter().any(|&(a, b)| (a..=b).contains(&c))
 }
 
 /// `text` with every run of whitespace as one space.
@@ -91,18 +150,25 @@ fn spaces(text: &str) -> String {
     out
 }
 
-/// A character for comparing with case ignored: its lower case, without
-/// the combining dot above that `İ` lower-cases to.
-fn key(c: char) -> String {
-    c.to_lowercase().filter(|&x| x != '\u{307}').collect()
+/// A character's lower case with its accents taken off: its canonical
+/// decomposition without marks, lower-cased (`İ` and `ó` are `i` and `o`).
+fn bare(c: char) -> impl Iterator<Item = char> {
+    let mut parts = Vec::new();
+    unicode_normalization::char::decompose_canonical(c, |x| parts.push(x));
+    parts
+        .into_iter()
+        .flat_map(char::to_lowercase)
+        .filter(|&x| !hides(x))
 }
 
-/// A character fully case-expanded: `ß` is `SS`, `ﬁ` is `FI`, `İ` is `I`.
+/// A character for comparing with case and accents ignored.
+fn key(c: char) -> String {
+    bare(c).collect()
+}
+
+/// A character fully case-expanded and without accents: `ß` is `SS`.
 fn expand(c: char) -> Vec<char> {
-    c.to_lowercase()
-        .filter(|&x| x != '\u{307}')
-        .flat_map(char::to_uppercase)
-        .collect()
+    bare(c).flat_map(char::to_uppercase).collect()
 }
 
 /// A word character: a name ends where one of these doesn't follow (`_`
@@ -211,36 +277,86 @@ mod tests {
         assert_eq!(ok("ask Strauß", &["strauß"]), "ask [pilot]");
         // a name that can be written in a longer form: refused, never sent
         assert_eq!(scrub("ask STRAUSS", &names(&["Strauß"])), Err(Unsafe));
-        assert_eq!(scrub("ask \u{FB01}ona", &names(&["Fiona"])), Err(Unsafe));
+        // a ligature is its letters after NFKC
+        assert_eq!(ok("ask \u{FB01}ona", &["Fiona"]), "ask [pilot]");
+        assert_eq!(
+            ok("ask \u{1F13D}ova", &["Nova"]),
+            "ask [pilot]",
+            "squared folds"
+        );
+        // a name in a compatibility form is folded too
+        assert_eq!(ok("ask Nova", &["\u{FF2E}ova"]), "ask [pilot]");
         assert_eq!(ok("ask Fiona's team", &["Fiona"]), "ask [pilot]'s team");
     }
 
-    fn refused(text: &str, n: &[&str]) {
+    fn refuses(text: &str, n: &[&str]) {
         assert_eq!(scrub(text, &names(n)), Err(Unsafe), "{text:?}");
     }
 
     #[test]
     fn invisible_characters_inside_a_name_refuse() {
-        refused("slow No\u{200D}va down", &["Nova"]);
-        refused("slow No\u{200B}va down", &["Nova"]);
-        refused("slow No\u{AD}va down", &["Nova"]);
-        refused("slow \u{FEFF}Nova down", &["Nova"]);
-        refused("slow \u{202E}avoN down", &["Nova"]);
+        refuses("slow No\u{200D}va down", &["Nova"]);
+        refuses("slow No\u{200B}va down", &["Nova"]);
+        refuses("slow No\u{AD}va down", &["Nova"]);
+        refuses("slow \u{FEFF}Nova down", &["Nova"]);
+        refuses("slow \u{202E}avoN down", &["Nova"]);
         // anywhere in the text, name or not: it can't be checked
-        refused("faster\u{200B}", &["Nova"]);
+        refuses("faster\u{200B}", &["Nova"]);
     }
 
     #[test]
-    fn fullwidth_and_halfwidth_forms_refuse() {
-        refused("slow \u{FF2E}\u{FF4F}\u{FF56}\u{FF41} down", &["Nova"]);
-        refused("slow \u{FF8A}\u{FF9F} down", &["Nova"]);
+    fn blank_fillers_refuse() {
+        for blank in [
+            '\u{3164}', '\u{115F}', '\u{1160}', '\u{FFA0}', '\u{2800}', '\u{FFFC}',
+        ] {
+            refuses(&format!("slow No{blank}va down"), &["Nova"]);
+        }
     }
 
     #[test]
-    fn combining_and_enclosing_marks_refuse() {
-        refused("slow No\u{301}va down", &["Nova"]);
-        refused("slow N\u{335}ova down", &["Nova"]);
-        refused("slow Nova\u{20DD} down", &["Nova"]);
+    fn spaces_other_than_plain_ones_refuse() {
+        // these have no NFKC mapping to a plain space
+        for space in ['\u{1680}', '\u{2028}', '\u{2029}', '\u{85}', '\u{B}'] {
+            refuses(&format!("slow No{space}va down"), &["Nova"]);
+        }
+    }
+
+    #[test]
+    fn compatibility_letter_forms_fold_to_the_name() {
+        for form in [
+            "\u{FF2E}\u{FF4F}\u{FF56}\u{FF41}",     // fullwidth
+            "\u{1D40D}\u{1D428}\u{1D42F}\u{1D41A}", // mathematical bold
+            "\u{1D4DD}ova",                         // mathematical script
+            "\u{24C3}\u{24DE}\u{24E5}\u{24D0}",     // circled
+            "\u{207F}ova",                          // superscript n
+            "N\u{1D52}va",                          // modifier o
+        ] {
+            assert_eq!(
+                ok(&format!("slow {form} down"), &["Nova"]),
+                "slow [pilot] down",
+                "{form:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn letters_nfkc_leaves_alone_refuse() {
+        refuses("slow \u{274}\u{1D0F}\u{1D20}\u{1D00} down", &["Nova"]); // small caps
+        refuses("slow \u{1F15D}\u{1F15E}\u{1F165}\u{1F150} down", &["Nova"]); // negative circled
+        refuses("slow \u{1F17D}ova down", &["Nova"]); // negative squared
+        refuses("slow \u{1F1F3}\u{1F1F4}\u{1F1FB}\u{1F1E6} down", &["Nova"]); // regional indicators
+        refuses("slow Nov\u{A730} down", &["Nova"]); // Latin Extended-D small capital
+    }
+
+    #[test]
+    fn marks_after_folding() {
+        // a mark NFKC composes is the accented letter, and accents are ignored
+        assert_eq!(ok("cafe\u{301} with Nova", &["Nova"]), "café with [pilot]");
+        assert_eq!(ok("slow No\u{301}va down", &["Nova"]), "slow [pilot] down");
+        assert_eq!(ok("slow N\u{F3}va down", &["Nova"]), "slow [pilot] down");
+        // one it can't compose is refused
+        refuses("slow N\u{335}ova down", &["Nova"]);
+        refuses("slow Nova\u{20DD} down", &["Nova"]);
     }
 
     #[test]
@@ -261,7 +377,7 @@ mod tests {
             ok("ask Nova Prime", &["Nova\u{A0}\u{A0}Prime"]),
             "ask [pilot]"
         );
-        refused("ask Nova\u{200B}Prime", &["Nova Prime"]);
+        refuses("ask Nova\u{200B}Prime", &["Nova Prime"]);
     }
 
     #[test]
