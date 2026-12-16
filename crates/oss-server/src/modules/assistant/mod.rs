@@ -4,8 +4,8 @@
 //! settings; the owner sees each change before and after and applies it only
 //! on `yes`; `undo` puts it back exactly.
 //!
-//! This module is the part with no zone in it, so every guard is tested on
-//! its own:
+//! [`bot`] is the zone side: the bot players talk to, the rights and the
+//! writes. The rest has no zone in it, so every guard is tested on its own:
 //!
 //! - [`catalogue`]: what may change, from the zone's own `[Arenas]
 //!   OwnerSettings` and `[OwnerSettingText]`, never more;
@@ -24,9 +24,10 @@
 //! - [`undo`]: the last change sets of each arena, with the owner values they
 //!   replaced.
 //!
-//! Nothing here applies a change: the bot (oss-server#324) writes through
+//! Only [`bot`], the zone side, applies a change: it writes through
 //! `arenaown::set_settings`, which checks every change again.
 
+pub mod bot;
 pub mod catalogue;
 pub mod hiding;
 pub mod ledger;

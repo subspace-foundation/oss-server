@@ -155,7 +155,12 @@ impl ZoneView for LiveZone<'_> {
     }
 
     fn players(&mut self) -> usize {
-        self.zone.players.iter().count()
+        // people only: fake players (bots, NPCs) are no population
+        self.zone
+            .players
+            .iter()
+            .filter(|p| p.kind != crate::player::ClientKind::Fake)
+            .count()
     }
 
     fn binding(&mut self, id: &str) -> Option<String> {
@@ -176,7 +181,13 @@ impl ZoneView for LiveZone<'_> {
             .map(|a| (a.name.to_ascii_lowercase(), a.id))
             .collect();
         for (n, id) in live {
-            names.insert(n, (true, self.zone.players.in_arena(id).count()));
+            let people = self
+                .zone
+                .players
+                .in_arena(id)
+                .filter(|p| p.kind != crate::player::ClientKind::Fake)
+                .count();
+            names.insert(n, (true, people));
         }
         names
             .into_iter()

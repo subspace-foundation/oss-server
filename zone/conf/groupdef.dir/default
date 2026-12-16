@@ -25,6 +25,8 @@ cmd_skin
 ; the nameeffects module: list, wear and take off name effects
 cmd_nameeffect
 cmd_cheater
+; the assistant module: ask the arena settings assistant
+cmd_ai
 cmd_where
 cmd_zone
 cmd_obscene

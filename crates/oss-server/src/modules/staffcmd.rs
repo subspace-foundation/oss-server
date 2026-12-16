@@ -160,7 +160,8 @@ fn c_arena(zone: &mut Zone, inv: &Invocation<'_>) {
         let pop = zone
             .players
             .iter()
-            .filter(|p| p.arena == Some(a.id))
+            // people only: fake players (bots, NPCs) are no population
+            .filter(|p| p.arena == Some(a.id) && p.kind != crate::player::ClientKind::Fake)
             .count() as i16;
         if pop == 0 && !all {
             continue;

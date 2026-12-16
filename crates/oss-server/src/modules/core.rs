@@ -178,6 +178,12 @@ pub trait Auth: Send + Sync {
     fn authenticate(&self, zone: &mut Zone, player: PlayerId, login: &LoginRequest);
 }
 
+/// Names nobody may log in with, in lower case: a module's own fake
+/// player's name (the assistant's bot). A login with one is refused with
+/// [`auth_code::BAD_NAME`] before any [`LoginGate`] or authentication.
+#[derive(Debug, Default)]
+pub struct ReservedNames(pub std::collections::BTreeSet<String>);
+
 /// Checked before authentication, whichever auth module is loaded (bans).
 /// Returning a result refuses the login with it.
 pub trait LoginGate: Send + Sync {
@@ -816,7 +822,16 @@ fn process_player_states(zone: &mut Zone) {
                 let auth: Arc<dyn Auth> = zone
                     .iface::<dyn Auth>()
                     .unwrap_or_else(|| Arc::new(DefaultAuth));
+                let reserved = login.as_ref().filter(|l| {
+                    zone.res
+                        .get::<ReservedNames>()
+                        .is_some_and(|r| r.0.contains(&l.name.to_ascii_lowercase()))
+                });
                 let refused = match (&login, zone.iface::<dyn LoginGate>()) {
+                    _ if reserved.is_some() => Some(AuthData {
+                        code: auth_code::BAD_NAME,
+                        ..AuthData::default()
+                    }),
                     (Some(l), Some(g)) => g.check(zone, pid, l),
                     _ => None,
                 };

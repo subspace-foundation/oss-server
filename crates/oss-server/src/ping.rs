@@ -37,7 +37,8 @@ impl PingSnapshot {
         let mut per_arena: std::collections::HashMap<crate::arena::ArenaId, (u32, u32)> =
             std::collections::HashMap::new();
         for p in zone.players.iter() {
-            if p.status != PlayerStatus::Playing {
+            // people only, as ASSS: fake players (bots, NPCs) are no population
+            if p.status != PlayerStatus::Playing || p.kind == crate::player::ClientKind::Fake {
                 continue;
             }
             let Some(a) = p.arena else { continue };
