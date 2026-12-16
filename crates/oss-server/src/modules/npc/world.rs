@@ -171,7 +171,7 @@ pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
         seed,
         zone: lim.engine(),
         regions,
-        sample_every: 100 / lim.position_hz,
+        sample_every: limits::SAMPLE_EVERY,
         ..WorldOptions::default()
     };
     let world = World::new(&pack, &cx, opts).map_err(|e| match e {
@@ -281,7 +281,7 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
                 let force = ev.ev == "warp";
                 if let Some(f) = st.fakes.get_mut(&n) {
                     let hp = hp.unwrap_or(f.hp_max);
-                    players::send_position(zone, f, at, hp, ev.tick, force);
+                    players::send_position(zone, f, at, hp, ev.tick, force, st.limits.position_hz);
                 }
             }
             _ => {}
@@ -314,9 +314,9 @@ fn on_spawn(
         return;
     }
     let hp = hp.unwrap_or(1);
-    match players::create(zone, arena, &def, hp, st.limits.position_hz, st.t) {
+    match players::create(zone, arena, &def, hp, st.t) {
         Some(mut f) => {
-            players::send_position(zone, &mut f, at, hp, st.t, true);
+            players::send_position(zone, &mut f, at, hp, st.t, true, st.limits.position_hz);
             st.fakes.insert(n, f);
         }
         None => {

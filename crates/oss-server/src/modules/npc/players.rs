@@ -128,8 +128,8 @@ pub struct NpcFakes {
     pub emitters: Vec<(PlayerId, Option<(i64, i64)>)>,
     /// Its health at spawn, for energy in percent.
     pub hp_max: i64,
-    /// Engine ticks between two positions sent.
-    pub every: i64,
+    /// The NPC's own `position_hz`.
+    pub npc_hz: i64,
     /// The engine tick of the next position due.
     pub next_send: i64,
     /// The last position sent and its tick.
@@ -157,7 +157,6 @@ pub fn create(
     arena: ArenaId,
     def: &NpcDef,
     hp_max: i64,
-    hz: i64,
     now: i64,
 ) -> Option<NpcFakes> {
     let body = super::super::fake::create(zone, &def.name, arena, Ship(def.ship), def.freq)?;
@@ -184,12 +183,11 @@ pub fn create(
         }
         super::super::shipvisual::refresh(zone, body);
     }
-    let every = (100 / hz.min(def.position_hz).max(1)).max(1);
     Some(NpcFakes {
         body,
         emitters,
         hp_max: hp_max.max(1),
-        every,
+        npc_hz: def.position_hz,
         next_send: now,
         last: None,
         rotation: 0,
@@ -224,7 +222,9 @@ fn speed(v: i64) -> i16 {
 }
 
 /// Sends the NPC's position at engine tick `t`, if one is due (or `force`,
-/// for a warp), with its health `hp`.
+/// for a warp), with its health `hp`: at most at the arena's `arena_hz` and
+/// the NPC's own rate.
+#[allow(clippy::too_many_arguments)]
 pub fn send_position(
     zone: &mut Zone,
     f: &mut NpcFakes,
@@ -232,11 +232,12 @@ pub fn send_position(
     hp: i64,
     t: i64,
     force: bool,
+    arena_hz: i64,
 ) {
     if !force && t < f.next_send {
         return;
     }
-    f.next_send = t + f.every;
+    f.next_send = t + (100 / arena_hz.min(f.npc_hz).max(1)).max(1);
     let (mut vx, mut vy) = (0, 0);
     if let Some((lx, ly, lt)) = f.last
         && !force

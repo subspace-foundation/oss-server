@@ -63,14 +63,21 @@ pub const CAP_MANAGE: &str = "managenpcs";
 /// Every arena's world, and each arena's `Packs` as last read.
 ///
 /// An `oss_npc` world is not `Send`, so, as the Lua host does with its Lua
-/// states, the module keeps its worlds in a table of the game thread's,
-/// under a key the zone holds.
+/// states, the module keeps its worlds in a table of the thread the zone runs
+/// on, under a key the zone holds. The zone is built on one thread and run on
+/// another (the `game` thread), so the table's entry is made on first use, on
+/// the thread using it.
 #[derive(Default)]
 pub struct Npcs {
     /// The worlds, by arena.
     pub arenas: BTreeMap<ArenaId, ArenaNpcs>,
     /// The `[Npc] Packs` value each arena had when last read.
     pub packs: BTreeMap<ArenaId, Vec<String>>,
+    /// True for the stand-in left while the worlds are taken ([`take`]).
+    taken: bool,
+    /// Arenas whose world was dropped while the worlds were taken; [`put`]
+    /// drops them.
+    drops: Vec<ArenaId>,
 }
 
 thread_local! {
@@ -79,41 +86,54 @@ thread_local! {
 
 static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
 
-/// This zone's key into the game thread's table of worlds.
+/// This zone's key into the running thread's table of worlds.
 struct NpcKey(u64);
 
 fn key(zone: &Zone) -> Option<u64> {
     zone.res.get::<NpcKey>().map(|k| k.0)
 }
 
-/// Runs `f` on the zone's worlds. `None` while the module is not loaded, or
-/// while they are taken ([`take`]).
+/// Runs `f` on the zone's worlds (on the stand-in while they are taken).
+/// `None` while the module is not loaded.
 pub fn with<R>(zone: &Zone, f: impl FnOnce(&mut Npcs) -> R) -> Option<R> {
     let k = key(zone)?;
-    WORLDS.with(|w| w.borrow_mut().get_mut(&k).map(f))
+    Some(WORLDS.with(|w| f(w.borrow_mut().entry(k).or_default())))
 }
 
 /// Takes the zone's worlds out of the table, for work that changes the zone
-/// too; give them back with [`put`].
+/// too; give them back with [`put`]. Meanwhile the table holds a stand-in
+/// that collects worlds built and dropped.
 pub fn take(zone: &Zone) -> Option<Npcs> {
     let k = key(zone)?;
-    WORLDS.with(|w| w.borrow_mut().remove(&k))
+    let stand_in = Npcs {
+        taken: true,
+        ..Npcs::default()
+    };
+    Some(WORLDS.with(|w| std::mem::replace(w.borrow_mut().entry(k).or_default(), stand_in)))
 }
 
-/// Gives back worlds from [`take`], keeping any arena's world built
-/// meanwhile.
-pub fn put(zone: &Zone, mut npcs: Npcs) {
+/// Gives back worlds from [`take`]: worlds built meanwhile are kept, and
+/// worlds dropped meanwhile are dropped now, ending their fake players.
+pub fn put(zone: &mut Zone, mut npcs: Npcs) {
     let Some(k) = key(zone) else {
         return;
     };
-    WORLDS.with(|w| {
-        let mut w = w.borrow_mut();
-        if let Some(added) = w.remove(&k) {
-            npcs.arenas.extend(added.arenas);
-            npcs.packs.extend(added.packs);
+    let stand_in = WORLDS
+        .with(|w| w.borrow_mut().remove(&k))
+        .unwrap_or_default();
+    npcs.arenas.extend(stand_in.arenas);
+    npcs.packs.extend(stand_in.packs);
+    let mut gone = Vec::new();
+    for arena in stand_in.drops {
+        if let Some(st) = npcs.arenas.remove(&arena) {
+            gone.push(st);
         }
-        w.insert(k, npcs);
-    });
+    }
+    npcs.taken = false;
+    WORLDS.with(|w| w.borrow_mut().insert(k, npcs));
+    for mut st in gone {
+        world::end_all(zone, &mut st);
+    }
 }
 
 /// True if `arena` has an NPC world now.
@@ -175,16 +195,28 @@ pub fn ensure_world(zone: &mut Zone, arena: ArenaId, with_spawns: bool) -> Resul
     Ok(())
 }
 
-/// Drops `arena`'s world, ending its fake players.
+/// Drops `arena`'s world, ending its fake players. While the worlds are
+/// taken, the drop waits for [`put`].
 pub fn drop_world(zone: &mut Zone, arena: ArenaId) {
-    let Some(mut st) = with(zone, |n| n.arenas.remove(&arena)).flatten() else {
-        return;
-    };
-    world::end_all(zone, &mut st);
+    let st = with(zone, |n| match n.arenas.remove(&arena) {
+        Some(st) => Some(st),
+        None => {
+            if n.taken {
+                n.drops.push(arena);
+            }
+            None
+        }
+    })
+    .flatten();
+    if let Some(mut st) = st {
+        world::end_all(zone, &mut st);
+    }
 }
 
-/// Reads `arena`'s reserved ships and packs; builds or rebuilds its world
-/// when its packs changed.
+/// Reads `arena`'s reserved ships, packs and limits. The world is built, or
+/// rebuilt, when the arena is created, when its packs change, and when a
+/// limit the engine holds changes (MaxPerArena, MaxPerZone, EmitsPerNpc,
+/// EmitsPerArena); the others apply at once.
 fn sync(zone: &mut Zone, arena: ArenaId, created: bool) {
     let Some(cfg) = zone.arenas.get(arena).map(|a| a.cfg.clone()) else {
         return;
@@ -198,17 +230,21 @@ fn sync(zone: &mut Zone, arena: ArenaId, created: bool) {
     }
     let packs = limits::packs(&cfg);
     let lim = limits::Limits::read(zone.cfg.global(), &cfg);
-    let changed = with(zone, |n| {
-        let changed = n.packs.get(&arena) != Some(&packs);
+    let rebuild = with(zone, |n| {
+        let mut rebuild = n.packs.get(&arena) != Some(&packs);
         n.packs.insert(arena, packs.clone());
         if let Some(st) = n.arenas.get_mut(&arena) {
+            rebuild |= st.limits.engine_key() != lim.engine_key();
             st.limits = lim;
         }
-        changed
+        rebuild
     })
     .unwrap_or(false);
-    if !created && !changed {
+    if !created && !rebuild {
         return;
+    }
+    if !created {
+        tracing::info!(target: "npc", arena = arena.0, "NPC world rebuilt: its packs or engine limits changed");
     }
     drop_world(zone, arena);
     if !packs.is_empty() {
@@ -239,10 +275,9 @@ fn tick(zone: &mut Zone) {
     let Some(mut npcs) = take(zone) else {
         return;
     };
-    let mut arenas = std::mem::take(&mut npcs.arenas);
-    let total: usize = arenas.values().map(ArenaNpcs::fake_count).sum();
+    let total: usize = npcs.arenas.values().map(ArenaNpcs::fake_count).sum();
     let mut done = Vec::new();
-    for (&arena, st) in arenas.iter_mut() {
+    for (&arena, st) in npcs.arenas.iter_mut() {
         let elsewhere = total - st.fake_count();
         world::step(zone, arena, st, elsewhere);
         if st.t % 100 == 0 && world::idle_long_enough(zone, st) {
@@ -250,12 +285,11 @@ fn tick(zone: &mut Zone) {
         }
     }
     for arena in done {
-        if let Some(mut st) = arenas.remove(&arena) {
+        if let Some(mut st) = npcs.arenas.remove(&arena) {
             world::end_all(zone, &mut st);
             tracing::info!(target: "npc", arena = arena.0, "NPC world dropped: no NPCs for 60 s");
         }
     }
-    npcs.arenas = arenas;
     put(zone, npcs);
 }
 
@@ -270,9 +304,9 @@ impl Module for NpcModule {
                 needs: "fake".into(),
             });
         }
-        let k = NEXT_KEY.fetch_add(1, Ordering::Relaxed);
-        zone.res.insert(NpcKey(k));
-        WORLDS.with(|w| w.borrow_mut().insert(k, Npcs::default()));
+        // the table's entry is made where the zone runs, on first use
+        zone.res
+            .insert(NpcKey(NEXT_KEY.fetch_add(1, Ordering::Relaxed)));
         for id in zone.arenas.ids() {
             sync(zone, id, true);
         }
@@ -290,6 +324,9 @@ impl Module for NpcModule {
             for (_, mut st) in npcs.arenas {
                 world::end_all(zone, &mut st);
             }
+        }
+        if let Some(k) = key(zone) {
+            WORLDS.with(|w| w.borrow_mut().remove(&k));
         }
         zone.res.remove::<NpcKey>();
         zone.res.remove::<ReservedShips>();

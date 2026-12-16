@@ -4,6 +4,7 @@
 //! Every name, pack and map here is invented for the test.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oss_proto::Packet;
@@ -16,6 +17,7 @@ use oss_proto::wire::FixedStr;
 
 use oss_server::arena::ArenaId;
 use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::arenaman::{ArenaAction, ArenaActionKind};
 use oss_server::modules::core as core_mod;
 use oss_server::modules::game::SHIP_RESERVED;
 use oss_server::modules::npc::{self, world};
@@ -31,7 +33,7 @@ const DRONE: &str = "format = 1\nid = \"drone\"\nname = \"Drone\"\nattitude = \"
 
 const WARDEN: &str = "format = 1\nid = \"warden\"\nname = \"Warden\"\nattitude = \"neutral\"\n\
 look = { sheet = \"art/warden.png\", sprite = \"warden\", radius = 40 }\n\
-[stats]\nhp = 500\nship = 5\nfreq = 1234\n\
+[stats]\nhp = 500\nship = 5\nfreq = 1234\nposition_hz = 20\n\
 [[emitter]]\nid = \"gun\"\nship = 2\nat = [8400, 8400]\n\
 [behaviour]\ninitial = \"i\"\nstates = [ { id = \"i\", kind = \"idle\" } ]\n";
 
@@ -80,7 +82,7 @@ fn level_with(regions: &[(&str, std::ops::Range<u32>, std::ops::Range<u32>)]) ->
 
 /// A zone whose default arena has the `[Npc]` lines `npc`, with the drone
 /// and warden pack at `packs/test.npcs` (and `lost` too when `broken`).
-fn zone(npc: &str, broken: bool) -> TempDir {
+fn zone(npc: &str, broken: bool, global: &str) -> TempDir {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -92,7 +94,7 @@ fn zone(npc: &str, broken: bool) -> TempDir {
     let mut files: Vec<(String, Vec<u8>)> = vec![
         (
             "conf/global.conf".into(),
-            b"[Chat]\nMessageReliable = 1\n".to_vec(),
+            format!("[Chat]\nMessageReliable = 1\n{global}").into_bytes(),
         ),
         // staff groups need a checked password
         (
@@ -149,7 +151,11 @@ impl H {
     }
 
     fn with(npc: &str, broken: bool) -> Self {
-        let dir = zone(npc, broken);
+        Self::zone_of(zone(npc, broken, ""))
+    }
+
+    /// The zone of `dir`, with the npc module and what it uses.
+    fn zone_of(dir: TempDir) -> Self {
         let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
         modules.extend(["extension", "shipvisual", "fake", "npc"]);
         let zone = ServerBuilder::new(&dir.0)
@@ -369,8 +375,8 @@ fn positions_go_out_at_position_hz_and_emitters_are_hidden() {
         h.tick(1);
         seen.extend(h.lo.take(viewer));
     }
-    // two seconds: the warden at the arena's 10 a second, the drone at its
-    // own position_hz of 5
+    // two seconds: the warden (position_hz 20) at the arena's 10 a second,
+    // the drone at its own position_hz of 5
     let w = positions(&seen, h.one("Warden"));
     assert!((18..=21).contains(&w.len()), "{} warden positions", w.len());
     let d = positions(&seen, drone);
@@ -636,4 +642,138 @@ fn unloading_the_module_ends_every_fake() {
     oss_server::module::unload(&mut h.zone, "npc").expect("unload");
     assert!(h.zone.players.iter().all(|p| p.kind != ClientKind::Fake));
     assert!(!npc::has_world(&h.zone, h.arena()));
+}
+
+impl H {
+    /// Sets `[Npc] key = value` in the arena's config, as a reload would.
+    fn set_npc(&mut self, key: &str, value: &str) {
+        let arena = self.arena();
+        let a = self.zone.arenas.get_mut(arena).expect("arena");
+        let mut cfg = (*a.cfg).clone();
+        cfg.set("Npc", key, value);
+        a.cfg = Arc::new(cfg);
+        self.zone.fire(&ArenaAction {
+            arena,
+            action: ArenaActionKind::ConfChanged,
+        });
+        self.tick(2);
+    }
+}
+
+#[test]
+fn a_zone_built_on_one_thread_runs_npcs_on_another() {
+    // the server builds the zone, loading modules, then runs it on its game thread
+    let mut h = H::new("Packs = packs/test.npcs\nSpawn1 = drone 8100 8100\n");
+    let got = std::thread::spawn(move || {
+        let staffer = h.join("staffer", 8, false);
+        h.tick(5);
+        let a = h.arena();
+        let first = (npc::has_world(&h.zone, a), npc::alive(&h.zone, Some(a)));
+        let said = h.command(staffer, "?npc spawn warden 8300 8300");
+        h.tick(2);
+        (first, said, h.fakes_named("Warden").len())
+    })
+    .join()
+    .expect("game thread");
+    assert_eq!(got.0, (true, 1));
+    assert!(
+        got.1.iter().any(|l| l == "Spawned warden as #1."),
+        "{:?}",
+        got.1
+    );
+    assert_eq!(got.2, 1);
+}
+
+#[test]
+fn spawns_past_max_npc_fake_are_refused() {
+    // the warden needs two fakes (body and gun), each drone one
+    let dir = zone(
+        "Packs = packs/test.npcs\nSpawn1 = warden 8300 8300\nSpawn2 = drone 8100 8100\n",
+        false,
+        "[Npc]\nMaxNpcFake = 2\n",
+    );
+    let mut h = H::zone_of(dir);
+    let staffer = h.join("staffer", 8, false);
+    h.tick(5);
+    let a = h.arena();
+    // the spawn line's drone found no room and was removed
+    assert_eq!(npc::alive(&h.zone, Some(a)), 1);
+    assert_eq!(h.fakes_named("Warden").len(), 1);
+    assert!(h.fakes_named("Drone").is_empty());
+    let said = h.command(staffer, "?npc spawn drone 8100 8100");
+    assert!(said.iter().any(|l| l == "full"), "{said:?}");
+    assert!(h.fakes_named("Drone").is_empty());
+    let said = h.command(staffer, "?npcstatus");
+    assert!(
+        said.iter().any(|l| l.contains("fake players 2/2")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn destroying_the_arena_drops_its_world_and_fakes() {
+    let mut h =
+        H::new("Packs = packs/test.npcs\nSpawn1 = drone 8100 8100\nSpawn2 = warden 8300 8300\n");
+    h.join("pilot", 8, false);
+    h.tick(5);
+    let a = h.arena();
+    assert_eq!(world::fakes_of(&h.zone, a).len(), 3);
+    h.zone.fire(&ArenaAction {
+        arena: a,
+        action: ArenaActionKind::Destroy,
+    });
+    assert!(!npc::has_world(&h.zone, a));
+    assert!(h.zone.players.iter().all(|p| p.kind != ClientKind::Fake));
+}
+
+#[test]
+fn a_world_dropped_while_the_worlds_are_taken_is_dropped_when_they_are_back() {
+    let mut h = H::new("Packs = packs/test.npcs\nSpawn1 = drone 8100 8100\n");
+    h.join("pilot", 8, false);
+    h.tick(5);
+    let a = h.arena();
+    let taken = npc::take(&h.zone).expect("loaded");
+    // as an arena destroyed by a handler running during a tick
+    npc::drop_world(&mut h.zone, a);
+    assert_eq!(h.fakes_named("Drone").len(), 1, "waits for the worlds");
+    npc::put(&mut h.zone, taken);
+    assert!(!npc::has_world(&h.zone, a));
+    assert!(h.fakes_named("Drone").is_empty());
+}
+
+#[test]
+fn a_config_change_applies_position_hz_at_once_and_rebuilds_for_engine_limits() {
+    let mut h = H::new("Packs = packs/test.npcs\nSpawn1 = warden 8300 8300\n");
+    let viewer = h.join("viewer", 0, false);
+    let warden = h.one("Warden");
+    let count = |h: &mut H| {
+        let mut seen = Vec::new();
+        for _ in 0..200 {
+            h.move_to(viewer, 8300, 8250);
+            h.tick(1);
+            seen.extend(h.lo.take(viewer));
+        }
+        positions(&seen, warden).len()
+    };
+    let before = count(&mut h);
+    assert!((18..=21).contains(&before), "{before} at 10 a second");
+    h.set_npc("PositionHz", "20");
+    let after = count(&mut h);
+    assert!((38..=41).contains(&after), "{after} at 20 a second");
+    let a = h.arena();
+    let age = |h: &H| npc::with(&h.zone, |n| n.arenas.get(&a).map(|st| st.t)).flatten();
+    assert!(
+        age(&h).is_some_and(|t| t > 400),
+        "the same world: {:?}",
+        age(&h)
+    );
+    // an engine limit rebuilds the world, placing the spawn lines again
+    h.set_npc("MaxPerArena", "5");
+    assert!(
+        age(&h).is_some_and(|t| t < 10),
+        "a new world: {:?}",
+        age(&h)
+    );
+    assert_eq!(npc::alive(&h.zone, Some(a)), 1);
+    assert_eq!(h.fakes_named("Warden").len(), 1);
 }

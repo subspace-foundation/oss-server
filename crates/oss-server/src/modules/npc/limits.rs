@@ -10,6 +10,10 @@ use crate::config::ConfigFile;
 /// The config section.
 pub const SECTION: &str = "Npc";
 
+/// Engine ticks between the NPC positions the engine reports: 20 a second,
+/// the most `PositionHz` allows, so a change to `PositionHz` applies at once.
+pub const SAMPLE_EVERY: i64 = 5;
+
 /// How long an arena's NPC world outlives its last NPC: 60 s.
 pub const TEARDOWN_TICKS: u64 = 6000;
 
@@ -73,6 +77,16 @@ impl Limits {
             position_hz: read_key(arena, &POSITION_HZ),
             track_px: read_key(arena, &TRACK_PX),
         }
+    }
+
+    /// The limits the engine holds, to tell when they changed.
+    pub fn engine_key(&self) -> (i64, i64, i64, i64) {
+        (
+            self.max_per_arena,
+            self.max_per_zone,
+            self.emits_per_npc,
+            self.emits_per_arena,
+        )
     }
 
     /// The limits as the engine takes them.
