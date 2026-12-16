@@ -558,6 +558,7 @@ pub fn catalog_from_config(cfg: &crate::config::ConfigFile) -> (Catalog, Vec<Str
                     0
                 },
                 props,
+                key: None,
             })
         })();
         match item {
@@ -577,7 +578,16 @@ pub fn catalog_from_config(cfg: &crate::config::ConfigFile) -> (Catalog, Vec<Str
         categories,
         items,
     };
-    // FNV-1a over the encoding with id 0.
+    // Each item's `Key`, sent in CATALOG (shop 0.3.0) so a pack can find its
+    // picture; bad or repeated keys are left out with a warning.
+    let (keys, key_warnings) = item_keys_from_config(cfg, &cat);
+    warnings.extend(key_warnings);
+    for (key, id) in keys {
+        if let Some(i) = cat.items.iter_mut().find(|i| i.item_id == id) {
+            i.key = Some(key);
+        }
+    }
+    // FNV-1a over the encoding with id 0, keys included.
     if let Ok(bytes) = ShopMessage::Catalog(cat.clone()).encode() {
         cat.catalog_id = bytes.iter().fold(0x811c_9dc5u32, |h, b| {
             (h ^ u32::from(*b)).wrapping_mul(0x0100_0193)
@@ -2304,10 +2314,11 @@ impl Module for ItemsModule {
             .encode()
             .map_err(|e| failed(format!("the catalogue can't be encoded: {e}")))?
             .into();
-        let (keys, key_warnings) = item_keys_from_config(cfg, &catalog);
-        for w in &key_warnings {
-            tracing::warn!(target: "items", "catalogue: {w}");
-        }
+        let keys = catalog
+            .items
+            .iter()
+            .filter_map(|i| Some((i.key.clone()?, i.item_id)))
+            .collect();
         let Some(db) = persist::db_handle(zone) else {
             return Err(failed("load persist first".into()));
         };
@@ -2740,6 +2751,7 @@ mod tests {
                         delta: 5,
                     },
                 ],
+                key: None,
             }],
         };
         let mut hulls: [Vec<Stack>; 8] = Default::default();

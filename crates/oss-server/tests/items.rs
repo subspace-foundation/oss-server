@@ -11,12 +11,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use oss_proto::Packet;
 use oss_proto::c2s::{self, GoArena, Login};
 use oss_proto::common::chat_type;
-use oss_proto::ext::shop::{Inventory, Reward, ShopMessage, Stack, reason, status};
+use oss_proto::ext::shop::{self, Inventory, Reward, ShopMessage, Stack, reason, status};
 use oss_proto::ext::{self, Capabilities, Caps, Frame, Message, PackEntry, Via};
 use oss_proto::s2c::{self, ChatBody, S2CChat};
 use oss_proto::wire::FixedStr;
 
 use oss_server::clientset::{OverrideKey, S2C_SETTINGS, SETTINGS_LEN, SettingsBlock};
+use oss_server::config::ConfigFile;
 use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::balls::Goal;
 use oss_server::modules::core as core_mod;
@@ -386,6 +387,13 @@ fn a_pack_holder_gets_the_catalogue_and_inventory_on_entering() {
     assert_eq!(cat.items.len(), 3);
     assert_eq!(cat.categories.len(), 2);
     assert_eq!(cat.item(2).expect("item 2").ships, 0b10);
+    // shop 0.3.0: the configured key travels with the item; none for the rest.
+    assert_eq!(
+        cat.item(1).expect("item 1").key.as_deref(),
+        Some("test-cell")
+    );
+    assert_eq!(cat.item(2).expect("item 2").key, None);
+    assert_eq!(cat.item(3).expect("item 3").key, None);
     assert_eq!(
         got.shop[1],
         ShopMessage::Inventory(Inventory {
@@ -947,10 +955,111 @@ fn the_default_zone_sample_catalogue_loads_whole() {
         .collect();
     assert_eq!(usable, vec![13, 14], "the sample repair and blink items");
     assert!(cat.check().is_ok());
+    // Every sample item has the key the shop pack keeps its picture under.
+    let keys: Vec<(u16, &str)> = cat
+        .items
+        .iter()
+        .map(|i| (i.item_id, i.key.as_deref().expect("a key")))
+        .collect();
+    assert_eq!(
+        keys,
+        vec![
+            (1, "cell"),
+            (2, "charger"),
+            (3, "reactor"),
+            (4, "nozzle"),
+            (5, "frame"),
+            (6, "gyro"),
+            (7, "barrel"),
+            (8, "payload"),
+            (9, "repel"),
+            (10, "rocket"),
+            (11, "decoy"),
+            (12, "wall-kit"),
+            (13, "patch-kit"),
+            (14, "jump-coil"),
+        ]
+    );
     assert!(
         ShopMessage::Catalog(cat).encode().expect("encodes").len() > 480,
         "bigger than a datagram frame: it goes in a sized transfer"
     );
+}
+
+/// A catalogue of three items whose `[ItemN] Key` lines are `keys`.
+fn keyed_catalogue(keys: [&str; 3]) -> (shop::Catalog, Vec<String>) {
+    let mut text = String::from("[Items]\nCategory1 = Hull\n");
+    for (n, k) in keys.iter().enumerate() {
+        text += &format!(
+            "[Item{}]\nName = Item {n}\nCategory = 1\nBuy = 1\nShips = all\nMax = 1\n",
+            n + 1
+        );
+        if !k.is_empty() {
+            text += &format!("Key = {k}\n");
+        }
+    }
+    items::catalog_from_config(&ConfigFile::from_text(&text))
+}
+
+#[test]
+fn keys_of_allowed_characters_are_sent() {
+    let max = "a".repeat(32);
+    let (cat, warnings) = keyed_catalogue(["0-9_a-z", &max, ""]);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let keys: Vec<Option<&str>> = cat.items.iter().map(|i| i.key.as_deref()).collect();
+    assert_eq!(keys, vec![Some("0-9_a-z"), Some(max.as_str()), None]);
+    let bytes = ShopMessage::Catalog(cat.clone()).encode().expect("encodes");
+    assert_eq!(ShopMessage::decode(&bytes), Ok(ShopMessage::Catalog(cat)));
+}
+
+#[test]
+fn bad_and_repeated_keys_are_left_out_with_a_warning() {
+    for bad in ["Cell", "cell kit", "cell.kit", "kit!", &"a".repeat(33)] {
+        let (cat, warnings) = keyed_catalogue(["cell", bad, "frame"]);
+        assert_eq!(cat.item(1).expect("item 1").key.as_deref(), Some("cell"));
+        assert_eq!(cat.item(2).expect("item 2").key, None, "{bad:?} refused");
+        assert_eq!(cat.item(3).expect("item 3").key.as_deref(), Some("frame"));
+        assert_eq!(
+            warnings,
+            vec![format!("[Item2] Key = {bad}: 1-32 of a-z, 0-9, _ and -")]
+        );
+        assert!(ShopMessage::Catalog(cat).encode().is_ok());
+    }
+    // A key two items share names neither of them.
+    let (cat, warnings) = keyed_catalogue(["cell", "cell", "frame"]);
+    let keys: Vec<Option<&str>> = cat.items.iter().map(|i| i.key.as_deref()).collect();
+    assert_eq!(keys, vec![None, None, Some("frame")]);
+    assert_eq!(warnings, vec!["[Item2] Key = cell: used by another item"]);
+    assert!(ShopMessage::Catalog(cat).encode().is_ok());
+}
+
+#[test]
+fn keys_change_the_catalog_id() {
+    let (a, _) = keyed_catalogue(["cell", "", ""]);
+    let (b, _) = keyed_catalogue(["cells", "", ""]);
+    let (c, _) = keyed_catalogue(["", "", ""]);
+    assert_ne!(a.catalog_id, b.catalog_id);
+    assert_ne!(a.catalog_id, c.catalog_id);
+}
+
+#[test]
+fn an_older_pack_reads_the_same_catalogue() {
+    // A shop 0.2 pack stops after the items and ignores what follows, so the
+    // keyed CATALOG must begin with exactly the bytes of the unkeyed one.
+    let (cat, _) = keyed_catalogue(["cell", "", "frame"]);
+    let keyed = ShopMessage::Catalog(cat.clone()).encode().expect("encodes");
+    let mut plain = cat;
+    for i in &mut plain.items {
+        i.key = None;
+    }
+    let plain = ShopMessage::Catalog(plain).encode().expect("encodes");
+    assert!(
+        keyed.len() > plain.len(),
+        "the keys block follows the items"
+    );
+    assert_eq!(&keyed[..plain.len()], &plain[..]);
+    // The keys block is one str8 per item: "cell", "", "frame".
+    assert_eq!(&keyed[plain.len()..], b"\x04cell\x00\x05frame");
 }
 
 /// Runs SQL on the zone's persist database (to make saves fail and recover).
