@@ -317,8 +317,8 @@ fn a_sysop_installs_a_bundle_through_the_link() {
 
     let info = next(&mut rx);
     let info = &info[0]["ok"];
-    // the 38 ops of zone-link 0.16.0 other than the bot ops
-    assert_eq!(info["ops"].as_array().map(Vec::len), Some(38));
+    // the 39 ops of zone-link 0.20.1 other than the bot ops
+    assert_eq!(info["ops"].as_array().map(Vec::len), Some(39));
     assert!(info["server_api"].is_string(), "{info}");
     assert_eq!(info["capabilities"]["ledger"], 1, "{info}");
     assert_eq!(

@@ -25,6 +25,7 @@ fn load(name: &str) -> Vec<Value> {
         "comods" => include_str!("vectors/extensions/zone-link/comods.json"),
         "owner-settings" => include_str!("vectors/extensions/zone-link/owner-settings.json"),
         "arena-controls" => include_str!("vectors/extensions/zone-link/arena-controls.json"),
+        "adopt" => include_str!("vectors/extensions/zone-link/adopt.json"),
         _ => include_str!("vectors/extensions/zone-link/answer.json"),
     };
     let v: Value = serde_json::from_str(text).expect("json");
@@ -646,7 +647,8 @@ fn blank(f: &mut Frame) {
 
 /// The arena ownership vectors (zone-link 0.3.0 and 0.3.1): frames,
 /// catching up, and every `answer` case but the owners' feature ops, which
-/// run against a features store in `zonelink_features_vectors`.
+/// run against a features store in `zonelink_features_vectors`; since
+/// zone-link 0.20.1 `adopt_arena`'s too.
 #[test]
 fn arena_vectors() {
     let mut cases = load("arenas");
@@ -656,6 +658,10 @@ fn arena_vectors() {
     let owner_packs = load("owner-packs");
     assert_eq!(owner_packs.len(), 4);
     cases.extend(owner_packs);
+    // zone-link 0.20.1, adopt_arena
+    let adopt = load("adopt");
+    assert_eq!(adopt.len(), 17);
+    cases.extend(adopt);
     let mut ran = 0;
     let mut failed: Vec<String> = Vec::new();
     let mut check = |c: &Value, got: Result<Value, &str>| {
@@ -765,7 +771,7 @@ fn arena_vectors() {
     );
     assert_eq!(
         ran,
-        281 + 4 - 12 - 1,
+        281 + 4 + 17 - 12 - 1,
         "the owners' feature ops run elsewhere"
     );
 }

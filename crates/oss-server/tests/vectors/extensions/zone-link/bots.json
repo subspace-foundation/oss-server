@@ -58794,6 +58794,7 @@
               "archive_arena",
               "revive_arena",
               "transfer_arena",
+              "adopt_arena",
               "add_arena_comod",
               "remove_arena_comod",
               "set_arena_settings",

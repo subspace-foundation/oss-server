@@ -1,6 +1,6 @@
 //! Arena ownership (zone-link 0.3.0 and 0.3.1, scope `arenas`): the policy,
 //! requestable names, records, the public arena log, the arena ops (since
-//! 0.10.0 with co-moderators) and catching a site up after `ready`. Pure: the zone's side of it comes
+//! 0.10.0 with co-moderators, since 0.20.0 `adopt_arena`) and catching a site up after `ready`. Pure: the zone's side of it comes
 //! through [`ArenaWorld`], so the conformance vectors drive the same code
 //! with a model zone. `modules::arenaown` keeps the records and log and
 //! carries out what they mean in the zone.
@@ -21,6 +21,7 @@ pub const STAFF_OPS: &[&str] = &[
     "archive_arena",
     "revive_arena",
     "transfer_arena",
+    "adopt_arena",
 ];
 
 /// The arena ops, in the order of the spec's headings.
@@ -35,6 +36,7 @@ pub const OPS: &[&str] = &[
     "archive_arena",
     "revive_arena",
     "transfer_arena",
+    "adopt_arena",
     "add_arena_comod",
     "remove_arena_comod",
 ];
@@ -688,6 +690,7 @@ fn takes(op: &str) -> &'static [(&'static str, bool)] {
         "arena_log" => &[("name", false), ("after", false), ("with_changes", false)],
         "decline_arena" | "suspend_arena" => &[("name", true), ("reason", true)],
         "transfer_arena" => &[("name", true), ("to", true)],
+        "adopt_arena" => &[("name", true), ("to", true), ("pitch", false)],
         "add_arena_comod" | "remove_arena_comod" => &[("name", true), ("player", true)],
         _ => &[],
     }
@@ -832,12 +835,22 @@ pub fn answer(
         );
     };
     let name = a.name.clone().unwrap_or_default();
-    if op != "request_arena" && a.name.is_some() && !book.records.contains_key(&name) {
+    // adopt_arena (0.20.0) needs the arena to exist, not a record
+    if op == "adopt_arena" {
+        if !world.arenas().contains(&name) {
+            return fail("not_found", "No arena of that name exists.");
+        }
+    } else if op != "request_arena" && a.name.is_some() && !book.records.contains_key(&name) {
         return fail("not_found", "No arena of that name has a record.");
     }
     let is_staff = matches!(
         op,
-        "approve_arena" | "decline_arena" | "suspend_arena" | "archive_arena" | "transfer_arena"
+        "approve_arena"
+            | "decline_arena"
+            | "suspend_arena"
+            | "archive_arena"
+            | "transfer_arena"
+            | "adopt_arena"
     );
     if is_staff && !world.has_global_cap(&player, CAP_ARENAS) {
         return fail("forbidden", "Only the zone's staff may do that.");
@@ -1116,6 +1129,46 @@ pub fn answer(
             );
             record(book, &name)
         }
+        "adopt_arena" => {
+            // 1. a requestable name, not reserved: records and frames carry
+            // only those (0.20.1), and a public arena's name is only digits
+            if !is_requestable(&name) || reserved(policy, &name) {
+                return fail("name_refused", "That arena can't be given an owner.");
+            }
+            // 2. no record but a declined one: an owned arena changes
+            // owner with transfer_arena
+            if book
+                .records
+                .get(&name)
+                .is_some_and(|r| r.state != State::Declined)
+            {
+                return fail(
+                    "wrong_state",
+                    "That arena has an owner's record already: transfer it instead.",
+                );
+            }
+            // 3. a player the zone knows; PerPlayer is not checked, as
+            // staff give the arena on purpose
+            let to = a.to.clone().unwrap_or_default().to_ascii_lowercase();
+            if !world.knows(&to) {
+                return fail("unknown_player", "This zone knows no player of that name.");
+            }
+            book.records.insert(
+                name.clone(),
+                Record {
+                    name: name.clone(),
+                    owner: String::new(),
+                    state: State::Active,
+                    // not made from a template: the arena's own name (0.20.1)
+                    template: name.clone(),
+                    pitch: a.pitch.clone().unwrap_or_else(|| name.clone()),
+                    reason: None,
+                    comods: None,
+                },
+            );
+            hand_over(book, now, &name, &to, &player);
+            record(book, &name)
+        }
         _ => {
             // transfer_arena
             let to = a.to.clone().unwrap_or_default().to_ascii_lowercase();
@@ -1129,12 +1182,7 @@ pub fn answer(
             if book.owned(&to) >= policy.per_player as usize {
                 return limit_fail(id, "They own as many arenas as they may.", "per_player");
             }
-            // since 0.10.0 the co-moderators go with the old owner: the new
-            // owner names their own
-            let r = book.records.get_mut(&name).expect("record");
-            r.owner = to;
-            r.comods = None;
-            book.append(now, &name, Kind::Transferred, Some(&player), None);
+            hand_over(book, now, &name, &to, &player);
             record(book, &name)
         }
     };
@@ -1150,6 +1198,17 @@ pub fn answer(
         },
         events: book.log[start..].to_vec(),
     }
+}
+
+/// Gives the record `name` to `to` (lower case), as `transfer_arena` and
+/// `adopt_arena` both do: since 0.10.0 the co-moderators go with the old
+/// owner, as the new owner names their own; one `transferred` event, by
+/// `by`.
+fn hand_over(book: &mut Book, now: u64, name: &str, to: &str, by: &str) {
+    let r = book.records.get_mut(name).expect("record");
+    r.owner = to.to_owned();
+    r.comods = None;
+    book.append(now, name, Kind::Transferred, Some(by), None);
 }
 
 /// Whether the arena module answers `op`: an arena op or (0.16.0) a

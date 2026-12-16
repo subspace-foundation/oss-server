@@ -28,6 +28,7 @@
 
 pub mod controls;
 pub mod owner;
+pub mod owner_cmd;
 pub mod settings_cmd;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1286,6 +1287,14 @@ impl Module for ArenaOwnModule {
             None,
             Some(settings_cmd::HELP),
             settings_cmd::c_ownerset,
+        );
+        // since zone-link 0.20.0: staff give an arena an owner in game
+        zone.add_command(
+            me,
+            "arenaowner",
+            None,
+            Some(owner_cmd::HELP),
+            owner_cmd::c_arenaowner,
         );
         Ok(())
     }
