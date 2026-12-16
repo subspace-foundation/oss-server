@@ -54,7 +54,14 @@ the asker is sent.
 
 How names are found:
 
-- as whole words, letter by letter with case ignored, also with `'s`, `s` or `es`
+- first, text that could hide a name is refused outright, and nothing is sent: any
+  invisible format character (zero-width spaces and joiners, the soft hyphen,
+  direction marks), any combining or enclosing mark, and any fullwidth or halfwidth
+  letter. So a request typed with combining accents is refused too; type the
+  accented letter itself;
+- every run of spaces, no-break spaces included, counts as one space, so a name of
+  two words matches however it is spaced;
+- as whole words, where `_` ends a word like punctuation (`Nova_`), letter by letter with case ignored, also with `'s`, `s` or `es`
   after them and inside punctuation (`Nova's`, `Novas`, `(Nova)`);
 - letters whose case changes length (such as `İ`) are compared one at a time, so
   they never stop a name being found;
@@ -63,7 +70,7 @@ How names are found:
   `STRAUSS` for a player called `Strauß`, the request is refused and nothing is sent.
 
 What it does not catch: a name misspelled or abbreviated, written with spaces or
-symbols inside it, written in look-alike letters from another script, or followed by
+visible symbols between its letters (`N o v a`, `N.o.v.a`), written in look-alike letters from another script, or followed by
 a suffix other than those above (`Novaish`). A name inside a longer word (`nova` in
 `novak`) is left alone on purpose. So the assistant should not be told anything that
 must stay private, and owners are asked in `help` not to type players' names. Requests ask the

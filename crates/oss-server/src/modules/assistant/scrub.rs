@@ -14,8 +14,16 @@
 //! scrubbing could not be done safely, and [`scrub`] fails: the caller
 //! refuses the request and sends nothing.
 //!
-//! A name is still not caught when it is misspelled, spaced out, or written
-//! with look-alike letters from another script; `docs/assistant.md` says so.
+//! Before any of that, text that could hide a name from both checks is
+//! refused outright: any format character (zero-width spaces and joiners,
+//! the soft hyphen, direction marks), combining or enclosing mark, or
+//! fullwidth or halfwidth form ([`hiding`](super::hiding)). Every run of
+//! whitespace, no-break spaces included, counts as one space, so a name of
+//! two words matches however it is spaced; `_` ends a word like punctuation.
+//!
+//! A name is still not caught when it is misspelled, spaced out letter by
+//! letter, or written with look-alike letters from another script;
+//! `docs/assistant.md` says so.
 
 /// What a name becomes.
 pub const MARK: &str = "[pilot]";
@@ -30,9 +38,13 @@ pub struct Unsafe;
 /// `text` with every name in `names` replaced by [`MARK`], or [`Unsafe`]
 /// when a name may still be in it.
 pub fn scrub(text: &str, names: &[String]) -> Result<String, Unsafe> {
+    if text.chars().any(refused) {
+        return Err(Unsafe);
+    }
+    let text = spaces(text);
     let mut names: Vec<Vec<char>> = names
         .iter()
-        .map(|n| n.trim().chars().collect::<Vec<char>>())
+        .map(|n| spaces(n.trim()).chars().collect::<Vec<char>>())
         .filter(|n| n.iter().any(|&c| !key(c).is_empty()))
         .collect();
     names.sort_by_key(|n| std::cmp::Reverse(n.len()));
@@ -52,6 +64,33 @@ pub fn scrub(text: &str, names: &[String]) -> Result<String, Unsafe> {
     Ok(out)
 }
 
+/// Characters that could hide a name: format characters, combining and
+/// enclosing marks, and fullwidth or halfwidth forms.
+fn refused(c: char) -> bool {
+    super::hiding::hides(c) || ('\u{FF00}'..='\u{FFEF}').contains(&c)
+}
+
+/// `text` with every run of whitespace as one space.
+fn spaces(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut gap = false;
+    for c in text.chars() {
+        if c.is_whitespace() {
+            gap = true;
+        } else {
+            if gap {
+                out.push(' ');
+                gap = false;
+            }
+            out.push(c);
+        }
+    }
+    if gap {
+        out.push(' ');
+    }
+    out
+}
+
 /// A character for comparing with case ignored: its lower case, without
 /// the combining dot above that `İ` lower-cases to.
 fn key(c: char) -> String {
@@ -66,9 +105,10 @@ fn expand(c: char) -> Vec<char> {
         .collect()
 }
 
-/// A word character: a name ends where one of these doesn't follow.
+/// A word character: a name ends where one of these doesn't follow (`_`
+/// is not one, so `Nova_` is `Nova`).
 fn word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+    c.is_alphanumeric()
 }
 
 /// Whether `text[i..]` matches `pat`, character by character under `k`.
@@ -173,6 +213,63 @@ mod tests {
         assert_eq!(scrub("ask STRAUSS", &names(&["Strauß"])), Err(Unsafe));
         assert_eq!(scrub("ask \u{FB01}ona", &names(&["Fiona"])), Err(Unsafe));
         assert_eq!(ok("ask Fiona's team", &["Fiona"]), "ask [pilot]'s team");
+    }
+
+    fn refused(text: &str, n: &[&str]) {
+        assert_eq!(scrub(text, &names(n)), Err(Unsafe), "{text:?}");
+    }
+
+    #[test]
+    fn invisible_characters_inside_a_name_refuse() {
+        refused("slow No\u{200D}va down", &["Nova"]);
+        refused("slow No\u{200B}va down", &["Nova"]);
+        refused("slow No\u{AD}va down", &["Nova"]);
+        refused("slow \u{FEFF}Nova down", &["Nova"]);
+        refused("slow \u{202E}avoN down", &["Nova"]);
+        // anywhere in the text, name or not: it can't be checked
+        refused("faster\u{200B}", &["Nova"]);
+    }
+
+    #[test]
+    fn fullwidth_and_halfwidth_forms_refuse() {
+        refused("slow \u{FF2E}\u{FF4F}\u{FF56}\u{FF41} down", &["Nova"]);
+        refused("slow \u{FF8A}\u{FF9F} down", &["Nova"]);
+    }
+
+    #[test]
+    fn combining_and_enclosing_marks_refuse() {
+        refused("slow No\u{301}va down", &["Nova"]);
+        refused("slow N\u{335}ova down", &["Nova"]);
+        refused("slow Nova\u{20DD} down", &["Nova"]);
+    }
+
+    #[test]
+    fn a_name_of_two_words_matches_however_it_is_spaced() {
+        for spaced in [
+            "Nova  Prime",
+            "Nova\u{A0}Prime",
+            "Nova\t\nPrime",
+            "Nova\u{2003}Prime",
+        ] {
+            assert_eq!(
+                ok(&format!("ask {spaced} now"), &["Nova Prime"]),
+                "ask [pilot] now",
+                "{spaced:?}"
+            );
+        }
+        assert_eq!(
+            ok("ask Nova Prime", &["Nova\u{A0}\u{A0}Prime"]),
+            "ask [pilot]"
+        );
+        refused("ask Nova\u{200B}Prime", &["Nova Prime"]);
+    }
+
+    #[test]
+    fn an_underscore_ends_a_name() {
+        assert_eq!(
+            ok("Nova_ and _nova_x", &["Nova"]),
+            "[pilot]_ and _[pilot]_x"
+        );
     }
 
     #[test]

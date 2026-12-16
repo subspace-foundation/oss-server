@@ -28,6 +28,7 @@
 //! `arenaown::set_settings`, which checks every change again.
 
 pub mod catalogue;
+pub mod hiding;
 pub mod ledger;
 pub mod prompt;
 pub mod provider;
