@@ -9,7 +9,8 @@ an owner may change some of their arena from there (owner writes). It
 implements the arena ownership part of the `zone-link` 0.5.0 spec of
 [subspace-extensions](https://github.com/subspace-foundation/subspace-extensions)
 (`spec/zone-link.md`, "Arena ownership"), with co-moderators from 0.10.0 and
-[arena controls](#arena-controls) from 0.16.0; why the policy is what it is is in
+[arena controls](#arena-controls) from 0.16.0 and
+[adopting](#giving-an-arena-from-the-configuration-an-owner) from 0.20.1; why the policy is what it is is in
 [ADR 0002](adr/0002-arena-ownership.md).
 
 ## Setting it up
@@ -104,6 +105,34 @@ a suspended or archived one, and transfer one that is active, suspended or
 archived to a player the zone knows (one who has logged in) and who owns
 fewer than `PerPlayer` arenas. The owner of an archived arena may revive it
 themselves; a suspended arena only staff can revive.
+
+## Giving an arena from the configuration an owner
+
+An arena from the zone's own configuration (a folder under `arenas/`,
+not asked for through a site) has no record, so nobody owns it: it is not
+in anyone's `list_my_arenas`, and its owner writes are `not_found`, even
+for players who are staff there. Staff give it an owner in one of two
+ways, which run the same code (`adopt_arena`, zone-link 0.20.1) and log the
+same `transferred` event as a transfer:
+
+- from a linked site, with `adopt_arena` (staff with `zonelink_arenas`);
+- in game, with `?arenaowner <arena> <player>`, which needs `cmd_arenaowner`
+  (the default `groupdef.conf` gives it to sysops) as well as
+  `zonelink_arenas`. On an arena that already has a record it transfers
+  it instead, with the same checks as `transfer_arena`.
+
+The adopted record is `active`, owned by the player (one who has logged
+in), with the arena's own name as its template and, unless given, as its
+pitch. `PerPlayer` is not checked. The public arenas (all digits), the
+reserved names, and names that aren't requestable are refused, since
+records and their frames carry only requestable names: to give an owner an
+arena named, say, `duel2v2`, rename its folder to a requestable name while
+nobody is in it, then adopt it. Staff there who are not the owner stay
+staff, and keep what their staff group gives them.
+
+Giving someone the `arenaowner` or `arenacomod` group by hand in
+`staff.conf` (or with `?setgroup`) makes no record, so a site still shows
+the arena as having no owner; use `?arenaowner` instead.
 
 The owner's group applies only while the record is active, and only in that
 arena. A line for the owner in that arena's section of `conf/staff.conf`

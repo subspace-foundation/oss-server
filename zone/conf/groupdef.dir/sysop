@@ -59,4 +59,6 @@ zonelink_zone
 ; decide on owned arenas over the zone link (arenaown)
 zonelink_arenas
 cmd_ownerset
+; ?arenaowner <arena> <player>: give an arena an owner in game (also needs zonelink_arenas)
+cmd_arenaowner
 cmd_unlink

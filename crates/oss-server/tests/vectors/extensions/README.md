@@ -188,3 +188,12 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `tests/zonelink_features_vectors.rs` runs it and checks the case count. The
   page's other rule, no arena-only copy of a pack id the zone offers, has no
   vectors; `tests/extension.rs` covers it.
+- `zone-link/adopt.json` (copied at commit
+  `13d6bc62e3380c29fee295208f0219487bf639ef`, zone-link 0.20.1), with the op lists of
+  `zone-link/answer.json`, `arenas.json`, `bots.json` and
+  `owner-settings.json` gaining `adopt_arena` from the same commit (not the
+  later `set_arena_npc_pack`, which this zone doesn't have yet): staff
+  giving an arena from the zone's configuration an owner, through
+  `oss_server::modules::arenaown::answer`. `tests/zonelink_vectors.rs` runs
+  it with the arena cases and checks the case count;
+  `tests/arenaown_adopt.rs` covers `?arenaowner`.
