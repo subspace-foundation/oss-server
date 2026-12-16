@@ -1,0 +1,334 @@
+//! `npc`: NPCs from NPC packs, flown by fake players, run by the `oss_npc`
+//! engine (the NPC system design §2, §6 and §8).
+//!
+//! An arena gets NPCs from the packs its config names, and places them with
+//! numbered spawn lines:
+//!
+//! ```ini
+//! [Npc]
+//! ; pack directories, relative to the zone's directory; each holds server/**
+//! Packs = packs/example.npcs
+//! ; <npc id> <x> <y> [key=value ...], in pixels
+//! Spawn1 = drone 8192 8192
+//! ; ship names or numbers players may not change into here
+//! ReservedShips = Shark
+//! ```
+//!
+//! The packs are checked against the arena's map regions and reserved ships;
+//! an invalid pack logs each problem and loads no NPCs. Only an arena with
+//! `Packs` has a world, and only while it has NPCs: the world is dropped 60 s
+//! after its last NPC goes, and nothing runs for an arena without one.
+//!
+//! Each tick (10 ms, one engine tick) the arena's players are passed to the
+//! world, the world steps, and NPCs' fake players are made, moved and ended
+//! from its events ([`players`]). Zone limits are `[Npc]` keys too
+//! ([`limits`]). Staff with `managenpcs` use `?npc` and `?npcstatus`
+//! ([`commands`]).
+//!
+//! Not yet here, to come with combat: players' weapons as NPC inputs, NPC
+//! emits, bricks, kill packets and arena messages, the HUD, encounters and
+//! the spawner queue. The `dialogue`, `rpg` and `quest` submodules are empty
+//! places for later issues.
+//!
+//! The module needs `fake`; it uses `mapdata`'s regions when loaded, and
+//! `shipvisual` for NPC radii when loaded.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::arena::ArenaId;
+use crate::module::{Module, ModuleError};
+use crate::registry::{Owner, Scope};
+use crate::zone::Zone;
+
+use super::arenaman::{ArenaAction, ArenaActionKind};
+use super::fake::Fake;
+use super::game::ReservedShips;
+
+pub mod commands;
+pub mod dialogue;
+pub mod encounter;
+pub mod limits;
+pub mod players;
+pub mod quest;
+pub mod rpg;
+pub mod world;
+
+use world::{ArenaNpcs, BuildError};
+
+/// The capability `?npc` and `?npcstatus` need.
+pub const CAP_MANAGE: &str = "managenpcs";
+
+/// Every arena's world, and each arena's `Packs` as last read.
+///
+/// An `oss_npc` world is not `Send`, so, as the Lua host does with its Lua
+/// states, the module keeps its worlds in a table of the thread the zone runs
+/// on, under a key the zone holds. The zone is built on one thread and run on
+/// another (the `game` thread), so the table's entry is made on first use, on
+/// the thread using it.
+#[derive(Default)]
+pub struct Npcs {
+    /// The worlds, by arena.
+    pub arenas: BTreeMap<ArenaId, ArenaNpcs>,
+    /// The `[Npc] Packs` value each arena had when last read.
+    pub packs: BTreeMap<ArenaId, Vec<String>>,
+    /// True for the stand-in left while the worlds are taken ([`take`]).
+    taken: bool,
+    /// Arenas whose world was dropped while the worlds were taken; [`put`]
+    /// drops them.
+    drops: Vec<ArenaId>,
+}
+
+thread_local! {
+    static WORLDS: RefCell<HashMap<u64, Npcs>> = RefCell::new(HashMap::new());
+}
+
+static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
+
+/// This zone's key into the running thread's table of worlds.
+struct NpcKey(u64);
+
+fn key(zone: &Zone) -> Option<u64> {
+    zone.res.get::<NpcKey>().map(|k| k.0)
+}
+
+/// Runs `f` on the zone's worlds (on the stand-in while they are taken).
+/// `None` while the module is not loaded.
+pub fn with<R>(zone: &Zone, f: impl FnOnce(&mut Npcs) -> R) -> Option<R> {
+    let k = key(zone)?;
+    Some(WORLDS.with(|w| f(w.borrow_mut().entry(k).or_default())))
+}
+
+/// Takes the zone's worlds out of the table, for work that changes the zone
+/// too; give them back with [`put`]. Meanwhile the table holds a stand-in
+/// that collects worlds built and dropped.
+pub fn take(zone: &Zone) -> Option<Npcs> {
+    let k = key(zone)?;
+    let stand_in = Npcs {
+        taken: true,
+        ..Npcs::default()
+    };
+    Some(WORLDS.with(|w| std::mem::replace(w.borrow_mut().entry(k).or_default(), stand_in)))
+}
+
+/// Gives back worlds from [`take`]: worlds built meanwhile are kept, and
+/// worlds dropped meanwhile are dropped now, ending their fake players.
+pub fn put(zone: &mut Zone, mut npcs: Npcs) {
+    let Some(k) = key(zone) else {
+        return;
+    };
+    let stand_in = WORLDS
+        .with(|w| w.borrow_mut().remove(&k))
+        .unwrap_or_default();
+    npcs.arenas.extend(stand_in.arenas);
+    npcs.packs.extend(stand_in.packs);
+    let mut gone = Vec::new();
+    for arena in stand_in.drops {
+        if let Some(st) = npcs.arenas.remove(&arena) {
+            gone.push(st);
+        }
+    }
+    npcs.taken = false;
+    WORLDS.with(|w| w.borrow_mut().insert(k, npcs));
+    for mut st in gone {
+        world::end_all(zone, &mut st);
+    }
+}
+
+/// True if `arena` has an NPC world now.
+pub fn has_world(zone: &Zone, arena: ArenaId) -> bool {
+    with(zone, |n| n.arenas.contains_key(&arena)).unwrap_or(false)
+}
+
+/// Living NPCs in the zone, and in `arena`.
+pub fn alive(zone: &Zone, arena: Option<ArenaId>) -> usize {
+    with(zone, |n| {
+        n.arenas
+            .iter()
+            .filter(|(a, _)| arena.is_none_or(|x| x == **a))
+            .map(|(_, w)| w.alive())
+            .sum()
+    })
+    .unwrap_or(0)
+}
+
+/// Builds `arena`'s world, logging why not. Spawns its `SpawnN` NPCs when
+/// `with_spawns`.
+pub fn ensure_world(zone: &mut Zone, arena: ArenaId, with_spawns: bool) -> Result<(), BuildError> {
+    if has_world(zone, arena) {
+        return Ok(());
+    }
+    let mut st = match world::build(zone, arena) {
+        Ok(st) => st,
+        Err(e) => {
+            if let BuildError::Pack(problems) = &e {
+                let name = zone
+                    .arenas
+                    .get(arena)
+                    .map(|a| a.name.clone())
+                    .unwrap_or_default();
+                for p in problems {
+                    tracing::warn!(target: "npc", "{{{name}}} NPC pack: {p}");
+                }
+            }
+            return Err(e);
+        }
+    };
+    if with_spawns {
+        let lines = zone
+            .arenas
+            .get(arena)
+            .map(|a| limits::spawn_lines(&a.cfg))
+            .unwrap_or_default();
+        for l in lines {
+            if st
+                .world
+                .spawn(&l.id, l.at, world::params(&l.params))
+                .is_none()
+            {
+                tracing::warn!(target: "npc", id = %l.id, "spawn line: unknown, disabled or over the limit");
+            }
+        }
+    }
+    with(zone, |n| n.arenas.insert(arena, st));
+    Ok(())
+}
+
+/// Drops `arena`'s world, ending its fake players. While the worlds are
+/// taken, the drop waits for [`put`].
+pub fn drop_world(zone: &mut Zone, arena: ArenaId) {
+    let st = with(zone, |n| match n.arenas.remove(&arena) {
+        Some(st) => Some(st),
+        None => {
+            if n.taken {
+                n.drops.push(arena);
+            }
+            None
+        }
+    })
+    .flatten();
+    if let Some(mut st) = st {
+        world::end_all(zone, &mut st);
+    }
+}
+
+/// Reads `arena`'s reserved ships, packs and limits. The world is built, or
+/// rebuilt, when the arena is created, when its packs change, and when a
+/// limit the engine holds changes (MaxPerArena, MaxPerZone, EmitsPerNpc,
+/// EmitsPerArena); the others apply at once.
+fn sync(zone: &mut Zone, arena: ArenaId, created: bool) {
+    let Some(cfg) = zone.arenas.get(arena).map(|a| a.cfg.clone()) else {
+        return;
+    };
+    let reserved = limits::reserved_ships(&cfg);
+    let res = zone.res.get_or_default::<ReservedShips>();
+    if reserved.iter().any(|&r| r) {
+        res.0.insert(arena, reserved);
+    } else {
+        res.0.remove(&arena);
+    }
+    let packs = limits::packs(&cfg);
+    let lim = limits::Limits::read(zone.cfg.global(), &cfg);
+    let rebuild = with(zone, |n| {
+        let mut rebuild = n.packs.get(&arena) != Some(&packs);
+        n.packs.insert(arena, packs.clone());
+        if let Some(st) = n.arenas.get_mut(&arena) {
+            rebuild |= st.limits.engine_key() != lim.engine_key();
+            st.limits = lim;
+        }
+        rebuild
+    })
+    .unwrap_or(false);
+    if !created && !rebuild {
+        return;
+    }
+    if !created {
+        tracing::info!(target: "npc", arena = arena.0, "NPC world rebuilt: its packs or engine limits changed");
+    }
+    drop_world(zone, arena);
+    if !packs.is_empty() {
+        let _ = ensure_world(zone, arena, true);
+    }
+}
+
+fn on_arena(zone: &mut Zone, ev: &ArenaAction) {
+    match ev.action {
+        ArenaActionKind::Create => sync(zone, ev.arena, true),
+        ArenaActionKind::ConfChanged => sync(zone, ev.arena, false),
+        ArenaActionKind::Destroy => {
+            drop_world(zone, ev.arena);
+            with(zone, |n| n.packs.remove(&ev.arena));
+            if let Some(r) = zone.res.get_mut::<ReservedShips>() {
+                r.0.remove(&ev.arena);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Steps every arena's world, and drops those empty long enough.
+fn tick(zone: &mut Zone) {
+    if !with(zone, |n| !n.arenas.is_empty()).unwrap_or(false) {
+        return;
+    }
+    let Some(mut npcs) = take(zone) else {
+        return;
+    };
+    let total: usize = npcs.arenas.values().map(ArenaNpcs::fake_count).sum();
+    let mut done = Vec::new();
+    for (&arena, st) in npcs.arenas.iter_mut() {
+        let elsewhere = total - st.fake_count();
+        world::step(zone, arena, st, elsewhere);
+        if st.t % 100 == 0 && world::idle_long_enough(zone, st) {
+            done.push(arena);
+        }
+    }
+    for arena in done {
+        if let Some(mut st) = npcs.arenas.remove(&arena) {
+            world::end_all(zone, &mut st);
+            tracing::info!(target: "npc", arena = arena.0, "NPC world dropped: no NPCs for 60 s");
+        }
+    }
+    put(zone, npcs);
+}
+
+/// The `npc` module.
+pub struct NpcModule;
+
+impl Module for NpcModule {
+    fn load(&self, zone: &mut Zone, me: Owner) -> Result<(), ModuleError> {
+        if zone.iface::<dyn Fake>().is_none() {
+            return Err(ModuleError::Missing {
+                module: "npc".into(),
+                needs: "fake".into(),
+            });
+        }
+        // the table's entry is made where the zone runs, on first use
+        zone.res
+            .insert(NpcKey(NEXT_KEY.fetch_add(1, Ordering::Relaxed)));
+        for id in zone.arenas.ids() {
+            sync(zone, id, true);
+        }
+        zone.on::<ArenaAction>(me, Scope::Global, on_arena);
+        zone.set_timer(me, 1, 1, |z| {
+            tick(z);
+            true
+        });
+        commands::register(zone, me);
+        Ok(())
+    }
+
+    fn unload(&self, zone: &mut Zone, _me: Owner) {
+        if let Some(npcs) = take(zone) {
+            for (_, mut st) in npcs.arenas {
+                world::end_all(zone, &mut st);
+            }
+        }
+        if let Some(k) = key(zone) {
+            WORLDS.with(|w| w.borrow_mut().remove(&k));
+        }
+        zone.res.remove::<NpcKey>();
+        zone.res.remove::<ReservedShips>();
+    }
+}

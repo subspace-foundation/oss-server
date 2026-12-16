@@ -17,6 +17,7 @@ oss-proto = { path = "../oss-core/crates/oss-proto" }
 oss-net = { path = "../oss-core/crates/oss-net" }
 oss-formats = { path = "../oss-core/crates/oss-formats" }
 oss-sim = { path = "../oss-core/crates/oss-sim" }
+oss-npc = { path = "../oss-core/crates/oss-npc" }
 # The Lua sandbox client packs run in (oss-client's oss-sandbox), shared with
 # server modules (crate::lua). Pinned to an oss-client commit; bump it by pull
 # request.

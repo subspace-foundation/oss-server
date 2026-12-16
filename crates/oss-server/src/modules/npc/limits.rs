@@ -1,0 +1,224 @@
+//! The npc module's limits and settings, read from config (`[Npc]`).
+//!
+//! The zone-wide ones (`MaxPerZone`, `MaxNpcFake`) come from the zone's
+//! global config, the rest from the arena's. A value outside its range is
+//! clamped into it, with a warning.
+
+use crate::clientset::names::SHIP_NAMES;
+use crate::config::ConfigFile;
+
+/// The config section.
+pub const SECTION: &str = "Npc";
+
+/// Engine ticks between the NPC positions the engine reports: 20 a second,
+/// the most `PositionHz` allows, so a change to `PositionHz` applies at once.
+pub const SAMPLE_EVERY: i64 = 5;
+
+/// How long an arena's NPC world outlives its last NPC: 60 s.
+pub const TEARDOWN_TICKS: u64 = 6000;
+
+/// The zone's NPC limits (the NPC system design §8.3), each with its range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// NPCs alive in one arena (1–64, default 24).
+    pub max_per_arena: i64,
+    /// NPCs alive in the zone (1–256, default 64).
+    pub max_per_zone: i64,
+    /// Fake players NPCs use in the zone, bodies and emitters (1–256,
+    /// default 96).
+    pub max_npc_fake: i64,
+    /// Slots kept for prominent NPCs (0–8, default 2); the spawner queue
+    /// that uses them comes with encounters.
+    pub boss_reserve: i64,
+    /// Projectiles one NPC may fire in a second (1–200, default 60).
+    pub emits_per_npc: i64,
+    /// Projectiles an arena's NPCs may fire in a second (1–1000, default
+    /// 160).
+    pub emits_per_arena: i64,
+    /// Positions sent for an NPC a second, at most (10–20, default 10).
+    pub position_hz: i64,
+    /// How far, in pixels, players are tracked for NPCs (256–4096, default
+    /// 1500); used with combat inputs.
+    pub track_px: i64,
+}
+
+/// One `[Npc]` key: its name, default and range.
+struct Key(&'static str, i64, i64, i64);
+
+const MAX_PER_ARENA: Key = Key("MaxPerArena", 24, 1, 64);
+const MAX_PER_ZONE: Key = Key("MaxPerZone", 64, 1, 256);
+const MAX_NPC_FAKE: Key = Key("MaxNpcFake", 96, 1, 256);
+const BOSS_RESERVE: Key = Key("BossReserve", 2, 0, 8);
+const EMITS_PER_NPC: Key = Key("EmitsPerNpc", 60, 1, 200);
+const EMITS_PER_ARENA: Key = Key("EmitsPerArena", 160, 1, 1000);
+const POSITION_HZ: Key = Key("PositionHz", 10, 10, 20);
+const TRACK_PX: Key = Key("TrackPx", 1500, 256, 4096);
+
+fn read_key(cfg: &ConfigFile, k: &Key) -> i64 {
+    let Key(name, def, lo, hi) = *k;
+    let v = i64::from(cfg.get_int(SECTION, name, def as i32));
+    if !(lo..=hi).contains(&v) {
+        tracing::warn!(target: "npc", "{SECTION}:{name} = {v} is outside {lo}-{hi}; {} used", v.clamp(lo, hi));
+    }
+    v.clamp(lo, hi)
+}
+
+impl Limits {
+    /// The limits for an arena: zone-wide keys from `global`, the others
+    /// from `arena`.
+    pub fn read(global: &ConfigFile, arena: &ConfigFile) -> Limits {
+        Limits {
+            max_per_arena: read_key(arena, &MAX_PER_ARENA),
+            max_per_zone: read_key(global, &MAX_PER_ZONE),
+            max_npc_fake: read_key(global, &MAX_NPC_FAKE),
+            boss_reserve: read_key(arena, &BOSS_RESERVE),
+            emits_per_npc: read_key(arena, &EMITS_PER_NPC),
+            emits_per_arena: read_key(arena, &EMITS_PER_ARENA),
+            position_hz: read_key(arena, &POSITION_HZ),
+            track_px: read_key(arena, &TRACK_PX),
+        }
+    }
+
+    /// The limits the engine holds, to tell when they changed.
+    pub fn engine_key(&self) -> (i64, i64, i64, i64) {
+        (
+            self.max_per_arena,
+            self.max_per_zone,
+            self.emits_per_npc,
+            self.emits_per_arena,
+        )
+    }
+
+    /// The limits as the engine takes them.
+    pub fn engine(&self) -> oss_npc::engine::ZoneLimits {
+        oss_npc::engine::ZoneLimits {
+            max_per_arena: self.max_per_arena,
+            max_per_zone: self.max_per_zone,
+            emits_per_npc: self.emits_per_npc,
+            emits_per_arena: self.emits_per_arena,
+        }
+    }
+}
+
+/// `[Npc] ReservedShips`: ship names or numbers 1–8, separated by commas or
+/// spaces. Unknown entries are skipped with a warning.
+pub fn reserved_ships(arena: &ConfigFile) -> [bool; 8] {
+    let mut out = [false; 8];
+    let Some(text) = arena.get(SECTION, "ReservedShips") else {
+        return out;
+    };
+    for word in text
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|w| !w.is_empty())
+    {
+        let ship = match word.parse::<usize>() {
+            Ok(n) if (1..=8).contains(&n) => Some(n - 1),
+            _ => SHIP_NAMES.iter().position(|s| s.eq_ignore_ascii_case(word)),
+        };
+        match ship {
+            Some(s) => out[s] = true,
+            None => {
+                tracing::warn!(target: "npc", "{SECTION}:ReservedShips: {word:?} is no ship; skipped")
+            }
+        }
+    }
+    out
+}
+
+/// `[Npc] Packs`: the pack directories, relative to the zone's directory.
+pub fn packs(arena: &ConfigFile) -> Vec<String> {
+    arena
+        .get(SECTION, "Packs")
+        .map(|t| t.split_whitespace().map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
+/// One `[Npc] SpawnN` line: `<npc id> <x> <y> [key=value ...]`, in pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpawnLine {
+    /// The NPC's id.
+    pub id: String,
+    /// Where, in pixels.
+    pub at: (i64, i64),
+    /// Its spawn parameters; numbers are read as numbers.
+    pub params: Vec<(String, String)>,
+}
+
+/// `[Npc] Spawn1` .. `SpawnN`, up to the first missing number. A line that
+/// doesn't read is skipped with a warning.
+pub fn spawn_lines(arena: &ConfigFile) -> Vec<SpawnLine> {
+    let mut out = Vec::new();
+    for n in 1.. {
+        let key = format!("Spawn{n}");
+        let Some(text) = arena.get(SECTION, &key) else {
+            break;
+        };
+        match parse_spawn(text) {
+            Some(l) => out.push(l),
+            None => {
+                tracing::warn!(target: "npc", "{SECTION}:{key}: expected <npc id> <x> <y> [key=value ...]; skipped")
+            }
+        }
+    }
+    out
+}
+
+fn parse_spawn(text: &str) -> Option<SpawnLine> {
+    let mut words = text.split_whitespace();
+    let id = words.next()?.to_owned();
+    let x = words.next()?.parse().ok()?;
+    let y = words.next()?.parse().ok()?;
+    let params = words
+        .map(|w| w.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())))
+        .collect::<Option<Vec<_>>>()?;
+    Some(SpawnLine {
+        id,
+        at: (x, y),
+        params,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limits_default_and_clamp() {
+        let empty = ConfigFile::from_text("");
+        let l = Limits::read(&empty, &empty);
+        assert_eq!(
+            (
+                l.max_per_arena,
+                l.max_per_zone,
+                l.max_npc_fake,
+                l.position_hz
+            ),
+            (24, 64, 96, 10)
+        );
+        let arena = ConfigFile::from_text("[Npc]\nMaxPerArena = 500\nPositionHz = 1\n");
+        let l = Limits::read(&empty, &arena);
+        assert_eq!((l.max_per_arena, l.position_hz), (64, 10));
+    }
+
+    #[test]
+    fn reserved_ships_read_names_and_numbers() {
+        let cfg = ConfigFile::from_text("[Npc]\nReservedShips = Warbird, 3 shark, nine\n");
+        assert_eq!(
+            reserved_ships(&cfg),
+            [true, false, true, false, false, false, false, true]
+        );
+    }
+
+    #[test]
+    fn spawn_lines_read_in_order() {
+        let cfg = ConfigFile::from_text(
+            "[Npc]\nSpawn1 = drone 100 200\nSpawn2 = boss 1 2 tier=3 room=north\nSpawn4 = x 1 1\n",
+        );
+        let l = spawn_lines(&cfg);
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[1].id, "boss");
+        assert_eq!(l[1].params[1], ("room".to_string(), "north".to_string()));
+        let bad = ConfigFile::from_text("[Npc]\nSpawn1 = drone 1\nSpawn2 = d 1 1\n");
+        assert_eq!(spawn_lines(&bad).len(), 1);
+    }
+}

@@ -91,6 +91,7 @@
 //!
 //! Not yet ported: the "during change" ack wait.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use oss_proto::Packet;
@@ -1405,6 +1406,25 @@ pub trait ChangeAdvisor: Send + Sync {
     fn allow_freq(&self, zone: &mut Zone, player: PlayerId, freq: u16) -> bool;
 }
 
+/// Ship types each arena keeps for the zone's own players (the npc module's
+/// `[Npc] ReservedShips`): a change a player asks for into one of them is
+/// refused. Fake players are put in their ships directly, so they still fly
+/// them.
+#[derive(Debug, Default, Clone)]
+pub struct ReservedShips(pub BTreeMap<ArenaId, [bool; 8]>);
+
+/// The message a player gets when the ship they asked for is reserved.
+pub const SHIP_RESERVED: &str = "That ship is reserved in this arena.";
+
+fn ship_reserved(zone: &Zone, arena: ArenaId, ship: Ship) -> bool {
+    !ship.is_spec()
+        && zone
+            .res
+            .get::<ReservedShips>()
+            .and_then(|r| r.0.get(&arena))
+            .is_some_and(|s| s[usize::from(ship.0)])
+}
+
 fn on_set_ship(zone: &mut Zone, pid: PlayerId, pkt: &[u8]) {
     if pkt.len() != 2 {
         tracing::warn!(target: "game", pid = pid.0, len = pkt.len(), "bad ship request length");
@@ -1452,6 +1472,10 @@ fn on_set_ship(zone: &mut Zone, pid: PlayerId, pkt: &[u8]) {
     }
     if let Some(fm) = zone.iface_in::<dyn FreqManager>(arena) {
         fm.ship_change(zone, pid, &mut ship, &mut freq);
+    }
+    if ship_reserved(zone, arena, ship) {
+        super::chat::message(zone, pid, SHIP_RESERVED);
+        return;
     }
     if let Some(adv) = zone.iface_in::<dyn ChangeAdvisor>(arena)
         && !adv.allow_ship(zone, pid, ship)
