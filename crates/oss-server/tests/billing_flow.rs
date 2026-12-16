@@ -710,6 +710,38 @@ fn login_as(h: &mut H, s: &Arc<Mutex<Script>>, name: &str) -> PlayerId {
     p
 }
 
+/// The biller's name for the account becomes the player's name with spaces
+/// as a login name has them: a biller answering `Nova ` (or ` Nova`, or
+/// `No  va`) does not bring back a look-alike of `Nova`. A biller answer
+/// with no name left keeps the name the player logged in with.
+#[test]
+fn the_billers_name_is_trimmed_like_a_login_name() {
+    for (answer, want) in [
+        ("Nova ", "Nova"),
+        ("Nova   ", "Nova"),
+        (" Nova", "Nova"),
+        ("No  va", "No va"),
+        ("   ", "Nova"),
+    ] {
+        let (mut h, s) = scripted();
+        h.tick(10);
+        push(&s, LinkEvent::Connected);
+        h.tick(1);
+        push(&s, LinkEvent::Packet(vec![0x33, b'i', b'd']));
+        h.tick(1);
+        sent(&s);
+        let p = h.start_login("Nova", "pw", false);
+        h.tick(1);
+        push(&s, LinkEvent::Packet(login_reply(login_cid(&s), answer)));
+        h.tick(10);
+        assert_eq!(h.login_code(p), Some(0), "answer {answer:?}");
+        let pl = h.zone.players.get(p).expect("player");
+        assert_eq!(pl.name, want, "answer {answer:?}");
+        let shown = oss_server::modules::arenaman::player_data(pl).name;
+        assert_eq!(shown.as_bytes(), want.as_bytes(), "answer {answer:?}");
+    }
+}
+
 /// The zone's own duplicate-login check finds the earlier copy of a
 /// 23-character player and puts it out. Our biller drops an account's older
 /// session itself, which would hide the zone's check, so this runs against

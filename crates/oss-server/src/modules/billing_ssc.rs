@@ -1064,6 +1064,17 @@ fn player_for(zone: &Zone, connection_id: u32) -> Option<PlayerId> {
     zone.players.get(id).map(|_| id)
 }
 
+/// The biller's name for an account, with spaces as a login name has them
+/// (`core`'s cleaning): none at either end and no runs. Otherwise a biller
+/// that answers `Nova ` brings back a player who looks like `Nova` and is
+/// not. Everything else in the name is the biller's to decide.
+fn spaces_cleaned(name: &str) -> String {
+    name.split(' ')
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn process_user_login(zone: &mut Zone, data: &[u8], pkt: BillerLogin) {
     if data.len() < 178 {
         tracing::warn!(target: "billing_ssc", len = data.len(), "invalid login packet");
@@ -1100,7 +1111,10 @@ fn process_user_login(zone: &mut Zone, data: &[u8], pkt: BillerLogin) {
             bd.billing_id = pkt.user_id;
             bd.saved_score = PlayerScore::default();
         }
-        let name = latin1(pkt.name.as_bytes());
+        let name = match spaces_cleaned(&latin1(pkt.name.as_bytes())) {
+            n if n.is_empty() => login.name.clone(),
+            n => n,
+        };
         let ad = AuthData {
             code: auth_code::OK,
             demo_data: pkt.result == login_result::ASK_DEMOGRAPHICS,
