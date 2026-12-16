@@ -178,7 +178,13 @@ pub trait Auth: Send + Sync {
     fn authenticate(&self, zone: &mut Zone, player: PlayerId, login: &LoginRequest);
 }
 
-/// Names nobody may log in with, in lower case: a module's own fake
+/// How [`ReservedNames`] holds a name: trimmed (a name keeps one trailing
+/// space, which no one sees) and in lower case.
+pub fn reserved_key(name: &str) -> String {
+    name.trim().to_ascii_lowercase()
+}
+
+/// Names nobody may log in with, as [`reserved_key`]s: a module's own fake
 /// player's name (the assistant's bot). A login with one is refused with
 /// [`auth_code::BAD_NAME`] before any [`LoginGate`] or authentication.
 #[derive(Debug, Default)]
@@ -825,7 +831,7 @@ fn process_player_states(zone: &mut Zone) {
                 let reserved = login.as_ref().filter(|l| {
                     zone.res
                         .get::<ReservedNames>()
-                        .is_some_and(|r| r.0.contains(&l.name.to_ascii_lowercase()))
+                        .is_some_and(|r| r.0.contains(&reserved_key(&l.name)))
                 });
                 let refused = match (&login, zone.iface::<dyn LoginGate>()) {
                     _ if reserved.is_some() => Some(AuthData {

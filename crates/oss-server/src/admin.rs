@@ -35,7 +35,7 @@ use tokio::sync::broadcast;
 
 use crate::metrics::Metrics;
 use crate::module::{Module, ModuleError};
-use crate::player::{PlayerId, PlayerStatus};
+use crate::player::{ClientKind, PlayerId, PlayerStatus};
 use crate::registry::{Owner, Scope};
 use crate::runtime::ZoneHandle;
 use crate::zone::Zone;
@@ -165,11 +165,17 @@ async fn status(State(st): State<AdminState>) -> Result<Json<Status>, StatusCode
     let uptime_seconds = st.started.elapsed().as_secs();
     on_zone(&st, move |z| Status {
         uptime_seconds,
-        players: z.players.iter().count(),
+        // people only: fake players (bots, NPCs) are no population; they
+        // are in /api/players, with their kind
+        players: z
+            .players
+            .iter()
+            .filter(|p| p.kind != ClientKind::Fake)
+            .count(),
         playing: z
             .players
             .iter()
-            .filter(|p| p.status == PlayerStatus::Playing)
+            .filter(|p| p.status == PlayerStatus::Playing && p.kind != ClientKind::Fake)
             .count(),
         arenas: z.arenas.iter().count(),
         modules: z.modules.loaded().count(),
@@ -227,11 +233,16 @@ fn arena_list(z: &Zone) -> Vec<ArenaInfo> {
         .iter()
         .map(|a| ArenaInfo {
             name: a.name.clone(),
-            players: z.players.in_arena(a.id).count(),
+            // people only, as /api/status
+            players: z
+                .players
+                .in_arena(a.id)
+                .filter(|p| p.kind != ClientKind::Fake)
+                .count(),
             in_ships: z
                 .players
                 .in_arena(a.id)
-                .filter(|p| !p.ship.is_spec())
+                .filter(|p| !p.ship.is_spec() && p.kind != ClientKind::Fake)
                 .count(),
         })
         .collect()

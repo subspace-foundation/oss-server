@@ -403,7 +403,14 @@ fn one_spectating_bot_per_occupied_arena_that_leaves_with_the_last_player() {
 #[test]
 fn nobody_logs_in_with_the_bots_name() {
     let mut t = T::new(Some("KeyFile = conf/assistant.key"));
-    for name in ["Assistant", "assistant"] {
+    // a name keeps one trailing space, which looks the same
+    for name in [
+        "Assistant",
+        "assistant",
+        "Assistant ",
+        "Assistant  ",
+        " assistant",
+    ] {
         let p = t.join(name, "duel");
         let playing = t
             .zone
@@ -764,7 +771,7 @@ fn a_name_that_cannot_be_scrubbed_gets_the_services_reply_as_it_is() {
 // ---- web status counts, on a running server ----------------------------------
 
 #[test]
-fn web_status_counts_leave_the_bot_out() {
+fn web_status_and_admin_counts_leave_the_bot_out() {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpStream;
     use std::time::{Duration, Instant};
@@ -775,7 +782,7 @@ fn web_status_counts_leave_the_bot_out() {
     let w = |p: &str, data: &[u8]| write(&dir, p, data);
     w(
         "conf/global.conf",
-        b"[Net]\nChatListen = 127.0.0.1:0\nChatMessageDelay = 0\n[WebStatus]\nListen = 127.0.0.1:0\n[Assistant]\nKeyFile = conf/assistant.key\n",
+        b"[Net]\nChatListen = 127.0.0.1:0\nChatMessageDelay = 0\n[WebStatus]\nListen = 127.0.0.1:0\n[Admin]\nListen = 127.0.0.1:0\nToken = test-token\n[Assistant]\nKeyFile = conf/assistant.key\n",
     );
     w("conf/assistant.key", b"test-key-not-real\n");
     w(
@@ -805,17 +812,21 @@ fn web_status_counts_leave_the_bot_out() {
         .expect("zone")
         .expect("chat");
 
-    let get = |path: &str| -> Value {
-        let mut s = TcpStream::connect(web).expect("connect");
+    let admin = server.admin_addr().expect("admin");
+    let get_from = |addr: std::net::SocketAddr, path: &str| -> Value {
+        let mut s = TcpStream::connect(addr).expect("connect");
         s.set_read_timeout(Some(Duration::from_secs(5)))
             .expect("timeout");
-        let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        let req = format!(
+            "GET {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer test-token\r\nConnection: close\r\n\r\n"
+        );
         s.write_all(req.as_bytes()).expect("write");
         let mut resp = String::new();
         let _ = s.read_to_string(&mut resp);
         let body = resp.split_once("\r\n\r\n").map_or("", |(_, b)| b);
         serde_json::from_str(body).expect("json")
     };
+    let get = |path: &str| get_from(web, path);
 
     let mut c = TcpStream::connect(chat).expect("chat connect");
     c.set_read_timeout(Some(Duration::from_secs(5)))
@@ -855,6 +866,23 @@ fn web_status_counts_leave_the_bot_out() {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert_eq!(arenas, json!([{"name": "0", "players": 1}]));
+    // the admin API counts people too, and lists the bot with its kind
+    let status = get_from(admin, "/api/status");
+    assert_eq!(
+        (&status["players"], &status["playing"]),
+        (&json!(1), &json!(1))
+    );
+    assert_eq!(
+        get_from(admin, "/api/arenas"),
+        json!([{"name": "0", "players": 1, "in_ships": 0}])
+    );
+    let players = get_from(admin, "/api/players");
+    assert!(
+        players
+            .as_array()
+            .is_some_and(|a| a.iter().any(|p| p["name"] == NAME && p["kind"] == "Fake")),
+        "{players}"
+    );
     drop(c);
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);

@@ -173,7 +173,7 @@ fn ensure(zone: &mut Zone, arena: ArenaId) {
     if zone
         .players
         .iter()
-        .any(|p| p.kind != ClientKind::Fake && p.name.eq_ignore_ascii_case(NAME))
+        .any(|p| p.kind != ClientKind::Fake && p.name.trim().eq_ignore_ascii_case(NAME))
     {
         tracing::warn!(target: "assistant", "a player is named {NAME}: no bot until they leave");
         return;
@@ -838,7 +838,7 @@ impl Module for AssistantModule {
         }
         zone.res.remove::<Bot>();
         if let Some(r) = zone.res.get_mut::<super::super::core::ReservedNames>() {
-            r.0.remove(&NAME.to_ascii_lowercase());
+            r.0.remove(&super::super::core::reserved_key(NAME));
         }
     }
 }
@@ -848,7 +848,7 @@ pub fn register(zone: &mut Zone, me: Owner) {
     zone.res
         .get_or_default::<super::super::core::ReservedNames>()
         .0
-        .insert(NAME.to_ascii_lowercase());
+        .insert(super::super::core::reserved_key(NAME));
     zone.on::<PlayerAction>(me, crate::registry::Scope::Global, |z, ev| {
         let (Some(arena), false) = (ev.arena, is_bot(z, ev.player)) else {
             return;
