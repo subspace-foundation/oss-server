@@ -137,6 +137,28 @@ an owner no record names, whom a site still shows as staff. An owner
 names their own co-moderators. A line for either group typed into
 `staff.conf` makes no record either; use `?arenaowner` instead.
 
+A zone set up before these ops may have such entries already. On load the
+module logs one warning for each `staff.conf` line that puts a player in
+`arenaowner` or `arenacomod`, in an arena's section or in `(global)`, and
+for each `[GroupPasswords]` entry for either group. A warning names the
+section and the group, never the player or the password. To bring each
+one into the book:
+
+1. For an `arenaowner` line in an arena with no record, run
+   `?arenaowner <arena> <player>` (or `adopt_arena` from a site).
+2. For an `arenacomod` line, give the arena an owner first, then the owner
+   (or staff with `zonelink_arenas`) names the co-moderator with
+   `add_arena_comod`.
+3. For a line in an arena that already has a record, change the record
+   instead if needed (`transfer_arena`, `add_arena_comod`).
+4. For a line in `(global)`, adopt each arena the player should own.
+5. Remove the line from `staff.conf`, and remove any `[GroupPasswords]`
+   entry for either group: a password for them gives the group to whoever
+   types it. Restart the zone; no warnings remain.
+
+A line in an arena's section has to go: while it is there it comes first,
+so a different owner the book names would not get the group in that arena.
+
 The owner's group applies only while the record is active, and only in that
 arena. A line for the owner in that arena's section of `conf/staff.conf`
 comes first. The same goes for co-moderators and `arenacomod`.

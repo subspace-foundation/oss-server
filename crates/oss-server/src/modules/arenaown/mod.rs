@@ -392,6 +392,70 @@ pub fn is_closed(zone: &Zone, arena: &str) -> bool {
     })
 }
 
+/// One warning for each `conf/staff.conf` entry that grants `arenaowner` or
+/// `arenacomod` with no record behind it: a player put in either group in a
+/// section, and a `[GroupPasswords]` entry for either group (oss-server#339).
+/// Such a player acts as an owner in game, but no record names them, so a
+/// linked site shows them as staff and refuses their owner writes. A
+/// warning names the section and the group only, never a player or a
+/// password, and says how to bring the arena into the book.
+pub fn staff_conf_warnings(zone: &mut Zone) -> Vec<String> {
+    let Some(staff) = zone.cfg.open(None, "staff.conf").ok() else {
+        return Vec::new();
+    };
+    let owner_group = |g: &str| {
+        [arenas::OWNER_GROUP, arenas::COMOD_GROUP]
+            .into_iter()
+            .find(|o| o.eq_ignore_ascii_case(g.trim()))
+    };
+    let mut warnings = Vec::new();
+    for (key, value) in staff.iter() {
+        let Some((section, name)) = key.rsplit_once(':') else {
+            continue;
+        };
+        if section.eq_ignore_ascii_case("GroupPasswords") {
+            if let Some(g) = owner_group(name) {
+                warnings.push(format!(
+                    "staff.conf [GroupPasswords] has a password for {g}: whoever types it \
+                     (?grplogin) gets {g} with no record behind it; \
+                     remove the entry and give arenas owners with ?arenaowner"
+                ));
+            }
+            continue;
+        }
+        let Some(g) = owner_group(value) else {
+            continue;
+        };
+        let global = section.eq_ignore_ascii_case(super::capman::GLOBAL_SECTION);
+        let fix = if global && g == arenas::OWNER_GROUP {
+            "for each arena they should own, run ?arenaowner <arena> <player>, \
+             then remove the line"
+                .to_owned()
+        } else if global {
+            "each arena's owner names co-moderators with add_arena_comod; \
+             remove the line"
+                .to_owned()
+        } else if has_record(zone, section) {
+            "the book already has a record for this arena: remove the line, \
+             and use transfer_arena or add_arena_comod if the record should change"
+                .to_owned()
+        } else if g == arenas::OWNER_GROUP {
+            format!("run ?arenaowner {section} <player>, then remove the line")
+        } else {
+            format!(
+                "give the arena an owner with ?arenaowner {section} <player>, \
+                 who names co-moderators with add_arena_comod, then remove the line"
+            )
+        };
+        warnings.push(format!(
+            "staff.conf [{section}] puts a player in {g} outside the ownership book \
+             (a linked site doesn't show them as its owner): {fix}"
+        ));
+    }
+    warnings.sort();
+    warnings
+}
+
 // ---- the zone, as the arena ops see it ---------------------------------------
 
 /// The live zone as the arena ops see it (and the bot ops, which add to
@@ -1199,6 +1263,10 @@ impl Module for ArenaOwnModule {
         });
         let (_, warnings) = owner_policy(zone);
         for w in warnings {
+            tracing::warn!(target: "arenaown", "{w}");
+        }
+        // owner groups in staff.conf that no record is behind
+        for w in staff_conf_warnings(zone) {
             tracing::warn!(target: "arenaown", "{w}");
         }
         let names: Vec<String> = zone
