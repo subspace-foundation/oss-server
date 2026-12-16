@@ -12,6 +12,7 @@ oss-proto.workspace = true
 oss-net.workspace = true
 oss-formats.workspace = true
 oss-sim.workspace = true
+oss-npc.workspace = true
 oss-sandbox.workspace = true
 # matchmaking ratings and their store
 oss-mm = { path = "../oss-mm" }

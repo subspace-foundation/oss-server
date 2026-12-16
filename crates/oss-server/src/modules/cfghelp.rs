@@ -9,6 +9,9 @@
 //! module they need. One line per key: section, key, location, type, range,
 //! module, default, help text, tab-separated, sorted as ASSS sorts them.
 //!
+//! The `Npc` rows are this repository's own, for the `npc` module, kept in
+//! the same form; regenerating the file from ASSS must keep them.
+//!
 //! `?help section:key` (in playercmd) reads it through [`CfgHelp`].
 
 use std::sync::{Arc, OnceLock};
@@ -148,8 +151,15 @@ mod tests {
     #[test]
     fn the_data_parses() {
         let d = data();
-        assert_eq!(d.sections.iter().map(|s| s.keys.len()).sum::<usize>(), 500);
-        assert_eq!(d.sections.len(), 47);
+        // ASSS's 500 keys in 47 sections, and the npc module's 11 in `Npc`
+        assert_eq!(d.sections.iter().map(|s| s.keys.len()).sum::<usize>(), 511);
+        assert_eq!(d.sections.len(), 48);
+        let npc = CfgHelpImpl.find_section("npc").expect("Npc");
+        let k = CfgHelpImpl.find_key(npc, "maxperarena").expect("key");
+        assert_eq!(
+            (k.loc, k.range, k.module, k.default),
+            ("Arena", Some("1-64"), Some("npc"), Some("24"))
+        );
         assert!(d.all_section_names.starts_with("All, Arenas, Billing, "));
         let s = CfgHelpImpl.find_section("bullet").expect("Bullet");
         assert_eq!(s.name, "Bullet");

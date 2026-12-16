@@ -34,6 +34,10 @@
 //! radius with that sheet, by the same rules, and only when the arena gives
 //! the player's ship a stock visual: an arena's own visual wins.
 //!
+//! A module can also give one player a visual of its own, radius included
+//! ([`OwnVisual`]): the npc module does, for the fake players its NPCs fly.
+//! It wins over the arena's visual and any skin, by the same rules.
+//!
 //! While this module is loaded the `extension` module grants `ship_visual`;
 //! load it after `extension`.
 
@@ -195,6 +199,12 @@ pub fn read_visuals(cfg: &ConfigFile) -> [Visual; 8] {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WornSkins(pub [Option<(String, u16)>; 8]);
 
+/// A visual a module gives one player of its own, such as a fake player
+/// standing for an NPC (the npc module): it wins over the arena's visual and
+/// any skin while it is not stock. Set it, then call [`refresh`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnVisual(pub Visual);
+
 /// An arena's visuals, read when it is created and when its config changes.
 #[derive(Debug, Default)]
 struct ArenaVisuals([Visual; 8]);
@@ -211,6 +221,9 @@ fn current(zone: &Zone, player: PlayerId) -> Option<(ArenaId, u8, Visual)> {
     let arena = p.arena?;
     if p.ship.is_spec() {
         return None;
+    }
+    if let Some(own) = p.ext.get::<OwnVisual>().filter(|v| !v.0.is_stock()) {
+        return Some((arena, p.ship.0, own.0.clone()));
     }
     let ship = usize::from(p.ship.0);
     let arena_visual = zone

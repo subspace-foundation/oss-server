@@ -340,6 +340,17 @@ Net	MaxOutlistSize	Global	Integer			500	How many S2C packets the server will buf
 Net	PositionExtraPixels	Arena	Integer			8000	How far away to send positions of players on radar
 Net	SimplePingPopulationMode	Global	Integer			1	Display what value in the simple ping reponse (used by continuum)? 1 = display total player count (default); 2 = display playing count (in ships); 3 = alternate between 1 and 2
 Net	WeaponPixels	Arena	Integer			2000	How far away to always send weapons (in pixels)
+Npc	BossReserve	Arena	Integer	0-8	npc	2	NPC slots kept for prominent NPCs (prominence 3 and above) when the arena is at its limit.
+Npc	EmitsPerArena	Arena	Integer	1-1000	npc	160	The most projectiles the arena's NPCs may fire in a second; the rest are dropped and counted.
+Npc	EmitsPerNpc	Arena	Integer	1-200	npc	60	The most projectiles one NPC may fire in a second; the rest are dropped and counted.
+Npc	MaxNpcFake	Global	Integer	1-256	npc	96	The most fake players NPCs may use in the zone, bodies and emitters together. A spawn needing more is refused.
+Npc	MaxPerArena	Arena	Integer	1-64	npc	24	The most NPCs alive in the arena at once.
+Npc	MaxPerZone	Global	Integer	1-256	npc	64	The most NPCs alive in the zone at once.
+Npc	Packs	Arena	String		npc		NPC pack directories, relative to the zone's directory and separated by spaces; each holds server/ files. Without it the arena has no NPCs.
+Npc	PositionHz	Arena	Integer	10-20	npc	10	The most positions sent for an NPC in a second (an NPC's own position_hz may be lower).
+Npc	ReservedShips	Arena	String		npc		Ship names or numbers 1-8, separated by commas, that players may not change into in this arena; NPCs still fly them.
+Npc	SpawnN	Arena	String		npc		NPCs placed when the arena's NPC world is built: Spawn1, Spawn2 and so on, each <npc id> <x> <y> [key=value ...] in pixels.
+Npc	TrackPx	Arena	Integer	256-4096	npc	1500	How far from an NPC, in pixels, players are tracked for it.
 Peer0	Address	Global	String				Send and receive peer packets to/from this IP address
 Peer0	Arenas	Global	String				A list of arena's that belong to the peer. This server will redirect players that try to ?go to this arena. These arena's will also be used for ?find and will be shown in ?arena. If you are also using Peer0:RenameArenas, you should put the local arena name here; this is the one you would see in the ?arena list if you are in this zone
 Peer0	IncludeInPopulation	Global	Boolean				If set, include the population count of this peer in the ping protocol.

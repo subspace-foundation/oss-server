@@ -52,6 +52,7 @@ pub mod mapnewsdl;
 pub mod matchmaking;
 pub mod nameeffects;
 pub mod notify;
+pub mod npc;
 pub mod objects;
 pub mod obscene;
 pub mod pack_archive;
@@ -210,6 +211,7 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("quickfix", &[], || quickfix::QuickfixModule);
     c.register("extension", &[], || extension::ExtensionModule);
     c.register("fake", &[], || fake::FakeModule);
+    c.register("npc", &[], || npc::NpcModule);
     c.register("autoturret", &["funky:autoturret"], || {
         autoturret::AutoTurretModule
     });

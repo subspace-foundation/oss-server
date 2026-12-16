@@ -21,6 +21,11 @@ cmd_az
 ; add and remove bots with the Bots pack (the bots module)
 managebots
 
+; spawn, list and remove NPCs: ?npc and ?npcstatus (the npc module)
+managenpcs
+cmd_npc
+cmd_npcstatus
+
 ; give and take back earned things such as ship skins, and list a player's
 ; (the grants module)
 cmd_grant

@@ -1,0 +1,368 @@
+//! An arena's NPCs: its `oss_npc` world, the packs it came from, and the fake
+//! players of each living NPC.
+//!
+//! A world is built only for an arena with `[Npc] Packs`, when the arena is
+//! created (with its `[Npc] SpawnN` NPCs) or when staff spawn an NPC into it.
+//! Each tick the arena's players are passed in, the world steps, and its
+//! events are acted on: `spawn` makes the NPC's fake players, `death` ends
+//! them, `pos` moves them. Combat inputs and outputs come later. A world
+//! with no NPC for [`TEARDOWN_TICKS`] is dropped.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use oss_npc::check::{CheckContext, NpcPack, PACK_MAX_UNPACKED};
+use oss_npc::engine::{PlayerState, Region, WorldOptions};
+use oss_npc::{Value, World};
+
+use crate::arena::ArenaId;
+use crate::player::{ClientKind, PlayerId};
+use crate::time::Ticks;
+use crate::zone::Zone;
+
+use super::limits::{self, Limits, TEARDOWN_TICKS};
+use super::players::{self, NpcDef, NpcFakes};
+
+/// One arena's NPC world.
+pub struct ArenaNpcs {
+    /// The world.
+    pub world: World,
+    /// The pack directories it was built from.
+    pub packs: Vec<String>,
+    /// The NPC definitions, by id.
+    pub defs: BTreeMap<String, NpcDef>,
+    /// Each living NPC's fake players, by NPC index.
+    pub fakes: BTreeMap<usize, NpcFakes>,
+    /// The arena's limits.
+    pub limits: Limits,
+    /// The next engine tick.
+    pub t: i64,
+    /// The players passed in at the last step.
+    pub players: BTreeSet<i64>,
+    /// When the world last had no NPC, if it has none now.
+    pub empty_since: Option<Ticks>,
+}
+
+impl ArenaNpcs {
+    /// Fake players the arena's NPCs fly now.
+    pub fn fake_count(&self) -> usize {
+        self.fakes.values().map(|f| 1 + f.emitters.len()).sum()
+    }
+
+    /// Living NPCs.
+    pub fn alive(&self) -> usize {
+        self.fakes.len()
+    }
+}
+
+/// Why an arena has no world.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BuildError {
+    /// It has no `[Npc] Packs`.
+    NoPacks,
+    /// A pack could not be read, or is invalid: the problems, one a line.
+    Pack(Vec<String>),
+}
+
+/// Reads a pack directory's `server/` files, as pack paths.
+fn read_pack_dir(dir: &Path, files: &mut BTreeMap<String, String>) -> Result<(), String> {
+    fn walk(
+        base: &Path,
+        rel: &str,
+        files: &mut BTreeMap<String, String>,
+        bytes: &mut u64,
+    ) -> Result<(), String> {
+        let rd = std::fs::read_dir(base.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
+        let mut entries: Vec<_> = rd.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let path = format!("{rel}/{name}");
+            match e.file_type() {
+                Ok(t) if t.is_dir() => walk(base, &path, files, bytes)?,
+                Ok(t) if t.is_file() => {
+                    let data =
+                        std::fs::read(base.join(&path)).map_err(|e| format!("{path}: {e}"))?;
+                    *bytes += data.len() as u64;
+                    if *bytes > PACK_MAX_UNPACKED {
+                        return Err("the pack unpacks to more than 16 MiB".into());
+                    }
+                    let text =
+                        String::from_utf8(data).map_err(|_| format!("{path}: not UTF-8 text"))?;
+                    if files.insert(path.clone(), text).is_some() {
+                        return Err(format!("{path}: in more than one pack"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    let mut bytes = 0;
+    walk(dir, "server", files, &mut bytes)
+}
+
+/// A safe pack directory: relative, without `..`.
+fn safe_dir(p: &str) -> bool {
+    let path = Path::new(p);
+    !path.is_absolute()
+        && path
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+/// The map's regions, exactly as their tiles.
+fn regions(zone: &Zone, arena: ArenaId) -> BTreeMap<String, Region> {
+    let Some(map) = super::super::mapdata::arena_map(zone, arena) else {
+        return BTreeMap::new();
+    };
+    map.regions
+        .iter()
+        .filter(|r| !r.name.is_empty())
+        .filter_map(|r| match Region::from_bitmap(&r.tiles) {
+            Ok(region) => Some((r.name.clone(), region)),
+            Err(e) => {
+                tracing::warn!(target: "npc", region = %r.name, "region not usable for NPCs: {e}");
+                None
+            }
+        })
+        .collect()
+}
+
+/// Builds the world for `arena` from its config.
+pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
+    let a = zone.arenas.get(arena).ok_or(BuildError::NoPacks)?;
+    let cfg = a.cfg.clone();
+    let packs = limits::packs(&cfg);
+    if packs.is_empty() {
+        return Err(BuildError::NoPacks);
+    }
+    let root = zone.dir.as_ref().map(|d| d.root().to_path_buf());
+    let mut files = BTreeMap::new();
+    for p in &packs {
+        let Some(root) = root.as_ref().filter(|_| safe_dir(p)) else {
+            return Err(BuildError::Pack(vec![format!(
+                "{p}: not a directory inside the zone"
+            )]));
+        };
+        read_pack_dir(&root.join(p), &mut files)
+            .map_err(|e| BuildError::Pack(vec![format!("{p}: {e}")]))?;
+    }
+    let pack = NpcPack { files };
+    if let Err(problem) = pack.within_limits() {
+        return Err(BuildError::Pack(vec![problem.message]));
+    }
+    let regions = regions(zone, arena);
+    let reserved = limits::reserved_ships(&cfg);
+    let cx = CheckContext {
+        regions: Some(regions.keys().cloned().collect()),
+        reserved_ships: (0..8)
+            .filter(|&s| reserved[s])
+            .map(|s| Value::Int(s as i64 + 1))
+            .collect(),
+        ..CheckContext::default()
+    };
+    let lim = Limits::read(zone.cfg.global(), &cfg);
+    let seed = u64::from(arena.0) ^ zone.now().0;
+    let opts = WorldOptions {
+        seed,
+        zone: lim.engine(),
+        regions,
+        sample_every: 100 / lim.position_hz,
+        ..WorldOptions::default()
+    };
+    let world = World::new(&pack, &cx, opts).map_err(|e| match e {
+        oss_npc::engine::WorldError::InvalidPack(report) => BuildError::Pack(
+            report
+                .problems
+                .iter()
+                .filter(|p| p.severity == oss_npc::check::Severity::Error)
+                .map(|p| {
+                    format!(
+                        "{}{}: {}",
+                        p.file.as_deref().unwrap_or("(pack)"),
+                        p.field
+                            .as_deref()
+                            .map(|f| format!(" {f}"))
+                            .unwrap_or_default(),
+                        p.message
+                    )
+                })
+                .collect(),
+        ),
+        oss_npc::engine::WorldError::BadPackId => BuildError::Pack(vec!["bad pack id".into()]),
+    })?;
+    Ok(ArenaNpcs {
+        defs: players::read_defs(&pack.files),
+        world,
+        packs,
+        fakes: BTreeMap::new(),
+        limits: lim,
+        t: 0,
+        players: BTreeSet::new(),
+        empty_since: None,
+    })
+}
+
+/// A spawn parameter's value: a whole number if it reads as one, else text.
+fn param(v: &str) -> Value {
+    v.parse::<i64>()
+        .map_or_else(|_| Value::Str(v.to_owned()), Value::Int)
+}
+
+/// Spawn parameters from `key=value` pairs.
+pub fn params(pairs: &[(String, String)]) -> BTreeMap<String, Value> {
+    pairs.iter().map(|(k, v)| (k.clone(), param(v))).collect()
+}
+
+/// Passes the arena's players to the world: real players present in it,
+/// alive when in a ship. Players gone since the last step are removed.
+fn feed_players(zone: &Zone, arena: ArenaId, st: &mut ArenaNpcs) {
+    let mut now = BTreeSet::new();
+    for p in zone.players.in_arena(arena) {
+        if p.kind == ClientKind::Fake {
+            continue;
+        }
+        let pid = i64::from(p.id.0);
+        now.insert(pid);
+        st.world.set_player(
+            pid,
+            PlayerState {
+                name: p.name.clone(),
+                x: i64::from(p.pos.x),
+                y: i64::from(p.pos.y),
+                ship: i64::from(p.ship.0.min(7)) + 1,
+                freq: i64::from(p.freq),
+                level: 1,
+                alive: !p.ship.is_spec(),
+                present: true,
+            },
+        );
+    }
+    for gone in st.players.difference(&now) {
+        st.world.remove_player(*gone);
+    }
+    st.players = now;
+}
+
+/// Steps one arena's world a tick and acts on its events.
+pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere: usize) {
+    feed_players(zone, arena, st);
+    let t = st.t;
+    st.world.step(t);
+    st.t += 1;
+    for ev in st.world.take_events() {
+        let npc = ev.get("npc").as_int().and_then(|n| usize::try_from(n).ok());
+        let at = (
+            ev.get("x").as_int().unwrap_or(0),
+            ev.get("y").as_int().unwrap_or(0),
+        );
+        let hp = ev.get("hp").as_int();
+        match (ev.ev, npc) {
+            ("spawn", Some(n)) => on_spawn(
+                zone,
+                arena,
+                st,
+                n,
+                ev.get("id").as_str(),
+                at,
+                hp,
+                fakes_elsewhere,
+            ),
+            ("death", Some(n)) => {
+                if let Some(f) = st.fakes.remove(&n) {
+                    players::end(zone, &f);
+                }
+            }
+            ("pos", Some(n)) | ("warp", Some(n)) => {
+                let force = ev.ev == "warp";
+                if let Some(f) = st.fakes.get_mut(&n) {
+                    let hp = hp.unwrap_or(f.hp_max);
+                    players::send_position(zone, f, at, hp, ev.tick, force);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn on_spawn(
+    zone: &mut Zone,
+    arena: ArenaId,
+    st: &mut ArenaNpcs,
+    n: usize,
+    id: Option<&str>,
+    at: (i64, i64),
+    hp: Option<i64>,
+    fakes_elsewhere: usize,
+) {
+    if let Some(old) = st.fakes.remove(&n) {
+        // a respawn of an NPC whose fakes are still up
+        players::end(zone, &old);
+    }
+    let Some(def) = id.and_then(|id| st.defs.get(id)).cloned() else {
+        return;
+    };
+    let room = st.limits.max_npc_fake as usize;
+    if fakes_elsewhere + st.fake_count() + def.fakes() > room {
+        tracing::warn!(target: "npc", npc = n, id = id.unwrap_or(""), "MaxNpcFake reached; NPC removed");
+        st.world.despawn(n);
+        return;
+    }
+    let hp = hp.unwrap_or(1);
+    match players::create(zone, arena, &def, hp, st.limits.position_hz, st.t) {
+        Some(mut f) => {
+            players::send_position(zone, &mut f, at, hp, st.t, true);
+            st.fakes.insert(n, f);
+        }
+        None => {
+            tracing::warn!(target: "npc", npc = n, "no free player slot; NPC removed");
+            st.world.despawn(n);
+        }
+    }
+}
+
+/// Removes NPC `n` now, without a death.
+pub fn despawn(zone: &mut Zone, st: &mut ArenaNpcs, n: usize) {
+    st.world.despawn(n);
+    if let Some(f) = st.fakes.remove(&n) {
+        players::end(zone, &f);
+    }
+}
+
+/// Ends every fake player of the arena's NPCs.
+pub fn end_all(zone: &mut Zone, st: &mut ArenaNpcs) {
+    for (_, f) in std::mem::take(&mut st.fakes) {
+        players::end(zone, &f);
+    }
+}
+
+/// True once the world has had no NPC for [`TEARDOWN_TICKS`].
+pub fn idle_long_enough(zone: &Zone, st: &mut ArenaNpcs) -> bool {
+    let listed = st.world.summary().as_array().is_some_and(|a| !a.is_empty());
+    if listed {
+        st.empty_since = None;
+        return false;
+    }
+    let now = zone.now();
+    let since = *st.empty_since.get_or_insert(now);
+    now.0.saturating_sub(since.0) >= TEARDOWN_TICKS
+}
+
+/// The fake players of `arena`'s NPCs, for tests.
+pub fn fakes_of(zone: &Zone, arena: ArenaId) -> Vec<PlayerId> {
+    super::with(zone, |n| {
+        n.arenas.get(&arena).map(|a| {
+            a.fakes
+                .values()
+                .flat_map(|f| f.all().collect::<Vec<_>>())
+                .collect()
+        })
+    })
+    .flatten()
+    .unwrap_or_default()
+}

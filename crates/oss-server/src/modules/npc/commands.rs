@@ -1,0 +1,273 @@
+//! Staff commands, for players with the `managenpcs` capability:
+//!
+//! - `?npc list`: the arena's NPCs and the packs they came from;
+//! - `?npc status <n>`: one NPC;
+//! - `?npc spawn <id> [<x> <y>] [key=value ...]`: at the sender's position by
+//!   default, in pixels; "full" at a limit;
+//! - `?npc reset <n>`: resets its encounter, as on a wipe;
+//! - `?npc kill <n>`: kills it, with no rewards;
+//! - `?npc despawn <n>`: removes it without a death;
+//! - `?npcstatus`: the zone's NPCs against the limits.
+//!
+//! An NPC is named by its index, as `?npc list` shows it.
+
+use oss_npc::engine::KillMode;
+
+use crate::arena::ArenaId;
+use crate::commands::Invocation;
+use crate::player::PlayerId;
+use crate::registry::Owner;
+use crate::zone::Zone;
+
+use super::world::{self, BuildError};
+use super::{CAP_MANAGE, players};
+
+const NPC_HELP: &str = "Module: npc\nTargets: none\nArgs: list | status <n> | spawn <id> [<x> <y>] [key=value ...] | reset <n> | kill <n> | despawn <n>\nManages the arena's NPCs. Needs the managenpcs capability.\n";
+const NPCSTATUS_HELP: &str =
+    "Module: npc\nTargets: none\nArgs: none\nShows the zone's NPCs against its limits.\n";
+
+/// Registers the commands.
+pub fn register(zone: &mut Zone, me: Owner) {
+    zone.add_command(me, "npc", None, Some(NPC_HELP), c_npc);
+    zone.add_command(me, "npcstatus", None, Some(NPCSTATUS_HELP), c_npcstatus);
+}
+
+fn allowed(zone: &mut Zone, p: PlayerId) -> bool {
+    let ok = zone
+        .iface::<dyn super::super::capman::Capabilities>()
+        .is_some_and(|c| c.has_capability(zone, p, CAP_MANAGE));
+    if !ok {
+        say(zone, p, "You need the managenpcs capability.");
+    }
+    ok
+}
+
+fn say(zone: &mut Zone, p: PlayerId, text: &str) {
+    super::super::chat::message(zone, p, text);
+}
+
+fn c_npc(zone: &mut Zone, inv: &Invocation<'_>) {
+    let p = inv.sender;
+    if !allowed(zone, p) {
+        return;
+    }
+    let Some(arena) = inv.arena else {
+        return;
+    };
+    let mut words = inv.params.split_whitespace();
+    let sub = words.next().unwrap_or("list").to_ascii_lowercase();
+    let rest: Vec<&str> = words.collect();
+    let index = || rest.first().and_then(|w| w.parse::<usize>().ok());
+    match sub.as_str() {
+        "list" => list(zone, p, arena),
+        "spawn" => spawn(zone, p, arena, &rest),
+        "status" | "reset" | "kill" | "despawn" => match index() {
+            Some(n) => on_npc(zone, p, arena, &sub, n),
+            None => say(zone, p, &format!("Usage: ?npc {sub} <n>")),
+        },
+        _ => say(
+            zone,
+            p,
+            "Usage: ?npc list | status | spawn | reset | kill | despawn",
+        ),
+    }
+}
+
+fn summary(zone: &Zone, arena: ArenaId) -> Option<Vec<serde_json::Value>> {
+    super::with(zone, |n| {
+        n.arenas
+            .get(&arena)
+            .and_then(|st| st.world.summary().as_array().cloned())
+    })
+    .flatten()
+}
+
+fn line(n: &serde_json::Value) -> String {
+    format!(
+        "#{} {} {}/{} hp, {} at ({}, {}){}",
+        n["npc"],
+        n["id"].as_str().unwrap_or(""),
+        n["hp"],
+        n["hp_max"],
+        n["state"].as_str().unwrap_or("-"),
+        n["x"],
+        n["y"],
+        if n["alive"] == true { "" } else { ", dead" }
+    )
+}
+
+fn list(zone: &mut Zone, p: PlayerId, arena: ArenaId) {
+    let Some(npcs) = summary(zone, arena) else {
+        say(zone, p, "No NPCs in this arena.");
+        return;
+    };
+    let packs = super::with(zone, |n| n.arenas.get(&arena).map(|a| a.packs.join(", ")))
+        .flatten()
+        .unwrap_or_default();
+    say(zone, p, &format!("NPCs: {} (packs: {packs})", npcs.len()));
+    for n in &npcs {
+        say(zone, p, &line(n));
+    }
+}
+
+fn on_npc(zone: &mut Zone, p: PlayerId, arena: ArenaId, sub: &str, n: usize) {
+    let found = summary(zone, arena)
+        .and_then(|s| s.into_iter().find(|x| x["npc"].as_u64() == Some(n as u64)));
+    let Some(entry) = found else {
+        say(zone, p, &format!("No NPC #{n} here."));
+        return;
+    };
+    if sub == "status" {
+        say(zone, p, &line(&entry));
+        say(
+            zone,
+            p,
+            &format!("target {}, phase {}", entry["target"], entry["phase"]),
+        );
+        return;
+    }
+    let Some(mut npcs) = super::take(zone) else {
+        return;
+    };
+    if let Some(st) = npcs.arenas.get_mut(&arena) {
+        match sub {
+            "reset" => st.world.reset(n),
+            "kill" => st.world.kill(n, None, KillMode::NoRewards),
+            _ => world::despawn(zone, st, n),
+        }
+    }
+    super::put(zone, npcs);
+    let done = match sub {
+        "reset" => "reset",
+        "kill" => "killed",
+        _ => "removed",
+    };
+    say(zone, p, &format!("NPC #{n} {done}."));
+}
+
+fn spawn(zone: &mut Zone, p: PlayerId, arena: ArenaId, rest: &[&str]) {
+    let Some(id) = rest.first() else {
+        say(zone, p, "Usage: ?npc spawn <id> [<x> <y>] [key=value ...]");
+        return;
+    };
+    let nums: Vec<i64> = rest[1..]
+        .iter()
+        .take(2)
+        .map_while(|w| w.parse().ok())
+        .collect();
+    let (at, skip) = match nums[..] {
+        [x, y] => ((x, y), 3),
+        _ => {
+            let pos = zone
+                .players
+                .get(p)
+                .map_or((0, 0), |pl| (i64::from(pl.pos.x), i64::from(pl.pos.y)));
+            (pos, 1)
+        }
+    };
+    let pairs: Option<Vec<(String, String)>> = rest[skip..]
+        .iter()
+        .map(|w| w.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())))
+        .collect();
+    let Some(pairs) = pairs else {
+        say(zone, p, "Spawn parameters are key=value.");
+        return;
+    };
+    match super::ensure_world(zone, arena, false) {
+        Ok(()) => {}
+        Err(BuildError::NoPacks) => {
+            say(zone, p, "This arena has no NPC packs ([Npc] Packs).");
+            return;
+        }
+        Err(BuildError::Pack(_)) => {
+            say(zone, p, "The arena's NPC packs have problems; see the log.");
+            return;
+        }
+    }
+    let zone_alive = super::alive(zone, None) as i64;
+    let fakes = players::count(zone);
+    let Some(mut npcs) = super::take(zone) else {
+        return;
+    };
+    let answer = match npcs.arenas.get_mut(&arena) {
+        None => "No NPC world here.".to_string(),
+        Some(st) => match st.defs.get(*id).map(players::NpcDef::fakes) {
+            None => format!("No NPC {id} in this arena's packs."),
+            Some(need) => {
+                if zone_alive >= st.limits.max_per_zone
+                    || fakes + need > st.limits.max_npc_fake as usize
+                {
+                    "full".to_string()
+                } else {
+                    match st.world.spawn(id, at, world::params(&pairs)) {
+                        Some(n) => format!("Spawned {id} as #{n}."),
+                        None => "full".to_string(),
+                    }
+                }
+            }
+        },
+    };
+    super::put(zone, npcs);
+    say(zone, p, &answer);
+}
+
+fn c_npcstatus(zone: &mut Zone, inv: &Invocation<'_>) {
+    let p = inv.sender;
+    if !allowed(zone, p) {
+        return;
+    }
+    let limits = inv
+        .arena
+        .and_then(|a| zone.arenas.get(a))
+        .map(|a| super::limits::Limits::read(zone.cfg.global(), &a.cfg))
+        .unwrap_or_else(|| {
+            let empty = crate::config::ConfigFile::from_text("");
+            super::limits::Limits::read(zone.cfg.global(), &empty)
+        });
+    let alive = super::alive(zone, None);
+    let fakes = players::count(zone);
+    let counts: Vec<(ArenaId, usize, i64)> = super::with(zone, |n| {
+        n.arenas
+            .iter()
+            .map(|(a, st)| (*a, st.alive(), st.limits.max_per_arena))
+            .collect()
+    })
+    .unwrap_or_default();
+    let worlds: Vec<String> = counts
+        .into_iter()
+        .map(|(a, alive, max)| {
+            let name = zone
+                .arenas
+                .get(a)
+                .map(|x| x.name.clone())
+                .unwrap_or_default();
+            format!("{name} {alive}/{max}")
+        })
+        .collect();
+    let lines = [
+        format!(
+            "NPCs {alive}/{}, fake players {fakes}/{}",
+            limits.max_per_zone, limits.max_npc_fake
+        ),
+        format!(
+            "Boss reserve {}, emits {}/NPC {}/arena a second, positions {} a second, tracking {} px",
+            limits.boss_reserve,
+            limits.emits_per_npc,
+            limits.emits_per_arena,
+            limits.position_hz,
+            limits.track_px
+        ),
+        format!(
+            "Arenas with NPCs: {}",
+            if worlds.is_empty() {
+                "none".to_string()
+            } else {
+                worlds.join(", ")
+            }
+        ),
+        "Spawn queue: empty".to_string(),
+    ];
+    for l in lines {
+        say(zone, p, &l);
+    }
+}
