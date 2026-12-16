@@ -48,6 +48,10 @@ pub struct NpcDef {
     pub position_hz: i64,
     /// `classic_hp_bounty`: show its health as its bounty.
     pub hp_bounty: bool,
+    /// `stats.radius`: its body's hit circle.
+    pub radius: i64,
+    /// Its parts' hit circles: id, offset from the body, radius.
+    pub parts: Vec<(String, (i64, i64), i64)>,
     /// Its emitters: the `[[emitter]]` entries, then the parts with
     /// `emitter = true`.
     pub emitters: Vec<EmitterDef>,
@@ -119,6 +123,23 @@ pub fn read_def(text: &str) -> Option<(String, NpcDef)> {
             })
         });
     let emitters = emitters.into_iter().chain(parts).collect();
+    let circles = t
+        .get("part")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let off = p.get("offset").and_then(toml::Value::as_array);
+            let (ox, oy) = off.map_or((0, 0), |o| {
+                (int(o.first()).unwrap_or(0), int(o.get(1)).unwrap_or(0))
+            });
+            Some((
+                p.get("id")?.as_str()?.to_owned(),
+                (ox, oy),
+                int(p.get("radius"))?.clamp(1, 1024),
+            ))
+        })
+        .collect();
     let def = NpcDef {
         name: t
             .get("name")
@@ -133,6 +154,8 @@ pub fn read_def(text: &str) -> Option<(String, NpcDef)> {
             .map(|r| r.clamp(1, 1024) as u16),
         position_hz: int(stats.get("position_hz")).unwrap_or(10).clamp(1, 100),
         hp_bounty: t.get("classic_hp_bounty").and_then(toml::Value::as_bool) == Some(true),
+        radius: int(stats.get("radius")).unwrap_or(14).clamp(1, 1024),
+        parts: circles,
         emitters,
     };
     Some((id, def))

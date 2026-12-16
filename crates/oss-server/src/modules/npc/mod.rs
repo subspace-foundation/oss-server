@@ -22,17 +22,19 @@
 //! Each tick (10 ms, one engine tick) the arena's players are passed to the
 //! world, the world steps, and NPCs' fake players are made, moved and ended
 //! from its events ([`players`]). The NPCs' weapons, kills and messages go
-//! out from the same events ([`outputs`]). A player killed is dead to the
-//! NPCs for `Kill:EnterDelay` ticks, or until a ship change. Zone limits are
-//! `[Npc]` keys too ([`limits`]). Staff with `managenpcs` use `?npc` and
-//! `?npcstatus` ([`commands`]).
+//! out from the same events ([`outputs`]). Players' shots near NPCs are
+//! flown against them and hit them ([`combat`]); the module listens for
+//! players' positions only while the zone has a world. A player killed is
+//! dead to the NPCs for `Kill:EnterDelay` ticks, or until a ship change.
+//! Zone limits are `[Npc]` keys too ([`limits`]). Staff with `managenpcs`
+//! use `?npc` and `?npcstatus` ([`commands`]).
 //!
-//! Not yet here: players' weapons as NPC inputs, bricks, the HUD and the
-//! spawner queue. The `dialogue`, `rpg` and `quest` submodules are empty
-//! places for later issues.
+//! Not yet here: bricks, the HUD and the spawner queue. The `dialogue`,
+//! `rpg` and `quest` submodules are empty places for later issues.
 //!
 //! The module needs `fake`; it uses `mapdata`'s regions when loaded, and
-//! `shipvisual` for NPC radii when loaded.
+//! `shipvisual` for NPC radii when loaded. Players' shots hit NPCs only
+//! with `mapdata` and `clientset` loaded.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -49,6 +51,7 @@ use super::arenaman::{ArenaAction, ArenaActionKind};
 use super::fake::Fake;
 use super::game::{Kill, ReservedShips, ShipFreqChange};
 
+pub mod combat;
 pub mod commands;
 pub mod dialogue;
 pub mod encounter;
@@ -138,6 +141,47 @@ pub fn put(zone: &mut Zone, mut npcs: Npcs) {
     for mut st in gone {
         world::end_all(zone, &mut st);
     }
+    sync_tap(zone);
+}
+
+/// The module's owner, and whether its weapon tap is registered.
+struct Tap {
+    owner: Owner,
+    on: bool,
+}
+
+/// Registers the weapon tap ([`combat::on_position`]) while the zone has a
+/// world, and removes it when the last goes. Waits while the worlds are
+/// taken: [`put`] calls it again.
+fn sync_tap(zone: &mut Zone) {
+    let Some(want) = with(zone, |n| (!n.taken).then_some(!n.arenas.is_empty())).flatten() else {
+        return;
+    };
+    let Some(tap) = zone.res.get_mut::<Tap>() else {
+        return;
+    };
+    if tap.on == want {
+        return;
+    }
+    tap.on = want;
+    let owner = tap.owner;
+    let kind = oss_proto::c2s::kind::POSITION;
+    if want {
+        zone.on_packet(owner, kind, combat::on_position);
+    } else {
+        zone.off_packet(owner, kind);
+    }
+}
+
+/// True while the weapon tap is registered (the zone's own handler list
+/// says): while the zone has a world.
+pub fn tap_registered(zone: &Zone) -> bool {
+    zone.res.get::<Tap>().is_some_and(|t| {
+        zone.reg
+            .packet_handlers(oss_proto::c2s::kind::POSITION)
+            .iter()
+            .any(|e| e.owner() == t.owner)
+    })
 }
 
 /// True if `arena` has an NPC world now.
@@ -196,6 +240,7 @@ pub fn ensure_world(zone: &mut Zone, arena: ArenaId, with_spawns: bool) -> Resul
         }
     }
     with(zone, |n| n.arenas.insert(arena, st));
+    sync_tap(zone);
     Ok(())
 }
 
@@ -215,6 +260,7 @@ pub fn drop_world(zone: &mut Zone, arena: ArenaId) {
     if let Some(mut st) = st {
         world::end_all(zone, &mut st);
     }
+    sync_tap(zone);
 }
 
 /// Reads `arena`'s reserved ships, packs and limits. The world is built, or
@@ -240,6 +286,9 @@ fn sync(zone: &mut Zone, arena: ArenaId, created: bool) {
         if let Some(st) = n.arenas.get_mut(&arena) {
             rebuild |= st.limits.engine_key() != lim.engine_key();
             st.limits = lim;
+            // the weapon tap's copy is rebuilt at the next shot, with the
+            // arena's new settings
+            st.tap = None;
         }
         rebuild
     })
@@ -343,6 +392,10 @@ impl Module for NpcModule {
         // the table's entry is made where the zone runs, on first use
         zone.res
             .insert(NpcKey(NEXT_KEY.fetch_add(1, Ordering::Relaxed)));
+        zone.res.insert(Tap {
+            owner: me,
+            on: false,
+        });
         for id in zone.arenas.ids() {
             sync(zone, id, true);
         }
@@ -368,5 +421,7 @@ impl Module for NpcModule {
         }
         zone.res.remove::<NpcKey>();
         zone.res.remove::<ReservedShips>();
+        // the zone removes its handlers, the tap with them
+        zone.res.remove::<Tap>();
     }
 }

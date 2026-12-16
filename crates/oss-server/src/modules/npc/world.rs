@@ -23,6 +23,7 @@ use crate::player::{ClientKind, PlayerId};
 use crate::time::Ticks;
 use crate::zone::Zone;
 
+use super::combat::{Tap, Target};
 use super::limits::{self, Limits, TEARDOWN_TICKS};
 use super::outputs::{self, EmitCounts};
 use super::players::{self, NpcDef, NpcFakes};
@@ -49,6 +50,10 @@ pub struct ArenaNpcs {
     pub damage: BTreeMap<usize, BTreeMap<i64, i64>>,
     /// Its emits so far.
     pub emits: EmitCounts,
+    /// Each living NPC's id and position, from its events.
+    pub at: BTreeMap<usize, (String, (i64, i64))>,
+    /// The weapon tap's copy of the arena, from the first shot near an NPC.
+    pub tap: Option<Tap>,
 }
 
 impl ArenaNpcs {
@@ -214,6 +219,8 @@ pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
         empty_since: None,
         damage: BTreeMap::new(),
         emits: EmitCounts::default(),
+        at: BTreeMap::new(),
+        tap: None,
     })
 }
 
@@ -259,9 +266,38 @@ fn feed_players(zone: &Zone, arena: ArenaId, st: &mut ArenaNpcs) {
     st.players = now;
 }
 
-/// Steps one arena's world a tick and acts on its events.
+/// The living NPCs, as the weapon tap aims at them.
+pub fn targets(st: &ArenaNpcs) -> Vec<Target> {
+    st.at
+        .iter()
+        .filter_map(|(&n, (id, at))| Some(Target::of(n, st.defs.get(id)?, *at)))
+        .collect()
+}
+
+/// True if a living NPC is within `TrackPx` of (`x`, `y`).
+pub fn tracked(st: &ArenaNpcs, (x, y): (i64, i64)) -> bool {
+    let r = st.limits.track_px;
+    st.at
+        .values()
+        .any(|(_, (nx, ny))| (nx - x) * (nx - x) + (ny - y) * (ny - y) <= r * r)
+}
+
+/// Steps one arena's world a tick and acts on its events, after the hits
+/// of players' shots in flight.
 pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere: usize) {
     feed_players(zone, arena, st);
+    if st.tap.as_ref().is_some_and(|t| t.in_flight() > 0) {
+        let targets = targets(st);
+        let hits = st
+            .tap
+            .as_mut()
+            .map(|t| t.step(&targets))
+            .unwrap_or_default();
+        for h in hits {
+            st.world
+                .hit(h.npc, h.pid, h.part.as_deref(), h.weapon, h.damage);
+        }
+    }
     let t = st.t;
     st.world.step(t);
     st.t += 1;
@@ -284,6 +320,7 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
                 fakes_elsewhere,
             ),
             ("death", Some(n)) => {
+                st.at.remove(&n);
                 let tally = st.damage.remove(&n);
                 if let Some(f) = st.fakes.remove(&n) {
                     let to =
@@ -317,6 +354,9 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
                 outputs::message(zone, arena, &ev, &name, at);
             }
             ("pos", Some(n)) | ("warp", Some(n)) => {
+                if let Some(e) = st.at.get_mut(&n) {
+                    e.1 = at;
+                }
                 let force = ev.ev == "warp";
                 if let Some(f) = st.fakes.get_mut(&n) {
                     let hp = hp.unwrap_or(f.hp_max);
@@ -344,6 +384,7 @@ fn on_spawn(
         players::end(zone, &old);
     }
     st.damage.remove(&n);
+    st.at.remove(&n);
     let Some(def) = id.and_then(|id| st.defs.get(id)).cloned() else {
         return;
     };
@@ -358,6 +399,9 @@ fn on_spawn(
         Some(mut f) => {
             players::send_position(zone, &mut f, at, hp, st.t, true, st.limits.position_hz);
             st.fakes.insert(n, f);
+            if let Some(id) = id {
+                st.at.insert(n, (id.to_owned(), at));
+            }
         }
         None => {
             tracing::warn!(target: "npc", npc = n, "no free player slot; NPC removed");
@@ -369,6 +413,7 @@ fn on_spawn(
 /// Removes NPC `n` now, without a death.
 pub fn despawn(zone: &mut Zone, st: &mut ArenaNpcs, n: usize) {
     st.world.despawn(n);
+    st.at.remove(&n);
     if let Some(f) = st.fakes.remove(&n) {
         players::end(zone, &f);
     }
