@@ -582,6 +582,11 @@ pub trait OwnerWorld: ArenaWorld {
     fn features(&mut self, _arena: &str) -> Vec<Value> {
         Vec::new()
     }
+    /// The settings the owner set, (section, key, value), without the
+    /// template's: what a settings write replaces, for an exact undo.
+    fn owner_values(&mut self, _arena: &str) -> Vec<(String, String, String)> {
+        Vec::new()
+    }
 }
 
 /// The prefix pack ids keep for owner packs (zone-link 0.8.0, Owner pack
@@ -921,42 +926,14 @@ pub fn begin(
             "Those arguments aren't right for this operation.",
         ));
     };
-    let Some(record) = book.records.get(&a.name) else {
-        return done(err("not_found", "No arena of that name has a record."));
+    let record = match authorize(book, world, policy, op, &a.name, &player) {
+        Ok(r) => r,
+        Err(e) => return done(e),
     };
-    let staff = world.has_global_cap(&player, CAP_ARENAS);
-    // since 0.10.0 a co-moderator of an active record changes its settings
-    // and reads its content as the owner does, and nothing else
-    let comod = COMOD_OPS.contains(&op) && record.comod_active(&player);
-    if record.owner != player && !staff && !comod {
-        return done(err(
-            "forbidden",
-            "Only the arena's owner or staff may do that.",
-        ));
-    }
-    let kind = kind_of(op);
-    if let Some(k) = kind
-        && !policy.allows(k)
-    {
-        return done(err(
-            "forbidden",
-            "This zone does not allow that owner write.",
-        ));
-    }
-    let mut changes = Vec::new();
-    for (section, key, value) in &a.changes {
-        match policy.setting(section, key) {
-            // a dry run refuses the row rather than the request
-            None if a.dry_run => {}
-            None => {
-                return done(err(
-                    "forbidden",
-                    "That setting is not one this zone lets owners change.",
-                ));
-            }
-            Some(s) => changes.push((s.section.clone(), s.key.clone(), value.clone())),
-        }
-    }
+    let changes = match owner_rows(policy, &a.changes, a.dry_run) {
+        Ok(c) => c,
+        Err(e) => return done(e),
+    };
     if in_flight >= super::ops::MAX_IN_FLIGHT {
         return done(err("busy", "Too many requests at once; try again."));
     }
@@ -971,8 +948,8 @@ pub fn begin(
         });
     }
     // 1. the record is active
-    if record.state != State::Active {
-        return done(err("wrong_state", "Only an active arena can be changed."));
+    if let Err(e) = active(record) {
+        return done(e);
     }
     // a dry run (0.14.0) stops here: not begun, not counted, nothing changed
     if a.dry_run {
@@ -984,21 +961,9 @@ pub fn begin(
         });
     }
     // 2. the per-minute limit; the write is begun once it passes
-    let now = world.now();
-    let recent = world
-        .begun(&a.name)
-        .into_iter()
-        .filter(|&t| t + 60 > now)
-        .count();
-    if recent >= policy.writes_per_minute as usize {
-        let mut e = err(
-            "limit_reached",
-            "Too many changes to this arena in a minute; try again soon.",
-        );
-        e.extra.insert("limit".into(), "per_minute".into());
+    if let Err(e) = take_minute(world, policy, &a.name) {
         return done(e);
     }
-    world.begin(&a.name, now);
     // 3. the op's own checks before any fetch
     let content = world.content(&a.name).unwrap_or_default();
     let need = |limit: u64| Need {
@@ -1010,16 +975,8 @@ pub fn begin(
     };
     let (fetch, what) = match op {
         "set_arena_settings" => {
-            for (section, key, value) in &a.changes {
-                let s = policy.setting(section, key).expect("checked above");
-                if let Some(v) = value
-                    && !s.ty.fits(v)
-                {
-                    let mut e = err("bad_value", "That value doesn't fit the setting.");
-                    e.extra.insert("section".into(), section.clone().into());
-                    e.extra.insert("key".into(), key.clone().into());
-                    return done(e);
-                }
+            if let Err(e) = values_fit(policy, &a.changes) {
+                return done(e);
             }
             (None, What::Settings(changes))
         }
@@ -1497,17 +1454,7 @@ pub fn finish(
     let content = world.content(&plan.arena).unwrap_or_default();
     let name = plan.arena.clone();
     let (change, ok, what) = match &plan.what {
-        What::Settings(list) => {
-            let settings: Vec<Value> = list
-                .iter()
-                .map(|(s, k, v)| json!({"section": s, "key": k, "value": v}))
-                .collect();
-            (
-                Change::Settings(list.clone()),
-                json!({"arena": name, "settings": settings}),
-                json!({"what": "settings", "settings": settings}),
-            )
-        }
+        What::Settings(list) => settings_change(&name, list),
         What::Map(file) => {
             let (info, data) = fetched_file(file, checked);
             let pending = world.occupied(&name);
@@ -1609,20 +1556,7 @@ pub fn finish(
             &format!("The change couldn't be written: {e}"),
         ));
     }
-    let at = world.now();
-    let owner = book.records[&name].owner.clone();
-    let seq = book.log.last().map_or(1, |e| e.seq + 1);
-    let event = Event {
-        seq,
-        at,
-        arena: name,
-        kind: Kind::Changed,
-        owner,
-        by: Some(plan.player.clone()),
-        reason: None,
-        change: Some(what),
-    };
-    book.log.push(event.clone());
+    let event = log_change(book, world, &name, &plan.player, what);
     arenas::Answer {
         res: Frame::Res {
             id: id.to_owned(),
@@ -1631,6 +1565,252 @@ pub fn finish(
         },
         events: vec![event],
     }
+}
+
+// ---- the settings checks site and game share -------------------------------
+
+/// Authorizing step 4 for an arena op: the record exists, and the player is
+/// its owner, staff (`zonelink_arenas`), or for [`COMOD_OPS`] an active
+/// co-moderator; a write's kind must be one the zone allows.
+fn authorize<'b>(
+    book: &'b Book,
+    world: &mut dyn OwnerWorld,
+    policy: &OwnerPolicy,
+    op: &str,
+    name: &str,
+    player: &str,
+) -> Result<&'b arenas::Record, ErrorObj> {
+    let Some(record) = book.records.get(name) else {
+        return Err(err("not_found", "No arena of that name has a record."));
+    };
+    let staff = world.has_global_cap(player, CAP_ARENAS);
+    // since 0.10.0 a co-moderator of an active record changes its settings
+    // and reads its content as the owner does, and nothing else
+    let comod = COMOD_OPS.contains(&op) && record.comod_active(player);
+    if record.owner != player && !staff && !comod {
+        return Err(err(
+            "forbidden",
+            "Only the arena's owner or staff may do that.",
+        ));
+    }
+    if let Some(k) = kind_of(op)
+        && !policy.allows(k)
+    {
+        return Err(err(
+            "forbidden",
+            "This zone does not allow that owner write.",
+        ));
+    }
+    Ok(record)
+}
+
+/// Each change as `OwnerSettings` writes its section and key; a setting not
+/// on the list refuses the request, or for a dry run only its row.
+fn owner_rows(
+    policy: &OwnerPolicy,
+    changes: &[(String, String, Option<String>)],
+    dry_run: bool,
+) -> Result<Vec<(String, String, Option<String>)>, ErrorObj> {
+    let mut rows = Vec::new();
+    for (section, key, value) in changes {
+        match policy.setting(section, key) {
+            None if dry_run => {}
+            None => {
+                return Err(err(
+                    "forbidden",
+                    "That setting is not one this zone lets owners change.",
+                ));
+            }
+            Some(s) => rows.push((s.section.clone(), s.key.clone(), value.clone())),
+        }
+    }
+    Ok(rows)
+}
+
+/// The shape a site's `changes` must have: 1 to [`MAX_CHANGES`], each
+/// section and key a word, a value at most [`MAX_VALUE`] characters, no
+/// setting twice.
+fn changes_well_formed(changes: &[(String, String, Option<String>)]) -> bool {
+    (1..=MAX_CHANGES).contains(&changes.len())
+        && changes.iter().enumerate().all(|(i, (s, k, v))| {
+            is_word(s)
+                && is_word(k)
+                && v.as_ref().is_none_or(|v| v.chars().count() <= MAX_VALUE)
+                && !changes[..i]
+                    .iter()
+                    .any(|(ps, pk, _)| ps.eq_ignore_ascii_case(s) && pk.eq_ignore_ascii_case(k))
+        })
+}
+
+/// Only an active record's arena is changed.
+fn active(record: &arenas::Record) -> Result<(), ErrorObj> {
+    if record.state != State::Active {
+        return Err(err("wrong_state", "Only an active arena can be changed."));
+    }
+    Ok(())
+}
+
+/// The per-minute limit, `WritesPerMinute` per arena for site and game
+/// together; the write is begun (counted) once it passes.
+fn take_minute(
+    world: &mut dyn OwnerWorld,
+    policy: &OwnerPolicy,
+    name: &str,
+) -> Result<(), ErrorObj> {
+    let now = world.now();
+    let recent = world
+        .begun(name)
+        .into_iter()
+        .filter(|&t| t + 60 > now)
+        .count();
+    if recent >= policy.writes_per_minute as usize {
+        let mut e = err(
+            "limit_reached",
+            "Too many changes to this arena in a minute; try again soon.",
+        );
+        e.extra.insert("limit".into(), "per_minute".into());
+        return Err(e);
+    }
+    world.begin(name, now);
+    Ok(())
+}
+
+/// Every value fits its setting's type; `None` (remove) always does.
+fn values_fit(
+    policy: &OwnerPolicy,
+    changes: &[(String, String, Option<String>)],
+) -> Result<(), ErrorObj> {
+    for (section, key, value) in changes {
+        let Some(s) = policy.setting(section, key) else {
+            return Err(err(
+                "forbidden",
+                "That setting is not one this zone lets owners change.",
+            ));
+        };
+        if let Some(v) = value
+            && !s.ty.fits(v)
+        {
+            let mut e = err("bad_value", "That value doesn't fit the setting.");
+            e.extra.insert("section".into(), section.clone().into());
+            e.extra.insert("key".into(), key.clone().into());
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// A settings write's change, its answer and its `changed` description.
+fn settings_change(
+    name: &str,
+    list: &[(String, String, Option<String>)],
+) -> (Change, Value, Value) {
+    let settings: Vec<Value> = list
+        .iter()
+        .map(|(s, k, v)| json!({"section": s, "key": k, "value": v}))
+        .collect();
+    (
+        Change::Settings(list.to_vec()),
+        json!({"arena": name, "settings": settings}),
+        json!({"what": "settings", "settings": settings}),
+    )
+}
+
+/// Adds the `changed` event of a write by `player` to the arena log.
+fn log_change(
+    book: &mut Book,
+    world: &mut dyn OwnerWorld,
+    name: &str,
+    player: &str,
+    what: Value,
+) -> Event {
+    let at = world.now();
+    let owner = book.records[name].owner.clone();
+    let seq = book.log.last().map_or(1, |e| e.seq + 1);
+    let event = Event {
+        seq,
+        at,
+        arena: name.to_owned(),
+        kind: Kind::Changed,
+        owner,
+        by: Some(player.to_owned()),
+        reason: None,
+        change: Some(what),
+    };
+    book.log.push(event.clone());
+    event
+}
+
+/// Whether `player` (lower case) may write the owner settings of the arena
+/// `name` (lower case): the record's owner, an active co-moderator or
+/// staff, in a zone that allows settings writes. A write checks more.
+pub fn may_set_settings(
+    book: &Book,
+    world: &mut dyn OwnerWorld,
+    policy: &OwnerPolicy,
+    name: &str,
+    player: &str,
+) -> Result<(), ErrorObj> {
+    authorize(book, world, policy, "set_arena_settings", name, player).map(|_| ())
+}
+
+/// A settings write that went through.
+#[derive(Debug, Clone)]
+pub struct SettingsWritten {
+    /// Each changed setting's earlier owner value, (section, key, value or
+    /// `None` when the owner had none), in the order of the changes: writing
+    /// these back undoes the write exactly.
+    pub before: Vec<(String, String, Option<String>)>,
+    /// The arena log's `changed` event.
+    pub event: Event,
+}
+
+/// A settings write from inside the zone (`?ownerset`, and modules such as
+/// an assistant), by an authenticated `player` (lower case): the same
+/// checks as a site's `set_arena_settings`, in the same order (who may, the
+/// zone allows settings writes, each key is an owner setting, an active
+/// record, the per-minute limit shared with the site, each value fits), then
+/// the change and its `changed` event. `None` removes the owner's value, so
+/// the arena takes the template's again.
+pub fn set_settings(
+    book: &mut Book,
+    world: &mut dyn OwnerWorld,
+    policy: &OwnerPolicy,
+    arena: &str,
+    player: &str,
+    changes: &[(String, String, Option<String>)],
+) -> Result<SettingsWritten, ErrorObj> {
+    let Some(name) = arenas::arena_name(arena) else {
+        return Err(err("not_found", "No arena of that name has a record."));
+    };
+    let player = player.to_ascii_lowercase();
+    if !changes_well_formed(changes) {
+        return Err(err(
+            "bad_request",
+            "Those arguments aren't right for this operation.",
+        ));
+    }
+    let record = authorize(book, world, policy, "set_arena_settings", &name, &player)?;
+    let rows = owner_rows(policy, changes, false)?;
+    active(record)?;
+    take_minute(world, policy, &name)?;
+    values_fit(policy, &rows)?;
+    let had = world.owner_values(&name);
+    let before = rows
+        .iter()
+        .map(|(s, k, _)| {
+            let v = had
+                .iter()
+                .find(|(hs, hk, _)| hs.eq_ignore_ascii_case(s) && hk.eq_ignore_ascii_case(k))
+                .map(|(_, _, v)| v.clone());
+            (s.clone(), k.clone(), v)
+        })
+        .collect();
+    let (change, _, what) = settings_change(&name, &rows);
+    world
+        .apply(&name, &change)
+        .map_err(|e| err("internal", &format!("The change couldn't be written: {e}")))?;
+    let event = log_change(book, world, &name, &player, what);
+    Ok(SettingsWritten { before, event })
 }
 
 #[cfg(test)]

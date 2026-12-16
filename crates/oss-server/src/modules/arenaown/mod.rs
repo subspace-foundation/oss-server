@@ -28,6 +28,7 @@
 
 pub mod controls;
 pub mod owner;
+pub mod settings_cmd;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -892,6 +893,81 @@ pub fn feature_changed(zone: &mut Zone, arena: &str, player: &str, change: Value
     vec![event]
 }
 
+/// A settings write from inside the zone, by the authenticated player
+/// `player`: see [`writes::set_settings`]. The change goes into the arena
+/// log and to subscribed sites as a site write's does.
+pub fn set_settings(
+    zone: &mut Zone,
+    arena: &str,
+    player: &str,
+    changes: &[(String, String, Option<String>)],
+) -> Result<writes::SettingsWritten, ErrorObj> {
+    let Some(state) = zone.res.get_mut::<ArenaOwn>() else {
+        return Err(ErrorObj::new(
+            "scope_denied",
+            "This zone does not run arenaown.",
+        ));
+    };
+    let mut book = std::mem::take(&mut state.book);
+    let (policy, _) = owner_policy(zone);
+    let none = BTreeMap::new();
+    let r = writes::set_settings(
+        &mut book,
+        &mut owner::Live {
+            w: World {
+                zone,
+                bindings: &none,
+            },
+            staged: None,
+        },
+        &policy,
+        arena,
+        player,
+        changes,
+    );
+    if let Some(s) = zone.res.get_mut::<ArenaOwn>() {
+        s.book = book;
+        if r.is_ok() {
+            s.save_book();
+        }
+    }
+    if let Ok(w) = &r {
+        publish(zone, std::slice::from_ref(&w.event));
+    }
+    r
+}
+
+/// Whether `player` may write the owner settings of the arena `arena`: see
+/// [`writes::may_set_settings`].
+pub fn may_set_settings(zone: &mut Zone, arena: &str, player: &str) -> Result<(), ErrorObj> {
+    let Some(state) = zone.res.get_mut::<ArenaOwn>() else {
+        return Err(ErrorObj::new(
+            "scope_denied",
+            "This zone does not run arenaown.",
+        ));
+    };
+    let book = std::mem::take(&mut state.book);
+    let (policy, _) = owner_policy(zone);
+    let none = BTreeMap::new();
+    let r = writes::may_set_settings(
+        &book,
+        &mut owner::Live {
+            w: World {
+                zone,
+                bindings: &none,
+            },
+            staged: None,
+        },
+        &policy,
+        &arena.to_ascii_lowercase(),
+        &player.to_ascii_lowercase(),
+    );
+    if let Some(s) = zone.res.get_mut::<ArenaOwn>() {
+        s.book = book;
+    }
+    r
+}
+
 /// Step 3 of an owner write, in its turn on the game thread: see
 /// [`writes::finish`]. `staged` is the fetched file, written to the
 /// arena's folder; it is removed if the write doesn't take it.
@@ -1204,6 +1280,13 @@ impl Module for ArenaOwnModule {
             controls::check(z);
             true
         });
+        zone.add_command(
+            me,
+            "ownerset",
+            None,
+            Some(settings_cmd::HELP),
+            settings_cmd::c_ownerset,
+        );
         Ok(())
     }
 
