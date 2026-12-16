@@ -186,3 +186,72 @@ fn trimmed_names_give_no_warning() {
     assert!(padded_lines(&lines).is_empty(), "{lines:#?}");
     assert!(arenaown::padded_name_warnings(&zone).is_empty());
 }
+
+/// Runs `op` on `duel` as its owner Grace, with Dave known to the zone;
+/// the answer as JSON.
+fn as_owner(zone: &mut Zone, op: &str, player: &str) -> Value {
+    let bindings: std::collections::BTreeMap<String, String> = [
+        ("b_g".to_owned(), "Grace".to_owned()),
+        ("b_d".to_owned(), "Dave".to_owned()),
+    ]
+    .into_iter()
+    .collect();
+    let args: Map<String, Value> =
+        serde_json::from_value(json!({"name": "duel", "player": player})).expect("args");
+    let scopes = ["read".to_owned(), "arenas".to_owned()];
+    let (res, _) = arenaown::answer(zone, &bindings, &scopes, 0, "r1", op, "b_g", &args);
+    serde_json::to_value(res).expect("res")
+}
+
+/// `duel`'s co-moderators as the zone holds them.
+fn comods(zone: &Zone) -> Vec<String> {
+    zone.res
+        .get::<arenaown::ArenaOwn>()
+        .and_then(|s| s.book().records.get("duel").map(|r| r.comods().to_vec()))
+        .expect("duel")
+}
+
+#[test]
+fn the_trimmed_name_removes_a_padded_co_moderator() {
+    let dir = zone_dir(
+        b"[(global)]\nzone op = sysop\n",
+        Some(&with_names("grace", &["dave ", "erin"])),
+    );
+    let mut zone = build(&dir.0);
+    let res = as_owner(&mut zone, "remove_arena_comod", "Dave");
+    assert!(res["error"].is_null(), "{res}");
+    assert_eq!(comods(&zone), ["erin"]);
+    assert!(arenaown::padded_name_warnings(&zone).is_empty());
+}
+
+#[test]
+fn adding_the_trimmed_name_replaces_a_padded_co_moderator() {
+    let dir = zone_dir(
+        b"[(global)]\nzone op = sysop\n",
+        Some(&with_names("grace", &["dave ", "erin"])),
+    );
+    let mut zone = build(&dir.0);
+    let res = as_owner(&mut zone, "add_arena_comod", "Dave");
+    assert!(res["error"].is_null(), "{res}");
+    assert_eq!(comods(&zone), ["erin", "dave"]);
+    assert!(arenaown::padded_name_warnings(&zone).is_empty());
+}
+
+#[test]
+fn trimmed_co_moderators_are_added_and_removed_as_before() {
+    let dir = zone_dir(
+        b"[(global)]\nzone op = sysop\n",
+        Some(&with_names("grace", &["erin"])),
+    );
+    let mut zone = build(&dir.0);
+    let res = as_owner(&mut zone, "add_arena_comod", "Dave");
+    assert!(res["error"].is_null(), "{res}");
+    assert_eq!(comods(&zone), ["erin", "dave"]);
+    let again = as_owner(&mut zone, "add_arena_comod", "dave");
+    assert_eq!(again["error"]["code"], "wrong_state", "{again}");
+    let res = as_owner(&mut zone, "remove_arena_comod", "DAVE");
+    assert!(res["error"].is_null(), "{res}");
+    assert_eq!(comods(&zone), ["erin"]);
+    let gone = as_owner(&mut zone, "remove_arena_comod", "dave");
+    assert_eq!(gone["error"]["code"], "not_comod", "{gone}");
+}
