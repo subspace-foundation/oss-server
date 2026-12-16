@@ -11,8 +11,14 @@
 //!   follows the direction the NPC last moved in; velocity is its movement
 //!   since the last position, in the classic unit (pixels per 10 seconds);
 //!   energy is its health in percent.
-//! - An emitter whose `at` is a point in pixels stays there; any other `at`
-//!   (a region, a parameter) rides with the body for now.
+//! - An emitter whose `at` is a point in pixels stays there. One whose `at`
+//!   is a region or a parameter stands where the engine last fired it from
+//!   (with the body until then), and a part with `emitter = true` rides with
+//!   the body, as the engine fires a part's emits from the NPC.
+//! - Weapons go out as the fake's position packets with a weapon, as
+//!   `autoturret` sends them ([`fire`]).
+//! - With `classic_hp_bounty`, the body's bounty is its health in percent,
+//!   so classic clients see it.
 //! - An NPC's `look.radius` is sent to clients granted `ship_visual` through
 //!   `shipvisual`. Its sprite sheet is a file of the NPC pack, which clients
 //!   get once packs are served from bundles, so only the radius goes out yet.
@@ -40,7 +46,10 @@ pub struct NpcDef {
     pub look_radius: Option<u16>,
     /// `stats.position_hz`.
     pub position_hz: i64,
-    /// Its emitters.
+    /// `classic_hp_bounty`: show its health as its bounty.
+    pub hp_bounty: bool,
+    /// Its emitters: the `[[emitter]]` entries, then the parts with
+    /// `emitter = true`.
     pub emitters: Vec<EmitterDef>,
 }
 
@@ -53,6 +62,8 @@ pub struct EmitterDef {
     pub ship: u8,
     /// Where it stands, when `at` is a point in pixels.
     pub at: Option<(i64, i64)>,
+    /// A part with `emitter = true`: it rides with the body.
+    pub part: bool,
 }
 
 impl NpcDef {
@@ -89,9 +100,25 @@ pub fn read_def(text: &str) -> Option<(String, NpcDef)> {
                 id: e.get("id")?.as_str()?.to_owned(),
                 ship: int(e.get("ship")).unwrap_or(1).clamp(1, 8) as u8 - 1,
                 at,
+                part: false,
             })
         })
-        .collect();
+        .collect::<Vec<_>>();
+    let parts = t
+        .get("part")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|p| p.get("emitter").and_then(toml::Value::as_bool) == Some(true))
+        .filter_map(|p| {
+            Some(EmitterDef {
+                id: p.get("id")?.as_str()?.to_owned(),
+                ship: int(p.get("ship")).map_or(ship, |s| s.clamp(1, 8) as u8 - 1),
+                at: None,
+                part: true,
+            })
+        });
+    let emitters = emitters.into_iter().chain(parts).collect();
     let def = NpcDef {
         name: t
             .get("name")
@@ -105,6 +132,7 @@ pub fn read_def(text: &str) -> Option<(String, NpcDef)> {
             .and_then(|l| int(l.get("radius")))
             .map(|r| r.clamp(1, 1024) as u16),
         position_hz: int(stats.get("position_hz")).unwrap_or(10).clamp(1, 100),
+        hp_bounty: t.get("classic_hp_bounty").and_then(toml::Value::as_bool) == Some(true),
         emitters,
     };
     Some((id, def))
@@ -119,15 +147,44 @@ pub fn read_defs(files: &BTreeMap<String, String>) -> BTreeMap<String, NpcDef> {
         .collect()
 }
 
+/// One emitter's fake player.
+#[derive(Debug, Clone)]
+pub struct EmitterFake {
+    /// The emitter's id.
+    pub id: String,
+    /// Its fake player.
+    pub pid: PlayerId,
+    /// Its point, when its `at` is a fixed point.
+    pub fixed: Option<(i64, i64)>,
+    /// A part's emitter, which rides with the body.
+    pub part: bool,
+    /// Where the engine last fired it from.
+    pub fired_at: Option<(i64, i64)>,
+}
+
+impl EmitterFake {
+    /// Where it stands while the body is at `body`.
+    fn at(&self, body: (i64, i64)) -> (i64, i64) {
+        if self.part {
+            return body;
+        }
+        self.fixed.or(self.fired_at).unwrap_or(body)
+    }
+}
+
 /// One NPC's fake players and what was last sent for them.
 #[derive(Debug, Clone)]
 pub struct NpcFakes {
     /// The body.
     pub body: PlayerId,
-    /// The emitters, each with its fixed point if it has one.
-    pub emitters: Vec<(PlayerId, Option<(i64, i64)>)>,
+    /// The emitters.
+    pub emitters: Vec<EmitterFake>,
     /// Its health at spawn, for energy in percent.
     pub hp_max: i64,
+    /// Its health as last reported.
+    pub hp: i64,
+    /// Show its health as the body's bounty.
+    pub hp_bounty: bool,
     /// The NPC's own `position_hz`.
     pub npc_hz: i64,
     /// The engine tick of the next position due.
@@ -141,7 +198,17 @@ pub struct NpcFakes {
 impl NpcFakes {
     /// Every fake player of the NPC.
     pub fn all(&self) -> impl Iterator<Item = PlayerId> + '_ {
-        std::iter::once(self.body).chain(self.emitters.iter().map(|(p, _)| *p))
+        std::iter::once(self.body).chain(self.emitters.iter().map(|e| e.pid))
+    }
+
+    /// Its health in percent of its health at spawn.
+    pub fn hp_percent(&self) -> i64 {
+        self.hp.clamp(0, self.hp_max) * 100 / self.hp_max
+    }
+
+    /// Where its body was last sent, if it was.
+    pub fn position(&self) -> Option<(i64, i64)> {
+        self.last.map(|(x, y, _)| (x, y))
     }
 }
 
@@ -164,11 +231,17 @@ pub fn create(
     for e in &def.emitters {
         let name = format!("{}·{}", def.name, e.id);
         match super::super::fake::create(zone, &name, arena, Ship(e.ship), def.freq) {
-            Some(p) => emitters.push((p, e.at)),
+            Some(pid) => emitters.push(EmitterFake {
+                id: e.id.clone(),
+                pid,
+                fixed: e.at,
+                part: e.part,
+                fired_at: None,
+            }),
             None => {
                 super::super::fake::end(zone, body);
-                for (p, _) in emitters {
-                    super::super::fake::end(zone, p);
+                for e in emitters {
+                    super::super::fake::end(zone, e.pid);
                 }
                 return None;
             }
@@ -187,6 +260,8 @@ pub fn create(
         body,
         emitters,
         hp_max: hp_max.max(1),
+        hp: hp_max.max(1),
+        hp_bounty: def.hp_bounty,
         npc_hz: def.position_hz,
         next_send: now,
         last: None,
@@ -221,6 +296,40 @@ fn speed(v: i64) -> i16 {
     v.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16
 }
 
+/// A position packet of one of the NPC's fakes at `at`, with `status` bits,
+/// rotation `rot` and velocity `v`.
+fn packet(
+    zone: &Zone,
+    f: &NpcFakes,
+    at: (i64, i64),
+    status_bits: u8,
+    rot: i8,
+    v: (i64, i64),
+) -> C2SPosition {
+    let energy = f.hp_percent() as i16;
+    let mut p = C2SPosition {
+        rotation: rot,
+        time: zone.now().wire(),
+        x_speed: speed(v.0),
+        y_speed: speed(v.1),
+        status: status_bits,
+        x: px(at.0),
+        y: px(at.1),
+        bounty: if f.hp_bounty { energy as u16 } else { 0 },
+        energy,
+        extra: Some(ExtraPositionData {
+            energy: energy as u16,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    p.weapon.set_kind(weapon_type::NONE);
+    p
+}
+
+/// The status bits of a hidden emitter: stealth and cloak.
+const HIDDEN: u8 = status::STEALTH | status::CLOAK;
+
 /// Sends the NPC's position at engine tick `t`, if one is due (or `force`,
 /// for a warp), with its health `hp`: at most at the arena's `arena_hz` and
 /// the NPC's own rate.
@@ -234,6 +343,7 @@ pub fn send_position(
     force: bool,
     arena_hz: i64,
 ) {
+    f.hp = hp;
     if !force && t < f.next_send {
         return;
     }
@@ -250,37 +360,80 @@ pub fn send_position(
         (vx, vy) = (dx * 1000 / dt, dy * 1000 / dt);
     }
     f.last = Some((x, y, t));
-    let energy = (hp.clamp(0, f.hp_max) * 100 / f.hp_max) as i16;
-    let wire = zone.now().wire();
-    let pos = |px_: (i64, i64), status_bits: u8, rot: i8, v: (i64, i64)| {
-        let mut p = C2SPosition {
-            rotation: rot,
-            time: wire,
-            x_speed: speed(v.0),
-            y_speed: speed(v.1),
-            status: status_bits,
-            x: px(px_.0),
-            y: px(px_.1),
-            energy,
-            extra: Some(ExtraPositionData {
-                energy: energy as u16,
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        p.weapon.set_kind(weapon_type::NONE);
-        p
-    };
-    let body = pos((x, y), 0, f.rotation, (vx, vy));
+    let body = packet(zone, f, (x, y), 0, f.rotation, (vx, vy));
     super::super::game::fake_position(zone, f.body, &body);
-    let hidden = status::STEALTH | status::CLOAK;
-    for &(p, at) in &f.emitters {
-        let e = match at {
-            Some(pt) => pos(pt, hidden, 0, (0, 0)),
-            None => pos((x, y), hidden, f.rotation, (vx, vy)),
+    for e in &f.emitters {
+        let at = e.at((x, y));
+        let moving = at == (x, y);
+        let (rot, v) = if moving {
+            (f.rotation, (vx, vy))
+        } else {
+            (0, (0, 0))
         };
-        super::super::game::fake_position(zone, p, &e);
+        let pkt = packet(zone, f, at, HIDDEN, rot, v);
+        super::super::game::fake_position(zone, e.pid, &pkt);
     }
+}
+
+/// A projectile as the wire carries it: weapon type, level (0–3), and the
+/// alternate bit (a mine for a bomb).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WireWeapon {
+    /// `weapon_type::*`.
+    pub kind: u8,
+    /// Level 0–3.
+    pub level: u8,
+    /// The alternate bit.
+    pub alternate: bool,
+}
+
+/// The wire form of an emit's `weapon` at `level` (1–4). `None` for a
+/// weapon the wire has no projectile for.
+pub fn wire_weapon(weapon: &str, level: i64) -> Option<WireWeapon> {
+    let level = (level.clamp(1, 4) - 1) as u8;
+    let (kind, alternate, level) = match weapon {
+        "bullet" => (weapon_type::BULLET, false, level),
+        "bomb" => (weapon_type::BOMB, false, level),
+        "mine" => (weapon_type::BOMB, true, level),
+        "thor" => (weapon_type::THOR, false, 0),
+        "burst" => (weapon_type::BURST, false, 0),
+        "repel" => (weapon_type::REPEL, false, 0),
+        _ => return None,
+    };
+    Some(WireWeapon {
+        kind,
+        level,
+        alternate,
+    })
+}
+
+/// Fires one projectile from the NPC: from the emitter `from` (an
+/// `[[emitter]]` or an emitting part), or from the body, at `at` with
+/// rotation `rot` (0–39). A hidden emitter is left standing there; the body
+/// is not moved, so `at` for the body should be where it is.
+pub fn fire(
+    zone: &mut Zone,
+    f: &mut NpcFakes,
+    from: Option<&str>,
+    at: (i64, i64),
+    rot: i64,
+    w: WireWeapon,
+) {
+    let (pid, hidden) = match from.and_then(|id| f.emitters.iter_mut().find(|e| e.id == id)) {
+        Some(e) => {
+            if !e.part && e.fixed.is_none() {
+                e.fired_at = Some(at);
+            }
+            (e.pid, true)
+        }
+        None => (f.body, false),
+    };
+    let status_bits = if hidden { HIDDEN } else { 0 };
+    let mut pkt = packet(zone, f, at, status_bits, rot.rem_euclid(40) as i8, (0, 0));
+    pkt.weapon.set_kind(w.kind);
+    pkt.weapon.set_level(w.level);
+    pkt.weapon.set_alternate(w.alternate);
+    super::super::game::fake_position(zone, pid, &pkt);
 }
 
 #[cfg(test)]
@@ -311,6 +464,26 @@ mod tests {
         assert_eq!(d.emitters.len(), 2);
         assert_eq!(d.emitters[0].at, Some((800, 900)));
         assert_eq!(d.emitters[1].at, None);
+        assert_eq!(d.fakes(), 3);
+        assert!(!d.hp_bounty);
+    }
+
+    #[test]
+    fn emitting_parts_are_emitters_that_ride_with_the_body() {
+        let (_, d) = read_def(
+            "format = 1\nid = \"crab\"\nclassic_hp_bounty = true\n[stats]\nhp = 100\nship = 4\n\
+             [[part]]\nid = \"claw\"\nradius = 10\nemitter = true\n\
+             [[part]]\nid = \"shell\"\nradius = 30\n\
+             [[part]]\nid = \"eye\"\nradius = 5\nemitter = true\nship = 2\n",
+        )
+        .unwrap();
+        assert!(d.hp_bounty);
+        let e: Vec<(&str, u8, bool)> = d
+            .emitters
+            .iter()
+            .map(|e| (e.id.as_str(), e.ship, e.part))
+            .collect();
+        assert_eq!(e, vec![("claw", 3, true), ("eye", 1, true)]);
         assert_eq!(d.fakes(), 3);
     }
 }

@@ -598,15 +598,17 @@ pub fn catalog_from_config(cfg: &crate::config::ConfigFile) -> (Catalog, Vec<Str
 
 /// The item text keys of `[ItemN] Key` for the items in `catalog`: 1-32 of
 /// `a`-`z`, `0`-`9`, `_` and `-`, each once. An item without one can't be
-/// reached from a Lua module. Bad or repeated keys are left out and
-/// reported in the returned warnings.
+/// reached from a Lua module. Bad keys are left out and reported; a key two
+/// or more items share is left off all of them and reported once, naming
+/// every item that asked for it.
 pub fn item_keys_from_config(
     cfg: &crate::config::ConfigFile,
     catalog: &Catalog,
 ) -> (BTreeMap<String, u16>, Vec<String>) {
     let mut keys = BTreeMap::new();
-    let mut taken = std::collections::BTreeSet::new();
     let mut warnings = Vec::new();
+    // Valid keys with the items that asked for each, in the order first seen.
+    let mut asked: Vec<(String, Vec<u16>)> = Vec::new();
     for item in &catalog.items {
         let sec = format!("Item{}", item.item_id);
         let Some(key) = cfg
@@ -622,11 +624,23 @@ pub fn item_keys_from_config(
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
         if !ok {
             warnings.push(format!("[{sec}] Key = {key}: 1-32 of a-z, 0-9, _ and -"));
-        } else if !taken.insert(key.to_owned()) {
-            warnings.push(format!("[{sec}] Key = {key}: used by another item"));
-            keys.remove(key);
         } else {
-            keys.insert(key.to_owned(), item.item_id);
+            match asked.iter_mut().find(|(k, _)| k == key) {
+                Some((_, ids)) => ids.push(item.item_id),
+                None => asked.push((key.to_owned(), vec![item.item_id])),
+            }
+        }
+    }
+    for (key, ids) in asked {
+        if ids.len() == 1 {
+            keys.insert(key, ids[0]);
+        } else {
+            let who = ids
+                .iter()
+                .map(|id| format!("[Item{id}]"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            warnings.push(format!("Key = {key}: used by {who}; left off all of them"));
         }
     }
     (keys, warnings)
