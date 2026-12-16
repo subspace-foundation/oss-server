@@ -46,6 +46,8 @@ idna = "1"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 httparse = "1"
 base64 = "0.22"
+# assistant: NFKC before scrubbing names (compatibility letter forms)
+unicode-normalization = "0.1"
 # lua: module manifests (module.toml)
 toml = { version = "0.9", default-features = false, features = ["parse", "std", "serde"] }
 
