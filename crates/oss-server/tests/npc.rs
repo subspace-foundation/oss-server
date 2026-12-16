@@ -83,6 +83,17 @@ const SPRAY: &str = "format = 1\nid = \"spray\"\nname = \"Spray\"\nattitude = \"
   { at_ms = 0, do = \"emit\", pattern = \"ring\", count = 40, shots = 1000, every_ms = 100 },\n\
 ]\n";
 
+/// A still target with a weak point above its body.
+const DUMMY: &str = "format = 1\nid = \"dummy\"\nname = \"Dummy\"\nattitude = \"neutral\"\n\
+[stats]\nhp = 10000\nship = 6\nradius = 20\n\
+[behaviour]\ninitial = \"i\"\nstates = [ { id = \"i\", kind = \"idle\" } ]\n\
+[[part]]\nid = \"eye\"\noffset = [0, -40]\nradius = 8\nmult = 3.0\n";
+
+/// A target that takes no damage.
+const ROCK: &str = "format = 1\nid = \"rock\"\nname = \"Rock\"\nattitude = \"neutral\"\n\
+[stats]\nhp = 500\nship = 7\ninvulnerable = true\n\
+[behaviour]\ninitial = \"i\"\nstates = [ { id = \"i\", kind = \"idle\" } ]\n";
+
 const GROUPS: &str = "[default]\ncmd_npc = 1\ncmd_npcstatus = 1\n\
 [smod]\ncmd_npc = 1\ncmd_npcstatus = 1\nmanagenpcs\n";
 
@@ -131,7 +142,12 @@ fn zone(npc: &str, broken: bool, global: &str) -> TempDir {
     let dir = std::env::temp_dir().join(format!("oss-npc-{}-{nanos}-{n}", std::process::id()));
     std::fs::create_dir(&dir).expect("a directory of this name already exists");
     let owned = TempDir(dir);
-    let arena = format!("[General]\nMap = npc-test.lvl\n[Npc]\n{npc}");
+    let arena = format!(
+        "[General]\nMap = npc-test.lvl\n\
+         [Bullet]\nBulletDamageLevel = 200\nBulletDamageUpgrade = 100\nBulletAliveTime = 550\n\
+         [Bomb]\nBombDamageLevel = 800\nBombExplodePixels = 80\nBombAliveTime = 800\n\
+         [Warbird]\nBulletSpeed = 2000\nBombSpeed = 1500\n[Npc]\n{npc}"
+    );
     let mut files: Vec<(String, Vec<u8>)> = vec![
         (
             "conf/global.conf".into(),
@@ -175,6 +191,14 @@ fn zone(npc: &str, broken: bool, global: &str) -> TempDir {
         (
             "packs/test.npcs/server/npcs/spray.npc.toml".into(),
             SPRAY.as_bytes().to_vec(),
+        ),
+        (
+            "packs/test.npcs/server/npcs/dummy.npc.toml".into(),
+            DUMMY.as_bytes().to_vec(),
+        ),
+        (
+            "packs/test.npcs/server/npcs/rock.npc.toml".into(),
+            ROCK.as_bytes().to_vec(),
         ),
     ];
     if broken {
@@ -1149,4 +1173,111 @@ fn a_player_killed_is_dead_to_npcs_until_they_respawn() {
     // back after Kill:EnterDelay (100 ticks), it is taken again
     h.hold(pilot, 8300, 8160, 120);
     assert_eq!(h.npc("hunter").target, Some(i64::from(pilot.0)));
+}
+
+impl H {
+    /// `p` at (`x`, `y`) facing `rot` (0–39) fires `kind` at `level` (0–3).
+    fn shoot(&mut self, p: PlayerId, (x, y): (i16, i16), rot: i8, kind: u8, level: u8) {
+        let mut pos = C2SPosition {
+            x,
+            y,
+            rotation: rot,
+            time: self.t as u32,
+            energy: 1000,
+            ..Default::default()
+        };
+        pos.weapon.set_kind(kind);
+        pos.weapon.set_level(level);
+        let mut buf = Vec::new();
+        pos.encode(&mut buf);
+        self.send(p, &buf);
+    }
+
+    fn hp(&self, id: &str) -> i64 {
+        self.npc(id).hp
+    }
+}
+
+use oss_proto::position::weapon_type;
+
+#[test]
+fn players_shots_damage_npcs_by_the_formula() {
+    let mut h =
+        H::new("Packs = packs/test.npcs\nSpawn1 = dummy 8160 8160\nSpawn2 = rock 8400 8160\n");
+    let pilot = h.join("pilot", 0, false);
+    h.hold(pilot, 8160, 8400, 5);
+    assert_eq!(h.hp("dummy"), 10000);
+    // a level-1 bullet from below, up into its body: 200
+    h.shoot(pilot, (8160, 8400), 0, weapon_type::BULLET, 0);
+    h.hold(pilot, 8160, 8400, 300);
+    assert_eq!(h.hp("dummy"), 9800);
+    // level 3: 200 + 2 × 100
+    h.shoot(pilot, (8160, 8400), 0, weapon_type::BULLET, 2);
+    h.hold(pilot, 8160, 8400, 300);
+    assert_eq!(h.hp("dummy"), 9400);
+    // from above, down into its eye first: the eye's 3 × 200
+    h.shoot(pilot, (8160, 7900), 20, weapon_type::BULLET, 0);
+    h.hold(pilot, 8160, 7900, 300);
+    assert_eq!(h.hp("dummy"), 8800);
+    // a level-1 bomb: 800 falling off over 80 px from where it struck
+    h.shoot(pilot, (8160, 8400), 0, weapon_type::BOMB, 0);
+    h.hold(pilot, 8160, 8400, 400);
+    let lost = 8800 - h.hp("dummy");
+    assert!((600..=800).contains(&lost), "{lost}");
+    // the rock is invulnerable: blocked
+    h.shoot(pilot, (8400, 8400), 0, weapon_type::BULLET, 0);
+    h.hold(pilot, 8400, 8400, 300);
+    assert_eq!(h.hp("rock"), 500);
+    // its own frequency's shots pass through
+    let npc_freq = h.zone.players.get(h.one("Dummy")).map(|p| p.freq).unwrap();
+    h.zone.players.get_mut(pilot).unwrap().freq = npc_freq;
+    let before = h.hp("dummy");
+    h.shoot(pilot, (8160, 8400), 0, weapon_type::BULLET, 0);
+    h.hold(pilot, 8160, 8400, 300);
+    assert_eq!(h.hp("dummy"), before);
+}
+
+#[test]
+fn shots_beyond_track_px_are_not_flown() {
+    let mut h = H::new("Packs = packs/test.npcs\nSpawn1 = dummy 8160 8160\nTrackPx = 300\n");
+    let pilot = h.join("pilot", 0, false);
+    h.hold(pilot, 8160, 8600, 5);
+    // 440 px off, aimed straight at it
+    h.shoot(pilot, (8160, 8600), 0, weapon_type::BULLET, 0);
+    h.hold(pilot, 8160, 8600, 400);
+    assert_eq!(h.hp("dummy"), 10000);
+    // from 240 px it is
+    h.shoot(pilot, (8160, 8400), 0, weapon_type::BULLET, 0);
+    h.hold(pilot, 8160, 8400, 300);
+    assert_eq!(h.hp("dummy"), 9800);
+}
+
+#[test]
+fn the_weapon_tap_is_registered_only_while_the_zone_has_a_world() {
+    // no packs: no world, no tap
+    let mut h = H::new("ReservedShips = Shark\n");
+    h.join("pilot", 0, false);
+    h.tick(50);
+    assert!(!npc::has_world(&h.zone, h.arena()));
+    assert!(!npc::tap_registered(&h.zone));
+
+    // with an NPC, until 60 s after its last NPC goes
+    let mut h = H::new("Packs = packs/test.npcs\nSpawn1 = dummy 8160 8160\n");
+    let staffer = h.join("staffer", 8, false);
+    let pilot2 = h.join("pilot", 0, false);
+    let a = h.arena();
+    assert!(npc::tap_registered(&h.zone));
+    h.command(staffer, "?npc despawn 0");
+    h.tick(5800);
+    assert!(npc::tap_registered(&h.zone), "still there before 60 s");
+    h.tick(400);
+    assert!(!npc::has_world(&h.zone, a));
+    assert!(!npc::tap_registered(&h.zone), "gone after 60 s");
+    // and back with the next world, shots and all
+    h.command(staffer, "?npc spawn dummy 8160 8160");
+    assert!(npc::tap_registered(&h.zone));
+    h.hold(pilot2, 8160, 8400, 5);
+    h.shoot(pilot2, (8160, 8400), 0, weapon_type::BULLET, 0);
+    h.hold(pilot2, 8160, 8400, 300);
+    assert_eq!(h.hp("dummy"), 9800);
 }

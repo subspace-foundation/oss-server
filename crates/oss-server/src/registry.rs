@@ -198,6 +198,12 @@ impl Registry {
         self.packets[usize::from(kind)].push(owner, handler);
     }
 
+    /// Removes `owner`'s handlers for packets of type `kind`; other owners'
+    /// stay. Nothing happens if it has none.
+    pub fn off_packet(&mut self, owner: Owner, kind: u8) {
+        self.packets[usize::from(kind)].remove_owner(owner);
+    }
+
     pub(crate) fn packet_handlers(&self, kind: u8) -> Arc<[Entry<PacketFn>]> {
         self.packets[usize::from(kind)].items.clone()
     }
@@ -243,6 +249,10 @@ pub(crate) type PacketFn = dyn Fn(&mut Zone, PlayerId, &[u8]) + Send + Sync;
 impl<H: ?Sized> Entry<H> {
     pub(crate) fn handler(&self) -> &Arc<H> {
         &self.handler
+    }
+
+    pub(crate) fn owner(&self) -> Owner {
+        self.owner
     }
 }
 

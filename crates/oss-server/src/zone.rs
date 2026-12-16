@@ -133,6 +133,12 @@ impl Zone {
         self.reg.on_packet(owner, kind, Arc::new(f));
     }
 
+    /// Removes `owner`'s handlers for game packets of type `kind`, leaving
+    /// other owners' handlers for it.
+    pub fn off_packet(&mut self, owner: Owner, kind: u8) {
+        self.reg.off_packet(owner, kind);
+    }
+
     /// Dispatches a decoded game packet from `from` to its handlers.
     pub fn handle_packet(&mut self, from: PlayerId, data: &[u8]) {
         let Some(&kind) = data.first() else { return };
@@ -443,6 +449,37 @@ mod tests {
         assert_eq!(g.greet(&mut z), 0);
         let g = z.iface_in::<dyn Greeter>(a).expect("arena");
         assert_eq!(g.greet(&mut z), 99);
+    }
+
+    #[test]
+    fn off_packet_removes_only_that_owners_handler() {
+        let mut z = zone();
+        let pid = z.players.alloc(ClientKind::Vie, z.now()).expect("pid");
+        let hits = Arc::new(AtomicU32::new(0));
+        for (owner, add) in [(1, 1), (2, 10)] {
+            let h = hits.clone();
+            z.on_packet(Owner(owner), 0x06, move |_, _, _| {
+                h.fetch_add(add, Ordering::Relaxed);
+            });
+        }
+        let h = hits.clone();
+        z.on_packet(Owner(1), 0x07, move |_, _, _| {
+            h.fetch_add(100, Ordering::Relaxed);
+        });
+        // nothing registered: nothing happens
+        z.off_packet(Owner(3), 0x06);
+        z.off_packet(Owner(1), 0x08);
+        z.handle_packet(pid, &[0x06]);
+        assert_eq!(hits.load(Ordering::Relaxed), 11);
+        // owner 1's 0x06 goes; owner 2's 0x06 and owner 1's 0x07 stay
+        z.off_packet(Owner(1), 0x06);
+        z.handle_packet(pid, &[0x06]);
+        z.handle_packet(pid, &[0x07]);
+        assert_eq!(hits.load(Ordering::Relaxed), 121);
+        // twice is fine
+        z.off_packet(Owner(1), 0x06);
+        z.handle_packet(pid, &[0x06]);
+        assert_eq!(hits.load(Ordering::Relaxed), 131);
     }
 
     #[test]
