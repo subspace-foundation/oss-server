@@ -43,6 +43,12 @@ env:
   # procedure for raising it. Raise both together.
   RUST_PINNED: "1.100.0"
   IMAGE: oss-server:ci
+  # The Dockerfile's default base images (rust:1.100.0-bookworm and
+  # debian:bookworm-slim), from Docker's library mirror on Amazon ECR Public
+  # rather than Docker Hub, which refuses GitHub's runners at times
+  # (oss-server#358). Pinned by digest; move with RUST_PINNED.
+  RUST_IMAGE: public.ecr.aws/docker/library/rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94
+  RUNTIME_IMAGE: public.ecr.aws/docker/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 jobs:
   # The witness. Built once and handed to both test jobs, because both ask the
@@ -111,6 +117,8 @@ jobs:
           docker build
           --build-arg "OSS_CORE_URL=https://github.com/${{ github.repository_owner }}/oss-core.git"
           --build-arg "OSS_CORE_REF=${{ steps.core.outputs.rev }}"
+          --build-arg "RUST_IMAGE=$RUST_IMAGE"
+          --build-arg "RUNTIME_IMAGE=$RUNTIME_IMAGE"
           --tag "$IMAGE" .
 
       - name: It must not run as root
@@ -715,6 +723,8 @@ jobs:
           build-args: |
             OSS_CORE_REF=${{ steps.names.outputs.core }}
             CARGO_FLAGS=--locked
+            RUST_IMAGE=${{ env.RUST_IMAGE }}
+            RUNTIME_IMAGE=${{ env.RUNTIME_IMAGE }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           provenance: mode=max

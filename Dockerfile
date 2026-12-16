@@ -28,10 +28,14 @@
 # The toolchain the project's CI gates on; override to match a newer pin.
 ARG RUST_VERSION=1.100.0
 ARG DEBIAN_RELEASE=bookworm
+# The two base images. CI passes the same images from a registry mirror,
+# pinned by digest, so its builds don't depend on Docker Hub.
+ARG RUST_IMAGE=rust:${RUST_VERSION}-${DEBIAN_RELEASE}
+ARG RUNTIME_IMAGE=debian:${DEBIAN_RELEASE}-slim
 
 # ---------------------------------------------------------------- build stage
 
-FROM rust:${RUST_VERSION}-${DEBIAN_RELEASE} AS build
+FROM ${RUST_IMAGE} AS build
 
 # oss-server takes its protocol, transport and format crates from the sibling
 # oss-core checkout (a Cargo path dependency, see Cargo.toml). The build
@@ -65,7 +69,7 @@ RUN cargo build --release --package oss-server ${CARGO_FLAGS} \
 
 # -------------------------------------------------------------- runtime stage
 
-FROM debian:${DEBIAN_RELEASE}-slim AS runtime
+FROM ${RUNTIME_IMAGE} AS runtime
 
 LABEL org.opencontainers.image.title="oss-server" \
       org.opencontainers.image.description="Open SubSpace zone server" \
