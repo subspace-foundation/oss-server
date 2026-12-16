@@ -9,7 +9,7 @@
 //!   two words matches however it is spaced.
 //!
 //! Then text that could still hide a name is refused outright, and the
-//! caller sends nothing ([`refused`]): format characters, combining and
+//! caller sends nothing: format characters, combining and
 //! enclosing marks left after NFKC, blank fillers, any other kind of space,
 //! and letter blocks NFKC leaves alone (small capitals, phonetic letters,
 //! squared and negative-circled letters, regional indicators).
