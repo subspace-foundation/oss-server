@@ -32,7 +32,7 @@ Updated 2026-12-16. This design's first phase has landed; the table is what the 
 |---|---|---|
 | `bots` module | oss-server `crates/oss-server/src/modules/bots.rs`, `docs/bots.md` | Adds, places and removes bots per arena (bots 0.4.0: skill and senses), with match sizes, priorities and limits. Each bot is its own `oss-bot` process, started with a behaviour flag, `--skill`, `--senses`, and `--no-packs` (the movement extensions, so the zone grants it a player's position rate, but none of the zone's packs) or, for an older `oss-bot`, `--no-extensions`. |
 | Perception | oss-client `crates/oss-bot/src/perception.rs` | The brain's only view of the other players: reports delayed and blurred by the skill level, ships beyond `aware_px` unseen, enemy energy estimated from the hits it sees. Beyond awareness, a radar as a player's Alt radar shows it: every enemy at its last reported place, but none cloaked or stealthed. |
-| Behaviours and goals | oss-client `crates/oss-bot/src/behave.rs` (`Brain`), `goals.rs` | `idle`, `roam`, `chase`, `patrol`, `guard`; a few times a second the brain scores its goals (engage, retreat, recharge, …) by utility and turns the chosen one into `ShipInput`. A chasing bot with no enemy in view hunts by its radar; targets are chosen by how far it would fly to them, round the walls. Safe zones (`safety.rs`): no enemy in one is a target, a bot in one with an enemy to fight flies out, and it never fires in one. A bot stuck on a wall backs off and routes again. |
+| Behaviours and goals | oss-client `crates/oss-bot/src/behave.rs` (`Brain`), `goals.rs` | `idle`, `roam`, `chase`, `patrol`, `guard`; a few times a second the brain scores its goals (engage, retreat, recharge, …) by utility and turns the chosen one into `ShipInput`. A chasing bot with no enemy in view hunts by its radar; targets are chosen by how far it would fly to them, round the walls. Safe zones (`safety.rs`): no enemy in one is a target, a bot in one with an enemy to fight flies out (a patrol keeps its route), and it never fires in one. A bot stuck on a wall backs off and routes again. |
 | Aim | oss-client `crates/oss-bot/src/aim.rs` | Lead aim from the target's velocity and the shot's speed, fire discipline, weapon choice, and an aim error set by the skill. |
 | Dodging and walls | oss-client `crates/oss-bot/src/dodge.rs`, `path.rs` | About every 50 ms it flies the chosen controls ahead in the simulation against the shots it knows of and the walls, and picks a safer move; A* on a coarse grid routes it round walls. |
 | Skill | oss-client `crates/oss-bot/src/skill.rs` | `easy`, `normal`, `hard`, `expert`, each a set of the knobs above, tuned so each beats the one below about three times in four. |
@@ -44,9 +44,9 @@ Updated 2026-12-16. This design's first phase has landed; the table is what the 
 
 - **Safe zones** (oss-client#425): bots chased a player resting in one, fired inside (which stops
   the ship dead) and stayed stuck. Now none fires in one or rests there.
-- **Finding a fight** (oss-client#426): with no enemy within `aware_px`, a chasing bot random-walked
-  and on the sample zone's map never made contact in 60 s. Hunting by radar, it does within about
-  10 s.
+- **Finding a fight** (oss-client#426): with no enemy within `aware_px`, a chasing bot random-walked;
+  on the sample zone's map, about 3300 px from a player, it made contact in 1 of 10 runs of 60 s.
+  Hunting by radar, it made contact in 10 of 10, within about 8 to 12 s.
 - **Smooth movement for others** (oss-client#424, oss-server#314): `--no-packs` gets a bot a
   player's position rate; with `--no-extensions` it sent at the classic `SendPositionDelay` and
   looked laggy.
