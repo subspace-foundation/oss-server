@@ -264,6 +264,32 @@ that doesn't fit). It checks who asks and that the arena is active, but
 isn't counted by `WritesPerMinute` and logs no event, so a site can show an
 owner the difference before they save.
 
+### In game: `?ownerset`
+
+An arena's owner, an active co-moderator or staff (`zonelink_arenas`) can
+also list and change the owner settings in game, in the arena they are in:
+
+- `?ownerset` lists each setting on `OwnerSettings` with its value, marking
+  the ones the owner set;
+- `?ownerset <section>:<key> <value>` sets one;
+- `?ownerset <section>:<key> -` removes the owner's value, so the arena
+  takes its template's value again.
+
+The command and a site's `set_arena_settings` go through the same checks,
+in the same order: who may, `OwnerWrites` including `settings`, the
+setting being on `OwnerSettings`, an active record, the arena's
+`WritesPerMinute` (shared by site and game), and the value fitting its
+type. A change from the game is logged as a `changed` event and sent to
+subscribed sites like any other. Only logged-in players are ever owners or
+co-moderators, so a borrowed name can't use it. Typing the command needs
+`cmd_ownerset`, which the default `groupdef.conf` gives the `arenaowner`
+and `arenacomod` groups (each applies only in its own arena) and sysops.
+
+Modules that write owner settings for a player call
+`arenaown::set_settings`, which runs the same checks and returns each
+setting's earlier owner value (none when the owner had none). Writing those
+values back undoes the write exactly.
+
 ### Where it goes
 
 An owner write never changes `global.conf`, `arena.conf` or the template.

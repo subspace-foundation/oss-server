@@ -58,4 +58,5 @@ zonelink_link
 zonelink_zone
 ; decide on owned arenas over the zone link (arenaown)
 zonelink_arenas
+cmd_ownerset
 cmd_unlink

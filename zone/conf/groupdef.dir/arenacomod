@@ -5,3 +5,6 @@
 
 ; add, change and remove bots in that arena (module bots)
 managebots
+
+; list and change the arena's owner settings in game (?ownerset)
+cmd_ownerset
