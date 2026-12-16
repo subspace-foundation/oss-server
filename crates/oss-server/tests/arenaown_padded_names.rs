@@ -18,6 +18,20 @@ use tracing_subscriber::prelude::*;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
+/// Serialises this file's tests. `tracing` caches, per log call site,
+/// whether anyone listens; a test loading a zone with no subscriber can
+/// store "nobody" for a call site at the moment another test's capturing
+/// subscriber is being registered, and that test then misses its lines
+/// (seen in CI: 1 of 3, then 0 of 3, warnings captured). One test at a time
+/// leaves no such moment.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 const GLOBAL: &[u8] = b"[Directory]\nName = Invented Zone\n";
 
 const GROUPS: &[u8] = b"[default]\ncmd_go\n[arenaowner]\ncmd_go\n[arenacomod]\ncmd_go\n\
@@ -147,6 +161,7 @@ fn padded_lines(lines: &[String]) -> Vec<&String> {
 
 #[test]
 fn a_padded_owner_and_co_moderator_are_warned_about_by_arena_only() {
+    let _serial = serial();
     let dir = zone_dir(
         b"[(global)]\nzone op = sysop\n",
         Some(&with_names("nova ", &["dave ", "erin", " frank"])),
@@ -156,13 +171,15 @@ fn a_padded_owner_and_co_moderator_are_warned_about_by_arena_only() {
         arenaown::has_record(&zone, "duel"),
         "the record still loads"
     );
-    let got = padded_lines(&lines);
-    assert_eq!(got.len(), 3, "{lines:#?}");
-    // the same lines the function gives
-    assert_eq!(
-        got.iter().map(|l| l.as_str()).collect::<Vec<_>>(),
-        arenaown::padded_name_warnings(&zone)
-    );
+    let got = arenaown::padded_name_warnings(&zone);
+    assert_eq!(got.len(), 3, "{got:#?}");
+    // each of them was logged at load
+    for w in &got {
+        assert!(
+            padded_lines(&lines).contains(&w),
+            "not logged: {w}\n{lines:#?}"
+        );
+    }
     assert!(got[0].contains("duel") && got[0].contains("an owner"));
     assert!(got[0].contains("?arenaowner duel <player>"), "{}", got[0]);
     for l in &got[1..] {
@@ -178,6 +195,7 @@ fn a_padded_owner_and_co_moderator_are_warned_about_by_arena_only() {
 
 #[test]
 fn trimmed_names_give_no_warning() {
+    let _serial = serial();
     let dir = zone_dir(
         b"[(global)]\nzone op = sysop\n",
         Some(&with_names("nova", &["dave", "erin"])),
@@ -213,6 +231,7 @@ fn comods(zone: &Zone) -> Vec<String> {
 
 #[test]
 fn the_trimmed_name_removes_a_padded_co_moderator() {
+    let _serial = serial();
     let dir = zone_dir(
         b"[(global)]\nzone op = sysop\n",
         Some(&with_names("grace", &["dave ", "erin"])),
@@ -226,6 +245,7 @@ fn the_trimmed_name_removes_a_padded_co_moderator() {
 
 #[test]
 fn adding_the_trimmed_name_replaces_a_padded_co_moderator() {
+    let _serial = serial();
     let dir = zone_dir(
         b"[(global)]\nzone op = sysop\n",
         Some(&with_names("grace", &["dave ", "erin"])),
@@ -239,6 +259,7 @@ fn adding_the_trimmed_name_replaces_a_padded_co_moderator() {
 
 #[test]
 fn trimmed_co_moderators_are_added_and_removed_as_before() {
+    let _serial = serial();
     let dir = zone_dir(
         b"[(global)]\nzone op = sysop\n",
         Some(&with_names("grace", &["erin"])),

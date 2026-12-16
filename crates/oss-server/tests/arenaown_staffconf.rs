@@ -19,6 +19,20 @@ use tracing_subscriber::prelude::*;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
+/// Serialises this file's tests. `tracing` caches, per log call site,
+/// whether anyone listens; a test loading a zone with no subscriber can
+/// store "nobody" for a call site at the moment another test's capturing
+/// subscriber is being registered, and that test then misses its lines
+/// (seen in CI: 1 of 3, then 0 of 3, warnings captured). One test at a time
+/// leaves no such moment.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 const GLOBAL: &[u8] = b"[Directory]\nName = Invented Zone\n";
 
 const GROUPS: &[u8] = b"[default]\ncmd_go\n[arenaowner]\ncmd_go\n[arenacomod]\ncmd_go\n\
@@ -168,19 +182,22 @@ fn duel_record() -> String {
 
 #[test]
 fn each_owner_group_entry_is_warned_about_by_arena_and_group_only() {
+    let _serial = serial();
     let saved = duel_record();
     let dir = zone_dir(STAFF, Some(&saved));
     let (mut zone, lines) = load_logged(&dir.0);
     assert!(arenaown::has_record(&zone, "duel"));
-    let got = staff_lines(&lines);
+    let direct = arenaown::staff_conf_warnings(&mut zone);
+    let got: Vec<&String> = direct.iter().collect();
     assert_eq!(got.len(), 6, "{got:#?}");
     assert_no_secrets(&got);
-    // the same lines the function gives
-    let direct = arenaown::staff_conf_warnings(&mut zone);
-    assert_eq!(
-        got.iter().map(|l| l.as_str()).collect::<Vec<_>>(),
-        direct.iter().map(String::as_str).collect::<Vec<_>>()
-    );
+    // each of them was logged at load
+    for w in &got {
+        assert!(
+            staff_lines(&lines).contains(w),
+            "not logged: {w}\n{lines:#?}"
+        );
+    }
     let has = |needle: &[&str]| got.iter().any(|l| needle.iter().all(|n| l.contains(n)));
     // an arena from the configuration: adopt it
     assert!(
@@ -220,6 +237,7 @@ fn each_owner_group_entry_is_warned_about_by_arena_and_group_only() {
 
 #[test]
 fn a_staff_list_without_owner_groups_gives_no_warning() {
+    let _serial = serial();
     let dir = zone_dir(
         b"[(global)]\nzone op = sysop\n[base]\nplain mod = mod\n[GroupPasswords]\nmod = modpass-c3\n",
         None,
