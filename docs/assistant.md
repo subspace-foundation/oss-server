@@ -48,8 +48,25 @@ checked, shown, and applied on the owner's `yes`.
   last ten minutes.
 
 Before anything is sent, the names of players in the zone, squads, arena owners and
-co-moderators, staff, the bot, the asker and the arena are replaced with `[pilot]`.
-Nothing else about the zone, its players or the asker is sent. Requests ask the
+co-moderators, staff, the bot, the asker and the arena are replaced with `[pilot]`,
+in the words and in every earlier turn. Nothing else about the zone, its players or
+the asker is sent.
+
+How names are found:
+
+- as whole words, letter by letter with case ignored, also with `'s`, `s` or `es`
+  after them and inside punctuation (`Nova's`, `Novas`, `(Nova)`);
+- letters whose case changes length (such as `İ`) are compared one at a time, so
+  they never stop a name being found;
+- a second check looks for each name again with every letter fully expanded (`ß` as
+  `SS`, a ligature as its letters). If a name might still be there, for example
+  `STRAUSS` for a player called `Strauß`, the request is refused and nothing is sent.
+
+What it does not catch: a name misspelled or abbreviated, written with spaces or
+symbols inside it, written in look-alike letters from another script, or followed by
+a suffix other than those above (`Novaish`). A name inside a longer word (`nova` in
+`novak`) is left alone on purpose. So the assistant should not be told anything that
+must stay private, and owners are asked in `help` not to type players' names. Requests ask the
 provider not to store them (`store: false`).
 
 ## Limits

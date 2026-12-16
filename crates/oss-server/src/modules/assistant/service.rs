@@ -12,6 +12,10 @@ use super::provider::{Answer, Provider};
 use super::scrub::scrub;
 use super::validate::{self, Accepted, Dropped};
 
+/// The reply when a name might not be removable from the words.
+pub const UNSAFE_NAMES: &str =
+    "I can't send that without a player's name in it. Please ask again without names.";
+
 /// The longest request sent to the provider.
 pub const MAX_REQUEST_CHARS: usize = 240;
 /// At most this many earlier turns go with a request.
@@ -92,15 +96,19 @@ impl Service {
         let mut names = ask.names.clone();
         names.push(ask.owner.clone());
         names.push(ask.arena.clone());
-        let words = scrub(&words, &names);
+        // fail closed: a name that can't be removed safely sends nothing
+        let Ok(words) = scrub(&words, &names) else {
+            return Outcome::BadRequest(UNSAFE_NAMES);
+        };
         let skip = ask.history.len().saturating_sub(MAX_HISTORY);
-        let history: Vec<Turn> = ask.history[skip..]
-            .iter()
-            .map(|t| Turn {
-                request: scrub(&t.request, &names),
-                answer: scrub(&t.answer, &names),
-            })
-            .collect();
+        let mut history: Vec<Turn> = Vec::new();
+        for t in &ask.history[skip..] {
+            let (Ok(request), Ok(answer)) = (scrub(&t.request, &names), scrub(&t.answer, &names))
+            else {
+                return Outcome::BadRequest(UNSAFE_NAMES);
+            };
+            history.push(Turn { request, answer });
+        }
         let current = |s: &str, k: &str| ask.value(s, k);
         let request = prompt::build(catalogue, &current, &history, &words);
         let worst = caps.worst_case(request.chars());
@@ -260,6 +268,54 @@ mod tests {
         for n in ["nova", "vega", "duel"] {
             assert!(!all.contains(n), "{n} reached the provider");
         }
+        let _ = std::fs::remove_file(path);
+    }
+
+    fn sent(seen: &Arc<Mutex<Vec<Request>>>) -> Vec<String> {
+        seen.lock()
+            .expect("lock")
+            .iter()
+            .map(|r| format!("{}{}{}", r.instructions, r.catalogue, r.input).to_lowercase())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn length_changing_letters_never_let_a_name_through() {
+        let (s, seen, path) = rig(Answer {
+            proposal: proposal("2500"),
+            usage: None,
+            calls: 1,
+        });
+        let caps = Caps::default();
+        // İ in the words and in the history: scrubbed, not given back whole
+        let mut a = ask("İ want Vega faster");
+        a.history = vec![Turn {
+            request: "İs Vega there?".into(),
+            answer: "Vega is here.".into(),
+        }];
+        assert!(matches!(s.ask(&cat(), &caps, a).await, Outcome::Ok { .. }));
+        let first = sent(&seen);
+        assert!(!first[0].contains("vega"), "{}", first[0]);
+        assert!(first[0].contains("İ want [pilot] faster".to_lowercase().as_str()));
+
+        // a name in a longer case form, in the words or in the history: refused
+        let mut a = ask("make STRAUSS faster");
+        a.names = vec!["Strauß".into()];
+        assert_eq!(
+            s.ask(&cat(), &caps, a).await,
+            Outcome::BadRequest(UNSAFE_NAMES)
+        );
+        let mut a = ask("faster");
+        a.names = vec!["Fiona".into()];
+        a.history = vec![Turn {
+            request: "slow \u{FB01}ona".into(),
+            answer: "ok".into(),
+        }];
+        assert_eq!(
+            s.ask(&cat(), &caps, a).await,
+            Outcome::BadRequest(UNSAFE_NAMES)
+        );
+        assert_eq!(sent(&seen).len(), 1, "nothing more was sent");
         let _ = std::fs::remove_file(path);
     }
 
