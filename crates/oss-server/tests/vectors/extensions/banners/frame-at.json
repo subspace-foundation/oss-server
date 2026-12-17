@@ -1,0 +1,188 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "banners",
+  "spec_version": "0.1.0",
+  "description": "The frame a client shows at a given time.",
+  "cases": [
+    {
+      "id": "frame-at-start",
+      "description": "At time 0, frame 0.",
+      "section": "showing-a-sequence",
+      "op": "frame_at",
+      "input": {
+        "hold": 12,
+        "count": 8,
+        "t_ms": 0
+      },
+      "expect": {
+        "ok": {
+          "frame": 0
+        }
+      }
+    },
+    {
+      "id": "frame-at-end-of-first-hold",
+      "description": "119 ms into a 120 ms hold, still frame 0.",
+      "section": "showing-a-sequence",
+      "op": "frame_at",
+      "input": {
+        "hold": 12,
+        "count": 8,
+        "t_ms": 119
+      },
+      "expect": {
+        "ok": {
+          "frame": 0
+        }
+      }
+    },
+    {
+      "id": "frame-at-second",
+      "description": "At 120 ms, frame 1.",
+      "section": "showing-a-sequence",
+      "op": "frame_at",
+      "input": {
+        "hold": 12,
+        "count": 8,
+        "t_ms": 120
+      },
+      "expect": {
+        "ok": {
+          "frame": 1
+        }
+      }
+    },
+    {
+      "id": "frame-at-last",
+      "description": "At 959 ms, the eighth frame.",
+      "section": "showing-a-sequence",
+      "op": "frame_at",
+      "input": {
+        "hold": 12,
+        "count": 8,
+        "t_ms": 959
+      },
+      "expect": {
+        "ok": {
+          "frame": 7
+        }
+      }
+    },
+    {
+      "id": "frame-at-loop",
+      "description": "At 960 ms the loop starts again.",
+      "section": "showing-a-sequence",
+      "op": "frame_at",
+      "input": {
+        "hold": 12,
+        "count": 8,
+        "t_ms": 960
+      },
+      "expect": {
+        "ok": {
+          "frame": 0
+        }
+      }
+    },
+    {
+      "id": "frame-at-long-clock",
+      "description": "A clock a day in.",
+      "section": "showing-a-sequence",
+      "op": "frame_at",
+      "input": {
+        "hold": 25,
+        "count": 6,
+        "t_ms": 86400000
+      },
+      "expect": {
+        "ok": {
+          "frame": 0
+        }
+      }
+    },
+    {
+      "id": "frame-at-one-frame",
+      "description": "A still banner is always frame 0.",
+      "section": "showing-a-sequence",
+      "op": "frame_at",
+      "input": {
+        "hold": 255,
+        "count": 1,
+        "t_ms": 123456
+      },
+      "expect": {
+        "ok": {
+          "frame": 0
+        }
+      }
+    },
+    {
+      "id": "frame-at-hold-short",
+      "description": "A hold of 9 is out of range.",
+      "section": "showing-a-sequence",
+      "op": "frame_at",
+      "input": {
+        "hold": 9,
+        "count": 8,
+        "t_ms": 0
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-at-count-zero",
+      "description": "A count of 0.",
+      "section": "showing-a-sequence",
+      "op": "frame_at",
+      "input": {
+        "hold": 12,
+        "count": 0,
+        "t_ms": 0
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-at-count-17",
+      "description": "A count of 17.",
+      "section": "showing-a-sequence",
+      "op": "frame_at",
+      "input": {
+        "hold": 12,
+        "count": 17,
+        "t_ms": 0
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-at-negative",
+      "description": "A negative time.",
+      "section": "showing-a-sequence",
+      "op": "frame_at",
+      "input": {
+        "hold": 12,
+        "count": 8,
+        "t_ms": -1
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}

@@ -413,7 +413,18 @@ impl H {
 
     /// Logs in (with the HUD pack when `window`), enters the public arena
     /// in a ship and flies to (`x`, `y`).
-    fn join(&mut self, name: &str, window: bool, (x, y): (i16, i16)) -> PlayerId {
+    fn join(&mut self, name: &str, window: bool, at: (i16, i16)) -> PlayerId {
+        self.join_in(name, window, at, -1)
+    }
+
+    /// As [`H::join`], into public arena `arena_type` (-1 for any).
+    fn join_in(
+        &mut self,
+        name: &str,
+        window: bool,
+        (x, y): (i16, i16),
+        arena_type: i16,
+    ) -> PlayerId {
         let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
         let mut buf = Vec::new();
         Login {
@@ -453,19 +464,13 @@ impl H {
             self.send(p, &f.encode(Via::DATAGRAM).expect("encode"));
             self.tick(2);
         }
-        let mut buf = Vec::new();
-        GoArena {
-            ship: 0,
-            x_res: 1024,
-            y_res: 768,
-            arena_type: -1,
-            arena: FixedStr::new(b""),
-            ..Default::default()
-        }
-        .encode(&mut buf);
-        self.send(p, &buf);
-        self.tick(20);
-        let a = self.arena();
+        self.enter(p, arena_type);
+        let a = self
+            .zone
+            .players
+            .get(p)
+            .and_then(|x| x.arena)
+            .expect("in an arena");
         assert!(
             npc::has_world(&self.zone, a),
             "{:?}",
@@ -481,6 +486,22 @@ impl H {
             );
         }
         p
+    }
+
+    /// Sends `p` into public arena `arena_type` (-1 for any), in a ship.
+    fn enter(&mut self, p: PlayerId, arena_type: i16) {
+        let mut buf = Vec::new();
+        GoArena {
+            ship: 0,
+            x_res: 1024,
+            y_res: 768,
+            arena_type,
+            arena: FixedStr::new(b""),
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(20);
     }
 
     fn move_to(&mut self, p: PlayerId, x: i16, y: i16) {
@@ -912,12 +933,30 @@ fn long_text_reaches_classic_clients_in_messages_of_200_bytes() {
 
 #[test]
 fn talk_finds_the_nearest_npc_in_range() {
-    let mut h = H::new("Spawn1 = qm 8192 8192\nSpawn2 = sage 8600 8192\n");
-    let near_sage = h.join("wanderer", false, (8580, 8192));
+    // two NPCs 108 apart, both talk range 180
+    let mut h = H::new("Spawn1 = qm 8192 8192\nSpawn2 = sage 8300 8192\n");
+    // 50 from the sage, 58 from the quartermaster
+    let near_sage = h.join("wanderer", false, (8250, 8192));
     let sage = h.body("Sage");
     let qm = h.body("Quartermaster Ves");
     h.chat(near_sage, chat_type::PUBLIC, 0, "?talk");
-    assert!(!h.pms_from(near_sage, sage).is_empty());
+    let got = h.got(near_sage);
+    let from = |who: PlayerId| {
+        got.iter()
+            .filter(|g| matches!(g, Got::Chat(chat_type::PRIVATE, f, _) if *f == who.0 as i16))
+            .count()
+    };
+    assert!(from(sage) > 0 && from(qm) == 0, "{got:?}");
+    // 50 from the quartermaster, 58 from the sage
+    let near_qm = h.join("drifter", false, (8242, 8192));
+    h.chat(near_qm, chat_type::PUBLIC, 0, "?talk");
+    let got = h.got(near_qm);
+    let from = |who: PlayerId| {
+        got.iter()
+            .filter(|g| matches!(g, Got::Chat(chat_type::PRIVATE, f, _) if *f == who.0 as i16))
+            .count()
+    };
+    assert!(from(qm) > 0 && from(sage) == 0, "{got:?}");
     // out of every NPC's talk range
     let far = h.join("far-flyer", false, (2000, 2000));
     h.chat(far, chat_type::PUBLIC, 0, "?talk");
@@ -1223,4 +1262,54 @@ fn talk_says_so_while_the_player_is_dead() {
         "{got:?}"
     );
     assert!(h.pms_from(p, sage).is_empty());
+}
+
+#[test]
+fn the_bark_limit_is_counted_per_arena() {
+    // four criers in each public arena, as both read the same arena.conf
+    let spawns: String = (1..=4)
+        .map(|i| format!("Spawn{i} = crier {} 8192\n", 8100 + i * 20))
+        .collect();
+    let mut h = H::new(&spawns);
+    let a = h.join_in("listener-west", false, (2000, 2000), 0);
+    let b = h.join_in("listener-east", false, (2000, 2000), 1);
+    let arena = |h: &H, p: PlayerId| h.zone.players.get(p).and_then(|x| x.arena);
+    assert_ne!(arena(&h, a), arena(&h, b), "two arenas");
+    let barks = |h: &mut H, p| {
+        h.got(p)
+            .into_iter()
+            .filter(|g| matches!(g, Got::Chat(_, _, t) if t == "Crier: Fresh news!"))
+            .count()
+    };
+    // all eight criers see a player come near on the same tick
+    h.move_to(a, 8160, 8192);
+    h.move_to(b, 8160, 8192);
+    h.tick(150);
+    assert_eq!(barks(&mut h, a), 3, "three in the first arena");
+    assert_eq!(barks(&mut h, b), 3, "and three in the second");
+}
+
+#[test]
+fn leaving_the_arena_ends_the_talk_without_a_message() {
+    let mut h = H::new("Spawn1 = qm 8192 8192\n");
+    let p = h.join("roaming-pilot", true, NEAR_QM);
+    h.pick(p, 0, None, Choice::Open);
+    let root = one(&h.windows(p), 0);
+    oss_server::modules::arenaman::leave_arena(&mut h.zone, p);
+    h.tick(5);
+    // nothing is sent: the client drops the dialogue itself on leaving
+    assert!(h.windows(p).is_empty());
+    // back in the arena: the HUD no longer holds the old node, and a new
+    // talk starts at the root
+    h.enter(p, -1);
+    h.move_to(p, NEAR_QM.0, NEAR_QM.1);
+    h.tick(5);
+    h.got(p);
+    h.pick(p, 0, Some(root.node), Choice::Option(0));
+    assert!(
+        h.windows(p).is_empty(),
+        "a pick on the old node does nothing"
+    );
+    h.pick(p, 0, None, Choice::Open);
+    assert_eq!(one(&h.windows(p), 0).node, root.node);
 }

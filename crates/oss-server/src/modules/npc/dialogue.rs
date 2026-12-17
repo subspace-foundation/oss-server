@@ -58,8 +58,11 @@
 //! `[Npc] Packs` directory when it is a pack id, else [`FALLBACK_PACK_ID`].
 //!
 //! **Ends.** A conversation ends, and its window closes, when the player
-//! closes it or leaves the arena, when the NPC dies or is removed, and when
-//! the arena's world is dropped or rebuilt or the module unloaded.
+//! closes it, when the NPC dies or is removed, and when the arena's world is
+//! dropped or rebuilt or the module unloaded. It also ends when the player
+//! leaves the arena, with nothing sent: the client drops the window itself.
+//! Only an NPC with a body talks: a node for one without is closed in the
+//! engine and sent to no one.
 //!
 //! **Barks.** The engine sends at most one bark per NPC every 20 s (and per
 //! bark its `every_s`); the module sends at most [`BARKS_PER_SECOND`] per
@@ -213,8 +216,9 @@ pub fn level(zone: &Zone, player: PlayerId) -> i64 {
 struct Talk {
     arena: ArenaId,
     npc: usize,
-    /// The NPC's body, while it has one.
-    body: Option<PlayerId>,
+    /// The NPC's body. A talk exists only with an NPC that has one, so
+    /// [`npc_gone`], called wherever a body ends, ends every talk.
+    body: PlayerId,
     /// The node the engine last sent, until it closes.
     node: Option<i64>,
     /// Sent as `HUD_DIALOG`s.
@@ -448,8 +452,21 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
     }
 }
 
-fn send_node(zone: &mut Zone, arena: ArenaId, st: &ArenaNpcs, n: usize, p: PlayerId, ev: &Event) {
+fn send_node(
+    zone: &mut Zone,
+    arena: ArenaId,
+    st: &mut ArenaNpcs,
+    n: usize,
+    p: PlayerId,
+    ev: &Event,
+) {
     let Some(node) = ev.get("node").as_int() else {
+        return;
+    };
+    // an NPC whose fakes couldn't be made has no body: nothing would end the
+    // talk when it goes, so none starts, and the engine lets go of the node
+    let Some(body) = st.fakes.get(&n).map(|f| f.body) else {
+        st.world.close_dialog(n, i64::from(p.0), Some(node));
         return;
     };
     let text = ev.get("text").as_str().unwrap_or("").to_owned();
@@ -465,8 +482,7 @@ fn send_node(zone: &mut Zone, arena: ArenaId, st: &ArenaNpcs, n: usize, p: Playe
             }),
         _ => false,
     };
-    let body = st.fakes.get(&n).map(|f| f.body);
-    if !window && let Some(body) = body {
+    if !window {
         let o: Vec<(String, bool, String)> = opts
             .into_iter()
             .map(|o| (o.text, o.enabled, o.reason))
@@ -509,7 +525,7 @@ pub fn npc_gone(zone: &mut Zone, body: PlayerId) {
         .get::<Talks>()
         .map(|t| {
             t.by.iter()
-                .filter(|(_, t)| t.body == Some(body))
+                .filter(|(_, t)| t.body == body)
                 .map(|(p, t)| (*p, t.npc))
                 .collect()
         })
@@ -885,6 +901,11 @@ fn on_player(zone: &mut Zone, ev: &PlayerAction) {
     }
     match ev.action {
         Action::LeaveArena => {
+            // Nothing is sent: the client drops the dialogue itself when the
+            // player leaves the arena (game_hud, client behaviour), and by now
+            // they are no longer playing there. The HUD host forgets the held
+            // node, and the npc module's removal of the player from the world
+            // closes the engine's.
             let t = talks(zone);
             t.by.remove(&ev.player);
             t.classic.remove(&ev.player);
