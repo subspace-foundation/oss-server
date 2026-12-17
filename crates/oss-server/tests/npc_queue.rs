@@ -445,3 +445,43 @@ fn max_per_zone_holds_across_two_arenas_and_the_first_in_line_goes_first() {
     assert_eq!(npc::alive(&h.zone, None), 3);
     assert_eq!(h.queue_line(staffer), "Spawn queue: empty");
 }
+
+/// Building a world while the worlds are taken would count the zone from
+/// the empty stand-in; nothing does, and debug builds check it.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "a world was built while the worlds were taken")]
+fn building_a_world_while_the_worlds_are_taken_is_caught() {
+    let dir = zone(
+        "",
+        &[("(default)", "MaxPerArena = 2\nBossReserve = 0\n")],
+        Some(&spawner(1)),
+    );
+    let mut h = H::new(dir);
+    let staffer = h.join("staffer", "");
+    let a = h.arena_of(staffer);
+    h.tick(10);
+    assert!(npc::has_world(&h.zone, a));
+    let _taken = npc::take(&h.zone);
+    let _ = npc::ensure_world(&mut h.zone, a, true);
+}
+
+/// Taking the worlds again before they are put back would hand out the
+/// stand-in; debug builds check that too.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "the worlds were taken while already taken")]
+fn taking_the_worlds_twice_is_caught() {
+    let dir = zone(
+        "",
+        &[("(default)", "MaxPerArena = 2\nBossReserve = 0\n")],
+        Some(&spawner(1)),
+    );
+    let mut h = H::new(dir);
+    let staffer = h.join("staffer", "");
+    let a = h.arena_of(staffer);
+    h.tick(10);
+    assert!(npc::has_world(&h.zone, a));
+    let _taken = npc::take(&h.zone);
+    let _again = npc::take(&h.zone);
+}
