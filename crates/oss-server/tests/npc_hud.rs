@@ -107,6 +107,26 @@ steps = [
 ]
 "#;
 
+/// A skittish sentry: the moment it takes a target it turns for home, a
+/// `return` state, which drops its threat and target without an event.
+const SKITTER: &str = r#"format = 1
+id = "skitter"
+name = "Skitter"
+attitude = "hostile"
+prominence = 3
+[stats]
+hp = 300
+ship = 6
+[behaviour]
+initial = "i"
+aggro_radius = 400
+states = [
+  { id = "i", kind = "idle" },
+  { id = "home", kind = "return" },
+]
+on = [ { from = "i", when = "aggro", to = "home" } ]
+"#;
+
 /// A quiet trader: no fight, no phases, a shop marker.
 const TRADER: &str = r#"format = 1
 id = "trader"
@@ -185,6 +205,10 @@ fn zone(spawns: &str) -> TempDir {
         (
             "packs/yard.npcs/server/npcs/brute.npc.toml".into(),
             BRUTE.as_bytes().to_vec(),
+        ),
+        (
+            "packs/yard.npcs/server/npcs/skitter.npc.toml".into(),
+            SKITTER.as_bytes().to_vec(),
         ),
         (
             "packs/yard.npcs/server/npcs/trader.npc.toml".into(),
@@ -779,5 +803,47 @@ fn an_aggro_engages_shield_and_enrage_show_and_a_blocked_hit_engages_no_one() {
     assert_eq!(
         (u.flags & unit_flags::DEFEATED, u.hp, u.hp_max),
         (unit_flags::DEFEATED, 0, 2000)
+    );
+}
+
+#[test]
+fn a_return_state_drops_its_target_and_threat() {
+    const NEAR: (i16, i16) = (8192, 8392);
+    let mut h = H::new("Spawn1 = skitter 8192 8192\n");
+    let ann = h.join("Ann", true, NEAR);
+    h.run(&[(ann, NEAR)], 40);
+    let s = h.seen(ann);
+    let u = s.unit(0).expect("unit");
+    assert_eq!(
+        u.flags & (unit_flags::ENGAGED | unit_flags::YOU_ARE_TARGET),
+        0,
+        "{:?}",
+        s.units
+    );
+}
+
+#[test]
+fn an_npc_killed_before_its_unit_is_first_set_keeps_its_full_health() {
+    let mut h = H::new("");
+    let ann = h.join("Ann", true, FAR);
+    // spawned and killed in the same tick, before any refresh
+    let mut buf = Vec::new();
+    c2s::C2SChat(ChatBody {
+        kind: chat_type::PUBLIC,
+        sound: 0,
+        pid: 0,
+        text: b"?npc spawn brute 12100 12000".to_vec(),
+    })
+    .encode(&mut buf);
+    h.send(ann, &buf);
+    h.hit(0, ann, None, 50000);
+    h.run(&[(ann, FAR)], 20);
+    let s = h.seen(ann);
+    let u = s.unit(0).expect("the defeated unit");
+    assert_eq!(
+        (u.flags & unit_flags::DEFEATED, u.hp, u.hp_max),
+        (unit_flags::DEFEATED, 0, 2000),
+        "{:?}",
+        s.units
     );
 }

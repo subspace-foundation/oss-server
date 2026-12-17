@@ -8,13 +8,17 @@
 //!   last's, which never ends a phase (a setting reference counts as its
 //!   default, as the arena gives the world no settings). From the engine's
 //!   events: its health, phase, shield, enrage and the seconds to the next
-//!   enrage stage (counted from the engage), its engaged players (its
-//!   encounter's, and its threat table: every player it targeted or whose
-//!   hit was not blocked since it last reset or leashed) and its target. Every 100 ms, as often as the HUD host
-//!   sends, a unit is set again if one of its events changed it, or its
-//!   enrage clock ticked a second; the host sends it within range at its own
-//!   rate. On death it is set `defeated`, where it died, and the host takes
-//!   it away 3 seconds later; a despawn or a dropped world removes it at the
+//!   enrage stage (counted from the engage), its engaged players and its
+//!   target. Its engaged players are its encounter's, and its threat table
+//!   as the events show it: every player still in the arena that it
+//!   targeted or whose hit was not blocked, since it last reset or entered
+//!   a `return` state.
+//! - **When units are set.** Every 100 ms, as often as the HUD host sends,
+//!   a unit is set again if one of its events changed it or its enrage
+//!   clock ticked; the host sends it within range at its own rate. On death
+//!   it is set `defeated`, where it died, and the host takes it away 3
+//!   seconds later (an NPC that dies and respawns within the same 100 ms
+//!   shows only alive). A despawn or a dropped world removes it at the
 //!   host's next send. Before an NPC with phases engages, no phase is shown.
 //! - **Hits.** Each `hit` event goes to the player who landed it as a
 //!   `HUD_HIT`, at the NPC's position, with its part (1 for the first
@@ -79,6 +83,8 @@ pub struct HudDef {
     pub encounter: bool,
     /// Its parts' ids, in order.
     pub parts: Vec<String>,
+    /// Its states of kind `return`: entering one drops its threat.
+    pub returns: BTreeSet<String>,
 }
 
 /// A number, or a setting reference's `default` (which stands for it until
@@ -154,6 +160,15 @@ pub fn defs(files: &BTreeMap<String, String>) -> BTreeMap<String, HudDef> {
                     .flatten()
                     .filter_map(|p| Some(p.get("id")?.as_str()?.to_owned()))
                     .collect(),
+                returns: t
+                    .get("behaviour")
+                    .and_then(|b| b.get("states"))
+                    .and_then(toml::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter(|st| st.get("kind").and_then(toml::Value::as_str) == Some("return"))
+                    .filter_map(|st| Some(st.get("id")?.as_str()?.to_owned()))
+                    .collect(),
             };
             Some((id, def))
         })
@@ -176,9 +191,11 @@ struct View {
     /// or whose hit was not blocked, since it last reset or leashed.
     threat: BTreeSet<i64>,
     target: Option<i64>,
-    /// Its full health at the last refresh, for when the engine has let a
+    /// Its full health, from its events, for when the engine has let a
     /// dead NPC go.
     hp_max: i64,
+    /// The seconds to its next enrage stage last set.
+    sent_enrage: Option<u16>,
     /// The engine tick it engaged at, for the enrage clock.
     engaged_at: Option<i64>,
     dirty: bool,
@@ -208,7 +225,6 @@ pub struct ArenaHud {
     /// Each NPC's encounter state, kept past its death for `?npc status`.
     encounters: BTreeMap<usize, &'static str>,
     next_telegraph: u8,
-    second: i64,
 }
 
 impl ArenaHud {
@@ -220,7 +236,6 @@ impl ArenaHud {
             views: BTreeMap::new(),
             encounters: BTreeMap::new(),
             next_telegraph: 0,
-            second: 0,
         }
     }
 
@@ -273,6 +288,8 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
                         ev.get("x").as_int().unwrap_or(0),
                         ev.get("y").as_int().unwrap_or(0),
                     ),
+                    // full at a spawn
+                    hp_max: ev.get("hp").as_int().unwrap_or(1),
                     dirty: true,
                     ..View::default()
                 },
@@ -314,12 +331,23 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
         }
         "heal" | "scale" => {
             if let Some(v) = st.hud.views.get_mut(&n) {
+                v.hp_max = ev.get("hp_max").as_int().unwrap_or(v.hp_max);
                 v.dirty = true;
             }
         }
-        "leash" => {
-            // its threat is dropped; an encounter keeps its players
-            if let Some(v) = st.hud.views.get_mut(&n) {
+        "state" => {
+            // entering a `return` state drops its threat and target, with no
+            // event of their own; an encounter keeps its players
+            let Some(v) = st.hud.views.get_mut(&n) else {
+                return;
+            };
+            let to = ev.get("to").as_str().unwrap_or("");
+            if st
+                .hud
+                .defs
+                .get(&v.id)
+                .is_some_and(|d| d.returns.contains(to))
+            {
                 v.threat.clear();
                 v.target = None;
                 v.dirty = true;
@@ -512,25 +540,23 @@ fn enrage_s(d: &HudDef, v: &View, now: i64) -> Option<u16> {
 }
 
 /// Every 100 ms (10 ticks), sets the units whose NPCs changed since, and
-/// those whose enrage clock ticked a second; then forgets the units of NPCs
-/// that died.
+/// those whose enrage clock ticked; then forgets the units of NPCs that
+/// died.
 pub fn refresh(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs) {
     let now = st.t;
     if now % REFRESH_TICKS != 0 {
         return;
     }
-    let second = now / TICKS_PER_SECOND as i64;
-    if second != st.hud.second {
-        st.hud.second = second;
-        let defs = &st.hud.defs;
-        for v in st.hud.views.values_mut() {
-            if defs
-                .get(&v.id)
-                .is_some_and(|d| enrage_s(d, v, now).is_some())
-            {
-                v.dirty = true;
-            }
+    let defs = &st.hud.defs;
+    for v in st.hud.views.values_mut() {
+        let clock = defs.get(&v.id).and_then(|d| enrage_s(d, v, now));
+        if clock != v.sent_enrage {
+            v.dirty = true;
         }
+        // the engine drops a player who left from its threat each tick
+        let before = v.threat.len();
+        v.threat.retain(|p| st.players.contains(p));
+        v.dirty |= v.threat.len() != before;
     }
     if !st.hud.views.values().any(|v| v.dirty) {
         return;
@@ -547,6 +573,11 @@ pub fn refresh(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs) {
             ))
         })
         .collect();
+    // an encounter NPC the engine let go, never to respawn
+    let views = &st.hud.views;
+    st.hud
+        .encounters
+        .retain(|n, _| hp.contains_key(n) || views.contains_key(n));
     let dirty: Vec<usize> = st
         .hud
         .views
@@ -564,6 +595,7 @@ pub fn refresh(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs) {
         };
         let (hp_now, hp_max) = hp.get(&n).copied().unwrap_or((0, v.hp_max));
         v.hp_max = hp_max;
+        v.sent_enrage = enrage_s(d, v, now);
         let hp_max = u32::try_from(hp_max.max(1)).unwrap_or(u32::MAX);
         let hp_now = if v.defeated {
             0
@@ -596,7 +628,7 @@ pub fn refresh(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs) {
             hp_max,
             phase: if shown { v.phase.min(d.phases) } else { 0 },
             phases: if shown { d.phases } else { 0 },
-            enrage_s: enrage_s(d, v, now),
+            enrage_s: v.sent_enrage,
             notches: d.notches.clone(),
             name: cut(&d.name, 32).to_vec(),
             title: cut(&d.title, 32).to_vec(),
