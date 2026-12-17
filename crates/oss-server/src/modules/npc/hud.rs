@@ -6,13 +6,13 @@
 //!   `attitude`, `prominence`, `marker` and `elite`, its number of phases,
 //!   and a notch on the health bar at each phase's `until_hp` but the
 //!   last's, which never ends a phase (a setting reference counts as its
-//!   default, as the arena gives the world no settings). From the engine's
-//!   events: its health, phase, shield, enrage and the seconds to the next
-//!   enrage stage (counted from the engage), its engaged players and its
-//!   target. Its engaged players are its encounter's, and its threat table
-//!   as the events show it: every player still in the arena that it
-//!   targeted or whose hit was not blocked, since it last reset or entered
-//!   a `return` state.
+//!   default until the world is given the arena's settings, #380). From the
+//!   engine's events: its health, phase, shield, enrage and the seconds to
+//!   the next enrage stage (counted from the engage), its engaged players
+//!   and its target. Its engaged players are its encounter's, and its
+//!   threat table as the events show it: every player still in the arena
+//!   that it targeted or whose hit was not blocked, since it last reset or
+//!   entered a `return` state.
 //! - **When units are set.** Every 100 ms, as often as the HUD host sends,
 //!   a unit is set again if one of its events changed it or its enrage
 //!   clock ticked; the host sends it within range at its own rate. On death
@@ -26,8 +26,21 @@
 //!   damage that is not `blocked` sends nothing, as the message cannot carry
 //!   it.
 //! - **Telegraphs.** Each `telegraph` event goes to the holders near its
-//!   origin as a `HUD_TELEGRAPH`, one per arm, each with the arena's next of
-//!   [`hud::MAX_TELEGRAPHS`] ids, so an attack replaces the oldest still shown.
+//!   origin as a `HUD_TELEGRAPH`, one per arm (at most [`MAX_ARMS`]), each
+//!   with the arena's next of [`hud::MAX_TELEGRAPHS`] ids, so an attack
+//!   replaces the oldest still shown to the players it goes to. A
+//!   telegraph warns of an attack still to land from what made it: the
+//!   skill the NPC runs, a background skill (one its phase listed when it
+//!   started, which runs on into later phases; a skill that has run in the
+//!   background counts as one until the NPC resets or dies), or its
+//!   sequence (a phase's `on_exit` and `on_enter`, a part's `on_destroy`).
+//!   While it still shows, it is cancelled when the engine stops that:
+//!   everything on death, despawn, a dropped world or a reset; its skills,
+//!   not its sequence, on entering a `return` state; the skill it runs on a
+//!   hard enrage, and on entering a phase, with its sequence if the phase
+//!   starts a new one; its sequence when a destroyed part starts a new one.
+//!   A cancel goes only to the players still showing that telegraph, not
+//!   to those whose id now shows another's.
 //! - **Banners.** A boss (prominence 4) shows its name as a `boss` banner when
 //!   its encounter engages, and every NPC its phase's `banner` text when it
 //!   enters the phase; `say` to `banner` is an `info` banner. Each shows for
@@ -51,6 +64,10 @@ use super::world::ArenaNpcs;
 
 /// How long an NPC's banner shows, in milliseconds.
 pub const BANNER_MS: u16 = 3000;
+
+/// The most arms one telegraph has, as a step's `arms` allows: an event
+/// with more sends only these.
+pub const MAX_ARMS: usize = 8;
 
 /// How often units are set again, in ticks: the host sends them every
 /// 100 ms, so changes between are folded into one.
@@ -85,6 +102,16 @@ pub struct HudDef {
     pub parts: Vec<String>,
     /// Its states of kind `return`: entering one drops its threat.
     pub returns: BTreeSet<String>,
+    /// Each phase's `background` skills, which go on through a phase
+    /// change and a hard enrage.
+    pub background: Vec<BTreeSet<String>>,
+    /// Whether each phase has `on_exit` and `on_enter` steps: entering a
+    /// phase starts a new sequence, ending the last, only if one of them
+    /// does.
+    pub phase_steps: Vec<(bool, bool)>,
+    /// Its parts with `on_destroy` steps, whose destruction starts a new
+    /// sequence.
+    pub sequenced_parts: BTreeSet<String>,
 }
 
 /// A number, or a setting reference's `default` (which stands for it until
@@ -96,6 +123,12 @@ fn number(v: Option<&toml::Value>) -> Option<f64> {
         toml::Value::Table(t) => number(t.get("default")),
         _ => None,
     }
+}
+
+/// Whether a list of steps has any.
+fn steps(v: Option<&toml::Value>) -> bool {
+    v.and_then(toml::Value::as_array)
+        .is_some_and(|a| !a.is_empty())
 }
 
 fn text(v: Option<&toml::Value>) -> String {
@@ -160,6 +193,29 @@ pub fn defs(files: &BTreeMap<String, String>) -> BTreeMap<String, HudDef> {
                     .flatten()
                     .filter_map(|p| Some(p.get("id")?.as_str()?.to_owned()))
                     .collect(),
+                background: phases
+                    .iter()
+                    .map(|p| {
+                        p.get("background")
+                            .and_then(toml::Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|k| Some(k.as_str()?.to_owned()))
+                            .collect()
+                    })
+                    .collect(),
+                phase_steps: phases
+                    .iter()
+                    .map(|p| (steps(p.get("on_exit")), steps(p.get("on_enter"))))
+                    .collect(),
+                sequenced_parts: t
+                    .get("part")
+                    .and_then(toml::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| steps(p.get("on_destroy")))
+                    .filter_map(|p| Some(p.get("id")?.as_str()?.to_owned()))
+                    .collect(),
                 returns: t
                     .get("behaviour")
                     .and_then(|b| b.get("states"))
@@ -200,6 +256,12 @@ struct View {
     /// The engine tick it engaged at, for the enrage clock.
     engaged_at: Option<i64>,
     dirty: bool,
+    /// Each skill it started, as running or in the background, until it
+    /// resets or dies: a background run goes on after its phase ends,
+    /// beside any run of the same skill a later phase starts, and the
+    /// events cannot tell their telegraphs apart, so a skill once in the
+    /// background stays so.
+    runs: BTreeMap<String, By>,
 }
 
 impl View {
@@ -213,6 +275,7 @@ impl View {
         self.enraged = false;
         self.hard = false;
         self.engaged_at = None;
+        self.runs.clear();
         self.dirty = true;
     }
 }
@@ -227,6 +290,73 @@ pub struct ArenaHud {
     /// while the engine keeps the NPC to respawn.
     encounters: BTreeMap<usize, &'static str>,
     next_telegraph: u8,
+    /// The telegraph each id shows each player it was sent to, while it
+    /// shows: a new telegraph on the id goes only to the players near it,
+    /// so those further off still show the last.
+    live: [BTreeMap<PlayerId, Live>; hud::MAX_TELEGRAPHS as usize],
+}
+
+/// A telegraph still shown: whose, what made it, and the tick it ends.
+#[derive(Debug, Clone, Copy)]
+struct Live {
+    npc: usize,
+    by: By,
+    until: i64,
+}
+
+/// What made a telegraph: each runs, and is stopped, on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum By {
+    /// The skill the NPC runs.
+    Running,
+    /// A background skill of the phase it was in.
+    Background,
+    /// A sequence: a phase's `on_exit` and `on_enter`, or a part's
+    /// `on_destroy` (an event with no `skill`).
+    Sequence,
+}
+
+/// Which of an NPC's runs the engine stopped.
+#[derive(Debug, Clone, Copy)]
+struct Stopped {
+    running: bool,
+    background: bool,
+    sequence: bool,
+}
+
+impl Stopped {
+    /// All of them: it died, was despawned or reset, or its world dropped.
+    const ALL: Self = Self {
+        running: true,
+        background: true,
+        sequence: true,
+    };
+    /// Its skills, not its sequence: it entered a `return` state.
+    const SKILLS: Self = Self {
+        running: true,
+        background: true,
+        sequence: false,
+    };
+    /// The skill it runs: a hard enrage.
+    const RUNNING: Self = Self {
+        running: true,
+        background: false,
+        sequence: false,
+    };
+    /// Its sequence, for a new one.
+    const SEQUENCE: Self = Self {
+        running: false,
+        background: false,
+        sequence: true,
+    };
+
+    fn stops(self, by: By) -> bool {
+        match by {
+            By::Running => self.running,
+            By::Background => self.background,
+            By::Sequence => self.sequence,
+        }
+    }
 }
 
 impl ArenaHud {
@@ -238,6 +368,7 @@ impl ArenaHud {
             views: BTreeMap::new(),
             encounters: BTreeMap::new(),
             next_telegraph: 0,
+            live: Default::default(),
         }
     }
 
@@ -340,7 +471,8 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
         }
         "state" => {
             // entering a `return` state drops its threat and target, with no
-            // event of their own; an encounter keeps its players
+            // event of their own, and stops its skills; an encounter keeps
+            // its players
             let Some(v) = st.hud.views.get_mut(&n) else {
                 return;
             };
@@ -354,12 +486,14 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
                 v.threat.clear();
                 v.target = None;
                 v.dirty = true;
+                cancel(zone, arena, st, n, tick, Stopped::SKILLS);
             }
         }
         "reset" => {
             if let Some(v) = st.hud.views.get_mut(&n) {
                 v.reset();
             }
+            cancel(zone, arena, st, n, tick, Stopped::ALL);
         }
         "encounter" => {
             let state = match ev.get("state").as_str() {
@@ -377,6 +511,8 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
                 // the engine resets it, with no `reset` event of its own,
                 // and makes it `idle`
                 v.reset();
+                cancel(zone, arena, st, n, tick, Stopped::ALL);
+                return;
             }
             if state == "engaged" {
                 v.engaged_at = Some(tick);
@@ -398,8 +534,30 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
             let Some(v) = st.hud.views.get_mut(&n) else {
                 return;
             };
+            let old = v.phase;
             v.phase = ev.get("phase").as_int().map_or(0, |k| k.clamp(0, 8) as u8);
             v.dirty = true;
+            // the running skill stops; the sequence too, if the phase starts
+            // a new one
+            let steps = |k: u8, exit: bool| {
+                st.hud
+                    .defs
+                    .get(&v.id)
+                    .and_then(|d| d.phase_steps.get(usize::from(k).checked_sub(1)?))
+                    .is_some_and(|&(x, e)| if exit { x } else { e })
+            };
+            let sequence = steps(old, true) || steps(v.phase, false);
+            cancel(
+                zone,
+                arena,
+                st,
+                n,
+                tick,
+                Stopped {
+                    sequence,
+                    ..Stopped::RUNNING
+                },
+            );
             banner(
                 zone,
                 arena,
@@ -414,10 +572,14 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
             }
         }
         "enrage" => {
+            let hard = ev.get("stage").as_str() == Some("hard");
             if let Some(v) = st.hud.views.get_mut(&n) {
                 v.enraged = true;
-                v.hard |= ev.get("stage").as_str() == Some("hard");
+                v.hard |= hard;
                 v.dirty = true;
+            }
+            if hard {
+                cancel(zone, arena, st, n, tick, Stopped::RUNNING);
             }
         }
         "aggro" | "target" => {
@@ -442,8 +604,45 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
                 v.defeated = true;
                 v.dirty = true;
             }
+            cancel(zone, arena, st, n, tick, Stopped::ALL);
+        }
+        "skill" => {
+            // a skill its phase lists as `background` runs as one until it
+            // ends, in a later phase too; where a skill's runs cannot be
+            // told apart (a phase lists it as both, or it runs in a phase's
+            // background and also as another's skill or the hard enrage's)
+            // its telegraphs are kept rather than wrongly cancelled
+            let Some(v) = st.hud.views.get_mut(&n) else {
+                return;
+            };
+            let skill = ev.get("skill").as_str().unwrap_or("");
+            let background = st
+                .hud
+                .defs
+                .get(&v.id)
+                .and_then(|d| d.background.get(usize::from(v.phase).checked_sub(1)?))
+                .is_some_and(|b| b.contains(skill));
+            let by = if background || v.runs.get(skill) == Some(&By::Background) {
+                By::Background
+            } else {
+                By::Running
+            };
+            v.runs.insert(skill.to_owned(), by);
         }
         "telegraph" => telegraph(zone, arena, st, n, ev),
+        "part" if ev.get("state").as_str() == Some("destroyed") => {
+            // its `on_destroy` steps replace the sequence
+            let part = ev.get("part").as_str().unwrap_or("");
+            let sequenced = st
+                .hud
+                .views
+                .get(&n)
+                .and_then(|v| st.hud.defs.get(&v.id))
+                .is_some_and(|d| d.sequenced_parts.contains(part));
+            if sequenced {
+                cancel(zone, arena, st, n, tick, Stopped::SEQUENCE);
+            }
+        }
         "say" if ev.get("to").as_str() == Some("banner") => {
             banner(
                 zone,
@@ -491,20 +690,43 @@ fn int_in(v: &Value, lo: i64, hi: i64) -> u16 {
     v.as_int().unwrap_or(0).clamp(lo, hi) as u16
 }
 
-fn telegraph(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, ev: &Event) {
-    let Some(shape) = ev.get("shape").as_str().and_then(Shape::parse) else {
-        return;
-    };
-    let rots: Vec<u8> = match ev.get("rot") {
+/// The tick a telegraph sent at `tick` stops showing: it fills for `ms`,
+/// then holds for `hold_ms`, rounded up to whole ticks.
+fn ends(tick: i64, t: &Telegraph) -> i64 {
+    let ms = i64::from(t.ms) + i64::from(t.hold_ms);
+    tick + (ms + 9) / 10
+}
+
+/// A telegraph's rotations, one for each arm: at most [`MAX_ARMS`], each
+/// in 40ths of a turn.
+fn rotations(rot: &Value) -> Vec<u8> {
+    match rot {
         Value::List(l) => l
             .iter()
             .filter_map(Value::as_int)
+            .take(MAX_ARMS)
             .map(|r| r.rem_euclid(40) as u8)
             .collect(),
         v => v
             .as_int()
             .map(|r| vec![r.rem_euclid(40) as u8])
             .unwrap_or_default(),
+    }
+}
+
+fn telegraph(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, ev: &Event) {
+    let Some(shape) = ev.get("shape").as_str().and_then(Shape::parse) else {
+        return;
+    };
+    let rots = rotations(ev.get("rot"));
+    let by = match ev.get("skill").as_str() {
+        None => By::Sequence,
+        Some(skill) => st
+            .hud
+            .views
+            .get(&n)
+            .and_then(|v| v.runs.get(skill).copied())
+            .unwrap_or(By::Running),
     };
     for rotation in rots {
         let t = Telegraph {
@@ -520,9 +742,49 @@ fn telegraph(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, ev: 
             hold_ms: int_in(ev.get("hold_ms"), 0, 10000),
         };
         let id = st.hud.next_telegraph;
-        match hud::telegraph(zone, arena, id, Some(&t)) {
-            Ok(()) => st.hud.next_telegraph = (id + 1) % hud::MAX_TELEGRAPHS,
+        match hud::telegraph_near(zone, arena, id, &t) {
+            Ok(sent) => {
+                st.hud.next_telegraph = (id + 1) % hud::MAX_TELEGRAPHS;
+                let l = Live {
+                    npc: n,
+                    by,
+                    until: ends(ev.tick, &t),
+                };
+                let shown = &mut st.hud.live[usize::from(id)];
+                shown.retain(|_, l| l.until > ev.tick);
+                shown.extend(sent.into_iter().map(|p| (p, l)));
+            }
             Err(e) => tracing::debug!(target: "npc", npc = n, "telegraph not sent: {e:?}"),
+        }
+    }
+}
+
+/// Cancels NPC `n`'s telegraphs still shown at `tick` whose run the
+/// engine `stopped`.
+fn cancel(
+    zone: &mut Zone,
+    arena: ArenaId,
+    st: &mut ArenaNpcs,
+    n: usize,
+    tick: i64,
+    stopped: Stopped,
+) {
+    for id in 0..hud::MAX_TELEGRAPHS {
+        let shown = &mut st.hud.live[usize::from(id)];
+        shown.retain(|_, l| l.until > tick);
+        let to: Vec<PlayerId> = shown
+            .iter()
+            .filter(|(_, l)| l.npc == n && stopped.stops(l.by))
+            .map(|(p, _)| *p)
+            .collect();
+        if to.is_empty() {
+            continue;
+        }
+        for p in &to {
+            shown.remove(p);
+        }
+        if let Err(e) = hud::telegraph_cancel(zone, arena, id, &to) {
+            tracing::debug!(target: "npc", npc = n, "telegraph cancel not sent: {e:?}");
         }
     }
 }
@@ -651,8 +913,11 @@ pub fn refresh(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs) {
 }
 
 /// NPC `n` is gone without a death (despawned, or its world dropped): its
-/// unit goes at the host's next send, with no `defeated` wait.
+/// unit goes at the host's next send, with no `defeated` wait, and its
+/// telegraphs still shown are cancelled.
 pub fn gone(zone: &mut Zone, st: &mut ArenaNpcs, n: usize) {
+    let (arena, now) = (st.hud.arena, st.t);
+    cancel(zone, arena, st, n, now, Stopped::ALL);
     st.hud.views.remove(&n);
     st.hud.encounters.remove(&n);
     if let Some(id) = dialogue::unit_of(n) {
@@ -663,8 +928,43 @@ pub fn gone(zone: &mut Zone, st: &mut ArenaNpcs, n: usize) {
 /// Every NPC of the world is gone.
 pub fn gone_all(zone: &mut Zone, st: &mut ArenaNpcs) {
     st.hud.encounters.clear();
-    let all: Vec<usize> = st.hud.views.keys().copied().collect();
+    let mut all: BTreeSet<usize> = st.hud.views.keys().copied().collect();
+    // and any NPC with a telegraph recorded, without a view
+    all.extend(st.hud.live.iter().flat_map(|m| m.values()).map(|l| l.npc));
     for n in all {
         gone(zone, st, n);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_telegraph_shows_for_its_ms_and_hold_ms_in_whole_ticks() {
+        let t = |ms, hold_ms| Telegraph {
+            shape: Shape::Circle,
+            safe: false,
+            unit: None,
+            x: 0,
+            y: 0,
+            rotation: 0,
+            size: 1,
+            size2: 0,
+            ms,
+            hold_ms,
+        };
+        assert_eq!(ends(100, &t(500, 0)), 150);
+        assert_eq!(ends(100, &t(500, 300)), 180, "the hold counts");
+        assert_eq!(ends(100, &t(501, 0)), 151, "a part tick counts whole");
+        assert_eq!(ends(100, &t(0, 0)), 100);
+    }
+
+    #[test]
+    fn a_telegraph_has_at_most_max_arms_rotations() {
+        let many = Value::List((0..12).map(Value::Int).collect());
+        assert_eq!(rotations(&many), (0..8).collect::<Vec<u8>>());
+        assert_eq!(rotations(&Value::Int(-1)), vec![39]);
+        assert_eq!(rotations(&Value::Null), Vec::<u8>::new());
     }
 }
