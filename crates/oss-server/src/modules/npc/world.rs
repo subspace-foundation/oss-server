@@ -34,6 +34,7 @@ use super::hud;
 use super::limits::{self, Limits, TEARDOWN_TICKS};
 use super::outputs::{self, EmitCounts};
 use super::players::{self, NpcDef, NpcFakes};
+use super::rpg;
 
 /// One arena's NPC world.
 pub struct ArenaNpcs {
@@ -537,6 +538,7 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
     st.t += 1;
     st.tried.clear();
     st.pending = 0;
+    let mut spoils = rpg::Spoils::default();
     for ev in st.world.take_events() {
         let npc = ev.get("npc").as_int().and_then(|n| usize::try_from(n).ok());
         let at = (
@@ -566,8 +568,13 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
                 fakes_elsewhere,
             ),
             ("death", Some(n)) => {
-                st.at.remove(&n);
+                let name = st
+                    .at
+                    .remove(&n)
+                    .and_then(|(id, _)| st.defs.get(&id).map(|d| d.name.clone()))
+                    .unwrap_or_default();
                 let tally = st.damage.remove(&n);
+                spoils.death(n, &name, tally.as_ref());
                 if let Some(f) = st.fakes.remove(&n) {
                     dialogue::npc_gone(zone, f.body);
                     let to =
@@ -588,6 +595,8 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
                         .unwrap_or(0);
                 }
             }
+            ("xp", Some(n)) if ev.get("reason").as_str() == Some("kill") => spoils.xp(n, &ev),
+            ("loot", Some(n)) => spoils.loot(n, &ev),
             ("bark", Some(_)) if !dialogue::bark_allowed(zone, arena) => {}
             ("dialog" | "dialog_close" | "action" | "xp", Some(n)) => {
                 dialogue::on_event(zone, arena, st, n, &ev);
@@ -617,6 +626,7 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
             _ => {}
         }
     }
+    rpg::settle(zone, arena, spoils);
     encounter::tick(zone, st);
     hud::refresh(zone, arena, st);
 }

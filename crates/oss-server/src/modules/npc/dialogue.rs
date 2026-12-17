@@ -44,9 +44,13 @@
 //! - `shop`: the zone's shop, as if they typed `?shop`, where the `items`
 //!   module runs and the arena's shop is on;
 //! - `signal` and `end`: the engine's own;
-//! - `start_quest` and `standing`: the engine updates its copy, and the
-//!   state is also kept here, by player name and pack, so that it holds
-//!   across talks while the player is in the zone.
+//! - `start_quest`: the engine updates its copy, and the state is also
+//!   kept here, by player name and pack, so that it holds across talks
+//!   while the player is in the zone;
+//! - `standing`: the engine updates its copy, and [`Progression`] keeps it;
+//!   a change it can't keep (or with no layer) is kept here for the
+//!   session, as `start_quest` is, and goes into the layer with the next
+//!   change it can keep.
 //!
 //! **Progression.** Levels, experience and the lasting flags belong to the
 //! RPG layer, which provides [`Progression`]. Without one every player is
@@ -131,6 +135,15 @@ pub trait Progression: Send + Sync {
     /// Gives `player` `amount` experience (already scaled) for `reason`
     /// (`kill` or `dialogue`).
     fn give_xp(&self, zone: &mut Zone, player: PlayerId, amount: i64, reason: &str);
+    /// [`Progression::give_xp`], returning how much was kept: 0 when
+    /// nothing was. The default gives it and says all of it was. A kill's
+    /// experience is given inside a transaction on the zone's database
+    /// (`persist`), which a failed commit rolls back: a provider that keeps
+    /// it there should show it only once it lasts.
+    fn give_xp_kept(&self, zone: &mut Zone, player: PlayerId, amount: i64, reason: &str) -> i64 {
+        self.give_xp(zone, player, amount, reason);
+        amount.max(0)
+    }
     /// The flags `player` has from `pack`.
     fn flags(&self, zone: &Zone, player: PlayerId, pack: &str) -> BTreeSet<String>;
     /// Sets (`on`) or clears `player`'s flag `flag` from `pack`.
@@ -454,9 +467,10 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
         "dialog" => send_node(zone, arena, st, n, p, ev),
         "dialog_close" => end_talk(zone, p, Some(n)),
         "action" => action(zone, st, n, p, ev),
+        // a kill's experience is settled with its loot (`rpg::Spoils`)
         "xp" => {
             let reason = match ev.get("reason").as_str() {
-                Some(r @ ("kill" | "dialogue")) => r,
+                Some(r @ "dialogue") => r,
                 _ => return,
             };
             let amount = ev.get("amount").as_int().unwrap_or(0);
@@ -577,7 +591,7 @@ fn action(zone: &mut Zone, st: &ArenaNpcs, n: usize, p: PlayerId, ev: &Event) {
             } else {
                 count
             };
-            move_items(zone, p, &arg, delta);
+            move_items(zone, p, &arg, delta, "dialogue");
         }
         "give_credits" => {
             let amount = ev.get("amount").as_int().unwrap_or(0);
@@ -603,21 +617,37 @@ fn action(zone: &mut Zone, st: &ArenaNpcs, n: usize, p: PlayerId, ev: &Event) {
         }
         "standing" => {
             let amount = ev.get("amount").as_int().unwrap_or(0);
-            if zone
-                .iface::<dyn Progression>()
-                .is_some_and(|prog| prog.add_standing(zone, p, &pack, &arg, amount))
-            {
-                return;
-            }
+            // where the player stands now, the session's value over the
+            // layer's, and where this puts them
+            let id = format!("{pack}/{arg}");
+            let now = player_data(zone, p, &pack)
+                .standing
+                .get(&id)
+                .copied()
+                .unwrap_or(0);
+            let target = now.saturating_add(amount).clamp(-1000, 1000);
             let key = (name_of(zone, p), pack);
-            let s = talks(zone)
+            if let Some(prog) = zone.iface::<dyn Progression>() {
+                // the layer is moved from what it keeps to the target, so a
+                // value held for the session goes into it once it has room
+                let kept = prog
+                    .standing(zone, p)
+                    .and_then(|s| s.get(&id).copied())
+                    .unwrap_or(0);
+                if prog.add_standing(zone, p, &key.1, &arg, target.saturating_sub(kept)) {
+                    if let Some(g) = talks(zone).given.get_mut(&key) {
+                        g.standing.remove(&id);
+                    }
+                    return;
+                }
+            }
+            // not kept by the layer (or no layer): kept for the session
+            talks(zone)
                 .given
-                .entry(key.clone())
+                .entry(key)
                 .or_default()
                 .standing
-                .entry(format!("{}/{arg}", key.1))
-                .or_insert(0);
-            *s = (*s + amount).clamp(-1000, 1000);
+                .insert(id, target);
         }
         "start_quest" => {
             let key = (name_of(zone, p), pack);
@@ -674,31 +704,31 @@ fn item_counts(zone: &Zone, p: PlayerId) -> BTreeMap<String, i64> {
     out
 }
 
-/// Gives (`delta` > 0) or takes items of `key` in one ledger transaction:
-/// a give goes into the current hull (the first for a spectator), up to
-/// what a hull holds; a take takes at most what the player has, from the
-/// current hull first, then the others in order.
-fn move_items(zone: &mut Zone, p: PlayerId, key: &str, delta: i64) {
+/// Gives `p` `delta` of item `key` (takes, when negative) in one ledger
+/// transaction with `reason`: a gift goes into their current hull, at most
+/// up to the catalogue's limit (the first hull for a spectator); a take comes from their current hull first,
+/// then the others. Returns how many moved, 0 when nothing could.
+pub(super) fn move_items(zone: &mut Zone, p: PlayerId, key: &str, delta: i64, reason: &str) -> i64 {
     let Some(acc) = items::accounts(zone) else {
-        tracing::warn!(target: "npc", pid = p.0, key, "dialogue items need the items module");
-        return;
+        tracing::warn!(target: "npc", pid = p.0, key, reason, "NPC items need the items module");
+        return 0;
     };
     let current = zone
         .players
         .get(p)
         .map(|x| if x.ship.is_spec() { 0 } else { x.ship.0.min(7) })
         .unwrap_or(0);
-    {
+    let moved = {
         let mut a = acc.borrow_mut();
         let (Some(purse), Some(most)) = (a.purse(p.0), a.most(key)) else {
-            tracing::warn!(target: "npc", pid = p.0, key, "dialogue items: no wallet, or no such item in the catalogue");
-            return;
+            tracing::warn!(target: "npc", pid = p.0, key, reason, "NPC items: no wallet, or no such item in the catalogue");
+            return 0;
         };
         let at = a.now(0);
         let commit = |ship: u8, held: u16, count: u16| Commit {
             pid: p.0,
             module: LEDGER_MODULE.into(),
-            reason: "dialogue".into(),
+            reason: reason.into(),
             at,
             change: Change::Item {
                 key: key.to_owned(),
@@ -711,13 +741,13 @@ fn move_items(zone: &mut Zone, p: PlayerId, key: &str, delta: i64) {
         let mut cs = Vec::new();
         if delta > 0 {
             let h = held(current);
-            let count = (i64::from(h) + delta).min(i64::from(most));
+            let count = i64::from(h).saturating_add(delta).min(i64::from(most));
             let count = u16::try_from(count).unwrap_or(most);
             if count > h {
                 cs.push(commit(current, h, count));
             }
         } else {
-            let mut left = -delta;
+            let mut left = delta.saturating_neg();
             let order = std::iter::once(current).chain((0..8).filter(|&s| s != current));
             for ship in order {
                 if left == 0 {
@@ -733,14 +763,21 @@ fn move_items(zone: &mut Zone, p: PlayerId, key: &str, delta: i64) {
             }
         }
         if cs.is_empty() {
-            return;
+            return 0;
         }
         if let Err(e) = a.commit_all(&cs) {
-            tracing::warn!(target: "npc", pid = p.0, key, "dialogue items not stored: {e}");
-            return;
+            tracing::warn!(target: "npc", pid = p.0, key, reason, "NPC items not stored: {e}");
+            return 0;
         }
-    }
+        cs.iter()
+            .map(|c| match c.change {
+                Change::Item { delta, .. } => i64::from(delta),
+                _ => 0,
+            })
+            .sum::<i64>()
+    };
     items::ledger_settle(zone, p, true);
+    moved
 }
 
 /// The player's state for the world's dialogue conditions.
@@ -753,20 +790,20 @@ fn player_data(zone: &Zone, p: PlayerId, pack: &str) -> PlayerData {
         .unwrap_or_default();
     // standings are keyed `<pack id>/<faction>`: every pack's, so that a
     // condition may read another pack's
-    let kept = zone
+    // what the layer keeps, under what this session holds for the changes
+    // it couldn't
+    let mut standing = zone
         .iface::<dyn Progression>()
-        .and_then(|prog| prog.standing(zone, p));
-    let standing = kept
-        .or_else(|| {
-            talks.map(|t| {
-                t.given
-                    .iter()
-                    .filter(|((n, _), _)| *n == name)
-                    .flat_map(|(_, g)| g.standing.iter().map(|(k, v)| (k.clone(), *v)))
-                    .collect()
-            })
-        })
+        .and_then(|prog| prog.standing(zone, p))
         .unwrap_or_default();
+    if let Some(t) = talks {
+        standing.extend(
+            t.given
+                .iter()
+                .filter(|((n, _), _)| *n == name)
+                .flat_map(|(_, g)| g.standing.iter().map(|(k, v)| (k.clone(), *v))),
+        );
+    }
     PlayerData {
         flags: flags(zone, p, pack),
         items: item_counts(zone, p),

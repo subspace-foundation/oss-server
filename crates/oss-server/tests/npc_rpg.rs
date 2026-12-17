@@ -5,6 +5,8 @@
 //! reads the stored level, flags and standing are kept, everything lasts
 //! across a restart, a pack's `progress` scope keeps it zone-wide or per
 //! arena group, fake players earn nothing, and a record stops at 4 KiB.
+//! A kill's loot is paid through the zone's ledger and shown as
+//! `HUD_LOOT`, or in a chat line to a classic client.
 //! Every name, pack and map here is invented for the test.
 
 use std::path::PathBuf;
@@ -20,14 +22,16 @@ use oss_proto::s2c::{self, ChatBody, S2CChat};
 use oss_proto::wire::FixedStr;
 
 use oss_server::arena::ArenaId;
-use oss_server::lua::hud::{self, Message, Progress, Reason};
+use oss_server::lua::hud::{self, Loot, LootKind, LootRow, Message, Progress, Reason};
+use oss_server::lua::ledger::Store;
 use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::bots::BotMark;
 use oss_server::modules::core as core_mod;
 use oss_server::modules::npc::dialogue::Progression;
 use oss_server::modules::npc::store::{self, MAX_RECORD, MAX_XP};
 use oss_server::modules::npc::world;
-use oss_server::modules::{arenaman, persist};
+use oss_server::modules::stats::{Stats, stat};
+use oss_server::modules::{arenaman, items, persist};
 use oss_server::modules::{npc, pack_archive};
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId};
@@ -68,6 +72,46 @@ ship = 4
 [behaviour]
 initial = "i"
 states = [ { id = "i", kind = "idle" } ]
+"#;
+
+/// Sure drops of every kind, a rolled one never won, and 10 experience.
+const CACHE: &str = r#"format = 1
+id = "cache"
+name = "Cache"
+attitude = "neutral"
+[stats]
+hp = 100
+ship = 6
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+[rewards]
+xp = 10
+drops = [
+  { points = 30 },
+  { credits = 25 },
+  { item = "lamp_oil", count = 2 },
+  { item = "brass_key", chance = 0.0 },
+]
+"#;
+
+/// More drops than `HUD_LOOT` carries, all sure, and experience.
+const HOARD: &str = r#"format = 1
+id = "hoard"
+name = "Hoard"
+attitude = "neutral"
+[stats]
+hp = 100
+ship = 7
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+[rewards]
+xp = 5
+drops = [
+  { points = 1 }, { points = 2 }, { points = 3 }, { points = 4 }, { points = 5 },
+  { points = 6 }, { points = 7 }, { points = 8 }, { points = 9 },
+]
 "#;
 
 const KEEPER: &str = r#"format = 1
@@ -116,7 +160,8 @@ options = [
 
 /// Where the NPCs stand, and where a player stays to talk to them.
 const SPAWNS: &str = "Spawn1 = drone 8192 8192\nSpawn2 = drone 8300 8192\n\
-Spawn3 = hulk 8192 8300\nSpawn6 = hulk 8300 8300\nSpawn4 = keeper 8100 8100\nSpawn5 = envoy 8150 8100\n";
+Spawn3 = hulk 8192 8300\nSpawn6 = hulk 8300 8300\nSpawn4 = keeper 8100 8100\nSpawn5 = envoy 8150 8100\n\
+Spawn11 = hoard 8600 8600\nSpawn7 = cache 8400 8400\nSpawn8 = cache 8450 8400\nSpawn9 = cache 8500 8400\nSpawn10 = cache 8550 8400\n";
 const NEAR: (i16, i16) = (8120, 8110);
 
 struct TempDir(PathBuf);
@@ -147,10 +192,12 @@ fn zone(arenas: &[&str], feature: Option<&str>) -> TempDir {
     let owned = TempDir(dir);
     let global = format!(
         "[Chat]\nMessageReliable = 1\nFloodLimit = 0\n[Packs]\nOptional = {HUD_PACK} 1.0.0\n\
-         [Rpg]\nXpFirst = 100\nXpGrowth = 120\nMaxLevel = 10\n"
+         [Rpg]\nXpFirst = 100\nXpGrowth = 120\nMaxLevel = 10\n\
+         [Items]\nStartMoney = 100\nCategory1 = Salvage\n\
+         [Item1]\nName = Lamp Oil\nKey = lamp_oil\nCategory = 1\nBuy = 5\nSell = 1\nShips = all\nMax = 5\n\
+         [Item2]\nName = Brass Key\nKey = brass_key\nCategory = 1\nBuy = 5\nSell = 1\nShips = all\nMax = 1\n"
     );
-    let arena =
-        format!("[General]\nMap = rpg.lvl\n[Npc]\nPacks = packs/dock.npcs\n{SPAWNS}").into_bytes();
+    let arena = arena_conf("packs/dock.npcs").into_bytes();
     let mut files: Vec<(String, Vec<u8>)> = vec![
         ("conf/global.conf".into(), global.into_bytes()),
         (
@@ -183,6 +230,19 @@ fn zone(arenas: &[&str], feature: Option<&str>) -> TempDir {
             "packs/dock.npcs/server/npcs/envoy.npc.toml".into(),
             ENVOY.into(),
         ),
+        (
+            "packs/dock.npcs/server/npcs/cache.npc.toml".into(),
+            CACHE.into(),
+        ),
+        (
+            "packs/dock.npcs/server/npcs/hoard.npc.toml".into(),
+            HOARD.into(),
+        ),
+        // a second pack, for an arena that changes to it
+        (
+            "packs/quay.npcs/server/npcs/drone.npc.toml".into(),
+            DRONE.into(),
+        ),
     ];
     // an arena reads the config of its base name
     for a in arenas {
@@ -200,9 +260,29 @@ fn zone(arenas: &[&str], feature: Option<&str>) -> TempDir {
     owned
 }
 
+/// An arena's config, running the pack in `pack`, with the ledger.
+fn arena_conf(pack: &str) -> String {
+    let spawns = if pack.ends_with("dock.npcs") {
+        SPAWNS
+    } else {
+        "Spawn1 = drone 8192 8192\n"
+    };
+    format!(
+        "[General]\nMap = rpg.lvl\n[Modules]\nAttachModules = items\n[Npc]\nPacks = {pack}\n{spawns}"
+    )
+}
+
 fn modules() -> Vec<&'static str> {
     let mut m: Vec<&str> = DEFAULT_MODULES.to_vec();
-    m.extend(["extension", "lua", "shipvisual", "fake", "npc", "rpg"]);
+    m.extend([
+        "extension",
+        "lua",
+        "items",
+        "shipvisual",
+        "fake",
+        "npc",
+        "rpg",
+    ]);
     m
 }
 
@@ -218,6 +298,7 @@ struct H {
 enum Got {
     Chat(u8, String),
     Progress(Progress),
+    Loot(Loot),
 }
 
 impl H {
@@ -473,6 +554,7 @@ impl H {
                 Some(&ext::TYPE) => match Frame::decode(&d, Via::DATAGRAM).ok()?.message {
                     ExtMessage::Data(b) => match hud::decode(&b) {
                         Ok(Message::Progress(pr)) => Some(Got::Progress(pr)),
+                        Ok(Message::Loot(l)) => Some(Got::Loot(l)),
                         _ => None,
                     },
                     _ => None,
@@ -487,9 +569,49 @@ impl H {
             .into_iter()
             .filter_map(|g| match g {
                 Got::Progress(pr) => Some(pr),
-                Got::Chat(..) => None,
+                _ => None,
             })
             .collect()
+    }
+
+    fn loot(&mut self, p: PlayerId) -> Vec<Loot> {
+        self.got(p)
+            .into_iter()
+            .filter_map(|g| match g {
+                Got::Loot(l) => Some(l),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn chats(&mut self, p: PlayerId) -> Vec<String> {
+        self.got(p)
+            .into_iter()
+            .filter_map(|g| match g {
+                Got::Chat(_, t) => Some(t),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn points(&self, p: PlayerId) -> i32 {
+        self.zone
+            .iface::<dyn Stats>()
+            .expect("stats")
+            .get(&self.zone, p, stat::FLAG_POINTS)
+    }
+
+    fn money(&self, p: PlayerId) -> u32 {
+        items::money(&self.zone, p).expect("a wallet")
+    }
+
+    /// `p`'s `key` in the ledger, over every hull.
+    fn held(&self, p: PlayerId, key: &str) -> u16 {
+        items::accounts(&self.zone)
+            .and_then(|a| a.borrow().purse(p.0))
+            .map_or(0, |purse| {
+                purse.hulls.iter().filter_map(|h| h.get(key)).sum()
+            })
     }
 }
 
@@ -912,4 +1034,329 @@ fn a_stored_record_that_does_not_read_is_left_as_it_is() {
     .expect("persist")
     .expect("the one row");
     assert_eq!(data, "{\"xp\": -4}");
+}
+
+fn row(kind: LootKind, amount: u32, item: Option<&str>) -> LootRow {
+    LootRow {
+        kind,
+        amount,
+        item: item.map(|i| i.as_bytes().to_vec()),
+        roll: None,
+        won: true,
+    }
+}
+
+/// Checks the rolled row a cache always drops and never pays, and returns
+/// the others.
+fn sure_rows(l: &Loot) -> Vec<LootRow> {
+    let (rolled, sure): (Vec<_>, Vec<_>) = l.rows.iter().cloned().partition(|r| r.roll.is_some());
+    assert_eq!(rolled.len(), 1, "{l:?}");
+    let r = &rolled[0];
+    assert_eq!(r.item.as_deref(), Some(&b"brass_key"[..]));
+    assert!(matches!(r.roll, Some((1..=100, 0))) && !r.won, "{r:?}");
+    sure
+}
+
+#[test]
+fn a_kill_pays_its_loot_through_the_ledger_and_shows_it() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("lamp-pilot", true, "rpg1");
+    let (money, points) = (h.money(p), h.points(p));
+    let n = h.npcs(p, "cache")[0];
+    h.got(p);
+    h.kill(p, "cache");
+    assert_eq!(h.money(p), money + 25);
+    assert_eq!(h.points(p), points + 30);
+    assert_eq!(h.held(p, "lamp_oil"), 2);
+    assert_eq!(h.held(p, "brass_key"), 0);
+    let loot = h.loot(p);
+    assert_eq!(loot.len(), 1, "{loot:?}");
+    let l = &loot[0];
+    assert_eq!(l.unit, npc::dialogue::unit_of(n));
+    assert_eq!((l.share, l.name.as_slice()), (10_000, &b"Cache"[..]));
+    assert_eq!(
+        sure_rows(l),
+        vec![
+            row(LootKind::Points, 30, None),
+            row(LootKind::Credits, 25, None),
+            row(LootKind::Item, 2, Some("lamp_oil")),
+            row(LootKind::Xp, 10, None),
+        ]
+    );
+    // the experience row is last
+    assert_eq!(l.rows.last().map(|r| r.kind), Some(LootKind::Xp));
+}
+
+#[test]
+fn a_classic_player_reads_what_they_won_in_chat() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("dock-pilot", false, "rpg1");
+    h.got(p);
+    h.kill(p, "cache");
+    let said = h.chats(p);
+    assert!(
+        said.contains(&"Cache: 30 points, 25 credits, 2 lamp_oil, 10 experience.".to_owned()),
+        "{said:?}"
+    );
+    // experience alone is no news
+    h.kill(p, "drone");
+    assert_eq!(h.chats(p), Vec::<String>::new());
+}
+
+#[test]
+fn each_contributor_sees_their_share() {
+    let mut h = H::new(&["rpg1"], None);
+    let a = h.join("lamp-pilot", true, "rpg1");
+    let b = h.join("dock-pilot", true, "rpg1");
+    let n = h.npcs(a, "cache")[0];
+    h.got(a);
+    h.got(b);
+    h.hit(a, n, 25);
+    h.hit(b, n, 75);
+    h.tick(3);
+    let (la, lb) = (h.loot(a), h.loot(b));
+    assert_eq!((la.len(), lb.len()), (1, 1), "{la:?} {lb:?}");
+    assert_eq!((la[0].share, lb[0].share), (2_500, 7_500));
+    // drops that aren't split go whole to each
+    for l in [&la[0], &lb[0]] {
+        assert!(
+            sure_rows(l).contains(&row(LootKind::Points, 30, None)),
+            "{l:?}"
+        );
+    }
+}
+
+#[test]
+fn an_item_shows_what_fit_and_is_left_out_when_nothing_does() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("lamp-pilot", true, "rpg1");
+    let oil = |l: &Loot| -> Option<u32> {
+        l.rows
+            .iter()
+            .find(|r| r.item.as_deref() == Some(&b"lamp_oil"[..]))
+            .map(|r| r.amount)
+    };
+    let mut shown = Vec::new();
+    for _ in 0..4 {
+        h.got(p);
+        h.kill(p, "cache");
+        let loot = h.loot(p);
+        assert_eq!(loot.len(), 1, "{loot:?}");
+        shown.push(oil(&loot[0]));
+    }
+    // at most 5 are held
+    assert_eq!(shown, vec![Some(2), Some(2), Some(1), None]);
+    assert_eq!(h.held(p, "lamp_oil"), 5);
+}
+
+#[test]
+fn a_bot_gets_no_loot() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("lamp-pilot", true, "rpg1");
+    h.zone
+        .players
+        .get_mut(p)
+        .expect("there")
+        .ext
+        .insert(BotMark);
+    let (money, points) = (h.money(p), h.points(p));
+    h.got(p);
+    h.kill(p, "cache");
+    assert_eq!(h.money(p), money);
+    assert_eq!(h.points(p), points);
+    assert_eq!(h.held(p, "lamp_oil"), 0);
+    assert_eq!(h.loot(p), vec![]);
+}
+
+#[test]
+fn standing_the_store_refuses_is_kept_for_the_session() {
+    let mut h = H::new(&["rpg1", "dock1"], None);
+    let p = h.join("lamp-pilot", false, "rpg1");
+    let prog = h.prog();
+    // a full record
+    for i in 0..200 {
+        prog.set_flag(
+            &mut h.zone,
+            p,
+            "dock.npcs",
+            &format!("{i:03}-{}", "f".repeat(60)),
+            true,
+        );
+    }
+    for c in 'a'..='z' {
+        prog.set_flag(&mut h.zone, p, "dock.npcs", &c.to_string(), true);
+    }
+    assert!(!prog.add_standing(&mut h.zone, p, "dock.npcs", "dock", 1));
+    h.got(p);
+    h.talk(p, "Envoy", "hi");
+    h.talk(p, "Envoy", "1");
+    h.talk(p, "Envoy", "bye");
+    // another arena's world, which knows only what the zone tells it
+    h.go(p, "dock1");
+    h.got(p);
+    let envoy = h.talk(p, "Envoy", "hi");
+    assert!(
+        envoy.iter().any(|l| l.starts_with("2. Friend")),
+        "{envoy:?}"
+    );
+    assert!(!envoy.iter().any(|l| l.contains("[Friend]")), "{envoy:?}");
+    // with room again, the next change goes into the store with the
+    // session's
+    for c in 'a'..='z' {
+        prog.set_flag(&mut h.zone, p, "dock.npcs", &c.to_string(), false);
+    }
+    h.talk(p, "Envoy", "1");
+    let kept = prog.standing(&h.zone, p).expect("the layer keeps standing");
+    assert_eq!(kept.get("dock.npcs/dock"), Some(&40), "{kept:?}");
+    // and the session holds no more of it: a change made in the store
+    // alone counts from then on
+    assert!(prog.add_standing(&mut h.zone, p, "dock.npcs", "dock", -100));
+    h.talk(p, "Envoy", "1");
+    let kept = prog.standing(&h.zone, p).expect("the layer keeps standing");
+    assert_eq!(kept.get("dock.npcs/dock"), Some(&-40), "{kept:?}");
+}
+
+#[test]
+fn flags_for_an_arena_pack_stay_per_arena_group_outside_its_arenas() {
+    let mut h = H::new(&["rpg1"], Some("progress = \"arena\"\n"));
+    let p = h.join("lamp-pilot", true, "rpg1");
+    // an arena that runs no pack
+    let mut buf = Vec::new();
+    GoArena {
+        ship: 0,
+        x_res: 1024,
+        y_res: 768,
+        arena_type: -3,
+        arena: FixedStr::new(b"plain1"),
+        ..Default::default()
+    }
+    .encode(&mut buf);
+    h.send(p, &buf);
+    h.tick(20);
+    let prog = h.prog();
+    prog.set_flag(&mut h.zone, p, "dock.npcs", "lamp", true);
+    assert!(prog.flags(&h.zone, p, "dock.npcs").contains("lamp"));
+    let scopes: Vec<String> = persist::with_db(&h.zone, |db| {
+        let mut q = db.prepare("SELECT scope FROM npc_progress")?;
+        q.query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()
+    })
+    .expect("persist")
+    .expect("read");
+    assert_eq!(scopes, vec!["arena:plain".to_owned()]);
+}
+
+#[test]
+fn players_see_the_new_track_when_their_arena_changes_pack() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("lamp-pilot", true, "rpg1");
+    h.give(p, 150);
+    h.got(p);
+    std::fs::write(
+        h.dir.0.join("arenas/rpg/arena.conf"),
+        arena_conf("packs/quay.npcs"),
+    )
+    .expect("write");
+    arenaman::reload_config(&mut h.zone);
+    h.tick(1);
+    let shown = h.progress(p);
+    assert_eq!(
+        shown,
+        vec![Progress {
+            track: b"quay.npcs".to_vec(),
+            ..shown_at(1, 0, 100)
+        }]
+    );
+    // the same pack again is not news
+    arenaman::reload_config(&mut h.zone);
+    h.tick(1);
+    assert_eq!(h.progress(p), vec![]);
+}
+
+fn shown_at(level: u8, xp: u32, xp_next: u32) -> Progress {
+    shown(level, xp, xp_next, 0, Reason::None, false)
+}
+
+#[test]
+fn loot_shows_at_most_eight_rows_with_the_experience_last() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("lamp-pilot", true, "rpg1");
+    let points = h.points(p);
+    h.got(p);
+    h.kill(p, "hoard");
+    // all nine are paid; seven show, and the experience
+    assert_eq!(h.points(p), points + 45);
+    let loot = h.loot(p);
+    assert_eq!(loot.len(), 1, "{loot:?}");
+    let amounts: Vec<(LootKind, u32)> = loot[0].rows.iter().map(|r| (r.kind, r.amount)).collect();
+    let mut want: Vec<(LootKind, u32)> = (1..=7).map(|n| (LootKind::Points, n)).collect();
+    want.push((LootKind::Xp, 5));
+    assert_eq!(amounts, want);
+}
+
+#[test]
+fn experience_the_store_refuses_is_not_shown_as_loot() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("dock-pilot", false, "rpg1");
+    h.give(p, 1);
+    // the stored record is made unreadable, so nothing is kept for it
+    persist::with_db(&h.zone, |db| {
+        db.execute_batch("UPDATE npc_progress SET data = 'not json'")
+    })
+    .expect("persist")
+    .expect("updated");
+    let mut h = h.restart();
+    let p = h.join("dock-pilot", false, "rpg1");
+    h.got(p);
+    h.kill(p, "cache");
+    let said = h.chats(p);
+    assert!(
+        said.contains(&"Cache: 30 points, 25 credits, 2 lamp_oil.".to_owned()),
+        "{said:?}"
+    );
+}
+
+/// Counts the kill experience it is given.
+#[derive(Default)]
+struct Counting(std::sync::Mutex<Vec<i64>>);
+
+impl Progression for Counting {
+    fn level(&self, _zone: &Zone, _player: PlayerId) -> i64 {
+        1
+    }
+    fn give_xp(&self, _zone: &mut Zone, _player: PlayerId, amount: i64, _reason: &str) {
+        self.0.lock().expect("lock").push(amount);
+    }
+    fn flags(
+        &self,
+        _zone: &Zone,
+        _player: PlayerId,
+        _pack: &str,
+    ) -> std::collections::BTreeSet<String> {
+        Default::default()
+    }
+    fn set_flag(&self, _zone: &mut Zone, _player: PlayerId, _pack: &str, _flag: &str, _on: bool) {}
+}
+
+#[test]
+fn a_progression_provided_after_the_layer_gets_the_kill_experience() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("lamp-pilot", true, "rpg1");
+    let other = std::sync::Arc::new(Counting::default());
+    h.zone.reg.provide::<dyn Progression>(
+        oss_server::registry::Owner(977),
+        oss_server::registry::Scope::Global,
+        other.clone() as std::sync::Arc<dyn Progression>,
+    );
+    h.got(p);
+    h.kill(p, "drone");
+    assert_eq!(*other.0.lock().expect("lock"), vec![60]);
+    // the layer kept none of it
+    let rows: i64 = persist::with_db(&h.zone, |db| {
+        db.query_row("SELECT COUNT(*) FROM npc_progress", [], |r| r.get(0))
+    })
+    .expect("persist")
+    .expect("counted");
+    assert_eq!(rows, 0);
+    assert_eq!(h.progress(p), vec![]);
 }
