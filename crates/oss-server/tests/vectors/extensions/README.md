@@ -243,7 +243,8 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `tests/zonelink_features_vectors.rs` runs them and checks the case count;
   `tests/zonelink_zone_packs.rs` covers the stores at start, a new arena, a
   pack off the list and a rollback.
-  `zone-packs-preview-bad` expects `stage` and `rolled_back` on a preview's
-  error, which the spec gives only ops that change features: the runner holds
-  it as an expected failure (`PENDING`), checked against the spec's answer,
-  until subspace-foundation/subspace-extensions#260 is fixed and vendored.
+  `zone-packs.json` itself was copied again at commit
+  `5217c73194414a5831e39fa85587e243ce4e6ad7`, zone-link 0.23.2: its two
+  failure cases (0.23.1) set `write_fails`, which the runner models through
+  the features store's `WriteCheckSource`, and `zone-packs-preview-bad` no
+  longer expects `stage` and `rolled_back` on a preview's error (0.23.2).

@@ -24,7 +24,7 @@ use oss_server::modules::core as core_mod;
 use oss_server::modules::features::ops::{self as fops, Bundle, Install, OpError, Scope, Who};
 use oss_server::modules::features::{
     LoadCheck, LoadCheckSource, ModuleState, ModuleStatus, NativeCapabilities, ServerApi,
-    StatusSource, bundle, store,
+    StatusSource, WriteCheck, WriteCheckSource, bundle, store,
 };
 use oss_server::modules::zonelink::features::allowed;
 use oss_server::modules::zonelink::fetch::{Fetch, FetchError, Fetching};
@@ -457,6 +457,31 @@ impl ModuleStatus for Status {
     }
 }
 
+/// `write_fails` (zone pack ops): the first store write fails. With
+/// `rollback_fails`, the records file then becomes something the rollback
+/// can't read, as for the feature ops: the files go back, and it fails.
+struct Writes {
+    model: Arc<Model>,
+    write_fails: bool,
+    records: PathBuf,
+    failed: AtomicBool,
+}
+
+impl WriteCheck for Writes {
+    fn check(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let store = path.extension().is_some_and(|e| e == "settings");
+        if !(self.write_fails && store) || self.failed.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        // put back by `finish`, as the feature ops' sabotage is
+        if self.model.rollback_fails && !self.model.sabotaged.swap(true, Ordering::SeqCst) {
+            let _ = std::fs::remove_file(&self.records);
+            std::fs::create_dir_all(self.records.join("in-the-way"))?;
+        }
+        Err(std::io::Error::other("the case's store write fails"))
+    }
+}
+
 struct Loads(Arc<Model>);
 
 impl LoadCheck for Loads {
@@ -817,6 +842,13 @@ fn run(c: &Value) -> Value {
     z.res
         .insert(LoadCheckSource(Arc::new(Loads(model.clone()))));
     z.res.insert(LogSource(Arc::new(Logs(model.clone()))));
+    let records = fops::paths(z).records();
+    z.res.insert(WriteCheckSource(Arc::new(Writes {
+        model: model.clone(),
+        write_fails: i["write_fails"].as_bool().unwrap_or(false),
+        records,
+        failed: AtomicBool::new(false),
+    })));
     let net: BTreeMap<String, Value> = i["fetch"]
         .as_object()
         .into_iter()
@@ -1301,34 +1333,8 @@ fn look_vectors() {
 /// zone-link 0.23.0, Zone packs.
 #[test]
 fn zone_packs_vectors() {
-    run_all(load("zone-packs"), 29);
+    run_all(load("zone-packs"), 31);
 }
-
-/// A vector that contradicts its spec, pending a fix upstream: the issue,
-/// and what the spec says the case gives in place of the vector's `want`.
-/// The case must still differ from the vector as vendored (so this entry
-/// goes when the fixed vector is vendored) and give exactly the spec's
-/// answer.
-struct Pending {
-    id: &'static str,
-    issue: &'static str,
-    spec: fn(&mut Value),
-}
-
-const PENDING: &[Pending] = &[Pending {
-    // a preview does not change features, so its error has neither
-    // `stage` nor `rolled_back` (zone-link 0.23.0, Feature operations)
-    id: "zone-packs-preview-bad",
-    issue: "subspace-foundation/subspace-extensions#260",
-    spec: |want| {
-        for f in want["frames"].as_array_mut().into_iter().flatten() {
-            if let Some(e) = f.get_mut("error").and_then(Value::as_object_mut) {
-                e.remove("stage");
-                e.remove("rolled_back");
-            }
-        }
-    },
-}];
 
 fn run_all(cases: Vec<Value>, count: usize) {
     assert_eq!(cases.len(), count);
@@ -1339,17 +1345,8 @@ fn run_all(cases: Vec<Value>, count: usize) {
         if only.as_ref().is_some_and(|o| *o != id) {
             continue;
         }
-        let mut want = wanted(c);
+        let want = wanted(c);
         let got = std::panic::catch_unwind(|| run(c));
-        if let Some(p) = PENDING.iter().find(|p| p.id == id) {
-            assert!(
-                got.as_ref().is_ok_and(|g| *g != want),
-                "{id} now passes as vendored: {} is fixed, so take it off PENDING",
-                p.issue
-            );
-            eprintln!("expected failure {id}: pending {}", p.issue);
-            (p.spec)(&mut want);
-        }
         match got {
             Ok(g) if g == want => {}
             Ok(g) => {

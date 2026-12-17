@@ -3151,8 +3151,21 @@ fn from_hex(s: &str) -> std::io::Result<Vec<u8>> {
         .collect()
 }
 
-fn write_all(writes: &[(PathBuf, Option<Vec<u8>>)]) -> std::io::Result<()> {
+/// The zone's write check, if any ([`super::WriteCheckSource`]).
+fn write_check(zone: &Zone) -> Option<Arc<dyn super::WriteCheck>> {
+    zone.res
+        .get::<super::WriteCheckSource>()
+        .map(|w| w.0.clone())
+}
+
+fn write_all(
+    writes: &[(PathBuf, Option<Vec<u8>>)],
+    check: &Option<Arc<dyn super::WriteCheck>>,
+) -> std::io::Result<()> {
     for (path, bytes) in writes {
+        if let Some(c) = check {
+            c.check(path)?;
+        }
         match bytes {
             Some(b) => store::write_durably(path, b)?,
             None => store::remove_durably(path)?,
@@ -3242,7 +3255,7 @@ fn apply(zone: &mut Zone, p: Paths, mut tx: Tx, plan: Plan, finish: Done<()>) {
         for (m, from) in &plan.live {
             store::set_live(&p.live(m), from.as_deref())?;
         }
-        write_all(&writes)
+        write_all(&writes, &write_check(zone))
     })();
     sync_grants(zone, &plan.records);
     arenaman::reload_config(zone);
