@@ -2,9 +2,9 @@
 //! follows its health, phase and enrage clock; its phase banners show; hits
 //! go to the shooter and telegraphs to the players near; the unit goes when
 //! the NPC dies, is despawned, or its world is dropped; a blocked hit engages
-//! no one; `?npc status` shows
-//! the encounter's state; and a classic client is sent none of it. Every
-//! name, pack and map here is invented for the test.
+//! no one; `?npc status` shows the encounter's state; and a classic client
+//! is sent none of it. Every name, pack and map here is invented for the
+//! test.
 
 use std::path::PathBuf;
 use std::sync::LazyLock;
