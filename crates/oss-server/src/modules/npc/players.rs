@@ -319,13 +319,13 @@ fn speed(v: i64) -> i16 {
     v.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16
 }
 
-/// A position packet of one of the NPC's fakes at `at`, with `status` bits,
+/// A position packet of one of the NPC's fakes at `at`, for `pid`,
 /// rotation `rot` and velocity `v`.
 fn packet(
     zone: &Zone,
     f: &NpcFakes,
     at: (i64, i64),
-    status_bits: u8,
+    pid: PlayerId,
     rot: i8,
     v: (i64, i64),
 ) -> C2SPosition {
@@ -335,10 +335,14 @@ fn packet(
         time: zone.now().wire(),
         x_speed: speed(v.0),
         y_speed: speed(v.1),
-        status: status_bits,
+        status: if pid == f.body { 0 } else { HIDDEN },
         x: px(at.0),
         y: px(at.1),
-        bounty: if f.hp_bounty { energy as u16 } else { 0 },
+        bounty: if pid == f.body && f.hp_bounty {
+            energy as u16
+        } else {
+            0
+        },
         energy,
         extra: Some(ExtraPositionData {
             energy: energy as u16,
@@ -383,7 +387,7 @@ pub fn send_position(
         (vx, vy) = (dx * 1000 / dt, dy * 1000 / dt);
     }
     f.last = Some((x, y, t));
-    let body = packet(zone, f, (x, y), 0, f.rotation, (vx, vy));
+    let body = packet(zone, f, (x, y), f.body, f.rotation, (vx, vy));
     super::super::game::fake_position(zone, f.body, &body);
     for e in &f.emitters {
         let at = e.at((x, y));
@@ -393,7 +397,7 @@ pub fn send_position(
         } else {
             (0, (0, 0))
         };
-        let pkt = packet(zone, f, at, HIDDEN, rot, v);
+        let pkt = packet(zone, f, at, e.pid, rot, v);
         super::super::game::fake_position(zone, e.pid, &pkt);
     }
 }
@@ -442,17 +446,16 @@ pub fn fire(
     rot: i64,
     w: WireWeapon,
 ) {
-    let (pid, hidden) = match from.and_then(|id| f.emitters.iter_mut().find(|e| e.id == id)) {
+    let pid = match from.and_then(|id| f.emitters.iter_mut().find(|e| e.id == id)) {
         Some(e) => {
             if !e.part && e.fixed.is_none() {
                 e.fired_at = Some(at);
             }
-            (e.pid, true)
+            e.pid
         }
-        None => (f.body, false),
+        None => f.body,
     };
-    let status_bits = if hidden { HIDDEN } else { 0 };
-    let mut pkt = packet(zone, f, at, status_bits, rot.rem_euclid(40) as i8, (0, 0));
+    let mut pkt = packet(zone, f, at, pid, rot.rem_euclid(40) as i8, (0, 0));
     pkt.weapon.set_kind(w.kind);
     pkt.weapon.set_level(w.level);
     pkt.weapon.set_alternate(w.alternate);
