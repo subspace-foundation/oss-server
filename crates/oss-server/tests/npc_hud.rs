@@ -127,6 +127,56 @@ states = [
 on = [ { from = "i", when = "aggro", to = "home" } ]
 "#;
 
+/// A lancer: in each phase it marks a long lane at its target from its
+/// running skill and a long circle from a background skill; it hard
+/// enrages 3 seconds after its aggro, and turns for home, a `return` state,
+/// below a fifth of its health.
+const LANCER: &str = r#"format = 1
+id = "lancer"
+name = "Lancer"
+attitude = "hostile"
+prominence = 3
+[stats]
+hp = 1000
+ship = 5
+[behaviour]
+initial = "i"
+aggro_radius = 400
+states = [
+  { id = "i", kind = "idle" },
+  { id = "home", kind = "return" },
+]
+on = [ { from = "i", when = "hp < 0.2", to = "home" } ]
+[enrage]
+hard_at = 3
+[[phase]]
+id = "one"
+until_hp = 0.5
+skills = ["lance"]
+background = ["glow"]
+[[phase]]
+id = "two"
+skills = ["lance"]
+background = ["glow"]
+[[skill]]
+id = "lance"
+cooldown_ms = 60000
+steps = [ { at_ms = 0, do = "telegraph", shape = "lane", target = "top_threat", size = 600, ms = 5000 } ]
+[[skill]]
+id = "glow"
+cooldown_ms = 60000
+steps = [ { at_ms = 0, do = "telegraph", shape = "circle", size = 150, ms = 5000 } ]
+"#;
+
+/// The lancer with an encounter on the yard, which resets a second after
+/// the last player leaves it.
+fn warlancer() -> String {
+    LANCER
+        .replace("\"lancer\"", "\"warlancer\"")
+        .replace("\"Lancer\"", "\"War Lancer\"")
+        + "[encounter]\ntrigger = \"yard\"\nreset_after = 1\n"
+}
+
 /// A quiet trader: no fight, no phases, a shop marker.
 const TRADER: &str = r#"format = 1
 id = "trader"
@@ -209,6 +259,14 @@ fn zone(spawns: &str) -> TempDir {
         (
             "packs/yard.npcs/server/npcs/skitter.npc.toml".into(),
             SKITTER.as_bytes().to_vec(),
+        ),
+        (
+            "packs/yard.npcs/server/npcs/lancer.npc.toml".into(),
+            LANCER.as_bytes().to_vec(),
+        ),
+        (
+            "packs/yard.npcs/server/npcs/warlancer.npc.toml".into(),
+            warlancer().into_bytes(),
         ),
         (
             "packs/yard.npcs/server/npcs/trader.npc.toml".into(),
@@ -853,4 +911,171 @@ fn an_npc_killed_before_its_unit_is_first_set_keeps_its_full_health() {
         "{:?}",
         s.units
     );
+}
+
+const BY_LANCER: (i16, i16) = (8192, 8392);
+
+/// Joins Ann beside a lancer at (8192, 8192), which aggroes and marks its
+/// lane and glow. Returns Ann, and the ids of the lane and the glow.
+fn marked(h: &mut H) -> (PlayerId, u8, u8) {
+    let ann = h.join("Ann", true, BY_LANCER);
+    h.run(&[(ann, BY_LANCER)], 30);
+    let s = h.seen(ann);
+    let id = |shape| {
+        s.telegraphs
+            .iter()
+            .find_map(|(id, t)| t.filter(|t| t.shape == shape).map(|_| *id))
+            .unwrap_or_else(|| panic!("a {shape:?}: {:?}", s.telegraphs))
+    };
+    (ann, id(Shape::Lane), id(Shape::Circle))
+}
+
+/// The ids `p` was sent cancels of since the last look.
+fn cancels(h: &mut H, p: PlayerId) -> Vec<u8> {
+    h.seen(p)
+        .telegraphs
+        .iter()
+        .filter(|(_, t)| t.is_none())
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+#[test]
+fn a_dead_npc_s_telegraphs_are_cancelled_while_they_show() {
+    let mut h = H::new("Spawn1 = lancer 8192 8192\n");
+    let (ann, lane, glow) = marked(&mut h);
+    h.hit(0, ann, None, 5000);
+    h.run(&[(ann, BY_LANCER)], 5);
+    let mut got = cancels(&mut h, ann);
+    got.sort_unstable();
+    let mut want = vec![lane, glow];
+    want.sort_unstable();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn a_telegraph_that_has_run_out_is_not_cancelled() {
+    let mut h = H::new("Spawn1 = colossus 8192 8192\n");
+    let ann = h.join("Ann", true, IN_YARD);
+    h.run(&[(ann, IN_YARD)], 60);
+    assert!(h.seen(ann).telegraphs.iter().any(|(_, t)| t.is_some()));
+    // the slam's 500 ms are over, and its next is 3 s off
+    h.run(&[(ann, IN_YARD)], 100);
+    h.seen(ann);
+    h.hit(0, ann, None, 20000);
+    h.run(&[(ann, IN_YARD)], 5);
+    assert_eq!(cancels(&mut h, ann), Vec::<u8>::new());
+}
+
+#[test]
+fn a_despawn_a_dropped_world_or_a_reset_cancels_them() {
+    let mut h = H::new("Spawn1 = lancer 8192 8192\n");
+    let (ann, lane, glow) = marked(&mut h);
+    let mut got: Vec<u8> = h
+        .command_seen(ann, "?npc despawn 0")
+        .telegraphs
+        .iter()
+        .filter(|(_, t)| t.is_none())
+        .map(|(id, _)| *id)
+        .collect();
+    got.sort_unstable();
+    assert_eq!(
+        got,
+        {
+            let mut w = vec![lane, glow];
+            w.sort_unstable();
+            w
+        },
+        "despawned"
+    );
+
+    let mut h = H::new("Spawn1 = lancer 8192 8192\n");
+    let (ann, lane, glow) = marked(&mut h);
+    let a = h.arena();
+    let mut npcs = npc::take(&h.zone).expect("loaded");
+    let mut st = npcs.arenas.remove(&a).expect("a world");
+    world::end_all(&mut h.zone, &mut st);
+    npc::put(&mut h.zone, npcs);
+    h.tick(1);
+    let mut got = cancels(&mut h, ann);
+    got.sort_unstable();
+    assert_eq!(
+        got,
+        {
+            let mut w = vec![lane, glow];
+            w.sort_unstable();
+            w
+        },
+        "dropped"
+    );
+
+    let mut h = H::new("Spawn1 = lancer 8192 8192\n");
+    let (ann, lane, glow) = marked(&mut h);
+    let mut got: Vec<u8> = h
+        .command_seen(ann, "?npc reset 0")
+        .telegraphs
+        .iter()
+        .filter(|(_, t)| t.is_none())
+        .map(|(id, _)| *id)
+        .collect();
+    got.extend(cancels(&mut h, ann));
+    got.sort_unstable();
+    assert_eq!(
+        got,
+        {
+            let mut w = vec![lane, glow];
+            w.sort_unstable();
+            w
+        },
+        "reset"
+    );
+}
+
+#[test]
+fn a_phase_change_or_hard_enrage_cancels_only_the_running_skill_s() {
+    let mut h = H::new("Spawn1 = lancer 8192 8192\n");
+    let (ann, lane, _glow) = marked(&mut h);
+    h.hit(0, ann, None, 600);
+    h.run(&[(ann, BY_LANCER)], 5);
+    assert_eq!(
+        cancels(&mut h, ann),
+        vec![lane],
+        "phase two: the glow goes on"
+    );
+
+    let mut h = H::new("Spawn1 = lancer 8192 8192\n");
+    let (ann, lane, _glow) = marked(&mut h);
+    // hard enrage 3 s after the aggro
+    h.run(&[(ann, BY_LANCER)], 300);
+    assert_eq!(
+        cancels(&mut h, ann),
+        vec![lane],
+        "hard enrage: the glow goes on"
+    );
+}
+
+#[test]
+fn a_return_state_or_an_encounter_reset_cancels_them_all() {
+    let mut h = H::new("Spawn1 = lancer 8192 8192\n");
+    let (ann, lane, glow) = marked(&mut h);
+    // below a fifth: phase two stops the lane, the return stops the glow
+    h.hit(0, ann, None, 850);
+    h.run(&[(ann, BY_LANCER)], 5);
+    let mut got = cancels(&mut h, ann);
+    got.sort_unstable();
+    let mut want = vec![lane, glow];
+    want.sort_unstable();
+    assert_eq!(got, want, "return");
+
+    let mut h = H::new("Spawn1 = warlancer 8192 8192\n");
+    let (ann, lane, glow) = marked(&mut h);
+    h.move_to(ann, FAR.0, FAR.1);
+    // out of the yard for its 1 s reset_after, well inside the 5 s marks;
+    // Ann is far, but a cancel goes to every holder
+    h.run(&[(ann, FAR)], 150);
+    let mut got = cancels(&mut h, ann);
+    got.sort_unstable();
+    let mut want = vec![lane, glow];
+    want.sort_unstable();
+    assert_eq!(got, want, "encounter reset");
 }

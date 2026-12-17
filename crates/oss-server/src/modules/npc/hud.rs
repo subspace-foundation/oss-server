@@ -6,7 +6,8 @@
 //!   `attitude`, `prominence`, `marker` and `elite`, its number of phases,
 //!   and a notch on the health bar at each phase's `until_hp` but the
 //!   last's, which never ends a phase (a setting reference counts as its
-//!   default, as the arena gives the world no settings). From the engine's
+//!   default until the world is given the arena's settings, #380). From the
+//!   engine's
 //!   events: its health, phase, shield, enrage and the seconds to the next
 //!   enrage stage (counted from the engage), its engaged players and its
 //!   target. Its engaged players are its encounter's, and its threat table
@@ -26,8 +27,14 @@
 //!   damage that is not `blocked` sends nothing, as the message cannot carry
 //!   it.
 //! - **Telegraphs.** Each `telegraph` event goes to the holders near its
-//!   origin as a `HUD_TELEGRAPH`, one per arm, each with the arena's next of
-//!   [`hud::MAX_TELEGRAPHS`] ids, so an attack replaces the oldest still shown.
+//!   origin as a `HUD_TELEGRAPH`, one per arm (at most [`MAX_ARMS`]), each
+//!   with the arena's next of [`hud::MAX_TELEGRAPHS`] ids, so an attack
+//!   replaces the oldest still shown. A telegraph warns of an attack its
+//!   skill will land, so it is cancelled, while it still shows, when the
+//!   engine stops that skill: every telegraph of the NPC when it dies, is
+//!   despawned, resets, enters a `return` state or its world is dropped, and
+//!   those of its running skill (not a phase's `background` skills, which
+//!   go on) when it enters a phase or its hard enrage.
 //! - **Banners.** A boss (prominence 4) shows its name as a `boss` banner when
 //!   its encounter engages, and every NPC its phase's `banner` text when it
 //!   enters the phase; `say` to `banner` is an `info` banner. Each shows for
@@ -51,6 +58,10 @@ use super::world::ArenaNpcs;
 
 /// How long an NPC's banner shows, in milliseconds.
 pub const BANNER_MS: u16 = 3000;
+
+/// The most arms one telegraph has, as a step's `arms` allows: an event
+/// with more sends only these.
+pub const MAX_ARMS: usize = 8;
 
 /// How often units are set again, in ticks: the host sends them every
 /// 100 ms, so changes between are folded into one.
@@ -85,6 +96,9 @@ pub struct HudDef {
     pub parts: Vec<String>,
     /// Its states of kind `return`: entering one drops its threat.
     pub returns: BTreeSet<String>,
+    /// The skills its phases run in the `background`, which go on through
+    /// a phase change and a hard enrage.
+    pub background: BTreeSet<String>,
 }
 
 /// A number, or a setting reference's `default` (which stands for it until
@@ -160,6 +174,12 @@ pub fn defs(files: &BTreeMap<String, String>) -> BTreeMap<String, HudDef> {
                     .flatten()
                     .filter_map(|p| Some(p.get("id")?.as_str()?.to_owned()))
                     .collect(),
+                background: phases
+                    .iter()
+                    .filter_map(|p| p.get("background").and_then(toml::Value::as_array))
+                    .flatten()
+                    .filter_map(|k| Some(k.as_str()?.to_owned()))
+                    .collect(),
                 returns: t
                     .get("behaviour")
                     .and_then(|b| b.get("states"))
@@ -227,6 +247,16 @@ pub struct ArenaHud {
     /// while the engine keeps the NPC to respawn.
     encounters: BTreeMap<usize, &'static str>,
     next_telegraph: u8,
+    /// The telegraph each id shows, while it shows.
+    live: [Option<Live>; hud::MAX_TELEGRAPHS as usize],
+}
+
+/// A telegraph still shown: whose, from which skill, and the tick it ends.
+#[derive(Debug, Clone)]
+struct Live {
+    npc: usize,
+    skill: String,
+    until: i64,
 }
 
 impl ArenaHud {
@@ -238,6 +268,7 @@ impl ArenaHud {
             views: BTreeMap::new(),
             encounters: BTreeMap::new(),
             next_telegraph: 0,
+            live: Default::default(),
         }
     }
 
@@ -340,7 +371,8 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
         }
         "state" => {
             // entering a `return` state drops its threat and target, with no
-            // event of their own; an encounter keeps its players
+            // event of their own, and stops its skills; an encounter keeps
+            // its players
             let Some(v) = st.hud.views.get_mut(&n) else {
                 return;
             };
@@ -354,12 +386,14 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
                 v.threat.clear();
                 v.target = None;
                 v.dirty = true;
+                cancel(zone, arena, st, n, tick, Stopped::All);
             }
         }
         "reset" => {
             if let Some(v) = st.hud.views.get_mut(&n) {
                 v.reset();
             }
+            cancel(zone, arena, st, n, tick, Stopped::All);
         }
         "encounter" => {
             let state = match ev.get("state").as_str() {
@@ -377,6 +411,8 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
                 // the engine resets it, with no `reset` event of its own,
                 // and makes it `idle`
                 v.reset();
+                cancel(zone, arena, st, n, tick, Stopped::All);
+                return;
             }
             if state == "engaged" {
                 v.engaged_at = Some(tick);
@@ -400,6 +436,7 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
             };
             v.phase = ev.get("phase").as_int().map_or(0, |k| k.clamp(0, 8) as u8);
             v.dirty = true;
+            cancel(zone, arena, st, n, tick, Stopped::Running);
             banner(
                 zone,
                 arena,
@@ -414,10 +451,14 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
             }
         }
         "enrage" => {
+            let hard = ev.get("stage").as_str() == Some("hard");
             if let Some(v) = st.hud.views.get_mut(&n) {
                 v.enraged = true;
-                v.hard |= ev.get("stage").as_str() == Some("hard");
+                v.hard |= hard;
                 v.dirty = true;
+            }
+            if hard {
+                cancel(zone, arena, st, n, tick, Stopped::Running);
             }
         }
         "aggro" | "target" => {
@@ -442,6 +483,7 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
                 v.defeated = true;
                 v.dirty = true;
             }
+            cancel(zone, arena, st, n, tick, Stopped::All);
         }
         "telegraph" => telegraph(zone, arena, st, n, ev),
         "say" if ev.get("to").as_str() == Some("banner") => {
@@ -491,21 +533,28 @@ fn int_in(v: &Value, lo: i64, hi: i64) -> u16 {
     v.as_int().unwrap_or(0).clamp(lo, hi) as u16
 }
 
-fn telegraph(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, ev: &Event) {
-    let Some(shape) = ev.get("shape").as_str().and_then(Shape::parse) else {
-        return;
-    };
-    let rots: Vec<u8> = match ev.get("rot") {
+/// A telegraph's rotations, one for each arm: at most [`MAX_ARMS`], each
+/// in 40ths of a turn.
+fn rotations(rot: &Value) -> Vec<u8> {
+    match rot {
         Value::List(l) => l
             .iter()
             .filter_map(Value::as_int)
+            .take(MAX_ARMS)
             .map(|r| r.rem_euclid(40) as u8)
             .collect(),
         v => v
             .as_int()
             .map(|r| vec![r.rem_euclid(40) as u8])
             .unwrap_or_default(),
+    }
+}
+
+fn telegraph(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, ev: &Event) {
+    let Some(shape) = ev.get("shape").as_str().and_then(Shape::parse) else {
+        return;
     };
+    let rots = rotations(ev.get("rot"));
     for rotation in rots {
         let t = Telegraph {
             shape,
@@ -521,8 +570,66 @@ fn telegraph(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, ev: 
         };
         let id = st.hud.next_telegraph;
         match hud::telegraph(zone, arena, id, Some(&t)) {
-            Ok(()) => st.hud.next_telegraph = (id + 1) % hud::MAX_TELEGRAPHS,
+            Ok(()) => {
+                st.hud.next_telegraph = (id + 1) % hud::MAX_TELEGRAPHS;
+                // shown from now, `ms` filling then `hold_ms` held, in ticks
+                // rounded up
+                let ms = i64::from(t.ms) + i64::from(t.hold_ms);
+                st.hud.live[usize::from(id)] = Some(Live {
+                    npc: n,
+                    skill: ev.get("skill").as_str().unwrap_or("").to_owned(),
+                    until: ev.tick + (ms + 9) / 10,
+                });
+            }
             Err(e) => tracing::debug!(target: "npc", npc = n, "telegraph not sent: {e:?}"),
+        }
+    }
+}
+
+/// Which of an NPC's skills the engine stopped.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stopped {
+    /// All of them.
+    All,
+    /// The one running, not its phases' background skills.
+    Running,
+}
+
+/// Cancels NPC `n`'s telegraphs still shown at `tick` whose skill the
+/// engine `stopped`.
+fn cancel(
+    zone: &mut Zone,
+    arena: ArenaId,
+    st: &mut ArenaNpcs,
+    n: usize,
+    tick: i64,
+    stopped: Stopped,
+) {
+    let background = st
+        .hud
+        .views
+        .get(&n)
+        .and_then(|v| st.hud.defs.get(&v.id))
+        .map(|d| &d.background);
+    let mut ids = Vec::new();
+    for (id, slot) in st.hud.live.iter_mut().enumerate() {
+        let Some(l) = slot else { continue };
+        if l.npc != n {
+            continue;
+        }
+        if l.until <= tick {
+            *slot = None;
+            continue;
+        }
+        if stopped == Stopped::Running && background.is_some_and(|b| b.contains(&l.skill)) {
+            continue;
+        }
+        *slot = None;
+        ids.extend(u8::try_from(id).ok());
+    }
+    for id in ids {
+        if let Err(e) = hud::telegraph(zone, arena, id, None) {
+            tracing::debug!(target: "npc", npc = n, "telegraph cancel not sent: {e:?}");
         }
     }
 }
@@ -651,8 +758,11 @@ pub fn refresh(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs) {
 }
 
 /// NPC `n` is gone without a death (despawned, or its world dropped): its
-/// unit goes at the host's next send, with no `defeated` wait.
+/// unit goes at the host's next send, with no `defeated` wait, and its
+/// telegraphs still shown are cancelled.
 pub fn gone(zone: &mut Zone, st: &mut ArenaNpcs, n: usize) {
+    let (arena, now) = (st.hud.arena, st.t);
+    cancel(zone, arena, st, n, now, Stopped::All);
     st.hud.views.remove(&n);
     st.hud.encounters.remove(&n);
     if let Some(id) = dialogue::unit_of(n) {
@@ -663,8 +773,23 @@ pub fn gone(zone: &mut Zone, st: &mut ArenaNpcs, n: usize) {
 /// Every NPC of the world is gone.
 pub fn gone_all(zone: &mut Zone, st: &mut ArenaNpcs) {
     st.hud.encounters.clear();
-    let all: Vec<usize> = st.hud.views.keys().copied().collect();
+    let mut all: BTreeSet<usize> = st.hud.views.keys().copied().collect();
+    // and any NPC with a telegraph recorded, without a view
+    all.extend(st.hud.live.iter().flatten().map(|l| l.npc));
     for n in all {
         gone(zone, st, n);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_telegraph_has_at_most_max_arms_rotations() {
+        let many = Value::List((0..12).map(Value::Int).collect());
+        assert_eq!(rotations(&many), (0..8).collect::<Vec<u8>>());
+        assert_eq!(rotations(&Value::Int(-1)), vec![39]);
+        assert_eq!(rotations(&Value::Null), Vec::<u8>::new());
     }
 }
