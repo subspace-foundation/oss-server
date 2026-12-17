@@ -8,7 +8,8 @@
 //! them, `emit` fires from them, `death` sends its kill and ends them, and
 //! `say`, `bark` and `encounter` send their messages ([`outputs`]), at most
 //! [`dialogue::BARKS_PER_SECOND`] barks a second; dialogue's events go to
-//! [`dialogue`]. A world
+//! [`dialogue`]. Every event about an NPC also goes to [`hud`], which sets
+//! its HUD unit once the tick's events are done. A world
 //! with no NPC for [`TEARDOWN_TICKS`] is dropped.
 //!
 //! [`outputs`]: super::outputs
@@ -27,6 +28,7 @@ use crate::zone::Zone;
 
 use super::combat::{Tap, Target};
 use super::dialogue;
+use super::hud;
 use super::limits::{self, Limits, TEARDOWN_TICKS};
 use super::outputs::{self, EmitCounts};
 use super::players::{self, NpcDef, NpcFakes};
@@ -59,6 +61,8 @@ pub struct ArenaNpcs {
     pub tap: Option<Tap>,
     /// What dialogue needs of each NPC, by id.
     pub talk: BTreeMap<String, dialogue::Talker>,
+    /// The NPCs on the game HUD.
+    pub hud: hud::ArenaHud,
 }
 
 impl ArenaNpcs {
@@ -217,6 +221,7 @@ pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
     Ok(ArenaNpcs {
         defs: players::read_defs(&pack.files),
         talk: dialogue::talkers(&pack.files),
+        hud: hud::ArenaHud::new(arena, hud::defs(&pack.files)),
         world,
         packs,
         fakes: BTreeMap::new(),
@@ -316,6 +321,9 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
             ev.get("y").as_int().unwrap_or(0),
         );
         let hp = ev.get("hp").as_int();
+        if let Some(n) = npc {
+            hud::on_event(zone, arena, st, n, &ev);
+        }
         match (ev.ev, npc) {
             ("spawn", Some(n)) => on_spawn(
                 zone,
@@ -379,6 +387,7 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
             _ => {}
         }
     }
+    hud::refresh(zone, arena, st);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -400,12 +409,15 @@ fn on_spawn(
     st.damage.remove(&n);
     st.at.remove(&n);
     let Some(def) = id.and_then(|id| st.defs.get(id)).cloned() else {
+        // no body to show
+        hud::gone(zone, st, n);
         return;
     };
     let room = st.limits.max_npc_fake as usize;
     if fakes_elsewhere + st.fake_count() + def.fakes() > room {
         tracing::warn!(target: "npc", npc = n, id = id.unwrap_or(""), "MaxNpcFake reached; NPC removed");
         st.world.despawn(n);
+        hud::gone(zone, st, n);
         return;
     }
     let hp = hp.unwrap_or(1);
@@ -420,6 +432,7 @@ fn on_spawn(
         None => {
             tracing::warn!(target: "npc", npc = n, "no free player slot; NPC removed");
             st.world.despawn(n);
+            hud::gone(zone, st, n);
         }
     }
 }
@@ -427,6 +440,7 @@ fn on_spawn(
 /// Removes NPC `n` now, without a death.
 pub fn despawn(zone: &mut Zone, st: &mut ArenaNpcs, n: usize) {
     st.world.despawn(n);
+    hud::gone(zone, st, n);
     st.at.remove(&n);
     if let Some(f) = st.fakes.remove(&n) {
         dialogue::npc_gone(zone, f.body);
@@ -436,6 +450,7 @@ pub fn despawn(zone: &mut Zone, st: &mut ArenaNpcs, n: usize) {
 
 /// Ends every fake player of the arena's NPCs.
 pub fn end_all(zone: &mut Zone, st: &mut ArenaNpcs) {
+    hud::gone_all(zone, st);
     for (_, f) in std::mem::take(&mut st.fakes) {
         dialogue::npc_gone(zone, f.body);
         players::end(zone, &f);

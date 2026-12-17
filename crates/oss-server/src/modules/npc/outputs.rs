@@ -15,8 +15,8 @@
 //! - **Messages:** `say` to `arena`, and an encounter's `announce` text, go
 //!   to everyone in the arena with [`MESSAGE_SOUND`]. `say` to `local` goes
 //!   to the players within [`LOCAL_PX`] of the NPC, and a bark to the
-//!   players the engine names, without a sound. `say` to `banner` is the
-//!   HUD's, which comes later.
+//!   players the engine names, without a sound. `say` to `banner` is a
+//!   HUD banner ([`super::hud`]).
 
 use std::collections::BTreeMap;
 
