@@ -412,6 +412,15 @@ fn configure_pack(
     pack: &str,
     settings: &[(&str, &str)],
 ) -> Result<(Vec<Change>, serde_json::Value), OpError> {
+    let s: Vec<(&str, Option<&str>)> = settings.iter().map(|(k, v)| (*k, Some(*v))).collect();
+    configure_pack_opt(h, pack, &s)
+}
+
+fn configure_pack_opt(
+    h: &mut H,
+    pack: &str,
+    settings: &[(&str, Option<&str>)],
+) -> Result<(Vec<Change>, serde_json::Value), OpError> {
     type Answer = Result<(Vec<Change>, serde_json::Value), OpError>;
     let slot: Arc<Mutex<Option<Answer>>> = Arc::default();
     let s2 = slot.clone();
@@ -423,7 +432,7 @@ fn configure_pack(
             target: "duel".into(),
             settings: settings
                 .iter()
-                .map(|(k, v)| (k.to_string(), Some(v.to_string())))
+                .map(|(k, v)| (k.to_string(), v.map(str::to_owned)))
                 .collect(),
             preview: false,
         },
@@ -457,8 +466,17 @@ fn two_packs() -> TempDir {
 #[test]
 fn a_damaged_store_fails_the_op_that_must_write_it_and_no_other() {
     let dir = two_packs();
+    let race = dir.0.join("arenas/race/arena.conf");
+    std::fs::create_dir_all(race.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&race, "[Lua]\nModules =\n").expect("race");
     let mut h = H::new(&dir, &["extension", "packsettings", "features"]);
     let store_dir = packsettings::store_dir(&h.zone).expect("store dir");
+    // the same pack's store in another arena: duel's values don't reach it
+    let other = packsettings::settings_path(&store_dir, "race", PACK);
+    std::fs::write(&other, b"\xff not a store").expect("damage");
+    h.configure("duel", &[("look.credits", Some("hidden"))])
+        .expect("race's store is not this op's");
+    assert_eq!(std::fs::read(&other).expect("store"), b"\xff not a store");
     let file = packsettings::settings_path(&store_dir, "duel", PACK);
     std::fs::write(&file, b"\xff not a store").expect("damage");
     assert!(packsettings::read_file(&file).is_none(), "damaged");
@@ -504,15 +522,39 @@ fn the_targets_listed_are_the_arenas_that_read_each_file() {
 }
 
 #[test]
-fn a_kept_value_the_request_does_not_touch_is_not_checked_again() {
+fn a_kept_value_the_file_would_not_keep_is_refused_not_rewritten() {
     let dir = two_packs();
-    // written by hand, last line with no newline: reads as `GO\`
-    std::fs::write(
-        dir.0.join("arenas/duel/arena.conf"),
-        "[Look:example.look-hud]\nlook.capture_text = GO\\\\",
-    )
-    .expect("conf");
+    // written by hand, last line with no newline: reads as `GO\` only there
+    let hand = "[Look:example.look-hud]\nlook.capture_text = GO\\\\";
+    std::fs::write(dir.0.join("arenas/duel/arena.conf"), hand).expect("conf");
     let mut h = H::new(&dir, &["extension", "packsettings", "features"]);
-    configure_pack(&mut h, "example.look-hud", &[("look.banner", "neon")])
-        .expect("only banner is asked for");
+    // keys sorting before and after it: either rewrite would change it
+    for key in ["look.banner", "look.mode"] {
+        let value = if key == "look.mode" { "digits" } else { "neon" };
+        let e = configure_pack(&mut h, "example.look-hud", &[(key, value)])
+            .expect_err("the kept value can't be written again");
+        assert_eq!(
+            (e.code, e.stage),
+            ("bad_settings", Some("checking")),
+            "{e:?}"
+        );
+        let s = &e.detail.settings;
+        assert_eq!(s.len(), 1, "{s:?}");
+        assert_eq!(
+            (s[0].key.as_str(), s[0].problem),
+            ("look.capture_text", "invalid")
+        );
+        assert_eq!(read(&dir, "arenas/duel/arena.conf"), hand);
+    }
+    // removing it is how the operator gets past it
+    let e = configure_pack_opt(
+        &mut h,
+        "example.look-hud",
+        &[("look.capture_text", None), ("look.mode", Some("digits"))],
+    );
+    e.expect("removed and set");
+    assert_eq!(
+        read(&dir, "arenas/duel/arena.conf"),
+        "[Look:example.look-hud]\nlook.mode = digits\n"
+    );
 }
