@@ -453,7 +453,8 @@ pub fn staff_conf_warnings(zone: &mut Zone) -> Vec<String> {
                 warnings.push(format!(
                     "staff.conf [GroupPasswords] has a password for {g}: whoever types it \
                      (?grplogin) gets {g} with no record behind it; \
-                     remove the entry and give arenas owners with ?arenaowner"
+                     remove the entry and give arenas owners with ?arenaowner; \
+                     see docs/arenaown.md"
                 ));
             }
             continue;
@@ -483,8 +484,9 @@ pub fn staff_conf_warnings(zone: &mut Zone) -> Vec<String> {
             )
         };
         warnings.push(format!(
-            "staff.conf [{section}] puts a player in {g} outside the ownership book \
-             (a linked site doesn't show them as its owner): {fix}"
+            "staff.conf [{section}] puts a player in {g} with rights no record names \
+             (a linked site doesn't show them as its owner): {fix}; \
+             see docs/arenaown.md"
         ));
     }
     warnings.sort();
