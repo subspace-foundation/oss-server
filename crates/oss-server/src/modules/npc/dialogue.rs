@@ -1,2 +1,893 @@
-//! NPC dialogue: an empty place for the NPC system's issue 06, registered so that
-//! issue doesn't change shared files.
+//! NPC dialogue and chat: conversations in the game HUD's dialogue window,
+//! the same conversations over private messages for classic clients, and
+//! the arena's limit on barks (the npc page's "Dialogue at run time").
+//!
+//! **Starting a talk.** A player opens a conversation with an NPC in three
+//! ways:
+//!
+//! - a game HUD pack's `DIALOG_PICK` `open` for the NPC's unit (the HUD
+//!   shows NPC `n` as unit `n`, [`unit_of`]);
+//! - a private message to the NPC's body;
+//! - `?talk`, which picks the nearest NPC within its `talk_range` that is
+//!   alive, not hostile and has nodes.
+//!
+//! The engine decides whether the NPC answers: it must be alive, not
+//! hostile, have nodes, have the player within `talk_range` and not have
+//! them in its threat table (the two are not in combat). A refused open is
+//! answered with nothing; `?talk` says when no NPC is near enough.
+//!
+//! **Delivery.** Each node the engine sends goes to a player whose client
+//! reads `game_hud` 0.3.0 as a `HUD_DIALOG`, and the HUD host acts only on a
+//! pick of an enabled option of the node it last sent (or a close of it).
+//! Anyone else gets it as private messages from the NPC: the text, then
+//! each option numbered from 1 (a disabled one followed by its
+//! `else_text`), then how to answer, each message at most
+//! [`MAX_CLASSIC_MESSAGE`] bytes ([`split_message`]). A number in a private
+//! message to the NPC answers; `0` or `bye` closes; anything else starts the
+//! conversation again. The engine drops a pick of a node it doesn't hold or
+//! of a disabled option, so a stale or forged answer does nothing.
+//!
+//! **Conditions and actions.** Before each open and pick the world is given
+//! the player's state for the option conditions ([`PlayerData`]): their
+//! items (the zone's ledger, summed over their hulls; an item reference is
+//! the item's `Key` in the catalogue), their flags, and the standings,
+//! titles and quest states dialogue set this session. Their `level` is
+//! passed with their position every tick ([`level`]). The engine runs the
+//! option's action and logs it, and the module carries it out:
+//!
+//! - `set_flag` and `clear_flag`: the player's flags ([`Progression`]);
+//! - `give_item` and `take_item`: one ledger transaction, giving into the
+//!   current hull (the first for a spectator) up to what a hull holds, and
+//!   taking at most what the player has, from the current hull first;
+//! - `give_credits`: their money, with a `REWARD` notice;
+//! - `give_xp`: [`Progression::give_xp`], scaled by the world's `XpScale`;
+//! - `shop`: the zone's shop, as if they typed `?shop`, where the `items`
+//!   module runs and the arena's shop is on;
+//! - `signal`, `end`, `start_quest`, `standing`: the engine's own.
+//!
+//! **Progression.** Levels, experience and the lasting flags belong to the
+//! RPG layer, which provides [`Progression`]. Without one every player is
+//! level 1, `give_xp` gives nothing, and flags are kept in memory by player
+//! name for as long as the server runs.
+//!
+//! **Barks.** The engine sends at most one bark per NPC every 20 s (and per
+//! bark its `every_s`); the module sends at most [`BARKS_PER_SECOND`] per
+//! arena in each whole second and drops the rest ([`bark_allowed`]).
+//!
+//! [`PlayerData`]: oss_npc::engine::PlayerData
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use oss_npc::engine::{Event, PlayerData};
+use oss_npc::{Value, World};
+use oss_proto::common::chat_type;
+
+use crate::arena::ArenaId;
+use crate::commands::{Invocation, Target};
+use crate::lua::hud::{self, Choice, Dialog, DialogOption, DialogPicked};
+use crate::lua::ledger::{Change, Commit, Store};
+use crate::player::{ClientKind, PlayerId};
+use crate::registry::{Owner, Scope};
+use crate::time::TICKS_PER_SECOND;
+use crate::zone::Zone;
+
+use super::super::chat::{Chat, ChatMessage};
+use super::super::core::{Action, PlayerAction};
+use super::super::items;
+use super::world::ArenaNpcs;
+
+/// The longest private message a classic client is sent, in bytes.
+pub const MAX_CLASSIC_MESSAGE: usize = 200;
+
+/// The most barks an arena sends in one whole second.
+pub const BARKS_PER_SECOND: u32 = 3;
+
+/// The last line of a node sent as private messages.
+pub const CLASSIC_HINT: &str = "Answer with a number; 0 or bye leaves.";
+
+/// The `talk_range` of an NPC that doesn't set one.
+pub const DEFAULT_TALK_RANGE: i64 = 180;
+
+/// The ledger reason of the module's changes.
+const LEDGER_MODULE: &str = "npc";
+
+const TALK_HELP: &str = "Module: npc\nTargets: none\nArgs: none\nTalks to the nearest NPC that will talk, within its talk range.\n";
+
+/// A player's level, experience and lasting flags, kept by the RPG layer.
+///
+/// A module provides it with
+/// `zone.reg.provide::<dyn Progression>(owner, Scope::Global, ...)`; the
+/// dialogue reads it at each call, so it may be loaded before or after the
+/// `npc` module. `pack` names the NPC pack a flag belongs to
+/// ([`pack_key`]), so two packs' flags of the same name don't meet.
+pub trait Progression: Send + Sync {
+    /// `player`'s level in their arena, 1 or more.
+    fn level(&self, zone: &Zone, player: PlayerId) -> i64;
+    /// Gives `player` `amount` experience (already scaled) for `reason`
+    /// (`dialogue`).
+    fn give_xp(&self, zone: &mut Zone, player: PlayerId, amount: i64, reason: &str);
+    /// The flags `player` has from `pack`.
+    fn flags(&self, zone: &Zone, player: PlayerId, pack: &str) -> BTreeSet<String>;
+    /// Sets (`on`) or clears `player`'s flag `flag` from `pack`.
+    fn set_flag(&self, zone: &mut Zone, player: PlayerId, pack: &str, flag: &str, on: bool);
+}
+
+/// What the module needs to know of an NPC to talk to it, from its file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Talker {
+    /// `[dialogue] talk_range`, in pixels.
+    pub talk_range: i64,
+    /// `attitude = "hostile"`: it talks only through barks.
+    pub hostile: bool,
+    /// It has dialogue nodes.
+    pub has_nodes: bool,
+}
+
+/// The talkers of a pack's NPC files, by NPC id.
+pub fn talkers(files: &BTreeMap<String, String>) -> BTreeMap<String, Talker> {
+    files
+        .iter()
+        .filter(|(path, _)| path.starts_with("server/npcs/") && path.ends_with(".npc.toml"))
+        .filter_map(|(_, text)| {
+            let t: toml::Table = text.parse().ok()?;
+            let id = t.get("id")?.as_str()?.to_owned();
+            let d = t.get("dialogue").and_then(toml::Value::as_table);
+            let talker = Talker {
+                talk_range: d
+                    .and_then(|d| d.get("talk_range"))
+                    .and_then(toml::Value::as_integer)
+                    .unwrap_or(DEFAULT_TALK_RANGE)
+                    .clamp(0, 4096),
+                hostile: t.get("attitude").and_then(toml::Value::as_str) == Some("hostile"),
+                has_nodes: d
+                    .and_then(|d| d.get("node"))
+                    .and_then(toml::Value::as_array)
+                    .is_some_and(|n| !n.is_empty()),
+            };
+            Some((id, talker))
+        })
+        .collect()
+}
+
+/// The HUD unit of NPC `n`: its index, while it fits.
+pub fn unit_of(n: usize) -> Option<u16> {
+    u16::try_from(n).ok().filter(|&u| u != u16::MAX)
+}
+
+/// The name an arena's NPC flags are kept under: the last part of its first
+/// `[Npc] Packs` directory.
+pub fn pack_key(st: &ArenaNpcs) -> String {
+    st.packs
+        .first()
+        .and_then(|p| p.trim_end_matches('/').rsplit('/').next())
+        .unwrap_or("")
+        .to_owned()
+}
+
+/// `player`'s level, for the world: the [`Progression`]'s, else 1.
+pub fn level(zone: &Zone, player: PlayerId) -> i64 {
+    zone.iface::<dyn Progression>()
+        .map_or(1, |p| p.level(zone, player))
+        .max(1)
+}
+
+/// One player's conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Talk {
+    arena: ArenaId,
+    npc: usize,
+    /// The node the engine last sent, until it closes.
+    node: Option<i64>,
+    /// Sent as `HUD_DIALOG`s.
+    window: bool,
+}
+
+/// What dialogue gave a player this session that the world reads back.
+#[derive(Debug, Clone, Default)]
+struct Given {
+    standing: BTreeMap<String, i64>,
+    quests: BTreeMap<String, String>,
+}
+
+/// The module's state.
+#[derive(Default)]
+struct Talks {
+    by: HashMap<PlayerId, Talk>,
+    /// Flags without a [`Progression`], by player name and pack.
+    flags: HashMap<(String, String), BTreeSet<String>>,
+    /// By player name and pack.
+    given: HashMap<(String, String), Given>,
+    /// Each arena's barks in its current second.
+    barks: HashMap<ArenaId, (u64, u32)>,
+}
+
+fn talks(zone: &mut Zone) -> &mut Talks {
+    zone.res.get_or_default::<Talks>()
+}
+
+/// Registers the module's handlers and `?talk`.
+pub fn register(zone: &mut Zone, me: Owner) {
+    zone.res.insert(Talks::default());
+    hud::on_dialog_pick(zone, on_pick);
+    zone.on::<ChatMessage>(me, Scope::Global, on_chat);
+    zone.on::<PlayerAction>(me, Scope::Global, on_player);
+    zone.add_command(me, "talk", None, Some(TALK_HELP), c_talk);
+}
+
+/// Drops the module's state, at unload.
+pub fn unregister(zone: &mut Zone) {
+    zone.res.remove::<Talks>();
+}
+
+/// True if `arena` may send another bark now: at most
+/// [`BARKS_PER_SECOND`] in each whole second. Counts the bark.
+pub fn bark_allowed(zone: &mut Zone, arena: ArenaId) -> bool {
+    let second = zone.now().0 / TICKS_PER_SECOND;
+    let w = talks(zone).barks.entry(arena).or_insert((second, 0));
+    if w.0 != second {
+        *w = (second, 0);
+    }
+    if w.1 >= BARKS_PER_SECOND {
+        return false;
+    }
+    w.1 += 1;
+    true
+}
+
+/// Cuts `text` into messages of at most `max` bytes, at the last space
+/// before the limit where there is one, else at a character boundary.
+/// Spaces at the cuts are dropped; empty text gives no message.
+pub fn split_message(text: &str, max: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text.trim();
+    while !rest.is_empty() {
+        if rest.len() <= max {
+            out.push(rest.to_owned());
+            break;
+        }
+        let mut end = max;
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        let cut = rest[..end]
+            .rfind(' ')
+            .filter(|&i| i > 0)
+            .unwrap_or(end)
+            .max(rest.chars().next().map_or(1, char::len_utf8));
+        out.push(rest[..cut].trim_end().to_owned());
+        rest = rest[cut..].trim_start();
+    }
+    out
+}
+
+/// `text` cut to at most `max` bytes, at a character boundary.
+fn cut(text: &str, max: usize) -> Vec<u8> {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.as_bytes()[..end].to_vec()
+}
+
+/// One option of a `dialog` event.
+struct Opt {
+    text: String,
+    enabled: bool,
+    reason: String,
+}
+
+fn options(v: &Value) -> Vec<Opt> {
+    v.as_list()
+        .unwrap_or(&[])
+        .iter()
+        .map(|o| Opt {
+            text: o.get("text").as_str().unwrap_or("").to_owned(),
+            enabled: matches!(o.get("enabled"), Value::Bool(true)),
+            reason: o.get("reason").as_str().unwrap_or("").to_owned(),
+        })
+        .collect()
+}
+
+/// The node as the HUD sends it.
+fn window_node(node: u16, text: &str, opts: &[Opt]) -> Dialog {
+    let text = if text.is_empty() { "..." } else { text };
+    Dialog {
+        node,
+        text: cut(text, hud::MAX_DIALOG_TEXT),
+        options: opts
+            .iter()
+            .take(hud::MAX_OPTIONS)
+            .map(|o| DialogOption {
+                text: if o.text.is_empty() {
+                    b"...".to_vec()
+                } else {
+                    cut(&o.text, hud::MAX_LINE)
+                },
+                enabled: o.enabled,
+                reason: (!o.enabled && !o.reason.is_empty()).then(|| cut(&o.reason, hud::MAX_NAME)),
+            })
+            .collect(),
+    }
+}
+
+/// The node as private messages: its text, the options numbered from 1
+/// (a disabled one followed by its reason), and [`CLASSIC_HINT`].
+pub fn classic_lines(text: &str, opts: &[(String, bool, String)]) -> Vec<String> {
+    let mut lines = split_message(text, MAX_CLASSIC_MESSAGE);
+    for (i, (t, enabled, reason)) in opts.iter().enumerate() {
+        let line = if !enabled && !reason.is_empty() {
+            format!("{}. {t} {reason}", i + 1)
+        } else {
+            format!("{}. {t}", i + 1)
+        };
+        lines.extend(split_message(&line, MAX_CLASSIC_MESSAGE));
+    }
+    lines.push(CLASSIC_HINT.to_owned());
+    lines
+}
+
+/// Sends `lines` to `to` as private messages from `from`.
+fn private(zone: &mut Zone, to: PlayerId, from: PlayerId, lines: &[String]) {
+    let Some(c) = zone.iface::<dyn Chat>() else {
+        return;
+    };
+    let Ok(from) = i16::try_from(from.0) else {
+        return;
+    };
+    for l in lines {
+        c.send_any_message(zone, &[to], chat_type::PRIVATE, 0, from, l);
+    }
+}
+
+/// A real player in `arena` with pid `pid`.
+fn player_in(zone: &Zone, arena: ArenaId, pid: i64) -> Option<PlayerId> {
+    let id = PlayerId(u16::try_from(pid).ok()?);
+    zone.players
+        .get(id)
+        .filter(|p| p.kind != ClientKind::Fake && p.arena == Some(arena))
+        .map(|p| p.id)
+}
+
+/// Acts on a `dialog`, `dialog_close`, `action` or `xp` event of NPC `n`,
+/// as the world steps.
+pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, ev: &Event) {
+    let Some(p) = ev
+        .get("pid")
+        .as_int()
+        .and_then(|pid| player_in(zone, arena, pid))
+    else {
+        return;
+    };
+    match ev.ev {
+        "dialog" => send_node(zone, arena, st, n, p, ev),
+        "dialog_close" => end_talk(zone, p, Some(n)),
+        "action" => action(zone, st, n, p, ev),
+        "xp" if ev.get("reason").as_str() == Some("dialogue") => {
+            let amount = ev.get("amount").as_int().unwrap_or(0);
+            if amount <= 0 {
+                return;
+            }
+            match zone.iface::<dyn Progression>() {
+                Some(prog) => prog.give_xp(zone, p, amount, "dialogue"),
+                None => {
+                    tracing::debug!(target: "npc", pid = p.0, amount, "dialogue XP with no progression module");
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn send_node(zone: &mut Zone, arena: ArenaId, st: &ArenaNpcs, n: usize, p: PlayerId, ev: &Event) {
+    let Some(node) = ev.get("node").as_int() else {
+        return;
+    };
+    let text = ev.get("text").as_str().unwrap_or("").to_owned();
+    let opts = options(ev.get("options"));
+    let window = match (
+        unit_of(n),
+        u16::try_from(node).ok().filter(|&k| k != u16::MAX),
+    ) {
+        (Some(unit), Some(k)) => hud::dialog(zone, p, unit, &window_node(k, &text, &opts))
+            .unwrap_or_else(|e| {
+                tracing::warn!(target: "npc", npc = n, "dialogue node not sent to the HUD: {e:?}");
+                false
+            }),
+        _ => false,
+    };
+    if !window && let Some(body) = st.fakes.get(&n).map(|f| f.body) {
+        let o: Vec<(String, bool, String)> = opts
+            .into_iter()
+            .map(|o| (o.text, o.enabled, o.reason))
+            .collect();
+        private(zone, p, body, &classic_lines(&text, &o));
+    }
+    talks(zone).by.insert(
+        p,
+        Talk {
+            arena,
+            npc: n,
+            node: Some(node),
+            window,
+        },
+    );
+}
+
+/// Ends `p`'s conversation (with NPC `npc`, or any), closing the window.
+fn end_talk(zone: &mut Zone, p: PlayerId, npc: Option<usize>) {
+    let Some(t) = talks(zone).by.get(&p).copied() else {
+        return;
+    };
+    if npc.is_some_and(|n| n != t.npc) {
+        return;
+    }
+    talks(zone).by.remove(&p);
+    if t.window
+        && let Some(unit) = unit_of(t.npc)
+    {
+        hud::dialog_close(zone, p, unit);
+    }
+}
+
+/// NPC `n` of `arena` is gone: its conversations end.
+pub fn npc_gone(zone: &mut Zone, arena: ArenaId, n: usize) {
+    let who: Vec<PlayerId> = talks(zone)
+        .by
+        .iter()
+        .filter(|(_, t)| t.arena == arena && t.npc == n)
+        .map(|(p, _)| *p)
+        .collect();
+    for p in who {
+        end_talk(zone, p, Some(n));
+    }
+}
+
+fn name_of(zone: &Zone, p: PlayerId) -> String {
+    zone.players
+        .get(p)
+        .map(|x| x.name.clone())
+        .unwrap_or_default()
+}
+
+fn action(zone: &mut Zone, st: &ArenaNpcs, n: usize, p: PlayerId, ev: &Event) {
+    let arg = ev.get("arg").as_str().unwrap_or("").to_owned();
+    let pack = pack_key(st);
+    match ev.get("do").as_str().unwrap_or("") {
+        "set_flag" => set_flag(zone, p, &pack, &arg, true),
+        "clear_flag" => set_flag(zone, p, &pack, &arg, false),
+        "give_item" | "take_item" => {
+            let count = ev.get("count").as_int().unwrap_or(1);
+            let delta = if ev.get("do").as_str() == Some("take_item") {
+                -count
+            } else {
+                count
+            };
+            move_items(zone, p, &arg, delta);
+        }
+        "give_credits" => {
+            let amount = ev.get("amount").as_int().unwrap_or(0);
+            let name = st
+                .at
+                .get(&n)
+                .and_then(|(id, _)| st.defs.get(id))
+                .map(|d| d.name.clone())
+                .unwrap_or_default();
+            let notice = items::Notice::new(oss_proto::ext::shop::reason::OTHER, name);
+            let done = items::reward_wallets(zone, &[(p, amount, 0)], "npc dialogue", &notice);
+            if done.first().is_none_or(Option::is_none) {
+                tracing::warn!(target: "npc", pid = p.0, amount, "dialogue credits not given: no wallet");
+            }
+        }
+        "shop" => {
+            if let Some(arena) = zone.players.get(p).and_then(|x| x.arena)
+                && items::runs_in(zone, arena)
+                && items::shop_on(zone, arena)
+            {
+                super::super::cmdman::command(zone, p, "shop", Target::Arena(arena));
+            }
+        }
+        "standing" => {
+            let amount = ev.get("amount").as_int().unwrap_or(0);
+            let key = (name_of(zone, p), pack);
+            let s = talks(zone)
+                .given
+                .entry(key.clone())
+                .or_default()
+                .standing
+                .entry(format!("{}/{arg}", key.1))
+                .or_insert(0);
+            *s = (*s + amount).clamp(-1000, 1000);
+        }
+        "start_quest" => {
+            let key = (name_of(zone, p), pack);
+            talks(zone)
+                .given
+                .entry(key)
+                .or_default()
+                .quests
+                .insert(arg, "active".into());
+        }
+        _ => {}
+    }
+}
+
+fn set_flag(zone: &mut Zone, p: PlayerId, pack: &str, flag: &str, on: bool) {
+    if flag.is_empty() {
+        return;
+    }
+    if let Some(prog) = zone.iface::<dyn Progression>() {
+        prog.set_flag(zone, p, pack, flag, on);
+        return;
+    }
+    let key = (name_of(zone, p), pack.to_owned());
+    let set = talks(zone).flags.entry(key).or_default();
+    if on {
+        set.insert(flag.to_owned());
+    } else {
+        set.remove(flag);
+    }
+}
+
+fn flags(zone: &Zone, p: PlayerId, pack: &str) -> BTreeSet<String> {
+    if let Some(prog) = zone.iface::<dyn Progression>() {
+        return prog.flags(zone, p, pack);
+    }
+    zone.res
+        .get::<Talks>()
+        .and_then(|t| t.flags.get(&(name_of(zone, p), pack.to_owned())))
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The player's items in the ledger, by key, summed over their hulls.
+fn item_counts(zone: &Zone, p: PlayerId) -> BTreeMap<String, i64> {
+    let mut out = BTreeMap::new();
+    let Some(purse) = items::accounts(zone).and_then(|a| a.borrow().purse(p.0)) else {
+        return out;
+    };
+    for hull in &purse.hulls {
+        for (k, c) in hull {
+            *out.entry(k.clone()).or_insert(0) += i64::from(*c);
+        }
+    }
+    out
+}
+
+/// Gives (`delta` > 0) or takes items of `key` in one ledger transaction:
+/// a give goes into the current hull (the first for a spectator), up to
+/// what a hull holds; a take takes at most what the player has, from the
+/// current hull first, then the others in order.
+fn move_items(zone: &mut Zone, p: PlayerId, key: &str, delta: i64) {
+    let Some(acc) = items::accounts(zone) else {
+        tracing::warn!(target: "npc", pid = p.0, key, "dialogue items need the items module");
+        return;
+    };
+    let current = zone
+        .players
+        .get(p)
+        .map(|x| if x.ship.is_spec() { 0 } else { x.ship.0.min(7) })
+        .unwrap_or(0);
+    {
+        let mut a = acc.borrow_mut();
+        let (Some(purse), Some(most)) = (a.purse(p.0), a.most(key)) else {
+            tracing::warn!(target: "npc", pid = p.0, key, "dialogue items: no wallet, or no such item in the catalogue");
+            return;
+        };
+        let at = a.now(0);
+        let commit = |ship: u8, held: u16, count: u16| Commit {
+            pid: p.0,
+            module: LEDGER_MODULE.into(),
+            reason: "dialogue".into(),
+            at,
+            change: Change::Item {
+                key: key.to_owned(),
+                ship,
+                delta: i32::from(count) - i32::from(held),
+                count,
+            },
+        };
+        let held = |ship: u8| *purse.hulls[usize::from(ship)].get(key).unwrap_or(&0);
+        let mut cs = Vec::new();
+        if delta > 0 {
+            let h = held(current);
+            let count = (i64::from(h) + delta).min(i64::from(most));
+            let count = u16::try_from(count).unwrap_or(most);
+            if count > h {
+                cs.push(commit(current, h, count));
+            }
+        } else {
+            let mut left = -delta;
+            let order = std::iter::once(current).chain((0..8).filter(|&s| s != current));
+            for ship in order {
+                if left == 0 {
+                    break;
+                }
+                let h = held(ship);
+                let take = left.min(i64::from(h));
+                if take > 0 {
+                    let count = u16::try_from(i64::from(h) - take).unwrap_or(0);
+                    cs.push(commit(ship, h, count));
+                    left -= take;
+                }
+            }
+        }
+        if cs.is_empty() {
+            return;
+        }
+        if let Err(e) = a.commit_all(&cs) {
+            tracing::warn!(target: "npc", pid = p.0, key, "dialogue items not stored: {e}");
+            return;
+        }
+    }
+    items::ledger_settle(zone, p, true);
+}
+
+/// The player's state for the world's dialogue conditions.
+fn player_data(zone: &Zone, p: PlayerId, pack: &str) -> PlayerData {
+    let given = zone
+        .res
+        .get::<Talks>()
+        .and_then(|t| t.given.get(&(name_of(zone, p), pack.to_owned())))
+        .cloned()
+        .unwrap_or_default();
+    PlayerData {
+        flags: flags(zone, p, pack),
+        items: item_counts(zone, p),
+        standing: given.standing,
+        titles: BTreeSet::new(),
+        quests: given.quests,
+    }
+}
+
+/// Runs `f` on `arena`'s world after giving it `p`'s state. False if the
+/// arena has no world.
+fn with_world(zone: &mut Zone, arena: ArenaId, p: PlayerId, f: impl FnOnce(&mut World)) -> bool {
+    let Some(pack) = super::with(zone, |w| w.arenas.get(&arena).map(pack_key)).flatten() else {
+        return false;
+    };
+    let data = player_data(zone, p, &pack);
+    super::with(zone, |w| {
+        w.arenas.get_mut(&arena).map(|st| {
+            st.world.set_player_data(i64::from(p.0), data);
+            f(&mut st.world);
+        })
+    })
+    .flatten()
+    .is_some()
+}
+
+/// `p` asks NPC `n` of `arena` to talk. A conversation with another NPC
+/// ends first.
+fn open(zone: &mut Zone, arena: ArenaId, p: PlayerId, n: usize) {
+    if let Some(t) = talks(zone).by.get(&p).copied()
+        && (t.npc != n || t.arena != arena)
+    {
+        super::with(zone, |w| {
+            if let Some(st) = w.arenas.get_mut(&t.arena) {
+                st.world.close_dialog(t.npc, i64::from(p.0), None);
+            }
+        });
+        end_talk(zone, p, None);
+    }
+    with_world(zone, arena, p, |w| w.open_dialog(n, i64::from(p.0)));
+}
+
+/// `p` answers `option` (0 first) of the node they hold with NPC `n`.
+fn pick(zone: &mut Zone, arena: ArenaId, p: PlayerId, n: usize, node: i64, option: i64) {
+    with_world(zone, arena, p, |w| w.pick(n, i64::from(p.0), node, option));
+}
+
+/// `p` leaves their conversation with NPC `n`. A close is not answered:
+/// the HUD host has already cleared the node it held.
+fn close(zone: &mut Zone, arena: ArenaId, p: PlayerId, n: usize, node: Option<i64>) {
+    super::with(zone, |w| {
+        if let Some(st) = w.arenas.get_mut(&arena) {
+            st.world.close_dialog(n, i64::from(p.0), node);
+        }
+    });
+    let t = talks(zone);
+    if t.by.get(&p).is_some_and(|t| t.npc == n && t.arena == arena) {
+        t.by.remove(&p);
+    }
+}
+
+/// True if NPC `n` of `arena` is alive.
+fn alive(zone: &Zone, arena: ArenaId, n: usize) -> bool {
+    super::with(zone, |w| {
+        w.arenas
+            .get(&arena)
+            .is_some_and(|st| st.fakes.contains_key(&n))
+    })
+    .unwrap_or(false)
+}
+
+fn on_pick(zone: &mut Zone, ev: &DialogPicked) {
+    let n = usize::from(ev.pick.unit);
+    if !alive(zone, ev.arena, n) {
+        // a window left open on an NPC that is gone closes
+        end_talk(zone, ev.player, Some(n));
+        return;
+    }
+    let node = ev.pick.node.map(i64::from);
+    match ev.pick.choice {
+        Choice::Open => open(zone, ev.arena, ev.player, n),
+        Choice::Option(o) => {
+            if let Some(node) = node {
+                pick(zone, ev.arena, ev.player, n, node, i64::from(o));
+            }
+        }
+        Choice::Close => close(zone, ev.arena, ev.player, n, node),
+    }
+}
+
+/// The NPC whose body is `body` in `arena`.
+fn npc_by_body(zone: &Zone, arena: ArenaId, body: PlayerId) -> Option<usize> {
+    super::with(zone, |w| {
+        w.arenas.get(&arena).and_then(|st| {
+            st.fakes
+                .iter()
+                .find(|(_, f)| f.body == body)
+                .map(|(n, _)| *n)
+        })
+    })
+    .flatten()
+}
+
+fn on_chat(zone: &mut Zone, ev: &ChatMessage) {
+    let (chat_type::PRIVATE, Some(to), Some(arena)) = (ev.kind, ev.to, ev.arena) else {
+        return;
+    };
+    let Some(n) = npc_by_body(zone, arena, to) else {
+        return;
+    };
+    let p = ev.from;
+    let text = ev.text.trim().to_ascii_lowercase();
+    let held = talks(zone)
+        .by
+        .get(&p)
+        .filter(|t| t.arena == arena && t.npc == n)
+        .and_then(|t| t.node);
+    match (held, text.as_str()) {
+        (_, "0" | "bye") => {
+            if talks(zone).by.get(&p).is_some_and(|t| t.npc == n) {
+                close(zone, arena, p, n, held);
+            }
+        }
+        (Some(node), t) if t.parse::<i64>().is_ok() => {
+            if let Ok(k) = t.parse::<i64>()
+                && (1..=6).contains(&k)
+            {
+                pick(zone, arena, p, n, node, k - 1);
+            }
+        }
+        _ => open(zone, arena, p, n),
+    }
+}
+
+fn on_player(zone: &mut Zone, ev: &PlayerAction) {
+    if ev.action == Action::LeaveArena {
+        talks(zone).by.remove(&ev.player);
+    }
+}
+
+/// The nearest living NPC in `arena` that talks, with `at` within its
+/// `talk_range`.
+fn nearest_talker(zone: &Zone, arena: ArenaId, (x, y): (i64, i64)) -> Option<usize> {
+    super::with(zone, |w| {
+        let st = w.arenas.get(&arena)?;
+        st.at
+            .iter()
+            .filter(|(n, _)| st.fakes.contains_key(n))
+            .filter_map(|(&n, (id, (nx, ny)))| {
+                let t = st.talk.get(id)?;
+                let d2 = (nx - x) * (nx - x) + (ny - y) * (ny - y);
+                (t.has_nodes && !t.hostile && d2 <= t.talk_range * t.talk_range).then_some((d2, n))
+            })
+            .min()
+            .map(|(_, n)| n)
+    })
+    .flatten()
+}
+
+fn c_talk(zone: &mut Zone, inv: &Invocation<'_>) {
+    let p = inv.sender;
+    let Some(arena) = inv.arena else {
+        return;
+    };
+    let Some(at) = zone
+        .players
+        .get(p)
+        .filter(|x| !x.ship.is_spec())
+        .map(|x| (i64::from(x.pos.x), i64::from(x.pos.y)))
+    else {
+        super::super::chat::message(zone, p, "You need to be in a ship to talk.");
+        return;
+    };
+    match nearest_talker(zone, arena, at) {
+        Some(n) => open(zone, arena, p, n),
+        None => super::super::chat::message(zone, p, "No one near enough to talk to."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_text_splits_at_spaces_within_the_limit() {
+        let word = "abcdefghi ";
+        let text = word.repeat(50);
+        let parts = split_message(&text, MAX_CLASSIC_MESSAGE);
+        assert!(parts.iter().all(|p| p.len() <= MAX_CLASSIC_MESSAGE));
+        assert!(
+            parts
+                .iter()
+                .all(|p| !p.starts_with(' ') && !p.ends_with(' '))
+        );
+        assert_eq!(parts.join(" "), text.trim());
+        assert_eq!(parts[0].len(), 199);
+    }
+
+    #[test]
+    fn a_word_longer_than_the_limit_is_cut_at_a_character() {
+        let text = "é".repeat(150);
+        let parts = split_message(&text, MAX_CLASSIC_MESSAGE);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].len(), 200);
+        assert_eq!(parts.concat(), text);
+        assert!(split_message("   ", 200).is_empty());
+        assert_eq!(split_message("short", 200), vec!["short"]);
+    }
+
+    #[test]
+    fn a_disabled_option_shows_its_reason_to_classic_clients() {
+        let lines = classic_lines(
+            "Hello.",
+            &[
+                ("Ask.".into(), true, String::new()),
+                ("Run it.".into(), false, "[Lv 5+]".into()),
+            ],
+        );
+        assert_eq!(
+            lines,
+            vec!["Hello.", "1. Ask.", "2. Run it. [Lv 5+]", CLASSIC_HINT]
+        );
+    }
+
+    #[test]
+    fn talkers_read_range_attitude_and_nodes() {
+        let files = BTreeMap::from([
+            (
+                "server/npcs/a.npc.toml".to_owned(),
+                "id = \"a\"\nattitude = \"friendly\"\n[dialogue]\ntalk_range = 90\nstart = \"r\"\n[[dialogue.node]]\nid = \"r\"\ntext = \"x\"\n".to_owned(),
+            ),
+            (
+                "server/npcs/b.npc.toml".to_owned(),
+                "id = \"b\"\nattitude = \"hostile\"\n".to_owned(),
+            ),
+        ]);
+        let t = talkers(&files);
+        assert_eq!(
+            t["a"],
+            Talker {
+                talk_range: 90,
+                hostile: false,
+                has_nodes: true
+            }
+        );
+        assert_eq!(
+            t["b"],
+            Talker {
+                talk_range: DEFAULT_TALK_RANGE,
+                hostile: true,
+                has_nodes: false
+            }
+        );
+    }
+
+    #[test]
+    fn units_are_npc_indexes_below_ffff() {
+        assert_eq!(unit_of(12), Some(12));
+        assert_eq!(unit_of(0xFFFF), None);
+    }
+}

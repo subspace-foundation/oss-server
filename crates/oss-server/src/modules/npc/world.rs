@@ -6,7 +6,9 @@
 //! Each tick the arena's players are passed in, the world steps, and its
 //! events are acted on: `spawn` makes the NPC's fake players, `pos` moves
 //! them, `emit` fires from them, `death` sends its kill and ends them, and
-//! `say`, `bark` and `encounter` send their messages ([`outputs`]). A world
+//! `say`, `bark` and `encounter` send their messages ([`outputs`]), at most
+//! [`dialogue::BARKS_PER_SECOND`] barks a second; dialogue's events go to
+//! [`dialogue`]. A world
 //! with no NPC for [`TEARDOWN_TICKS`] is dropped.
 //!
 //! [`outputs`]: super::outputs
@@ -24,6 +26,7 @@ use crate::time::Ticks;
 use crate::zone::Zone;
 
 use super::combat::{Tap, Target};
+use super::dialogue;
 use super::limits::{self, Limits, TEARDOWN_TICKS};
 use super::outputs::{self, EmitCounts};
 use super::players::{self, NpcDef, NpcFakes};
@@ -54,6 +57,8 @@ pub struct ArenaNpcs {
     pub at: BTreeMap<usize, (String, (i64, i64))>,
     /// The weapon tap's copy of the arena, from the first shot near an NPC.
     pub tap: Option<Tap>,
+    /// What dialogue needs of each NPC, by id.
+    pub talk: BTreeMap<String, dialogue::Talker>,
 }
 
 impl ArenaNpcs {
@@ -210,6 +215,7 @@ pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
     })?;
     Ok(ArenaNpcs {
         defs: players::read_defs(&pack.files),
+        talk: dialogue::talkers(&pack.files),
         world,
         packs,
         fakes: BTreeMap::new(),
@@ -254,7 +260,7 @@ fn feed_players(zone: &Zone, arena: ArenaId, st: &mut ArenaNpcs) {
                 y: i64::from(p.pos.y),
                 ship: i64::from(p.ship.0.min(7)) + 1,
                 freq: i64::from(p.freq),
-                level: 1,
+                level: dialogue::level(zone, p.id),
                 alive: !p.ship.is_spec() && !super::is_dead(zone, p.id),
                 present: true,
             },
@@ -320,6 +326,7 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
                 fakes_elsewhere,
             ),
             ("death", Some(n)) => {
+                dialogue::npc_gone(zone, arena, n);
                 st.at.remove(&n);
                 let tally = st.damage.remove(&n);
                 if let Some(f) = st.fakes.remove(&n) {
@@ -340,6 +347,10 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
                         .and_then(|d| u64::try_from(d).ok())
                         .unwrap_or(0);
                 }
+            }
+            ("bark", Some(_)) if !dialogue::bark_allowed(zone, arena) => {}
+            ("dialog" | "dialog_close" | "action" | "xp", Some(n)) => {
+                dialogue::on_event(zone, arena, st, n, &ev);
             }
             ("say" | "bark" | "encounter", Some(n)) => {
                 let name = st
