@@ -36,26 +36,27 @@ from aioquic.quic.events import ConnectionTerminated, ProtocolNegotiated, Stream
 
 # The largest SubSpace datagram carried, each way, and stated to the browser client in the
 # endpoint record. The client offers the zone min(1152, this, the browser's own
-# datagrams.maxDatagramSize) as max_datagram (oss-client web/transport.mjs). A QUIC packet of QUIC_PACKET bytes carries a WebTransport datagram
-# of up to 1177 bytes; this leaves 25 bytes of that for the QUIC and HTTP/3 overhead
-# growing (a longer connection ID or session stream ID), because aioquic stops at a
-# datagram that doesn't fit a packet and every later one waits behind it for the rest of
-# the session.
+# datagrams.maxDatagramSize) as max_datagram (oss-client web/transport.mjs). A QUIC
+# packet of QUIC_PACKET bytes carries a WebTransport datagram of up to 1177 bytes; this
+# leaves 25 bytes of that for the QUIC and HTTP/3 overhead growing (a longer connection ID
+# or session stream ID), because aioquic stops at a datagram that doesn't fit a packet and
+# every later one waits behind it for the rest of the session.
 MAX_PACKET = 1152
 # The QUIC packet size MAX_PACKET is measured against (aioquic's max_datagram_size).
 QUIC_PACKET = 1200
+MAX_SESSIONS = 64
+IDLE_SECONDS = 45
+PACKETS_PER_SECOND = 250
+BURST = 64
 
 
 def endpoint_record(server_ip, local_port):
     """The record on the first unidirectional stream: the zone's IPv4 address (0 if not
     IPv4), this gateway's port towards it, and the largest datagram it carries, all
-    big-endian. A 6-byte record without the limit tells a client 1024; clients accept
-    both (oss-core docs/protocol/webtransport-gateway.md)."""
+    big-endian. A 6-byte record without the limit tells a client 1024; clients from
+    oss-client #529 on accept both, earlier ones only 6 bytes
+    (oss-core docs/protocol/webtransport-gateway.md)."""
     return struct.pack("!IHH", server_ip, local_port, MAX_PACKET)
-MAX_SESSIONS = 64
-IDLE_SECONDS = 45
-PACKETS_PER_SECOND = 250
-BURST = 64
 
 
 class ZoneSocket(asyncio.DatagramProtocol):
