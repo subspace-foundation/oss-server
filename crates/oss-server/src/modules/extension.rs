@@ -625,11 +625,17 @@ pub fn grant_max_datagram(offered: Option<u16>, ceiling: u16) -> Option<u16> {
     })
 }
 
+/// A held arena entry: the player waits here until it has the arena's
+/// required packs, or the ask grace or the download wait runs out.
 #[derive(Debug)]
 struct PackHold {
+    /// The arena whose entry is held.
     arena: ArenaId,
+    /// When the hold started, or when the download wait last restarted.
     since: Ticks,
+    /// When it last asked with `PACK_WANT` for a missing required pack.
     asked: Option<Ticks>,
+    /// A required pack it asked for can't be sent, so the hold ends.
     unavailable: bool,
 }
 
@@ -642,6 +648,7 @@ struct Session {
     held: HashSet<[u8; 32]>,
     /// Hashes sent to it with `PACK_BLOB`.
     sent: HashSet<[u8; 32]>,
+    /// The arena entry held for its required packs, if any.
     /// Set by the entry gate, which only sees the zone shared.
     waiting: Mutex<Option<PackHold>>,
     /// The extension frame limit for datagrams, from the granted
