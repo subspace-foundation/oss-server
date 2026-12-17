@@ -1007,7 +1007,9 @@ fn read_kind(
             }
         }
         "int" => {
-            let whole = |v: &toml::Value| v.is_integer();
+            // pack-format 0.9.0: the bounds fit 32 bits, so every value
+            // fits the room pack-settings keeps for an int
+            let whole = |v: &toml::Value| v.as_integer().is_some_and(|i| i32::try_from(i).is_ok());
             let as_int =
                 |v: Option<&toml::Value>, d: i64| v.and_then(toml::Value::as_integer).unwrap_or(d);
             let min = as_int(key("min", &whole)?, i64::from(i32::MIN));
@@ -1521,12 +1523,23 @@ mod tests {
     }
 
     #[test]
-    fn an_int_at_the_widest_bounds_reads_without_overflow() {
-        let s = one("key = \"n\"\ntype = \"int\"\nmin = -9223372036854775808\nmax = 9223372036854775807\ndefault = 9223372036854775807\nname = \"N\"")
+    fn an_int_s_bounds_fit_32_bits() {
+        let s = one("key = \"n\"\ntype = \"int\"\nmin = -2147483648\nmax = 2147483647\ndefault = 2147483647\nname = \"N\"")
             .expect("valid");
         assert_eq!(
-            read_value(&s, &[], "9223372036854775807"),
-            Some(Value::Int(i64::MAX))
+            read_value(&s, &[], "2147483647"),
+            Some(Value::Int(i64::from(i32::MAX)))
+        );
+        assert_eq!(text_form(&Value::Int(i64::from(i32::MIN))).len(), 11);
+        assert_eq!(
+            code(
+                "key = \"n\"\ntype = \"int\"\nmin = -9223372036854775808\ndefault = 0\nname = \"N\""
+            ),
+            "setting_range"
+        );
+        assert_eq!(
+            code("key = \"n\"\ntype = \"int\"\nmax = 2147483648\ndefault = 0\nname = \"N\""),
+            "setting_range"
         );
     }
 

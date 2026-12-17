@@ -130,7 +130,7 @@ fn load(variant: &Value, setting: &Value, files: &[&str]) -> Look {
 #[test]
 fn look_vectors() {
     let cases = vectors("look.json");
-    assert_eq!(cases.len(), 88, "look.json case count");
+    assert_eq!(cases.len(), 91, "look.json case count");
     for c in &cases {
         let id = c["id"].as_str().expect("id");
         assert_eq!(c["op"], "load_look", "{id}");
