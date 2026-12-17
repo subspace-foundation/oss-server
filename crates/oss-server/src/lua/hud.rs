@@ -1986,7 +1986,8 @@ pub struct NpcHud {
     views: HashMap<(PlayerId, u16), View>,
     quests: HashMap<PlayerId, QuestSlot>,
     progress: HashMap<PlayerId, BTreeMap<Vec<u8>, Progress>>,
-    progress_sent: HashSet<PlayerId>,
+    /// The tracks each holder has been sent since they last loaded the pack.
+    progress_sent: HashMap<PlayerId, HashSet<Vec<u8>>>,
     titles: BTreeMap<u16, Vec<u8>>,
     titles_sent: HashSet<PlayerId>,
     held: HashMap<(PlayerId, u16), Held>,
@@ -2142,11 +2143,13 @@ impl NpcHud {
             }
         }
         self.quests.retain(|_, q| q.live || q.pending);
-        self.progress_sent.retain(|p| holders.contains_key(p));
+        self.progress_sent.retain(|p, _| holders.contains_key(p));
         self.titles_sent.retain(|p| holders.contains_key(p));
         for &p in &players {
-            if self.progress_sent.insert(p) {
-                for prog in self.progress.get(&p).into_iter().flat_map(|m| m.values()) {
+            for prog in self.progress.get(&p).into_iter().flat_map(|m| m.values()) {
+                let sent = self.progress_sent.entry(p).or_default();
+                if !sent.contains(&prog.track) {
+                    sent.insert(prog.track.clone());
                     if let Ok(b) = Message::Progress(prog.clone()).encode() {
                         out.push((p, b));
                     }
@@ -2191,10 +2194,23 @@ impl NpcHud {
             .entry(p)
             .or_default()
             .insert(prog.track.clone(), refresh);
-        if !delivered {
-            self.progress_sent.remove(&p);
+        // a track sent now is not sent again at the next check; one the
+        // player couldn't take is, once they hold the pack
+        if delivered {
+            self.progress_sent_to(p, &prog.track);
+        } else if let Some(sent) = self.progress_sent.get_mut(&p) {
+            sent.remove(&prog.track);
         }
         Ok(b)
+    }
+
+    /// Records that `p` was sent `track`, so the next check doesn't send it
+    /// again.
+    pub fn progress_sent_to(&mut self, p: PlayerId, track: &[u8]) {
+        self.progress_sent
+            .entry(p)
+            .or_default()
+            .insert(track.to_vec());
     }
 
     /// Sets or clears `p`'s quest tracker, sent at the next check: at most
@@ -2546,8 +2562,13 @@ pub fn progress(zone: &mut Zone, player: PlayerId, prog: &Progress) -> Result<bo
         return Ok(false);
     };
     let holds = npc_pack(zone, player).is_some();
-    let b = host(zone, arena).progress(player, prog, holds)?;
-    Ok(holds && send_to(zone, player, &b))
+    // counted as sent only once it is: one that fails goes at the next check
+    let b = host(zone, arena).progress(player, prog, false)?;
+    let sent = holds && send_to(zone, player, &b);
+    if sent {
+        host(zone, arena).progress_sent_to(player, &prog.track);
+    }
+    Ok(sent)
 }
 
 /// Sends `player` what they got from a unit. True if sent.
@@ -2911,5 +2932,57 @@ mod tests {
             ..State::default()
         };
         assert_eq!(stopped.after(5000), stopped);
+    }
+
+    fn gain_on(id: &[u8], gain: u32) -> Progress {
+        Progress {
+            track: id.to_vec(),
+            level: 2,
+            xp: 10,
+            xp_next: 120,
+            gain,
+            reason: if gain == 0 {
+                Reason::None
+            } else {
+                Reason::Kill
+            },
+            level_up: false,
+        }
+    }
+
+    fn progress_due(
+        h: &mut NpcHud,
+        holders: &HashMap<PlayerId, Holder>,
+    ) -> Vec<(PlayerId, Vec<u8>)> {
+        h.due(0, holders, |_| None)
+            .into_iter()
+            .filter_map(|(p, b)| match decode(&b) {
+                Ok(Message::Progress(pr)) => Some((p, pr.track)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_track_sent_to_a_holder_is_not_sent_again_and_the_others_are() {
+        let mut h = NpcHud::default();
+        let p = PlayerId(4);
+        let holders: HashMap<PlayerId, Holder> = [(p, Holder { at: None })].into();
+        // a track the player couldn't take yet, then one sent at once
+        h.progress(p, &gain_on(b"older", 5), false).expect("valid");
+        h.progress(p, &gain_on(b"lantern", 0), true).expect("valid");
+        assert_eq!(progress_due(&mut h, &holders), vec![(p, b"older".to_vec())]);
+        assert_eq!(progress_due(&mut h, &holders), vec![]);
+        // a gain sent at once is not repeated either
+        h.progress(p, &gain_on(b"lantern", 7), true).expect("valid");
+        assert_eq!(progress_due(&mut h, &holders), vec![]);
+        // a player who stops holding the pack is sent every track again
+        assert_eq!(progress_due(&mut h, &HashMap::new()), vec![]);
+        let mut again = progress_due(&mut h, &holders);
+        again.sort();
+        assert_eq!(
+            again,
+            vec![(p, b"lantern".to_vec()), (p, b"older".to_vec())]
+        );
     }
 }
