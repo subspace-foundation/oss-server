@@ -1,7 +1,8 @@
 //! NPCs on the game HUD (`oss_server::modules::npc::hud`): a boss's unit
 //! follows its health, phase and enrage clock; its phase banners show; hits
 //! go to the shooter and telegraphs to the players near; the unit goes when
-//! the NPC dies, is despawned, or its world is dropped; `?npc status` shows
+//! the NPC dies, is despawned, or its world is dropped; a blocked hit engages
+//! no one; `?npc status` shows
 //! the encounter's state; and a classic client is sent none of it. Every
 //! name, pack and map here is invented for the test.
 
@@ -68,6 +69,7 @@ skills = ["slam"]
 [[phase]]
 id = "two"
 banner = "The colossus breaks loose"
+until_hp = 0.1
 skills = ["slam"]
 [[skill]]
 id = "slam"
@@ -75,6 +77,33 @@ cooldown_ms = 3000
 steps = [
   { at_ms = 0, do = "telegraph", shape = "circle", size = 200, ms = 500 },
   { at_ms = 0, do = "say", text = "Brace!", to = "banner" },
+]
+"#;
+
+/// A brute with no encounter: it engages on aggro, shields itself as it
+/// marks a line at its target, and enrages fast.
+const BRUTE: &str = r#"format = 1
+id = "brute"
+name = "Scrap Brute"
+level = 8
+attitude = "hostile"
+prominence = 3
+[stats]
+hp = 2000
+ship = 3
+[behaviour]
+initial = "i"
+aggro_radius = 400
+states = [ { id = "i", kind = "idle" } ]
+[enrage]
+soft_at = 1
+hard_at = 2
+[[skill]]
+id = "guard"
+cooldown_ms = 60000
+steps = [
+  { at_ms = 0, do = "shield", ms = 3000 },
+  { at_ms = 0, do = "telegraph", shape = "line", target = "top_threat", size = 400, ms = 300 },
 ]
 "#;
 
@@ -152,6 +181,10 @@ fn zone(spawns: &str) -> TempDir {
         (
             "packs/yard.npcs/server/npcs/colossus.npc.toml".into(),
             COLOSSUS.as_bytes().to_vec(),
+        ),
+        (
+            "packs/yard.npcs/server/npcs/brute.npc.toml".into(),
+            BRUTE.as_bytes().to_vec(),
         ),
         (
             "packs/yard.npcs/server/npcs/trader.npc.toml".into(),
@@ -592,19 +625,30 @@ fn a_dead_npc_shows_defeated_and_is_removed_three_seconds_later() {
     let mut h = H::new("Spawn1 = colossus 8192 8192\n");
     let ann = engaged(&mut h);
     h.hit(0, ann, None, 20000);
-    h.run(&[(ann, IN_YARD)], 5);
+    // set within 100 ms, and sent at the host's next send
+    h.run(&[(ann, IN_YARD)], 20);
     let s = h.seen(ann);
     assert_eq!(s.hits.last().map(|x| x.kind), Some(HitKind::Kill));
     let u = s.unit(0).expect("the defeated unit");
     assert_eq!(u.flags & unit_flags::DEFEATED, unit_flags::DEFEATED);
     assert_eq!(
-        (u.hp, u.pid, u.x, u.y),
-        (0, None, 8192, 8192),
+        (u.hp, u.hp_max, u.pid, u.x, u.y),
+        (0, 10000, None, 8192, 8192),
         "where it died"
     );
-    assert!(!s.removed(0));
-    h.run(&[(ann, IN_YARD)], 310);
+    // still shown 2.5 seconds after it died
+    h.run(&[(ann, IN_YARD)], 230);
+    assert!(!h.seen(ann).removed(0), "too soon");
+    h.run(&[(ann, IN_YARD)], 80);
     assert!(h.seen(ann).removed(0), "gone 3 seconds after");
+    // its encounter stays defeated until it respawns (the target and phase
+    // are the engine's, kept on the dead NPC)
+    let said = h.command(ann, "?npc status 0");
+    assert_eq!(
+        said.last().map(String::as_str),
+        Some(format!("target {}, phase 1, encounter defeated", ann.0).as_str()),
+        "{said:?}"
+    );
 }
 
 #[test]
@@ -673,5 +717,67 @@ fn a_reset_encounter_clears_the_phase_engage_and_enrage_clock() {
     assert_eq!(
         said.last().map(String::as_str),
         Some("target null, phase 0, encounter idle")
+    );
+}
+
+#[test]
+fn an_aggro_engages_shield_and_enrage_show_and_a_blocked_hit_engages_no_one() {
+    const NEAR: (i16, i16) = (8192, 8392);
+    let mut h = H::new("Spawn1 = brute 8192 8192\n");
+    let ann = h.join("Ann", true, NEAR);
+    let cy = h.join("Cy", true, FAR);
+    h.run(&[(ann, NEAR), (cy, FAR)], 30);
+    let s = h.seen(ann);
+    let u = s.unit(0).expect("unit");
+    assert_eq!(
+        u.flags & (unit_flags::ENGAGED | unit_flags::YOU_ARE_TARGET | unit_flags::SHIELDED),
+        unit_flags::ENGAGED | unit_flags::YOU_ARE_TARGET | unit_flags::SHIELDED,
+        "{u:?}"
+    );
+    assert_eq!(u.enrage_s, Some(1), "soft enrage 1 s after the aggro");
+    let (_, t) = s
+        .telegraphs
+        .iter()
+        .find_map(|(id, t)| t.map(|t| (*id, t)))
+        .expect("the guard's line");
+    assert_eq!(
+        (t.shape, t.size, t.size2),
+        (Shape::Line, 400, 16),
+        "a line's width defaults to 16"
+    );
+
+    // Cy, out of range of the brute, shoots it through its shield
+    h.hit(0, cy, None, 100);
+    h.run(&[(ann, NEAR), (cy, FAR)], 20);
+    let seen = h.seen(cy);
+    assert_eq!(
+        seen.hits
+            .iter()
+            .map(|x| (x.kind, x.amount))
+            .collect::<Vec<_>>(),
+        vec![(HitKind::Blocked, 0)]
+    );
+    // a boss bar, sent arena-wide: Cy sees it, not engaged
+    let u = seen.unit(0).expect("Cy's view of the brute");
+    assert_eq!(
+        u.flags & unit_flags::ENGAGED,
+        0,
+        "a blocked hit does not engage"
+    );
+
+    // soft, then hard: the clock stops
+    h.run(&[(ann, NEAR), (cy, FAR)], 220);
+    let u = h.seen(ann).unit(0).cloned().expect("unit");
+    assert_eq!(u.flags & unit_flags::ENRAGED, unit_flags::ENRAGED);
+    assert_eq!(u.enrage_s, None, "{u:?}");
+
+    // with no respawn, the engine lets it go at once: its unit keeps its
+    // full health
+    h.hit(0, ann, None, 50000);
+    h.run(&[(ann, NEAR), (cy, FAR)], 20);
+    let u = h.seen(ann).unit(0).cloned().expect("the defeated unit");
+    assert_eq!(
+        (u.flags & unit_flags::DEFEATED, u.hp, u.hp_max),
+        (unit_flags::DEFEATED, 0, 2000)
     );
 }

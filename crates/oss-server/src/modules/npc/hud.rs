@@ -4,23 +4,26 @@
 //! - **Units.** Each NPC is unit `n`, its index ([`dialogue::unit_of`]),
 //!   riding its body's ship. From its file: its name, `title`, `level`,
 //!   `attitude`, `prominence`, `marker` and `elite`, its number of phases,
-//!   and a notch on the health bar at each phase's `until_hp`. From the
-//!   engine's events: its health, phase, shield, enrage and the seconds to
-//!   the next enrage stage (counted from the engage), its engaged players (an
-//!   encounter's, and every player who hit it since it last reset or
-//!   leashed) and its target. A unit is set again only when one of its
-//!   events changes it, and once a second while its enrage clock runs; the
-//!   HUD host sends it within range at its own rate. On death it is set
-//!   `defeated`, where it died, and the host takes it away 3 seconds later;
-//!   a despawn or a dropped world removes it at the host's next send. Before an NPC with
-//!   phases engages, no phase is shown.
+//!   and a notch on the health bar at each phase's `until_hp` but the
+//!   last's, which never ends a phase (a setting reference counts as its
+//!   default, as the arena gives the world no settings). From the engine's
+//!   events: its health, phase, shield, enrage and the seconds to the next
+//!   enrage stage (counted from the engage), its engaged players (its
+//!   encounter's, and its threat table: every player it targeted or whose
+//!   hit was not blocked since it last reset or leashed) and its target. Every 100 ms, as often as the HUD host
+//!   sends, a unit is set again if one of its events changed it, or its
+//!   enrage clock ticked a second; the host sends it within range at its own
+//!   rate. On death it is set `defeated`, where it died, and the host takes
+//!   it away 3 seconds later; a despawn or a dropped world removes it at the
+//!   host's next send. Before an NPC with phases engages, no phase is shown.
 //! - **Hits.** Each `hit` event goes to the player who landed it as a
 //!   `HUD_HIT`, at the NPC's position, with its part (1 for the first
-//!   `[[part]]`, up to 15) or 0 for the body. A hit of no damage that is not
-//!   `blocked` sends nothing, as the message cannot carry it.
+//!   `[[part]]`, up to 15; a later part shows as the body, 0). A hit of no
+//!   damage that is not `blocked` sends nothing, as the message cannot carry
+//!   it.
 //! - **Telegraphs.** Each `telegraph` event goes to the holders near its
 //!   origin as a `HUD_TELEGRAPH`, one per arm, each with the arena's next of
-//!   [`TELEGRAPH_IDS`] ids, so an attack replaces the oldest still shown.
+//!   [`hud::MAX_TELEGRAPHS`] ids, so an attack replaces the oldest still shown.
 //! - **Banners.** A boss (prominence 4) shows its name as a `boss` banner when
 //!   its encounter engages, and every NPC its phase's `banner` text when it
 //!   enters the phase; `say` to `banner` is an `info` banner. Each shows for
@@ -45,11 +48,9 @@ use super::world::ArenaNpcs;
 /// How long an NPC's banner shows, in milliseconds.
 pub const BANNER_MS: u16 = 3000;
 
-/// Telegraph ids an arena's NPCs share, as many as a client keeps.
-pub const TELEGRAPH_IDS: u8 = 16;
-
-/// The most notches a unit's health bar has.
-const MAX_NOTCHES: usize = 7;
+/// How often units are set again, in ticks: the host sends them every
+/// 100 ms, so changes between are folded into one.
+const REFRESH_TICKS: i64 = 10;
 
 /// What the HUD shows of an NPC, from its file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,7 +108,8 @@ pub fn defs(files: &BTreeMap<String, String>) -> BTreeMap<String, HudDef> {
                 .get("phase")
                 .and_then(toml::Value::as_array)
                 .map_or(&[][..], Vec::as_slice);
-            let mut notches: Vec<u16> = phases
+            // the last phase never ends, so its `until_hp` marks nothing
+            let mut notches: Vec<u16> = phases[..phases.len().saturating_sub(1)]
                 .iter()
                 .filter_map(|p| number(p.get("until_hp")))
                 // a notch at either end marks nothing
@@ -116,7 +118,7 @@ pub fn defs(files: &BTreeMap<String, String>) -> BTreeMap<String, HudDef> {
                 .collect();
             notches.sort_unstable();
             notches.dedup();
-            notches.truncate(MAX_NOTCHES);
+            notches.truncate(hud::MAX_NOTCHES);
             let enrage = t.get("enrage");
             let secs = |k: &str| number(enrage.and_then(|e| e.get(k))).map(|s| s as i64);
             let def = HudDef {
@@ -168,13 +170,33 @@ struct View {
     enraged: bool,
     hard: bool,
     defeated: bool,
-    /// An encounter's state, for `?npc status`.
-    encounter: Option<&'static str>,
-    engaged: BTreeSet<i64>,
+    /// Its encounter's engaged players.
+    party: BTreeSet<i64>,
+    /// Its threat table, as its events show it: the players it targeted
+    /// or whose hit was not blocked, since it last reset or leashed.
+    threat: BTreeSet<i64>,
     target: Option<i64>,
+    /// Its full health at the last refresh, for when the engine has let a
+    /// dead NPC go.
+    hp_max: i64,
     /// The engine tick it engaged at, for the enrage clock.
     engaged_at: Option<i64>,
     dirty: bool,
+}
+
+impl View {
+    /// Back home at full health: no phase, fight or enrage.
+    fn reset(&mut self) {
+        self.party.clear();
+        self.threat.clear();
+        self.target = None;
+        self.phase = 0;
+        self.shielded = false;
+        self.enraged = false;
+        self.hard = false;
+        self.engaged_at = None;
+        self.dirty = true;
+    }
 }
 
 /// An arena's NPCs on the HUD.
@@ -183,6 +205,8 @@ pub struct ArenaHud {
     arena: ArenaId,
     defs: BTreeMap<String, HudDef>,
     views: BTreeMap<usize, View>,
+    /// Each NPC's encounter state, kept past its death for `?npc status`.
+    encounters: BTreeMap<usize, &'static str>,
     next_telegraph: u8,
     second: i64,
 }
@@ -194,15 +218,16 @@ impl ArenaHud {
             arena,
             defs,
             views: BTreeMap::new(),
+            encounters: BTreeMap::new(),
             next_telegraph: 0,
             second: 0,
         }
     }
 
     /// NPC `n`'s encounter state (`idle`, `engaged`, `resetting` or
-    /// `defeated`), if it is alive and has an encounter.
+    /// `defeated`), if it has an encounter and has not been despawned.
     pub fn encounter(&self, n: usize) -> Option<&'static str> {
-        self.views.get(&n).and_then(|v| v.encounter)
+        self.encounters.get(&n).copied()
     }
 }
 
@@ -235,7 +260,11 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
     match ev.ev {
         "spawn" => {
             let id = ev.get("id").as_str().unwrap_or("").to_owned();
-            let encounter = st.hud.defs.get(&id).filter(|d| d.encounter).map(|_| "idle");
+            if st.hud.defs.get(&id).is_some_and(|d| d.encounter) {
+                st.hud.encounters.insert(n, "idle");
+            } else {
+                st.hud.encounters.remove(&n);
+            }
             st.hud.views.insert(
                 n,
                 View {
@@ -244,7 +273,6 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
                         ev.get("x").as_int().unwrap_or(0),
                         ev.get("y").as_int().unwrap_or(0),
                     ),
-                    encounter,
                     dirty: true,
                     ..View::default()
                 },
@@ -263,8 +291,10 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
             let Some(v) = st.hud.views.get_mut(&n) else {
                 return;
             };
-            if let Some(pid) = pid {
-                v.engaged.insert(pid);
+            // a blocked hit (a late joiner's, under a locked encounter)
+            // does not engage them
+            if let Some(pid) = pid.filter(|_| ev.get("kind").as_str() != Some("blocked")) {
+                v.threat.insert(pid);
             }
             v.dirty = true;
             let at = v.at;
@@ -277,26 +307,27 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
                         .get(&v.id)
                         .and_then(|d| d.parts.iter().position(|x| x == p))
                 })
-                .map_or(0, |i| (i + 1).min(15) as u8);
+                .and_then(|i| u8::try_from(i + 1).ok().filter(|&k| k <= 15))
+                // past the 15 parts a hit can name, it shows as the body
+                .unwrap_or(0);
             hit(zone, n, pid, part, ev, at);
         }
-        "heal" => {
+        "heal" | "scale" => {
             if let Some(v) = st.hud.views.get_mut(&n) {
                 v.dirty = true;
             }
         }
-        "reset" | "leash" => {
+        "leash" => {
+            // its threat is dropped; an encounter keeps its players
             if let Some(v) = st.hud.views.get_mut(&n) {
-                v.engaged.clear();
+                v.threat.clear();
                 v.target = None;
                 v.dirty = true;
-                if ev.ev == "reset" {
-                    v.phase = 0;
-                    v.shielded = false;
-                    v.enraged = false;
-                    v.hard = false;
-                    v.engaged_at = None;
-                }
+            }
+        }
+        "reset" => {
+            if let Some(v) = st.hud.views.get_mut(&n) {
+                v.reset();
             }
         }
         "encounter" => {
@@ -306,26 +337,19 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
                 Some("defeated") => "defeated",
                 _ => "idle",
             };
+            st.hud.encounters.insert(n, state);
             let Some(v) = st.hud.views.get_mut(&n) else {
                 return;
             };
-            v.encounter = Some(state);
             v.dirty = true;
             if state == "resetting" {
-                // the engine resets it and makes it idle at once, with no
-                // `reset` event of its own
-                v.encounter = Some("idle");
-                v.engaged.clear();
-                v.target = None;
-                v.phase = 0;
-                v.shielded = false;
-                v.enraged = false;
-                v.hard = false;
-                v.engaged_at = None;
+                // the engine resets it, with no `reset` event of its own,
+                // and makes it `idle`
+                v.reset();
             }
             if state == "engaged" {
                 v.engaged_at = Some(tick);
-                v.engaged.extend(
+                v.party.extend(
                     ev.get("players")
                         .as_list()
                         .into_iter()
@@ -345,8 +369,12 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
             };
             v.phase = ev.get("phase").as_int().map_or(0, |k| k.clamp(0, 8) as u8);
             v.dirty = true;
-            let text = ev.get("banner").as_str().unwrap_or("").to_owned();
-            banner(zone, arena, Style::Boss, &text);
+            banner(
+                zone,
+                arena,
+                Style::Boss,
+                ev.get("banner").as_str().unwrap_or(""),
+            );
         }
         "shield" => {
             if let Some(v) = st.hud.views.get_mut(&n) {
@@ -370,6 +398,7 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
                 .is_some_and(|d| d.encounter);
             if let Some(v) = st.hud.views.get_mut(&n) {
                 v.target = ev.get("pid").as_int();
+                v.threat.extend(v.target);
                 // without an encounter, it engages when it takes its first target (`aggro`)
                 if !encounter && v.engaged_at.is_none() && v.target.is_some() {
                     v.engaged_at = Some(tick);
@@ -385,8 +414,12 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
         }
         "telegraph" => telegraph(zone, arena, st, n, ev),
         "say" if ev.get("to").as_str() == Some("banner") => {
-            let text = ev.get("text").as_str().unwrap_or("").to_owned();
-            banner(zone, arena, Style::Info, &text);
+            banner(
+                zone,
+                arena,
+                Style::Info,
+                ev.get("text").as_str().unwrap_or(""),
+            );
         }
         _ => {}
     }
@@ -456,9 +489,9 @@ fn telegraph(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, ev: 
             hold_ms: int_in(ev.get("hold_ms"), 0, 10000),
         };
         let id = st.hud.next_telegraph;
-        st.hud.next_telegraph = (id + 1) % TELEGRAPH_IDS;
-        if let Err(e) = hud::telegraph(zone, arena, id, Some(&t)) {
-            tracing::debug!(target: "npc", npc = n, "telegraph not sent: {e:?}");
+        match hud::telegraph(zone, arena, id, Some(&t)) {
+            Ok(()) => st.hud.next_telegraph = (id + 1) % hud::MAX_TELEGRAPHS,
+            Err(e) => tracing::debug!(target: "npc", npc = n, "telegraph not sent: {e:?}"),
         }
     }
 }
@@ -478,15 +511,23 @@ fn enrage_s(d: &HudDef, v: &View, now: i64) -> Option<u16> {
     Some(left.clamp(0, 65534) as u16)
 }
 
-/// Sets the units whose NPCs changed this tick, and those whose enrage
-/// clock ticked a second; then forgets the units of NPCs that died.
+/// Every [`REFRESH_TICKS`], sets the units whose NPCs changed since, and
+/// those whose enrage clock ticked a second; then forgets the units of NPCs
+/// that died.
 pub fn refresh(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs) {
     let now = st.t;
+    if now % REFRESH_TICKS != 0 {
+        return;
+    }
     let second = now / TICKS_PER_SECOND as i64;
     if second != st.hud.second {
         st.hud.second = second;
+        let defs = &st.hud.defs;
         for v in st.hud.views.values_mut() {
-            if v.engaged_at.is_some() && !v.hard {
+            if defs
+                .get(&v.id)
+                .is_some_and(|d| enrage_s(d, v, now).is_some())
+            {
                 v.dirty = true;
             }
         }
@@ -521,7 +562,8 @@ pub fn refresh(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs) {
         let (Some(id), Some(d)) = (dialogue::unit_of(n), st.hud.defs.get(&v.id)) else {
             continue;
         };
-        let (hp_now, hp_max) = hp.get(&n).copied().unwrap_or((0, 1));
+        let (hp_now, hp_max) = hp.get(&n).copied().unwrap_or((0, v.hp_max));
+        v.hp_max = hp_max;
         let hp_max = u32::try_from(hp_max.max(1)).unwrap_or(u32::MAX);
         let hp_now = if v.defeated {
             0
@@ -563,7 +605,7 @@ pub fn refresh(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs) {
             s.filter_map(|p| u16::try_from(p).ok().map(PlayerId))
                 .collect()
         };
-        let engaged = pids(&mut v.engaged.iter().copied());
+        let engaged = pids(&mut v.party.union(&v.threat).copied());
         let targets = pids(&mut v.target.into_iter());
         if let Err(e) = hud::unit_set(zone, arena, id, unit, &engaged, &targets) {
             tracing::debug!(target: "npc", npc = n, "unit not set: {e:?}");
@@ -577,6 +619,7 @@ pub fn refresh(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs) {
 /// unit goes at the host's next send, with no `defeated` wait.
 pub fn gone(zone: &mut Zone, st: &mut ArenaNpcs, n: usize) {
     st.hud.views.remove(&n);
+    st.hud.encounters.remove(&n);
     if let Some(id) = dialogue::unit_of(n) {
         hud::unit_remove(zone, st.hud.arena, id);
     }
@@ -584,6 +627,7 @@ pub fn gone(zone: &mut Zone, st: &mut ArenaNpcs, n: usize) {
 
 /// Every NPC of the world is gone.
 pub fn gone_all(zone: &mut Zone, st: &mut ArenaNpcs) {
+    st.hud.encounters.clear();
     let all: Vec<usize> = st.hud.views.keys().copied().collect();
     for n in all {
         gone(zone, st, n);
