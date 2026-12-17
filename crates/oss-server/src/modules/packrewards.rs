@@ -21,7 +21,7 @@ struct File {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Row {
-    id: String,
+    pub id: String,
     pub name: String,
     sheet: Option<u16>,
     pub ships: Option<String>,
@@ -81,10 +81,17 @@ pub fn register_pack_rewards(zone: &mut Zone, pack: &str, toml: &str) -> Result<
     {
         return Err("invalid or already registered pack".into());
     }
+    if toml.len() > 256 * 1024 {
+        return Err("rewards.toml exceeds 256 KiB".into());
+    }
     let file: File = toml::from_str(toml).map_err(|e| e.to_string())?;
+    if file.titles.len() + file.banners.len() + file.looks.len() + file.items.len() > 1024 {
+        return Err("rewards.toml exceeds 1024 rows".into());
+    }
     let mut rows = Vec::new();
     let mut looks = Vec::new();
     let mut goods = Vec::new();
+    let mut seen = HashSet::new();
     persist::with_db(zone, |db| -> Result<(), String> {
         let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
         tx.execute_batch(
@@ -105,15 +112,18 @@ pub fn register_pack_rewards(zone: &mut Zone, pack: &str, toml: &str) -> Result<
                     || row.name.trim().is_empty()
                     || row.name.len() > 32
                     || row.name.chars().any(char::is_control)
-                    || rows.iter().any(|r: &Reward| r.kind == kind && r.key == key)
+                    || !seen.insert((kind, key.clone()))
                 {
                     return Err(format!("invalid or repeated {kind} {key}"));
                 }
-                let id = number(&tx, zone, kind, &key)
-                    .map_err(|e| e.to_string())?
-                    .ok_or_else(|| format!("{kind} catalogue unavailable or id in use"))?;
-                match kind {
+                let allocate = || {
+                    number(&tx, zone, kind, &key)
+                        .map_err(|e| e.to_string())?
+                        .ok_or_else(|| format!("{kind} catalogue unavailable or id in use"))
+                };
+                let id = match kind {
                     "skin" => {
+                        let id = allocate()?;
                         let sheet = row.sheet.filter(|s| *s != 0).ok_or("missing sheet")?;
                         if looks.iter().any(|(_, s)| *s == sheet)
                             || skins::catalog(zone)
@@ -131,10 +141,19 @@ pub fn register_pack_rewards(zone: &mut Zone, pack: &str, toml: &str) -> Result<
                             },
                             sheet,
                         ));
+                        id
                     }
-                    "item" => goods.push(items::pack_item(zone, id, &key, &row)?),
-                    _ => {}
-                }
+                    "item" => {
+                        let Some(mut item) = items::pack_item(zone, &key, &row, &goods)? else {
+                            continue;
+                        };
+                        let id = allocate()?;
+                        item.item_id = id;
+                        goods.push(item);
+                        id
+                    }
+                    _ => allocate()?,
+                };
                 rows.push(Reward {
                     kind,
                     key,
@@ -212,17 +231,16 @@ fn number(
     Ok(Some(id))
 }
 
-// At startup no packs have registered yet. Keep withdrawn pack stacks out
-// of inventory displays while retaining them in the ledger.
-pub(super) fn reserved_items(zone: &Zone) -> HashSet<u16> {
+// Configuration must never inherit a pack's grants or inventory.
+pub(super) fn reserved_ids(zone: &Zone, kind: &str) -> Result<HashSet<u16>, String> {
     persist::with_db(zone, |db| -> rusqlite::Result<_> {
         if !db.table_exists(None, "pack_reward_ids")? {
             return Ok(HashSet::new());
         }
-        db.prepare("SELECT id FROM pack_reward_ids WHERE kind='item'")?
-            .query_map([], |r| r.get(0))?
+        db.prepare("SELECT id FROM pack_reward_ids WHERE kind=?")?
+            .query_map([kind], |r| r.get(0))?
             .collect()
     })
-    .and_then(Result::ok)
-    .unwrap_or_default()
+    .ok_or("load persist first")?
+    .map_err(|e| format!("reading reserved {kind} ids: {e}"))
 }
