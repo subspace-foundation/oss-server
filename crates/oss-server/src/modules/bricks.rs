@@ -243,17 +243,41 @@ fn expire(zone: &mut Zone, a: ArenaId) {
         }
         keep
     });
-    if walls && let Some(m) = arena_map_mut(zone, a) {
-        for b in gone {
-            m.do_brick(false, b.x1.into(), b.y1.into(), b.x2.into(), b.y2.into());
+    if walls && !gone.is_empty() {
+        let live = d.live.clone();
+        if let Some(m) = arena_map_mut(zone, a) {
+            unwall(m, &gone, &live);
         }
     }
 }
 
+/// Takes bricks `gone` out of the map's walls, keeping those `live`: two
+/// bricks may share tiles.
+fn unwall(m: &mut ArenaMap, gone: &[Brick], live: &[Brick]) {
+    for b in gone {
+        m.do_brick(false, b.x1.into(), b.y1.into(), b.x2.into(), b.y2.into());
+    }
+    for b in live {
+        m.do_brick(true, b.x1.into(), b.y1.into(), b.x2.into(), b.y2.into());
+    }
+}
+
 /// ASSS `DropBrick`: drops a brick for `freq` from `(x1, y1)` to `(x2, y2)`.
-pub fn drop_brick(zone: &mut Zone, a: ArenaId, freq: i16, (x1, y1, x2, y2): (i32, i32, i32, i32)) {
+pub fn drop_brick(zone: &mut Zone, a: ArenaId, freq: i16, seg: (i32, i32, i32, i32)) {
+    drop_brick_as(zone, a, freq, seg);
+}
+
+/// Drops a brick as [`drop_brick`] does, and returns it, to lift it early
+/// with [`lift_bricks`]. `None` if the arena has no bricks.
+pub fn drop_brick_as(
+    zone: &mut Zone,
+    a: ArenaId,
+    freq: i16,
+    (x1, y1, x2, y2): (i32, i32, i32, i32),
+) -> Option<Brick> {
+    expire(zone, a);
     let now = zone.now().wire();
-    let Some(d) = data(zone, a) else { return };
+    let d = data(zone, a)?;
     // keep start times strictly increasing (clients key on them)
     let start = if (now.wrapping_sub(d.last_time) as i32) <= 0 {
         d.last_time.wrapping_add(1)
@@ -285,7 +309,56 @@ pub fn drop_brick(zone: &mut Zone, a: ArenaId, freq: i16, (x1, y1, x2, y2): (i32
     if walls && let Some(m) = arena_map_mut(zone, a) {
         m.do_brick(true, x1, y1, x2, y2);
     }
+    Some(brick)
 }
+
+/// How long a brick lasts in `a`, in ticks: `Brick:BrickTime` and 10 ticks
+/// for lag. `None` if the arena has no bricks.
+pub fn brick_time(zone: &mut Zone, a: ArenaId) -> Option<u32> {
+    data(zone, a).map(|d| d.time)
+}
+
+/// Lifts `bricks` of `a` before they expire. Clients can't take one brick
+/// away, so the arena is sent a clear and then the bricks still live.
+/// Bricks already gone are skipped; nothing is sent if none was live.
+pub fn lift_bricks(zone: &mut Zone, a: ArenaId, bricks: &[Brick]) {
+    expire(zone, a);
+    let Some(d) = data(zone, a) else { return };
+    let same = |x: &Brick, y: &Brick| x.brick_id == y.brick_id && x.start_time == y.start_time;
+    let before = d.live.len();
+    let mut gone = Vec::new();
+    d.live.retain(|b| {
+        let lift = bricks.iter().any(|l| same(b, l));
+        if lift {
+            gone.push(*b);
+        }
+        !lift
+    });
+    if d.live.len() == before {
+        return;
+    }
+    let (live, walls) = (d.live.clone(), d.as_walls);
+    if walls && let Some(m) = arena_map_mut(zone, a) {
+        unwall(m, &gone, &live);
+    }
+    let mut flags = SendFlags::RELIABLE;
+    flags.urgent = true;
+    let mut buf = Vec::with_capacity(1 + 16 * LIFT_BATCH);
+    Bricks { bricks: Vec::new() }.encode(&mut buf);
+    zone.send_to_arena(a, None, &buf, flags);
+    for chunk in live.chunks(LIFT_BATCH) {
+        buf.clear();
+        Bricks {
+            bricks: chunk.to_vec(),
+        }
+        .encode(&mut buf);
+        zone.send_to_arena(a, None, &buf, flags);
+    }
+    tracing::debug!(target: "bricks", arena = a.0, lifted = gone.len(), resent = live.len(), "bricks lifted");
+}
+
+/// Bricks per packet when the live ones are sent again after a lift.
+const LIFT_BATCH: usize = 24;
 
 fn on_brick(zone: &mut Zone, pid: PlayerId, pkt: &[u8]) {
     if pkt.len() != 5 {

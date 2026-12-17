@@ -1,7 +1,7 @@
 //! Staff commands, for players with the `managenpcs` capability:
 //!
 //! - `?npc list`: the arena's NPCs and the packs they came from;
-//! - `?npc status <n>`: one NPC;
+//! - `?npc status <n>`: one NPC, with its encounter and bricks;
 //! - `?npc spawn <id> [<x> <y>] [key=value ...]`: at the sender's position by
 //!   default, in pixels; "full" at a limit;
 //! - `?npc reset <n>`: resets its encounter, as on a wipe;
@@ -120,20 +120,28 @@ fn on_npc(zone: &mut Zone, p: PlayerId, arena: ArenaId, sub: &str, n: usize) {
     };
     if sub == "status" {
         say(zone, p, &line(&entry));
-        let encounter = super::with(zone, |w| {
-            w.arenas.get(&arena).and_then(|a| a.hud.encounter(n))
+        let (encounter, bricks) = super::with(zone, |w| {
+            w.arenas
+                .get(&arena)
+                .map(|a| (a.hud.encounter(n), a.bricks.count(n)))
         })
-        .flatten();
+        .flatten()
+        .unwrap_or((None, 0));
         say(
             zone,
             p,
             &format!(
-                "target {}, phase {}{}",
+                "target {}, phase {}{}{}",
                 entry["target"],
                 entry["phase"],
                 encounter
                     .map(|e| format!(", encounter {e}"))
-                    .unwrap_or_default()
+                    .unwrap_or_default(),
+                if bricks > 0 {
+                    format!(", bricks {bricks}")
+                } else {
+                    String::new()
+                }
             ),
         );
         return;

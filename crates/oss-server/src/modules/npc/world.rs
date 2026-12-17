@@ -29,6 +29,7 @@ use crate::zone::Zone;
 
 use super::combat::{Tap, Target};
 use super::dialogue;
+use super::encounter;
 use super::hud;
 use super::limits::{self, Limits, TEARDOWN_TICKS};
 use super::outputs::{self, EmitCounts};
@@ -64,6 +65,8 @@ pub struct ArenaNpcs {
     pub talk: BTreeMap<String, dialogue::Talker>,
     /// The NPCs on the game HUD.
     pub hud: hud::ArenaHud,
+    /// The bricks of encounters' locks and of `bricks` steps.
+    pub bricks: encounter::ArenaBricks,
 }
 
 impl ArenaNpcs {
@@ -402,6 +405,7 @@ pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
         defs: players::read_defs(&pack.files),
         talk: dialogue::talkers(&pack.files),
         hud: hud::ArenaHud::new(arena, hud::defs(&pack.files, &ps)),
+        bricks: encounter::ArenaBricks::new(arena),
         world,
         packs,
         fakes: BTreeMap::new(),
@@ -503,6 +507,7 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
         let hp = ev.get("hp").as_int();
         if let Some(n) = npc {
             hud::on_event(zone, arena, st, n, &ev);
+            encounter::on_event(zone, st, n, &ev);
         }
         match (ev.ev, npc) {
             ("spawn", Some(n)) => on_spawn(
@@ -567,6 +572,7 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
             _ => {}
         }
     }
+    encounter::tick(zone, st);
     hud::refresh(zone, arena, st);
 }
 
@@ -621,6 +627,7 @@ fn on_spawn(
 pub fn despawn(zone: &mut Zone, st: &mut ArenaNpcs, n: usize) {
     st.world.despawn(n);
     hud::gone(zone, st, n);
+    encounter::lift(zone, st, n);
     st.at.remove(&n);
     if let Some(f) = st.fakes.remove(&n) {
         dialogue::npc_gone(zone, f.body);
@@ -631,6 +638,7 @@ pub fn despawn(zone: &mut Zone, st: &mut ArenaNpcs, n: usize) {
 /// Ends every fake player of the arena's NPCs.
 pub fn end_all(zone: &mut Zone, st: &mut ArenaNpcs) {
     hud::gone_all(zone, st);
+    encounter::lift_all(zone, st);
     for (_, f) in std::mem::take(&mut st.fakes) {
         dialogue::npc_gone(zone, f.body);
         players::end(zone, &f);
