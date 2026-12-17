@@ -1315,3 +1315,48 @@ fn experience_the_store_refuses_is_not_shown_as_loot() {
         "{said:?}"
     );
 }
+
+/// Counts the kill experience it is given.
+#[derive(Default)]
+struct Counting(std::sync::Mutex<Vec<i64>>);
+
+impl Progression for Counting {
+    fn level(&self, _zone: &Zone, _player: PlayerId) -> i64 {
+        1
+    }
+    fn give_xp(&self, _zone: &mut Zone, _player: PlayerId, amount: i64, _reason: &str) {
+        self.0.lock().expect("lock").push(amount);
+    }
+    fn flags(
+        &self,
+        _zone: &Zone,
+        _player: PlayerId,
+        _pack: &str,
+    ) -> std::collections::BTreeSet<String> {
+        Default::default()
+    }
+    fn set_flag(&self, _zone: &mut Zone, _player: PlayerId, _pack: &str, _flag: &str, _on: bool) {}
+}
+
+#[test]
+fn a_progression_provided_after_the_layer_gets_the_kill_experience() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("lamp-pilot", true, "rpg1");
+    let other = std::sync::Arc::new(Counting::default());
+    h.zone.reg.provide::<dyn Progression>(
+        oss_server::registry::Owner(977),
+        oss_server::registry::Scope::Global,
+        other.clone() as std::sync::Arc<dyn Progression>,
+    );
+    h.got(p);
+    h.kill(p, "drone");
+    assert_eq!(*other.0.lock().expect("lock"), vec![60]);
+    // the layer kept none of it
+    let rows: i64 = persist::with_db(&h.zone, |db| {
+        db.query_row("SELECT COUNT(*) FROM npc_progress", [], |r| r.get(0))
+    })
+    .expect("persist")
+    .expect("counted");
+    assert_eq!(rows, 0);
+    assert_eq!(h.progress(p), vec![]);
+}

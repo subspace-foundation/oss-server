@@ -176,6 +176,9 @@ struct Rpg {
     /// Each player's records, read on first use and kept until they leave
     /// the zone.
     players: Mutex<HashMap<PlayerId, Held>>,
+    /// The layer as provided, to know it from another module's
+    /// [`Progression`] provided after it.
+    layer: Option<Arc<dyn Progression>>,
 }
 
 /// The `rpg` module. It needs `persist`.
@@ -200,9 +203,11 @@ impl Module for RpgModule {
                 rpg.arenas.insert(a, t);
             }
         }
+        let layer: Arc<dyn Progression> = Arc::new(Layer);
+        rpg.layer = Some(layer.clone());
         zone.res.insert(rpg);
         zone.reg
-            .provide::<dyn Progression>(me, Scope::Global, Arc::new(Layer));
+            .provide::<dyn Progression>(me, Scope::Global, layer);
         zone.on::<ArenaAction>(me, Scope::Global, on_arena);
         zone.on::<PlayerAction>(me, Scope::Global, on_player);
         zone.on::<GlobalConfChanged>(me, Scope::Global, on_global);
@@ -815,7 +820,12 @@ pub fn settle(zone: &mut Zone, arena: ArenaId, spoils: Spoils) {
         );
         // with the layer, a gain is shown once it is stored, so that a
         // level the commit rolls back is never announced
-        let ours = zone.res.get::<Rpg>().is_some();
+        // the layer is the provider only if no other module took its place
+        let ours = zone
+            .res
+            .get::<Rpg>()
+            .and_then(|r| r.layer.as_ref())
+            .is_some_and(|l| std::ptr::addr_eq(Arc::as_ptr(l), Arc::as_ptr(prog)));
         let mut gains = Vec::new();
         for &(n, pid, p, xp) in &xps {
             let got = if ours {

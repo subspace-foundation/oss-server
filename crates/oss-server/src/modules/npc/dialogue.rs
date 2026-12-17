@@ -136,7 +136,10 @@ pub trait Progression: Send + Sync {
     /// (`kill` or `dialogue`).
     fn give_xp(&self, zone: &mut Zone, player: PlayerId, amount: i64, reason: &str);
     /// [`Progression::give_xp`], returning how much was kept: 0 when
-    /// nothing was. The default gives it and says all of it was.
+    /// nothing was. The default gives it and says all of it was. A kill's
+    /// experience is given inside a transaction on the zone's database
+    /// (`persist`), which a failed commit rolls back: a provider that keeps
+    /// it there should show it only once it lasts.
     fn give_xp_kept(&self, zone: &mut Zone, player: PlayerId, amount: i64, reason: &str) -> i64 {
         self.give_xp(zone, player, amount, reason);
         amount.max(0)
