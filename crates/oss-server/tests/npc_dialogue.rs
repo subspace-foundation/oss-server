@@ -110,6 +110,29 @@ text = "LONG"
 options = [ { text = "Bye.", do = "end" } ]
 "#;
 
+/// An envoy whose favour is a standing with the dock.
+const ENVOY: &str = r#"format = 1
+id = "envoy"
+name = "Envoy"
+attitude = "friendly"
+faction = "dock"
+[stats]
+hp = 500
+ship = 5
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+[dialogue]
+start = "s"
+[[dialogue.node]]
+id = "s"
+text = "The dock remembers its friends."
+options = [
+  { text = "I'll put in a word.", do = "standing", arg = "dock", amount = 20, go = "s" },
+  { text = "Friend of the dock.", go = "s", if = "standing:dock >= 20", else_text = "[Friend]" },
+]
+"#;
+
 /// A hostile NPC with a tree: it talks only through barks.
 const RAIDER: &str = r#"format = 1
 id = "raider"
@@ -222,6 +245,10 @@ fn zone(spawns: &str) -> TempDir {
         (
             "packs/dock.npcs/server/npcs/crier.npc.toml".into(),
             CRIER.as_bytes().to_vec(),
+        ),
+        (
+            "packs/dock.npcs/server/npcs/envoy.npc.toml".into(),
+            ENVOY.as_bytes().to_vec(),
         ),
     ];
     for (path, data) in files {
@@ -884,6 +911,9 @@ fn no_talk_in_a_fight_and_none_with_a_hostile() {
     h.pick(p, 0, None, Choice::Open);
     one(&h.windows(p), 0);
     h.pick(p, 0, Some(0), Choice::Close);
+    h.pm(c, sage, "hi");
+    assert!(!h.pms_from(c, sage).is_empty());
+    h.pm(c, sage, "bye");
     // both pilots shoot the sage: it has them in its threat table
     for who in [p, c] {
         npc::with(&h.zone, |n| {
@@ -907,8 +937,10 @@ fn no_talk_in_a_fight_and_none_with_a_hostile() {
 
 #[test]
 fn barks_keep_to_three_a_second_per_arena_and_one_per_20_s_per_npc() {
+    // five criers by the west dock, two by the east
     let spawns: String = (1..=5)
         .map(|i| format!("Spawn{i} = crier {} 8192\n", 8100 + i * 20))
+        .chain((6..=7).map(|i| format!("Spawn{i} = crier {} 8192\n", 8900 + i)))
         .collect();
     let mut h = H::new(&spawns);
     let p = h.join("listener", false, (2000, 2000));
@@ -922,6 +954,10 @@ fn barks_keep_to_three_a_second_per_arena_and_one_per_20_s_per_npc() {
     h.move_to(p, 8160, 8192);
     h.tick(150);
     assert_eq!(barks(&mut h), 3, "three a second per arena");
+    // the east criers, a second later: both bark, as a new second has begun
+    h.move_to(p, 8650, 8192);
+    h.tick(150);
+    assert_eq!(barks(&mut h), 2, "the limit is per second");
     // back and forth within 20 s: no bark again from any of them
     h.move_to(p, 2000, 2000);
     h.tick(100);
@@ -953,4 +989,91 @@ fn a_window_closes_when_its_npc_dies() {
     });
     h.tick(3);
     assert_eq!(h.windows(p), vec![(0, None)]);
+}
+
+#[test]
+fn a_standing_given_in_dialogue_holds_across_picks_and_talks() {
+    let mut h = H::new("Spawn1 = envoy 8192 8192\n");
+    let p = h.join("dock-friend", true, NEAR_QM);
+    h.pick(p, 0, None, Choice::Open);
+    let s = one(&h.windows(p), 0);
+    assert_eq!(
+        texts(&s).1[1],
+        ("Friend of the dock.".into(), false, Some("[Friend]".into()))
+    );
+    h.pick(p, 0, Some(s.node), Choice::Option(0));
+    let s = one(&h.windows(p), 0);
+    assert!(texts(&s).1[1].1, "enabled once the standing is given");
+    // a later pick, and a later talk, still read it
+    h.pick(p, 0, Some(s.node), Choice::Close);
+    h.pick(p, 0, None, Choice::Open);
+    let s = one(&h.windows(p), 0);
+    assert!(texts(&s).1[1].1, "the standing lasts into the next talk");
+    h.pick(p, 0, Some(s.node), Choice::Option(1));
+    assert_eq!(
+        texts(&one(&h.windows(p), 0)).0,
+        "The dock remembers its friends."
+    );
+}
+
+#[test]
+fn a_window_closes_when_its_npc_is_removed_or_its_world_dropped() {
+    let mut h = H::new("Spawn1 = sage 8192 8192\n");
+    let p = h.join("onlooker", true, NEAR_QM);
+    let a = h.arena();
+    h.pick(p, 0, None, Choice::Open);
+    one(&h.windows(p), 0);
+    let mut npcs = npc::take(&h.zone).expect("loaded");
+    world::despawn(&mut h.zone, npcs.arenas.get_mut(&a).expect("a world"), 0);
+    npc::put(&mut h.zone, npcs);
+    h.tick(1);
+    assert_eq!(h.windows(p), vec![(0, None)]);
+
+    let mut h = H::new("Spawn1 = sage 8192 8192\n");
+    let p = h.join("onlooker", true, NEAR_QM);
+    let a = h.arena();
+    h.pick(p, 0, None, Choice::Open);
+    one(&h.windows(p), 0);
+    npc::drop_world(&mut h.zone, a);
+    h.tick(1);
+    assert_eq!(h.windows(p), vec![(0, None)]);
+}
+
+#[test]
+fn unloading_the_module_closes_open_windows() {
+    let mut h = H::new("Spawn1 = sage 8192 8192\n");
+    let p = h.join("last-guest", true, NEAR_QM);
+    h.pick(p, 0, None, Choice::Open);
+    let s = one(&h.windows(p), 0);
+    oss_server::module::unload(&mut h.zone, "npc").expect("unload");
+    h.tick(1);
+    assert_eq!(h.windows(p), vec![(0, None)]);
+    // a pick after the unload does nothing
+    h.pick(p, 0, Some(s.node), Choice::Option(0));
+    assert!(h.windows(p).is_empty());
+}
+
+#[test]
+fn bye_from_a_window_client_closes_its_window_and_other_text_starts_over() {
+    let mut h = H::new("Spawn1 = qm 8192 8192\n");
+    let p = h.join("typist", true, NEAR_QM);
+    let qm = h.body("Quartermaster Ves");
+    h.pick(p, 0, None, Choice::Open);
+    let root = one(&h.windows(p), 0);
+    h.pick(p, 0, Some(root.node), Choice::Option(0));
+    let rift = one(&h.windows(p), 0);
+    assert_ne!(rift.node, root.node);
+    // text that is not a number starts over at the root
+    h.pm(p, qm, "hello again");
+    assert_eq!(one(&h.windows(p), 0).node, root.node);
+    h.pm(p, qm, "bye");
+    assert_eq!(h.windows(p), vec![(0, None)]);
+    // and a classic player mid-talk who types text starts over too
+    let c = h.join("rambler", false, NEAR_QM);
+    h.pm(c, qm, "hi");
+    assert!(h.pms_from(c, qm)[0].starts_with("Pilot."));
+    h.pm(c, qm, "1");
+    assert!(h.pms_from(c, qm)[0].starts_with("A warden"));
+    h.pm(c, qm, "what now");
+    assert!(h.pms_from(c, qm)[0].starts_with("Pilot."));
 }

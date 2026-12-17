@@ -187,6 +187,7 @@ pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
     let seed = u64::from(arena.0) ^ zone.now().0;
     let opts = WorldOptions {
         seed,
+        pack_id: dialogue::pack_id(&packs),
         zone: lim.engine(),
         regions,
         sample_every: limits::SAMPLE_EVERY,
@@ -326,10 +327,10 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
                 fakes_elsewhere,
             ),
             ("death", Some(n)) => {
-                dialogue::npc_gone(zone, arena, n);
                 st.at.remove(&n);
                 let tally = st.damage.remove(&n);
                 if let Some(f) = st.fakes.remove(&n) {
+                    dialogue::npc_gone(zone, f.body);
                     let to =
                         outputs::credit(zone, arena, tally.as_ref(), ev.get("killer").as_int());
                     outputs::kill(zone, &f, to);
@@ -392,6 +393,7 @@ fn on_spawn(
 ) {
     if let Some(old) = st.fakes.remove(&n) {
         // a respawn of an NPC whose fakes are still up
+        dialogue::npc_gone(zone, old.body);
         players::end(zone, &old);
     }
     st.damage.remove(&n);
@@ -426,6 +428,7 @@ pub fn despawn(zone: &mut Zone, st: &mut ArenaNpcs, n: usize) {
     st.world.despawn(n);
     st.at.remove(&n);
     if let Some(f) = st.fakes.remove(&n) {
+        dialogue::npc_gone(zone, f.body);
         players::end(zone, &f);
     }
 }
@@ -433,6 +436,7 @@ pub fn despawn(zone: &mut Zone, st: &mut ArenaNpcs, n: usize) {
 /// Ends every fake player of the arena's NPCs.
 pub fn end_all(zone: &mut Zone, st: &mut ArenaNpcs) {
     for (_, f) in std::mem::take(&mut st.fakes) {
+        dialogue::npc_gone(zone, f.body);
         players::end(zone, &f);
     }
 }

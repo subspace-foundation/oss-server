@@ -30,8 +30,8 @@
 //! **Conditions and actions.** Before each open and pick the world is given
 //! the player's state for the option conditions ([`PlayerData`]): their
 //! items (the zone's ledger, summed over their hulls; an item reference is
-//! the item's `Key` in the catalogue), their flags, and the standings,
-//! titles and quest states dialogue set this session. Their `level` is
+//! the item's `Key` in the catalogue), their flags, and the standings and
+//! quest states dialogue set while they have been in the zone. Their `level` is
 //! passed with their position every tick ([`level`]). The engine runs the
 //! option's action and logs it, and the module carries it out:
 //!
@@ -47,8 +47,16 @@
 //!
 //! **Progression.** Levels, experience and the lasting flags belong to the
 //! RPG layer, which provides [`Progression`]. Without one every player is
-//! level 1, `give_xp` gives nothing, and flags are kept in memory by player
-//! name for as long as the server runs.
+//! level 1, `give_xp` gives nothing, and flags are kept in memory while the
+//! player is in the zone.
+//!
+//! **Pack id.** A world's pack id ([`pack_id`]) keys its standings in the
+//! engine and its flags in [`Progression`]: the name of the arena's first
+//! `[Npc] Packs` directory when it is a pack id, else [`FALLBACK_PACK_ID`].
+//!
+//! **Ends.** A conversation ends, and its window closes, when the player
+//! closes it or leaves the arena, when the NPC dies or is removed, and when
+//! the arena's world is dropped or rebuilt or the module unloaded.
 //!
 //! **Barks.** The engine sends at most one bark per NPC every 20 s (and per
 //! bark its `every_s`); the module sends at most [`BARKS_PER_SECOND`] per
@@ -88,6 +96,9 @@ pub const CLASSIC_HINT: &str = "Answer with a number; 0 or bye leaves.";
 /// The `talk_range` of an NPC that doesn't set one.
 pub const DEFAULT_TALK_RANGE: i64 = 180;
 
+/// The pack id of a world whose first pack directory's name is not one.
+pub const FALLBACK_PACK_ID: &str = "npc";
+
 /// The ledger reason of the module's changes.
 const LEDGER_MODULE: &str = "npc";
 
@@ -99,7 +110,7 @@ const TALK_HELP: &str = "Module: npc\nTargets: none\nArgs: none\nTalks to the ne
 /// `zone.reg.provide::<dyn Progression>(owner, Scope::Global, ...)`; the
 /// dialogue reads it at each call, so it may be loaded before or after the
 /// `npc` module. `pack` names the NPC pack a flag belongs to
-/// ([`pack_key`]), so two packs' flags of the same name don't meet.
+/// ([`pack_id`]), so two packs' flags of the same name don't meet.
 pub trait Progression: Send + Sync {
     /// `player`'s level in their arena, 1 or more.
     fn level(&self, zone: &Zone, player: PlayerId) -> i64;
@@ -154,14 +165,20 @@ pub fn unit_of(n: usize) -> Option<u16> {
     u16::try_from(n).ok().filter(|&u| u != u16::MAX)
 }
 
-/// The name an arena's NPC flags are kept under: the last part of its first
-/// `[Npc] Packs` directory.
-pub fn pack_key(st: &ArenaNpcs) -> String {
-    st.packs
+/// The pack id of a world built from the pack directories `packs`: the
+/// last part of the first, when it is a pack id, else
+/// [`FALLBACK_PACK_ID`].
+pub fn pack_id(packs: &[String]) -> String {
+    packs
         .first()
         .and_then(|p| p.trim_end_matches('/').rsplit('/').next())
-        .unwrap_or("")
+        .filter(|id| super::super::extension::valid_pack_id(id))
+        .unwrap_or(FALLBACK_PACK_ID)
         .to_owned()
+}
+
+fn pack_key(st: &ArenaNpcs) -> String {
+    pack_id(&st.packs)
 }
 
 /// `player`'s level, for the world: the [`Progression`]'s, else 1.
@@ -176,6 +193,8 @@ pub fn level(zone: &Zone, player: PlayerId) -> i64 {
 struct Talk {
     arena: ArenaId,
     npc: usize,
+    /// The NPC's body, while it has one.
+    body: Option<PlayerId>,
     /// The node the engine last sent, until it closes.
     node: Option<i64>,
     /// Sent as `HUD_DIALOG`s.
@@ -193,9 +212,10 @@ struct Given {
 #[derive(Default)]
 struct Talks {
     by: HashMap<PlayerId, Talk>,
-    /// Flags without a [`Progression`], by player name and pack.
+    /// Flags without a [`Progression`], by player name and pack, until
+    /// the player leaves the zone.
     flags: HashMap<(String, String), BTreeSet<String>>,
-    /// By player name and pack.
+    /// By player name and pack, until the player leaves the zone.
     given: HashMap<(String, String), Given>,
     /// Each arena's barks in its current second.
     barks: HashMap<ArenaId, (u64, u32)>,
@@ -214,9 +234,21 @@ pub fn register(zone: &mut Zone, me: Owner) {
     zone.add_command(me, "talk", None, Some(TALK_HELP), c_talk);
 }
 
-/// Drops the module's state, at unload.
+/// Closes every open window and drops the module's state, at unload.
 pub fn unregister(zone: &mut Zone) {
+    let who: Vec<PlayerId> = zone
+        .res
+        .get::<Talks>()
+        .map(|t| t.by.keys().copied().collect())
+        .unwrap_or_default();
+    for p in who {
+        end_talk(zone, p, None);
+    }
     zone.res.remove::<Talks>();
+}
+
+fn loaded(zone: &Zone) -> bool {
+    zone.res.get::<Talks>().is_some()
 }
 
 /// True if `arena` may send another bark now: at most
@@ -395,7 +427,8 @@ fn send_node(zone: &mut Zone, arena: ArenaId, st: &ArenaNpcs, n: usize, p: Playe
             }),
         _ => false,
     };
-    if !window && let Some(body) = st.fakes.get(&n).map(|f| f.body) {
+    let body = st.fakes.get(&n).map(|f| f.body);
+    if !window && let Some(body) = body {
         let o: Vec<(String, bool, String)> = opts
             .into_iter()
             .map(|o| (o.text, o.enabled, o.reason))
@@ -407,6 +440,7 @@ fn send_node(zone: &mut Zone, arena: ArenaId, st: &ArenaNpcs, n: usize, p: Playe
         Talk {
             arena,
             npc: n,
+            body,
             node: Some(node),
             window,
         },
@@ -415,7 +449,7 @@ fn send_node(zone: &mut Zone, arena: ArenaId, st: &ArenaNpcs, n: usize, p: Playe
 
 /// Ends `p`'s conversation (with NPC `npc`, or any), closing the window.
 fn end_talk(zone: &mut Zone, p: PlayerId, npc: Option<usize>) {
-    let Some(t) = talks(zone).by.get(&p).copied() else {
+    let Some(t) = zone.res.get::<Talks>().and_then(|t| t.by.get(&p)).copied() else {
         return;
     };
     if npc.is_some_and(|n| n != t.npc) {
@@ -429,15 +463,20 @@ fn end_talk(zone: &mut Zone, p: PlayerId, npc: Option<usize>) {
     }
 }
 
-/// NPC `n` of `arena` is gone: its conversations end.
-pub fn npc_gone(zone: &mut Zone, arena: ArenaId, n: usize) {
-    let who: Vec<PlayerId> = talks(zone)
-        .by
-        .iter()
-        .filter(|(_, t)| t.arena == arena && t.npc == n)
-        .map(|(p, _)| *p)
-        .collect();
-    for p in who {
+/// The NPC whose body is `body` is gone (dead, removed, or its world
+/// dropped): its conversations end and their windows close.
+pub fn npc_gone(zone: &mut Zone, body: PlayerId) {
+    let who: Vec<(PlayerId, usize)> = zone
+        .res
+        .get::<Talks>()
+        .map(|t| {
+            t.by.iter()
+                .filter(|(_, t)| t.body == Some(body))
+                .map(|(p, t)| (*p, t.npc))
+                .collect()
+        })
+        .unwrap_or_default();
+    for (p, n) in who {
         end_talk(zone, p, Some(n));
     }
 }
@@ -702,6 +741,9 @@ fn alive(zone: &Zone, arena: ArenaId, n: usize) -> bool {
 }
 
 fn on_pick(zone: &mut Zone, ev: &DialogPicked) {
+    if !loaded(zone) {
+        return;
+    }
     let n = usize::from(ev.pick.unit);
     if !alive(zone, ev.arena, n) {
         // a window left open on an NPC that is gone closes
@@ -737,6 +779,9 @@ fn on_chat(zone: &mut Zone, ev: &ChatMessage) {
     let (chat_type::PRIVATE, Some(to), Some(arena)) = (ev.kind, ev.to, ev.arena) else {
         return;
     };
+    if !loaded(zone) {
+        return;
+    }
     let Some(n) = npc_by_body(zone, arena, to) else {
         return;
     };
@@ -750,7 +795,13 @@ fn on_chat(zone: &mut Zone, ev: &ChatMessage) {
     match (held, text.as_str()) {
         (_, "0" | "bye") => {
             if talks(zone).by.get(&p).is_some_and(|t| t.npc == n) {
-                close(zone, arena, p, n, held);
+                super::with(zone, |w| {
+                    if let Some(st) = w.arenas.get_mut(&arena) {
+                        st.world.close_dialog(n, i64::from(p.0), held);
+                    }
+                });
+                // a window this player has open closes too
+                end_talk(zone, p, Some(n));
             }
         }
         (Some(node), t) if t.parse::<i64>().is_ok() => {
@@ -765,8 +816,21 @@ fn on_chat(zone: &mut Zone, ev: &ChatMessage) {
 }
 
 fn on_player(zone: &mut Zone, ev: &PlayerAction) {
-    if ev.action == Action::LeaveArena {
-        talks(zone).by.remove(&ev.player);
+    if !loaded(zone) {
+        return;
+    }
+    match ev.action {
+        Action::LeaveArena => {
+            talks(zone).by.remove(&ev.player);
+        }
+        Action::Disconnect => {
+            let name = name_of(zone, ev.player);
+            let t = talks(zone);
+            t.by.remove(&ev.player);
+            t.flags.retain(|(n, _), _| *n != name);
+            t.given.retain(|(n, _), _| *n != name);
+        }
+        _ => {}
     }
 }
 
