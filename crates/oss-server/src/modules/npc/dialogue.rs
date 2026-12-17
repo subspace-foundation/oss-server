@@ -138,8 +138,10 @@ pub trait Progression: Send + Sync {
     /// [`Progression::give_xp`], returning how much was kept: 0 when
     /// nothing was. The default gives it and says all of it was. A kill's
     /// experience is given inside a transaction on the zone's database
-    /// (`persist`), which a failed commit rolls back: a provider that keeps
-    /// it there should show it only once it lasts.
+    /// (`persist`), which a failed commit rolls back. A provider that keeps
+    /// it on that connection must not begin a transaction of its own there
+    /// (SQLite doesn't nest them), and should show it only once it lasts:
+    /// it isn't told whether the commit succeeded.
     fn give_xp_kept(&self, zone: &mut Zone, player: PlayerId, amount: i64, reason: &str) -> i64 {
         self.give_xp(zone, player, amount, reason);
         amount.max(0)
@@ -280,6 +282,17 @@ struct Talks {
 
 fn talks(zone: &mut Zone) -> &mut Talks {
     zone.res.get_or_default::<Talks>()
+}
+
+/// Drops the standings held for the session in `pack`, for every player:
+/// its progress was reset.
+pub(super) fn forget_standing(zone: &mut Zone, pack: &str) {
+    let prefix = format!("{pack}/");
+    for ((_, p), g) in &mut talks(zone).given {
+        if p == pack {
+            g.standing.retain(|k, _| !k.starts_with(&prefix));
+        }
+    }
 }
 
 /// Registers the module's handlers and `?talk`.
