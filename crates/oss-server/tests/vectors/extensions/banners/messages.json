@@ -1,0 +1,694 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "banners",
+  "spec_version": "0.1.0",
+  "description": "Decoding and encoding BANNER_SEQ and BANNER_SEQ_SET bodies: worked examples, each form, then the errors.",
+  "cases": [
+    {
+      "id": "decode-frames-worked-example",
+      "description": "Form 1: pid 5's 2-frame sequence, version 3, 120 ms a frame, in one message.",
+      "section": "banner_seq-s2c-0x1c",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "050003010c020002000000000000000000000000000000000005050000000000000000000009090000000000000000000006060000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000050500000000000000000000090900000000000000000000060600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "seq",
+          "pid": 5,
+          "version": 3,
+          "form": "frames",
+          "hold": 12,
+          "count": 2,
+          "first": 0,
+          "frames": [
+            "000000000000000000000000000000000005050000000000000000000009090000000000000000000006060000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "000000000000000000000000000000000000050500000000000000000000090900000000000000000000060600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+          ]
+        }
+      }
+    },
+    {
+      "id": "decode-pack-worked-example",
+      "description": "Form 2: pid 5 wears banner 1 of the pack at pack_idx 2.",
+      "section": "banner_seq-s2c-0x1c",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "05000402020100"
+      },
+      "expect": {
+        "ok": {
+          "msg": "seq",
+          "pid": 5,
+          "version": 4,
+          "form": "pack",
+          "pack_idx": 2,
+          "banner_id": 1
+        }
+      }
+    },
+    {
+      "id": "decode-none",
+      "description": "Form 0: pid 9 is back on the still banner.",
+      "section": "banner_seq-s2c-0x1c",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "09000700"
+      },
+      "expect": {
+        "ok": {
+          "msg": "seq",
+          "pid": 9,
+          "version": 7,
+          "form": "none"
+        }
+      }
+    },
+    {
+      "id": "decode-options",
+      "description": "Form 3: 8 frames, animated and chat on, over the ship off.",
+      "section": "banner_seq-s2c-0x1c",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "ffff00030803"
+      },
+      "expect": {
+        "ok": {
+          "msg": "seq",
+          "pid": 65535,
+          "version": 0,
+          "form": "options",
+          "max_frames": 8,
+          "animated": true,
+          "chat": true,
+          "over_ship": false
+        }
+      }
+    },
+    {
+      "id": "decode-options-reserved-bits",
+      "description": "Form 3: reserved flag bits are ignored.",
+      "section": "banner_seq-s2c-0x1c",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "ffff000310fc"
+      },
+      "expect": {
+        "ok": {
+          "msg": "seq",
+          "pid": 65535,
+          "version": 0,
+          "form": "options",
+          "max_frames": 16,
+          "animated": false,
+          "chat": false,
+          "over_ship": true
+        }
+      }
+    },
+    {
+      "id": "decode-frames-second-part",
+      "description": "Form 1: frames 4 to 7 of 8.",
+      "section": "banner_seq-s2c-0x1c",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "2c01010119080404000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000009000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000090000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000900000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "seq",
+          "pid": 300,
+          "version": 1,
+          "form": "frames",
+          "hold": 25,
+          "count": 8,
+          "first": 4,
+          "frames": [
+            "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000900000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000009000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000090000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000900000000000000000000000000000000000000000000000000000000000000000000000000000000"
+          ]
+        }
+      }
+    },
+    {
+      "id": "decode-trailing-bytes",
+      "description": "Bytes after the last field are ignored.",
+      "section": "banner_seq-s2c-0x1c",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "09000700abcd"
+      },
+      "expect": {
+        "ok": {
+          "msg": "seq",
+          "pid": 9,
+          "version": 7,
+          "form": "none"
+        }
+      }
+    },
+    {
+      "id": "decode-set-frames",
+      "description": "BANNER_SEQ_SET: a player's own 2-frame sequence.",
+      "section": "banner_seq_set-c2s-0x1d",
+      "op": "decode",
+      "input": {
+        "msg": "set",
+        "body_hex": "01010c020002000000000000000000000000000000000005050000000000000000000009090000000000000000000006060000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000050500000000000000000000090900000000000000000000060600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "set",
+          "version": 1,
+          "form": "frames",
+          "hold": 12,
+          "count": 2,
+          "first": 0,
+          "frames": [
+            "000000000000000000000000000000000005050000000000000000000009090000000000000000000006060000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "000000000000000000000000000000000000050500000000000000000000090900000000000000000000060600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+          ]
+        }
+      }
+    },
+    {
+      "id": "decode-set-none",
+      "description": "BANNER_SEQ_SET: the player clears their own sequence.",
+      "section": "banner_seq_set-c2s-0x1d",
+      "op": "decode",
+      "input": {
+        "msg": "set",
+        "body_hex": "0200"
+      },
+      "expect": {
+        "ok": {
+          "msg": "set",
+          "version": 2,
+          "form": "none"
+        }
+      }
+    },
+    {
+      "id": "decode-empty",
+      "description": "An empty body.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": ""
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-short-header",
+      "description": "pid and version without a form.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "050003"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-unknown-form",
+      "description": "Form 4 is not defined.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "05000304"
+      },
+      "expect": {
+        "error": "unknown_form"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-set-unknown-form",
+      "description": "Form 9 is not defined.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "msg": "set",
+        "body_hex": "0109"
+      },
+      "expect": {
+        "error": "unknown_form"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-options-with-pid",
+      "description": "Form 3 must carry pid 0xFFFF.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "050000030803"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-options-with-version",
+      "description": "Form 3 must carry version 0.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "ffff01030803"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-none-pid-ffff",
+      "description": "Forms 0 to 2 never carry pid 0xFFFF.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "ffff0100"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-set-pack",
+      "description": "A player can't set a pack banner with BANNER_SEQ_SET.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "msg": "set",
+        "body_hex": "0102020100"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-set-options",
+      "description": "A player can't send options.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "msg": "set",
+        "body_hex": "01030803"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-frames-fields-short",
+      "description": "Form 1 without its fields.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "050003010c02"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-hold-too-short",
+      "description": "A hold of 9 (90 ms) is under the limit.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "0500030109010001000000000000000000000000000000000005050000000000000000000009090000000000000000000006060000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-count-zero",
+      "description": "A count of 0.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "050003010c000001"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-count-17",
+      "description": "A count of 17 is over 16.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "050003010c110001"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-n-zero",
+      "description": "A part with no frames.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "050003010c020000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-n-five",
+      "description": "More than 4 frames in one message.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "050003010c080005"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-part-past-count",
+      "description": "first + n is over count.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "050003010c040302"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-frames-short",
+      "description": "Two frames promised, one present.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "050003010c020002000000000000000000000000000000000005050000000000000000000009090000000000000000000006060000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-frame-cut",
+      "description": "A frame cut short.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "050003010c0100010000000000000000000000000000000000050500000000000000000000090900000000000000000000060600000000000000"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-pack-short",
+      "description": "Form 2 without its banner_id.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "0500030202"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-banner-id-zero",
+      "description": "banner_id 0.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "05000302020000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-max-frames-zero",
+      "description": "max_frames 0.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "ffff00030001"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-max-frames-17",
+      "description": "max_frames 17.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "msg": "seq",
+        "body_hex": "ffff00031101"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-frames-worked-example",
+      "description": "Form 1, the worked example.",
+      "section": "banner_seq-s2c-0x1c",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "seq",
+          "pid": 5,
+          "version": 3,
+          "form": "frames",
+          "hold": 12,
+          "count": 2,
+          "first": 0,
+          "frames": [
+            "000000000000000000000000000000000005050000000000000000000009090000000000000000000006060000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "000000000000000000000000000000000000050500000000000000000000090900000000000000000000060600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "body_hex": "050003010c020002000000000000000000000000000000000005050000000000000000000009090000000000000000000006060000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000050500000000000000000000090900000000000000000000060600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+        }
+      }
+    },
+    {
+      "id": "encode-pack-worked-example",
+      "description": "Form 2, the worked example.",
+      "section": "banner_seq-s2c-0x1c",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "seq",
+          "pid": 5,
+          "version": 4,
+          "form": "pack",
+          "pack_idx": 2,
+          "banner_id": 1
+        }
+      },
+      "expect": {
+        "ok": {
+          "body_hex": "05000402020100"
+        }
+      }
+    },
+    {
+      "id": "encode-options",
+      "description": "Form 3.",
+      "section": "banner_seq-s2c-0x1c",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "seq",
+          "pid": 65535,
+          "version": 0,
+          "form": "options",
+          "max_frames": 8,
+          "animated": true,
+          "chat": false,
+          "over_ship": true
+        }
+      },
+      "expect": {
+        "ok": {
+          "body_hex": "ffff00030805"
+        }
+      }
+    },
+    {
+      "id": "encode-set-frames",
+      "description": "BANNER_SEQ_SET with one frame.",
+      "section": "banner_seq_set-c2s-0x1d",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "set",
+          "version": 3,
+          "form": "frames",
+          "hold": 50,
+          "count": 1,
+          "first": 0,
+          "frames": [
+            "000000000000000000000000000000000005050000000000000000000009090000000000000000000006060000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "body_hex": "030132010001000000000000000000000000000000000005050000000000000000000009090000000000000000000006060000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+        }
+      }
+    },
+    {
+      "id": "encode-hold-too-short",
+      "description": "Encoding refuses a hold of 9.",
+      "section": "errors",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "seq",
+          "pid": 5,
+          "version": 1,
+          "form": "frames",
+          "hold": 9,
+          "count": 1,
+          "first": 0,
+          "frames": [
+            "000000000000000000000000000000000005050000000000000000000009090000000000000000000006060000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-set-pack",
+      "description": "Encoding refuses form 2 in BANNER_SEQ_SET.",
+      "section": "errors",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "set",
+          "version": 1,
+          "form": "pack",
+          "pack_idx": 2,
+          "banner_id": 1
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}
