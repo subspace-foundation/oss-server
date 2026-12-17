@@ -11,7 +11,8 @@ zone kit. Changed 2026-12-04 by the Open SubSpace contributors: --zone is
 required (it no longer falls back to port 5000, which may be another zone on
 the same machine), and the default port is 4543. Changed 2026-12-05: datagrams
 up to 1024 bytes (oss-net's relay::MAX_DATAGRAM) instead of 520, so OpenSec's
-larger datagrams pass too.
+larger datagrams pass too. Changed 2026-12-17: datagrams up to 1152 bytes, and
+QUIC packets pinned at 1200 bytes, so packs download in larger slices.
 """
 
 import argparse
@@ -31,9 +32,16 @@ from aioquic.h3.events import DatagramReceived, HeadersReceived
 from aioquic.quic.configuration import QuicConfiguration
 from aioquic.quic.events import ConnectionTerminated, ProtocolNegotiated, StreamReset
 
-# The largest SubSpace datagram carried, each way: oss-core's oss_net::relay::MAX_DATAGRAM.
-# The browser client (oss-client web/transport.mjs) uses the same limit.
-MAX_PACKET = 1024
+# The largest SubSpace datagram carried, each way. The browser client offers the zone
+# min(this, the browser's own datagrams.maxDatagramSize) as max_datagram (oss-client
+# web/transport.mjs). A QUIC packet of QUIC_PACKET bytes carries a WebTransport datagram
+# of up to 1177 bytes; this leaves 25 bytes of that for the QUIC and HTTP/3 overhead
+# growing (a longer connection ID or session stream ID), because aioquic stops at a
+# datagram that doesn't fit a packet and every later one waits behind it for the rest of
+# the session.
+MAX_PACKET = 1152
+# The QUIC packet size MAX_PACKET is measured against (aioquic's max_datagram_size).
+QUIC_PACKET = 1200
 MAX_SESSIONS = 64
 IDLE_SECONDS = 45
 PACKETS_PER_SECOND = 250
@@ -265,7 +273,7 @@ async def main(args):
         raise SystemExit("--cert and --key are required (or --self-signed DIR for a local test)")
     config = QuicConfiguration(
         is_client=False, alpn_protocols=H3_ALPN, max_datagram_frame_size=65536,
-        idle_timeout=IDLE_SECONDS,
+        idle_timeout=IDLE_SECONDS, max_datagram_size=QUIC_PACKET,
     )
     config.load_cert_chain(cert, key)
     server = await serve(
