@@ -3,6 +3,13 @@
 //! The zone-wide ones (`MaxPerZone`, `MaxNpcFake`) come from the zone's
 //! global config, the rest from the arena's. A value outside its range is
 //! clamped into it, with a warning.
+//!
+//! The arena's values for its NPC pack's settings are in the section named
+//! after the pack, `[<pack id>]` ([`pack_settings`]), as a module's are in
+//! the section named after the module.
+
+use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::clientset::names::SHIP_NAMES;
 use crate::config::ConfigFile;
@@ -40,6 +47,9 @@ pub struct Limits {
     /// How far, in pixels, players are tracked for NPCs (256–4096, default
     /// 1500); used with combat inputs.
     pub track_px: i64,
+    /// A fingerprint of the arena's [`pack_settings`], which the world is
+    /// built with, to tell when they changed.
+    pub settings: u64,
 }
 
 /// One `[Npc]` key: its name, default and range.
@@ -76,16 +86,18 @@ impl Limits {
             emits_per_arena: read_key(arena, &EMITS_PER_ARENA),
             position_hz: read_key(arena, &POSITION_HZ),
             track_px: read_key(arena, &TRACK_PX),
+            settings: fingerprint(&pack_settings(arena)),
         }
     }
 
-    /// The limits the engine holds, to tell when they changed.
-    pub fn engine_key(&self) -> (i64, i64, i64, i64) {
+    /// The limits and settings the engine holds, to tell when they changed.
+    pub fn engine_key(&self) -> (i64, i64, i64, i64, u64) {
         (
             self.max_per_arena,
             self.max_per_zone,
             self.emits_per_npc,
             self.emits_per_arena,
+            self.settings,
         )
     }
 
@@ -98,6 +110,32 @@ impl Limits {
             emits_per_arena: self.emits_per_arena,
         }
     }
+}
+
+/// The arena's values for its NPC pack's settings: the section named after
+/// the pack (the first of `[Npc] Packs`), key as written → text.
+pub fn pack_settings(arena: &ConfigFile) -> BTreeMap<String, String> {
+    let id = super::dialogue::pack_id(&packs(arena));
+    arena
+        .iter()
+        .filter_map(|(k, v)| {
+            let (section, key) = k.split_once(':')?;
+            section
+                .eq_ignore_ascii_case(&id)
+                .then(|| (key.to_owned(), v.to_owned()))
+        })
+        .collect()
+}
+
+/// The same for the same section, keys in any case.
+fn fingerprint(section: &BTreeMap<String, String>) -> u64 {
+    let mut h = DefaultHasher::new();
+    let lower: BTreeMap<String, &str> = section
+        .iter()
+        .map(|(k, v)| (k.to_ascii_lowercase(), v.as_str()))
+        .collect();
+    lower.hash(&mut h);
+    h.finish()
 }
 
 /// `[Npc] ReservedShips`: ship names or numbers 1–8, separated by commas or

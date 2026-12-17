@@ -334,8 +334,75 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     sha2::Sha256::digest(data).into()
 }
 
+/// An ogre whose health, phase break and hard enrage are the pack's
+/// settings, prominence 1. Its soft enrage names a standard setting, which a
+/// reference cannot: its default stands.
+const OGRE: &str = r#"format = 1
+id = "ogre"
+name = "Ogre"
+attitude = "hostile"
+prominence = 1
+[stats]
+hp = { setting = "OgreHp", default = 1000 }
+ship = 7
+[behaviour]
+initial = "i"
+aggro_radius = 400
+states = [ { id = "i", kind = "idle" } ]
+[enrage]
+soft_at = { setting = "XpScale", default = 30 }
+hard_at = { setting = "OgreRage", default = 60 }
+[[phase]]
+id = "one"
+until_hp = { setting = "OgreBreak", default = 0.5 }
+[[phase]]
+id = "two"
+"#;
+
+/// The pack's module manifest: its settings.
+const MANIFEST: &str = r#"id = "yard"
+name = "Yard"
+version = "1.0.0"
+api = "0.4.0"
+
+[[setting]]
+key = "OgreHp"
+type = "int"
+label = "Ogre health"
+default = 1000
+min = 100
+max = 100000
+
+[[setting]]
+key = "OgreBreak"
+type = "number"
+label = "Ogre phase break"
+default = 0.5
+min = 0.1
+max = 5
+
+[[setting]]
+key = "OgreRage"
+type = "int"
+label = "Ogre hard enrage"
+default = 60
+min = 10
+max = 600
+"#;
+
 /// A zone whose public arena has the NPC pack and the spawn lines `spawns`.
 fn zone(spawns: &str) -> TempDir {
+    zone_with(spawns, "")
+}
+
+/// The same, with the pack's module manifest and `settings` in the arena's
+/// section for the pack.
+fn zone_with(spawns: &str, settings: &str) -> TempDir {
+    zone_manifest(spawns, settings, MANIFEST)
+}
+
+/// The same, with the module manifest `manifest`.
+fn zone_manifest(spawns: &str, settings: &str, manifest: &str) -> TempDir {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -346,8 +413,11 @@ fn zone(spawns: &str) -> TempDir {
     let global = format!(
         "[Chat]\nMessageReliable = 1\nFloodLimit = 0\n[Packs]\nOptional = {HUD_PACK} 1.0.0\n"
     );
-    let arena = format!("[General]\nMap = yard.lvl\n[Npc]\nPacks = packs/yard.npcs\n{spawns}");
-    let files: Vec<(String, Vec<u8>)> = vec![
+    let mut arena = format!("[General]\nMap = yard.lvl\n[Npc]\nPacks = packs/yard.npcs\n{spawns}");
+    if !settings.is_empty() {
+        arena.push_str(&format!("\n[yard.npcs]\n{settings}"));
+    }
+    let mut files: Vec<(String, Vec<u8>)> = vec![
         ("conf/global.conf".into(), global.into_bytes()),
         (
             "conf/passwd.conf".into(),
@@ -402,6 +472,16 @@ fn zone(spawns: &str) -> TempDir {
             TRADER.as_bytes().to_vec(),
         ),
     ];
+    if !settings.is_empty() {
+        files.push((
+            "packs/yard.npcs/server/module.toml".into(),
+            manifest.as_bytes().to_vec(),
+        ));
+        files.push((
+            "packs/yard.npcs/server/npcs/ogre.npc.toml".into(),
+            OGRE.as_bytes().to_vec(),
+        ));
+    }
     for (path, data) in files {
         let p = owned.0.join(path);
         std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
@@ -459,7 +539,16 @@ struct H {
 
 impl H {
     fn new(spawns: &str) -> Self {
-        let dir = zone(spawns);
+        Self::built(zone(spawns))
+    }
+
+    /// With the pack's module manifest, its ogre, and `settings` in the
+    /// arena's section for the pack.
+    fn with(spawns: &str, settings: &str) -> Self {
+        Self::built(zone_with(spawns, settings))
+    }
+
+    fn built(dir: TempDir) -> Self {
         let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
         modules.extend(["extension", "lua", "shipvisual", "fake", "npc"]);
         let zone = ServerBuilder::new(&dir.0)
@@ -1476,4 +1565,133 @@ fn a_reset_forgets_which_skills_ran_in_the_background() {
     // the hard enrage stops it
     h.run(&[(ann, BY_LANCER)], 300);
     assert!(cancels(&mut h, ann).contains(&jab[0]));
+}
+
+/// The last unit `id` `s` shows.
+fn unit(s: &Seen, id: u16) -> Unit {
+    s.units
+        .iter()
+        .rev()
+        .find_map(|(i, u)| u.clone().filter(|_| *i == id))
+        .unwrap_or_else(|| panic!("unit {id}: {:?}", s.units))
+}
+
+#[test]
+fn an_arena_s_pack_settings_reach_the_world_and_the_hud() {
+    let mut h = H::with(
+        "Spawn1 = ogre 8192 8192\n",
+        "HpScale = 2\nXpScale = 2\nProminence.ogre = 3\nOgreHp = 3000\nogrebreak = 0.25\nOgreRage = 120\n",
+    );
+    let ann = h.join("Ann", true, BY_LANCER);
+    h.run(&[(ann, BY_LANCER)], 30);
+    let u = unit(&h.seen(ann), 0);
+    // its pack setting, then the standard HpScale
+    assert_eq!((u.hp, u.hp_max), (6000, 6000));
+    assert_eq!(u.prominence, 3);
+    assert_eq!(u.notches, vec![notch(0.25)]);
+    // the soft enrage's default, though the arena sets XpScale
+    let clock = u.enrage_s.expect("the enrage clock runs");
+    assert!((28..=30).contains(&clock), "{clock}");
+    // then the arena's hard enrage
+    h.run(&[(ann, BY_LANCER)], 3100);
+    let clock = unit(&h.seen(ann), 0)
+        .enrage_s
+        .expect("the enrage clock runs");
+    assert!((88..=90).contains(&clock), "{clock}");
+    // the engine breaks the phase at the arena's quarter, not the default half
+    h.hit(0, ann, None, 3000);
+    h.run(&[(ann, BY_LANCER)], 20);
+    assert_eq!(unit(&h.seen(ann), 0).phase, 1);
+    h.hit(0, ann, None, 1600);
+    h.run(&[(ann, BY_LANCER)], 20);
+    assert_eq!(unit(&h.seen(ann), 0).phase, 2);
+}
+
+#[test]
+fn a_value_that_is_not_valid_keeps_the_default() {
+    let mut h = H::with(
+        "Spawn1 = ogre 8192 8192\n",
+        "HpScale = 50\nProminence.ogre = 9\nOgreHp = lots\nOgreBreak = 2\nOgreRage = 5\nNoSuchKey = 1\n",
+    );
+    let ann = h.join("Ann", true, BY_LANCER);
+    h.run(&[(ann, BY_LANCER)], 30);
+    let u = unit(&h.seen(ann), 0);
+    // OgreBreak = 2 suits the setting (0.1–5) but not a fraction
+    assert_eq!((u.hp_max, u.prominence), (1000, 1));
+    assert_eq!(u.notches, vec![notch(0.5)]);
+    let clock = u.enrage_s.expect("the enrage clock runs");
+    assert!((28..=30).contains(&clock), "{clock}");
+}
+
+#[test]
+fn without_values_every_setting_keeps_its_default() {
+    // the manifest, and an empty section
+    let mut h = H::with("Spawn1 = ogre 8192 8192\n", "; none\n");
+    let ann = h.join("Ann", true, BY_LANCER);
+    h.run(&[(ann, BY_LANCER)], 30);
+    let u = unit(&h.seen(ann), 0);
+    assert_eq!((u.hp_max, u.prominence), (1000, 1));
+    assert_eq!(u.notches, vec![notch(0.5)]);
+}
+
+#[test]
+fn a_change_to_the_pack_s_settings_rebuilds_the_world() {
+    let mut h = H::with("Spawn1 = ogre 8192 8192\n", "OgreHp = 2000\n");
+    let ann = h.join("Ann", true, BY_LANCER);
+    h.run(&[(ann, BY_LANCER)], 30);
+    assert_eq!(unit(&h.seen(ann), 0).hp_max, 2000);
+    let arena = h.arena();
+    let a = h.zone.arenas.get_mut(arena).expect("arena");
+    let mut cfg = (*a.cfg).clone();
+    cfg.set("yard.npcs", "OgreHp", "4000");
+    a.cfg = std::sync::Arc::new(cfg);
+    h.zone.fire(&oss_server::modules::arenaman::ArenaAction {
+        arena,
+        action: oss_server::modules::arenaman::ArenaActionKind::ConfChanged,
+    });
+    h.run(&[(ann, BY_LANCER)], 30);
+    assert_eq!(unit(&h.seen(ann), 0).hp_max, 4000);
+}
+
+#[test]
+fn an_npc_the_arena_disables_is_left_out() {
+    // a brute beside it shows the world runs
+    let mut h = H::with(
+        "Spawn1 = ogre 8192 8192\nSpawn2 = brute 8192 8292\n",
+        "enabled.OGRE = no\n",
+    );
+    let ann = h.join("Ann", true, BY_LANCER);
+    h.run(&[(ann, BY_LANCER)], 30);
+    let names: std::collections::BTreeSet<String> = h
+        .seen(ann)
+        .units
+        .iter()
+        .filter_map(|(_, u)| {
+            u.as_ref()
+                .map(|u| String::from_utf8_lossy(&u.name).into_owned())
+        })
+        .collect();
+    assert_eq!(
+        names,
+        std::collections::BTreeSet::from(["Scrap Brute".to_string()])
+    );
+}
+
+#[test]
+fn a_pack_whose_module_manifest_is_broken_gets_no_world() {
+    let mut h = H::built(zone_manifest(
+        "Spawn1 = ogre 8192 8192\n",
+        "OgreHp = 2000\n",
+        "id = \"Not An Id\"\n",
+    ));
+    let ann = h.join("Ann", true, BY_LANCER);
+    h.run(&[(ann, BY_LANCER)], 5);
+    let Err(world::BuildError::Pack(why)) = world::build(&h.zone, h.arena()) else {
+        panic!("built");
+    };
+    assert!(
+        why.iter().any(|w| w.starts_with("server/module.toml")),
+        "{why:?}"
+    );
+    assert!(h.seen(ann).units.is_empty());
 }
