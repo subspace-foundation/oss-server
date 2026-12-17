@@ -32,7 +32,9 @@
 //! Players talk to NPCs in the HUD's dialogue window, over private messages
 //! or with `?talk` ([`dialogue`]).
 //!
-//! Not yet here: bricks, the HUD and the spawner queue. The `rpg` and
+//! Encounters' locks and `bricks` steps are bricks ([`encounter`]).
+//!
+//! Not yet here: the spawner queue. The `rpg` and
 //! `quest` submodules are empty places for later issues.
 //!
 //! The module needs `fake`; it uses `mapdata`'s regions when loaded, and
