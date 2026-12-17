@@ -420,8 +420,10 @@ fn sync(zone: &mut Zone, arena: ArenaId, created: bool) {
     }
     let packs = limits::packs(&cfg);
     let lim = limits::Limits::read(zone.cfg.global(), &cfg);
-    if !packs.is_empty() && lim.boss_reserve >= lim.max_per_arena.min(lim.max_per_zone) {
-        tracing::warn!(target: "npc", arena = arena.0, "BossReserve {} leaves no place outside it under MaxPerArena {} or MaxPerZone {}: only prominent NPCs come from spawners and spawn lines", lim.boss_reserve, lim.max_per_arena, lim.max_per_zone);
+    if !packs.is_empty()
+        && let Some(w) = reserve_warning(&lim)
+    {
+        tracing::warn!(target: "npc", arena = arena.0, "{w}");
     }
     let rebuild = with(zone, |n| {
         let mut rebuild = n.packs.get(&arena) != Some(&packs);
@@ -516,6 +518,18 @@ fn on_arena(zone: &mut Zone, ev: &ArenaAction) {
         }
         _ => {}
     }
+}
+
+/// What [`sync`] warns of when `lim`'s boss reserve takes every place
+/// under the limit that binds, the arena's or the zone's, so that no
+/// ordinary NPC can come from a spawner or a spawn line.
+fn reserve_warning(lim: &limits::Limits) -> Option<String> {
+    (lim.boss_reserve >= lim.max_per_arena.min(lim.max_per_zone)).then(|| {
+        format!(
+            "BossReserve {} leaves no place outside it under MaxPerArena {} or MaxPerZone {}: only prominent NPCs come from spawners and spawn lines",
+            lim.boss_reserve, lim.max_per_arena, lim.max_per_zone
+        )
+    })
 }
 
 /// Steps every arena's world, and drops those empty long enough.
@@ -752,5 +766,32 @@ mod tests {
         // a respawn's entry goes once it isn't refused
         requeue(&mut q, ArenaId(0), &[], (&none, false), 101);
         assert!(q.is_empty());
+    }
+
+    fn limits_of(global: &str, arena: &str) -> limits::Limits {
+        use crate::config::ConfigFile;
+        limits::Limits::read(
+            &ConfigFile::from_text(global),
+            &ConfigFile::from_text(arena),
+        )
+    }
+
+    #[test]
+    fn the_reserve_warning_comes_at_the_arena_limit_and_not_below_it() {
+        let at = limits_of("", "[Npc]\nMaxPerArena = 3\nBossReserve = 3\n");
+        let w = reserve_warning(&at).expect("a warning at the limit");
+        assert!(w.starts_with("BossReserve 3 leaves no place"), "{w}");
+        let below = limits_of("", "[Npc]\nMaxPerArena = 3\nBossReserve = 2\n");
+        assert_eq!(reserve_warning(&below), None);
+    }
+
+    #[test]
+    fn the_reserve_warning_comes_at_the_zone_limit_and_not_below_it() {
+        let zone = "[Npc]\nMaxPerZone = 4\n";
+        let at = limits_of(zone, "[Npc]\nMaxPerArena = 10\nBossReserve = 4\n");
+        let w = reserve_warning(&at).expect("a warning at the limit");
+        assert!(w.contains("MaxPerZone 4"), "{w}");
+        let below = limits_of(zone, "[Npc]\nMaxPerArena = 10\nBossReserve = 3\n");
+        assert_eq!(reserve_warning(&below), None);
     }
 }
