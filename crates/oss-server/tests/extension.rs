@@ -1407,6 +1407,51 @@ fn zone_serving(archive: &[u8], list: &str) -> (TempDir, [u8; 32]) {
     (temp_zone(&files), sha256(&lights))
 }
 
+fn incompatible_pack(api: u8, protocol: u8) -> (TempDir, H, PlayerId, [u8; 32]) {
+    let extra = format!("min_ext_protocol = {protocol}");
+    let base = pack_archive::build_archive(PACK_ID, "1.0.0", &extra, &[]);
+    let manifest = String::from_utf8(read_manifest(&base))
+        .unwrap()
+        .replace("api_version = 1", &format!("api_version = {api}"));
+    let archive = zip(&[("manifest.toml", manifest.as_bytes())], false);
+    let sha = sha256(&archive);
+    let (dir, _) = zone_serving(&archive, "Required");
+    let mut h = H::new(&dir);
+    let anchor = h.login("anchor-pilot");
+    h.go(anchor, None);
+    let p = h.login("caps-pilot");
+    h.frame(
+        p,
+        Frame::control(Message::Caps(Caps {
+            api_version: 2,
+            ext_protocol: 1,
+            caps: Capabilities::default(),
+            packs: vec![],
+        })),
+    );
+    assert!(ack_packs(&mut h, p).iter().any(|a| a.pack.sha256 == sha));
+    (dir, h, p, sha)
+}
+
+#[test]
+fn a_required_pack_needing_a_newer_api_or_protocol_sends_the_player_elsewhere() {
+    for (api, protocol) in [(3, 1), (2, 2)] {
+        let (_dir, mut h, p, _) = incompatible_pack(api, protocol);
+        h.go(p, Some("needpack"));
+        h.tick(20);
+        assert_eq!(h.arena_name(p).as_deref(), Some("0"));
+    }
+}
+
+#[test]
+fn pack_want_does_not_send_an_incompatible_pack() {
+    for (api, protocol) in [(3, 1), (2, 2)] {
+        let (_dir, mut h, p, sha256) = incompatible_pack(api, protocol);
+        h.frame(p, Frame::control(Message::PackWant { sha256 }));
+        assert!(ext_frames(&h.packets(p)).is_empty());
+    }
+}
+
 /// Archives for `example.voice-menu 1.0.0` that the checks refuse, each
 /// with the code it fails on.
 fn refused_archives() -> Vec<(&'static str, Vec<u8>)> {
