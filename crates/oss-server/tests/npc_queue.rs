@@ -42,7 +42,7 @@ fn spawner(max_alive: u32) -> String {
 }
 
 const GROUPS: &str = "[default]\ncmd_go = 1\ncmd_npc = 1\ncmd_npcstatus = 1\n\
-[smod]\ncmd_npc = 1\ncmd_npcstatus = 1\nmanagenpcs\n";
+[smod]\ncmd_go = 1\ncmd_npc = 1\ncmd_npcstatus = 1\nmanagenpcs\n";
 
 struct TempDir(PathBuf);
 
@@ -92,15 +92,16 @@ fn zone(global: &str, arenas: &[(&str, &str)], spawners: Option<&str>) -> TempDi
         (
             "conf/passwd.conf".into(),
             format!(
-                "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n[Users]\nstaffer = {}\n",
-                oss_server::modules::auth_file::hash_password("staffer", "x")
+                "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n[Users]\nstaffer = {}\nkeeper = {}\n",
+                oss_server::modules::auth_file::hash_password("staffer", "x"),
+                oss_server::modules::auth_file::hash_password("keeper", "x")
             )
             .into_bytes(),
         ),
         ("conf/groupdef.conf".into(), GROUPS.as_bytes().to_vec()),
         (
             "conf/staff.conf".into(),
-            b"[(global)]\nstaffer = smod\n".to_vec(),
+            b"[(global)]\nstaffer = smod\nkeeper = smod\n".to_vec(),
         ),
         ("maps/npcq.lvl".into(), level()),
         (
@@ -249,6 +250,20 @@ impl H {
                 String::from_utf8_lossy(&S2CChat::decode(&d).expect("chat").0.text).into_owned()
             })
             .collect()
+    }
+
+    /// Sends `text` as `p`'s chat without ticking, so commands from several
+    /// players land between the same two ticks.
+    fn say(&mut self, p: PlayerId, text: &str) {
+        let mut buf = Vec::new();
+        c2s::C2SChat(ChatBody {
+            kind: chat_type::PUBLIC,
+            sound: 0,
+            pid: 0,
+            text: text.as_bytes().to_vec(),
+        })
+        .encode(&mut buf);
+        self.send(p, &buf);
     }
 
     /// `?npcstatus`'s spawn queue line.
@@ -484,4 +499,66 @@ fn taking_the_worlds_twice_is_caught() {
     assert!(npc::has_world(&h.zone, a));
     let _taken = npc::take(&h.zone);
     let _again = npc::take(&h.zone);
+}
+
+/// Two arenas' spawners come due in the same ticks and, in the last of
+/// them, want more than the zone has left: the first arena stepped spends
+/// the zone's place, the second is refused and waits, and spawns when room
+/// frees.
+#[test]
+fn spawners_due_in_two_arenas_in_the_same_tick_share_the_zone_limit() {
+    let dir = zone(
+        "[Npc]\nMaxPerZone = 4\n",
+        &[
+            ("(default)", "MaxPerArena = 10\nBossReserve = 0\n"),
+            ("second", "MaxPerArena = 10\nBossReserve = 0\n"),
+        ],
+        Some(&spawner(2)),
+    );
+    let mut h = H::new(dir);
+    let staffer = h.join("staffer", "");
+    let a = h.arena_of(staffer);
+    let keeper = h.join("keeper", "second");
+    let b = h.arena_of(keeper);
+    assert_ne!(a, b);
+    h.tick_within(50, a, 2, 4);
+    assert_eq!(npc::alive(&h.zone, Some(a)), 2);
+    assert_eq!(npc::alive(&h.zone, Some(b)), 2);
+    // both arenas' drones die between the same two ticks, so both spawners
+    // are short from the same step, and due again in the same tick
+    for (p, n) in [(staffer, 0), (staffer, 1), (keeper, 0), (keeper, 1)] {
+        h.say(p, &format!("?npc kill {n}"));
+    }
+    h.tick_within(5, a, 2, 4);
+    assert_eq!(npc::alive(&h.zone, None), 0);
+    // a staff drone takes one of the zone's places before they are due
+    let said = h.command(staffer, "?npc spawn drone 8100 8100");
+    let staff_drone = said
+        .iter()
+        .find_map(|l| l.strip_prefix("Spawned drone as #")?.strip_suffix('.'))
+        .unwrap_or_else(|| panic!("{said:?}"))
+        .to_owned();
+    assert_eq!(npc::alive(&h.zone, None), 1);
+    // each spawner makes a drone a second, both in the same ticks: the
+    // first time they take two of the three places left, and a second later
+    // both want the last one
+    h.tick_within(200, a, 3, 4);
+    assert_eq!(npc::alive(&h.zone, None), 4);
+    let (here, there) = (npc::alive(&h.zone, Some(a)), npc::alive(&h.zone, Some(b)));
+    assert_eq!(here + there, 4, "{here} here, {there} there");
+    let waiting = if here == 3 { "second" } else { "0" };
+    assert_eq!(
+        h.queue_line(staffer),
+        format!("Spawn queue: 1 waiting: {waiting} drone (spawner)")
+    );
+    // the staff drone goes, and the waiting spawner takes its place at its
+    // next try, within its second
+    let said = h.command(staffer, &format!("?npc despawn {staff_drone}"));
+    let removed = format!("NPC #{staff_drone} removed.");
+    assert!(said.contains(&removed), "{said:?}");
+    h.tick_within(200, a, 3, 4);
+    assert_eq!(npc::alive(&h.zone, None), 4);
+    assert_eq!(npc::alive(&h.zone, Some(a)), 2);
+    assert_eq!(npc::alive(&h.zone, Some(b)), 2);
+    assert_eq!(h.queue_line(staffer), "Spawn queue: empty");
 }

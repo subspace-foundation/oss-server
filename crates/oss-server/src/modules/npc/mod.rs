@@ -145,9 +145,11 @@ pub fn with<R>(zone: &Zone, f: impl FnOnce(&mut Npcs) -> R) -> Option<R> {
 /// before it takes the worlds. The arena manager fires those actions from
 /// its own timer and from config changes made by commands, timers and the
 /// HTTP API, never from inside another event's handler. A step makes and
-/// ends fake players, sends packets and messages, drops bricks, pays
-/// wallets and draws HUDs, and the only command it runs is a dialogue's
-/// `?shop`: none of that changes arenas or config, or runs `?npc`.
+/// ends fake players (an ended fake drops any game flags it carries), sends
+/// packets and messages, drops bricks, pays wallets, draws HUDs, and through
+/// a dialogue gives and takes items and sets a player's dialogue flags,
+/// standing and quests; the only command it runs is a dialogue's `?shop`.
+/// None of that changes arenas or config, or runs `?npc`.
 /// [`ensure_world`] and this function check it in debug builds.
 pub fn take(zone: &Zone) -> Option<Npcs> {
     debug_assert!(
@@ -162,8 +164,11 @@ pub fn take(zone: &Zone) -> Option<Npcs> {
     Some(WORLDS.with(|w| std::mem::replace(w.borrow_mut().entry(k).or_default(), stand_in)))
 }
 
-/// Gives back worlds from [`take`]: worlds dropped meanwhile are dropped
-/// now, ending their fake players, and players who left are forgotten.
+/// Gives back worlds from [`take`], with what the stand-in collected
+/// meanwhile: players who left are forgotten, and worlds dropped are
+/// dropped now, ending their fake players. The stand-in's worlds, packs,
+/// keys and queue entries are kept too, though nothing adds any while the
+/// worlds are taken.
 pub fn put(zone: &mut Zone, mut npcs: Npcs) {
     let Some(k) = key(zone) else {
         return;
@@ -415,8 +420,10 @@ fn sync(zone: &mut Zone, arena: ArenaId, created: bool) {
     }
     let packs = limits::packs(&cfg);
     let lim = limits::Limits::read(zone.cfg.global(), &cfg);
-    if !packs.is_empty() && lim.boss_reserve >= lim.max_per_arena.min(lim.max_per_zone) {
-        tracing::warn!(target: "npc", arena = arena.0, "BossReserve {} leaves no place outside it under MaxPerArena {} or MaxPerZone {}: only prominent NPCs come from spawners and spawn lines", lim.boss_reserve, lim.max_per_arena, lim.max_per_zone);
+    if !packs.is_empty()
+        && let Some(w) = reserve_warning(&lim)
+    {
+        tracing::warn!(target: "npc", arena = arena.0, "{w}");
     }
     let rebuild = with(zone, |n| {
         let mut rebuild = n.packs.get(&arena) != Some(&packs);
@@ -511,6 +518,18 @@ fn on_arena(zone: &mut Zone, ev: &ArenaAction) {
         }
         _ => {}
     }
+}
+
+/// What [`sync`] warns of when `lim`'s boss reserve takes every place
+/// under the limit that binds, the arena's or the zone's, so that no
+/// ordinary NPC can come from a spawner or a spawn line.
+fn reserve_warning(lim: &limits::Limits) -> Option<String> {
+    (lim.boss_reserve >= lim.max_per_arena.min(lim.max_per_zone)).then(|| {
+        format!(
+            "BossReserve {} leaves no place outside it under MaxPerArena {} or MaxPerZone {}: only prominent NPCs come from spawners and spawn lines",
+            lim.boss_reserve, lim.max_per_arena, lim.max_per_zone
+        )
+    })
 }
 
 /// Steps every arena's world, and drops those empty long enough.
@@ -747,5 +766,32 @@ mod tests {
         // a respawn's entry goes once it isn't refused
         requeue(&mut q, ArenaId(0), &[], (&none, false), 101);
         assert!(q.is_empty());
+    }
+
+    fn limits_of(global: &str, arena: &str) -> limits::Limits {
+        use crate::config::ConfigFile;
+        limits::Limits::read(
+            &ConfigFile::from_text(global),
+            &ConfigFile::from_text(arena),
+        )
+    }
+
+    #[test]
+    fn the_reserve_warning_comes_at_the_arena_limit_and_not_below_it() {
+        let at = limits_of("", "[Npc]\nMaxPerArena = 3\nBossReserve = 3\n");
+        let w = reserve_warning(&at).expect("a warning at the limit");
+        assert!(w.starts_with("BossReserve 3 leaves no place"), "{w}");
+        let below = limits_of("", "[Npc]\nMaxPerArena = 3\nBossReserve = 2\n");
+        assert_eq!(reserve_warning(&below), None);
+    }
+
+    #[test]
+    fn the_reserve_warning_comes_at_the_zone_limit_and_not_below_it() {
+        let zone = "[Npc]\nMaxPerZone = 4\n";
+        let at = limits_of(zone, "[Npc]\nMaxPerArena = 10\nBossReserve = 4\n");
+        let w = reserve_warning(&at).expect("a warning at the limit");
+        assert!(w.contains("MaxPerZone 4"), "{w}");
+        let below = limits_of(zone, "[Npc]\nMaxPerArena = 10\nBossReserve = 3\n");
+        assert_eq!(reserve_warning(&below), None);
     }
 }
