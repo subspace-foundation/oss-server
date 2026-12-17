@@ -43,7 +43,10 @@
 //! - `give_xp`: [`Progression::give_xp`], scaled by the world's `XpScale`;
 //! - `shop`: the zone's shop, as if they typed `?shop`, where the `items`
 //!   module runs and the arena's shop is on;
-//! - `signal`, `end`, `start_quest`, `standing`: the engine's own.
+//! - `signal` and `end`: the engine's own;
+//! - `start_quest` and `standing`: the engine updates its copy, and the
+//!   state is also kept here, by player name and pack, so that it holds
+//!   across talks while the player is in the zone.
 //!
 //! **Progression.** Levels, experience and the lasting flags belong to the
 //! RPG layer, which provides [`Progression`]. Without one every player is
@@ -91,6 +94,10 @@ pub const MAX_CLASSIC_MESSAGE: usize = 200;
 
 /// The most barks an arena sends in one whole second.
 pub const BARKS_PER_SECOND: u32 = 3;
+
+/// The most private messages to NPCs a classic client has answered in one
+/// whole second; the rest are dropped. The HUD takes as many picks.
+pub const CLASSIC_PER_SECOND: u32 = 5;
 
 /// The last line of a node sent as private messages.
 pub const CLASSIC_HINT: &str = "Answer with a number; 0 or bye leaves.";
@@ -232,6 +239,8 @@ struct Talks {
     given: HashMap<(String, String), Given>,
     /// Each arena's barks in its current second.
     barks: HashMap<ArenaId, (u64, u32)>,
+    /// Each player's classic messages to NPCs in their current second.
+    classic: HashMap<PlayerId, (u64, u32)>,
 }
 
 fn talks(zone: &mut Zone) -> &mut Talks {
@@ -274,6 +283,21 @@ pub fn bark_allowed(zone: &mut Zone, arena: ArenaId) -> bool {
         *w = (second, 0);
     }
     if w.1 >= BARKS_PER_SECOND {
+        return false;
+    }
+    w.1 += 1;
+    true
+}
+
+/// Whether `player` may send one more classic message to an NPC this
+/// second: at most [`CLASSIC_PER_SECOND`], as many as the HUD takes picks.
+fn classic_allowed(zone: &mut Zone, player: PlayerId) -> bool {
+    let second = zone.now().0 / TICKS_PER_SECOND;
+    let w = talks(zone).classic.entry(player).or_insert((second, 0));
+    if w.0 != second {
+        *w = (second, 0);
+    }
+    if w.1 >= CLASSIC_PER_SECOND {
         return false;
     }
     w.1 += 1;
@@ -811,12 +835,21 @@ fn on_chat(zone: &mut Zone, ev: &ChatMessage) {
         return;
     };
     let p = ev.from;
+    // only a real player in this arena talks; a fake's message would leave
+    // player data in the engine for a pid it has no player for
+    if player_in(zone, arena, i64::from(p.0)).is_none() {
+        return;
+    }
     let text = ev.text.trim().to_ascii_lowercase();
     let held = talks(zone)
         .by
         .get(&p)
         .filter(|t| t.arena == arena && t.npc == n)
         .and_then(|t| t.node);
+    let leaving = matches!(text.as_str(), "0" | "bye");
+    if !leaving && !classic_allowed(zone, p) {
+        return;
+    }
     match (held, text.as_str()) {
         (_, "0" | "bye") => {
             if talks(zone).by.get(&p).is_some_and(|t| t.npc == n) {
@@ -852,12 +885,15 @@ fn on_player(zone: &mut Zone, ev: &PlayerAction) {
     }
     match ev.action {
         Action::LeaveArena => {
-            talks(zone).by.remove(&ev.player);
+            let t = talks(zone);
+            t.by.remove(&ev.player);
+            t.classic.remove(&ev.player);
         }
         Action::Disconnect => {
             let name = name_of(zone, ev.player);
             let t = talks(zone);
             t.by.remove(&ev.player);
+            t.classic.remove(&ev.player);
             t.flags.retain(|(n, _), _| *n != name);
             t.given.retain(|(n, _), _| *n != name);
         }
@@ -898,6 +934,10 @@ fn c_talk(zone: &mut Zone, inv: &Invocation<'_>) {
         super::super::chat::message(zone, p, "You need to be in a ship to talk.");
         return;
     };
+    if super::is_dead(zone, p) {
+        super::super::chat::message(zone, p, "You can't talk until you're back.");
+        return;
+    }
     match nearest_talker(zone, arena, at) {
         Some(n) => open(zone, arena, p, n),
         None => super::super::chat::message(zone, p, "No one near enough to talk to."),

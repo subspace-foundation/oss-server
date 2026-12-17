@@ -110,6 +110,28 @@ text = "LONG"
 options = [ { text = "Bye.", do = "end" } ]
 "#;
 
+/// A keeper whose lamp is a flag.
+const KEEPER: &str = r#"format = 1
+id = "keeper"
+name = "Keeper"
+attitude = "friendly"
+[stats]
+hp = 500
+ship = 2
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+[dialogue]
+start = "s"
+[[dialogue.node]]
+id = "s"
+text = "Mind the lamp."
+options = [
+  { text = "Light the lamp.", do = "set_flag", arg = "lamp", go = "s" },
+  { text = "The lamp is lit.", go = "s", if = "flag:lamp", else_text = "[Dark]" },
+]
+"#;
+
 /// An envoy whose favour is a standing with the dock.
 const ENVOY: &str = r#"format = 1
 id = "envoy"
@@ -254,6 +276,10 @@ fn zone(spawns: &str) -> TempDir {
         (
             "packs/dock.npcs/server/npcs/crier.npc.toml".into(),
             CRIER.as_bytes().to_vec(),
+        ),
+        (
+            "packs/dock.npcs/server/npcs/keeper.npc.toml".into(),
+            KEEPER.as_bytes().to_vec(),
         ),
         (
             "packs/dock.npcs/server/npcs/envoy.npc.toml".into(),
@@ -486,6 +512,9 @@ impl H {
     /// A private message from `p` to `to`.
     fn pm(&mut self, p: PlayerId, to: PlayerId, text: &str) {
         self.chat(p, chat_type::PRIVATE, to.0, text);
+        // a classic client is answered at most 5 times a second: these go
+        // at 4, so none is dropped for its rate
+        self.tick(22);
     }
 
     fn pick(&mut self, p: PlayerId, unit: u16, node: Option<u16>, choice: Choice) {
@@ -1096,4 +1125,102 @@ fn an_ordinary_player_in_the_shipped_default_group_may_talk() {
     h.chat(c, chat_type::PUBLIC, 0, "?talk");
     let lines = h.pms_from(c, qm);
     assert!(lines[0].starts_with("Pilot."), "{lines:?}");
+}
+
+#[test]
+fn flags_and_standings_without_progression_last_until_the_player_leaves_the_zone() {
+    let mut h = H::with_progression(
+        "Spawn1 = keeper 8192 8192\nSpawn2 = envoy 8300 8192\n",
+        false,
+    );
+    let c = h.join("lamp-pilot", false, NEAR_QM);
+    let keeper = h.body("Keeper");
+    let envoy = h.body("Envoy");
+    let dark = |h: &mut H, c, keeper| {
+        h.pm(c, keeper, "hi");
+        let lines = h.pms_from(c, keeper);
+        assert!(
+            lines.iter().any(|l| l.starts_with("2. The lamp")),
+            "{lines:?}"
+        );
+        lines.iter().any(|l| l.contains("[Dark]"))
+    };
+    let stranger = |h: &mut H, c, envoy| {
+        h.pm(c, envoy, "hi");
+        let lines = h.pms_from(c, envoy);
+        assert!(
+            lines.iter().any(|l| l.starts_with("2. Friend")),
+            "{lines:?}"
+        );
+        lines.iter().any(|l| l.contains("[Friend]"))
+    };
+    assert!(dark(&mut h, c, keeper));
+    // with no progression the flag is kept here, and holds across talks
+    h.pm(c, keeper, "1");
+    h.pm(c, keeper, "bye");
+    assert!(!dark(&mut h, c, keeper));
+    h.pm(c, keeper, "bye");
+    assert!(stranger(&mut h, c, envoy));
+    h.pm(c, envoy, "1");
+    h.pm(c, envoy, "bye");
+    assert!(!stranger(&mut h, c, envoy));
+    h.pm(c, envoy, "bye");
+    // leaving the zone forgets both; the next pilot of that name starts afresh
+    core_mod::kick(&mut h.zone, c);
+    h.tick(20);
+    let c = h.join("lamp-pilot", false, NEAR_QM);
+    assert!(dark(&mut h, c, keeper));
+    h.pm(c, keeper, "bye");
+    assert!(stranger(&mut h, c, envoy));
+}
+
+#[test]
+fn a_classic_client_is_answered_at_most_five_times_a_second() {
+    let mut h = H::new("Spawn1 = sage 8192 8192\n");
+    let c = h.join("chatty-pilot", false, NEAR_QM);
+    let sage = h.body("Sage");
+    let opens = |h: &mut H| {
+        h.pms_from(c, sage)
+            .iter()
+            .filter(|l| l.as_str() == CLASSIC_HINT)
+            .count()
+    };
+    // eight messages inside one whole second
+    h.tick(100 - h.t % 100);
+    for _ in 0..8 {
+        h.chat(c, chat_type::PRIVATE, sage.0, "hi");
+    }
+    assert!(h.t % 100 > 20, "all eight in one second");
+    assert_eq!(opens(&mut h), 5);
+    // the next second takes more
+    h.tick(100);
+    h.chat(c, chat_type::PRIVATE, sage.0, "hi");
+    assert_eq!(opens(&mut h), 1);
+}
+
+#[test]
+fn talk_says_so_while_the_player_is_dead() {
+    let mut h = H::new("Spawn1 = sage 8192 8192\n");
+    let p = h.join("fallen-pilot", false, NEAR_QM);
+    let other = h.join("victor-pilot", false, (2000, 2000));
+    let sage = h.body("Sage");
+    let arena = h.arena();
+    h.zone.fire(&oss_server::modules::game::Kill {
+        arena,
+        killer: other,
+        killed: p,
+        bounty: 0,
+        flags: 0,
+        points: std::cell::Cell::new(0),
+        green: std::cell::Cell::new(0),
+    });
+    h.tick(1);
+    h.chat(p, chat_type::PUBLIC, 0, "?talk");
+    let got = h.got(p);
+    assert!(
+        got.iter()
+            .any(|g| matches!(g, Got::Chat(_, _, t) if t == "You can't talk until you're back.")),
+        "{got:?}"
+    );
+    assert!(h.pms_from(p, sage).is_empty());
 }
