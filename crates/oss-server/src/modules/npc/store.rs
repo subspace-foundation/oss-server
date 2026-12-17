@@ -21,6 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rusqlite::types::Value;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -109,18 +110,28 @@ pub fn load(
     player: &str,
 ) -> rusqlite::Result<(BTreeMap<Key, Record>, BTreeSet<Key>)> {
     let mut q = db.prepare("SELECT pack, scope, data FROM npc_progress WHERE player = ?1")?;
+    // read as whatever they hold: a row changed from outside, with a column
+    // that isn't text, is that row's problem and not the player's
     let rows = q.query_map(params![player], |r| {
         Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
+            r.get::<_, Value>(0)?,
+            r.get::<_, Value>(1)?,
+            r.get::<_, Value>(2)?,
         ))
     })?;
     let mut out = BTreeMap::new();
     let mut bad = BTreeSet::new();
     for row in rows {
-        let (pack, scope, data) = row?;
-        match serde_json::from_str::<Record>(&data) {
+        let (Value::Text(pack), Value::Text(scope), data) = row? else {
+            // no key of ours names it, so nothing is written over it
+            tracing::warn!(target: "npc", player, "a progress row without a text pack and scope: left as it is");
+            continue;
+        };
+        let read = match data {
+            Value::Text(t) => serde_json::from_str::<Record>(&t).map_err(|e| e.to_string()),
+            other => Err(format!("its data is {:?}, not text", other.data_type())),
+        };
+        match read {
             Ok(mut rec) => {
                 rec.xp = rec.xp.min(MAX_XP);
                 out.insert(Key { pack, scope }, rec);
@@ -231,5 +242,33 @@ mod tests {
         let (got, bad) = load(&db, "lamp-pilot").expect("loaded");
         assert!(got.is_empty());
         assert_eq!(bad.into_iter().collect::<Vec<_>>(), vec![key(ZONE)]);
+    }
+    #[test]
+    fn a_row_whose_columns_are_not_text_is_that_row_s_problem() {
+        let db = db();
+        let good = Record {
+            xp: 9,
+            ..Record::default()
+        };
+        let data = good.encode().expect("short");
+        save(&db, "lamp-pilot", &key("arena:turf"), &good, &data).expect("saved");
+        for row in [
+            "('lamp-pilot', 'lantern-run', 'zone', x'7b7d')",
+            // the column is text: 42 is kept as the text "42", not a record
+            "('lamp-pilot', 'lantern-run', 'arena:dock', 42)",
+            "('lamp-pilot', x'37', 'zone', '{}')",
+        ] {
+            db.execute(&format!("INSERT INTO npc_progress VALUES {row}"), [])
+                .expect("inserted");
+        }
+        let (got, bad) = load(&db, "lamp-pilot").expect("the others still load");
+        assert_eq!(
+            got.into_iter().collect::<Vec<_>>(),
+            vec![(key("arena:turf"), good)]
+        );
+        assert_eq!(
+            bad.into_iter().collect::<Vec<_>>(),
+            vec![key("arena:dock"), key(ZONE)]
+        );
     }
 }

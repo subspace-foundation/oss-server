@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::arena::ArenaId;
 use crate::config::ConfigFile;
-use crate::lua::hud::{self, Progress, Reason};
+use crate::lua::hud::{self, Loot, LootKind, LootRow, Progress, Reason};
 use crate::module::{Module, ModuleError};
 use crate::player::{ClientKind, PlayerId};
 use crate::registry::{Owner, Scope};
@@ -46,6 +46,8 @@ use crate::zone::Zone;
 
 use super::super::arenaman::{ArenaAction, ArenaActionKind, GlobalConfChanged};
 use super::super::core::{Action, PlayerAction};
+use super::super::items;
+use super::super::stats::{Stats, stat};
 use super::super::{bots, chat, persist};
 use super::dialogue::{self, Progression};
 use super::limits;
@@ -147,6 +149,8 @@ pub fn label(pack: &str) -> Vec<u8> {
 struct Track {
     key: Key,
     label: Vec<u8>,
+    /// The pack keeps progress per arena group (`progress = "arena"`).
+    per_arena: bool,
 }
 
 /// A player's records, as read when the layer first needed them.
@@ -240,18 +244,24 @@ fn track_of(zone: &Zone, arena: ArenaId) -> Option<Track> {
                 None
             }
         });
-    let scope = match progress {
-        None => ZONE.to_owned(),
-        Some(Some(s)) if s == "zone" => ZONE.to_owned(),
-        Some(Some(s)) if s == "arena" => store::arena_scope(zone, arena)?,
+    let per_arena = match progress {
+        None => false,
+        Some(Some(s)) if s == "zone" => false,
+        Some(Some(s)) if s == "arena" => true,
         Some(other) => {
             tracing::warn!(target: "npc", pack, value = ?other, "progress is \"zone\" or \"arena\": kept as the zone's");
-            ZONE.to_owned()
+            false
         }
+    };
+    let scope = if per_arena {
+        store::arena_scope(zone, arena)?
+    } else {
+        ZONE.to_owned()
     };
     Some(Track {
         label: label(&pack),
         key: Key { pack, scope },
+        per_arena,
     })
 }
 
@@ -261,11 +271,25 @@ fn on_arena(zone: &mut Zone, ev: &ArenaAction) {
         ArenaActionKind::Destroy => None,
         _ => return,
     };
-    if let Some(r) = zone.res.get_mut::<Rpg>() {
-        match track {
-            Some(t) => r.arenas.insert(ev.arena, t),
-            None => r.arenas.remove(&ev.arena),
-        };
+    let Some(r) = zone.res.get_mut::<Rpg>() else {
+        return;
+    };
+    let was = match track.clone() {
+        Some(t) => r.arenas.insert(ev.arena, t),
+        None => r.arenas.remove(&ev.arena),
+    };
+    // a new pack, or the same one kept elsewhere: its players are shown
+    // where they stand on it
+    if ev.action == ArenaActionKind::ConfChanged && track.is_some() && was != track {
+        let players: Vec<PlayerId> = zone
+            .players
+            .iter()
+            .filter(|p| p.arena == Some(ev.arena))
+            .map(|p| p.id)
+            .collect();
+        for p in players {
+            refresh(zone, p);
+        }
     }
 }
 
@@ -394,7 +418,8 @@ fn change(
             return None;
         }
         if h.unreadable.contains(key) {
-            tracing::warn!(target: "npc", player = h.who, pack = key.pack, scope = key.scope, "progress not kept: the stored record doesn't read");
+            // warned of once, when it was read
+            tracing::debug!(target: "npc", player = h.who, pack = key.pack, scope = key.scope, "progress not kept: the stored record doesn't read");
             return None;
         }
         let old = h.recs.get(key).cloned().unwrap_or_default();
@@ -466,22 +491,34 @@ fn reason_of(reason: &str) -> Reason {
     }
 }
 
-/// The record key of `p`'s progress in `pack`: at the scope of the pack
-/// their arena runs, when it is that pack, else the zone's (warned of when
-/// the arena runs another pack).
+/// The record key of `p`'s progress in `pack`: the track of their arena
+/// when it runs that pack. Else the pack's own scope, as an arena running
+/// it says: per arena group, that of the player's arena; the zone's when
+/// it keeps progress zone-wide, or no arena runs it (warned of).
 fn key_for(zone: &Zone, p: PlayerId, pack: &str) -> Key {
     let arena = zone.players.get(p).and_then(|x| x.arena);
-    match arena.and_then(|a| track_in(zone, a)) {
-        Some(t) if t.key.pack == pack => t.key,
-        other => {
-            if let Some(t) = other {
-                tracing::warn!(target: "npc", pid = p.0, pack, arena_pack = t.key.pack, "progress for a pack the arena doesn't run: kept as the zone's");
-            }
-            Key {
-                pack: pack.to_owned(),
-                scope: ZONE.to_owned(),
-            }
-        }
+    if let Some(t) = arena.and_then(|a| track_in(zone, a))
+        && t.key.pack == pack
+    {
+        return t.key;
+    }
+    let per_arena = zone.res.get::<Rpg>().and_then(|r| {
+        r.arenas
+            .values()
+            .find(|t| t.key.pack == pack)
+            .map(|t| t.per_arena)
+    });
+    if per_arena.is_none() {
+        tracing::warn!(target: "npc", pid = p.0, pack, "progress for a pack no arena runs: kept as the zone's");
+    }
+    let scope = per_arena
+        .filter(|&a| a)
+        .and(arena)
+        .and_then(|a| store::arena_scope(zone, a))
+        .unwrap_or_else(|| ZONE.to_owned());
+    Key {
+        pack: pack.to_owned(),
+        scope,
     }
 }
 
@@ -594,8 +631,320 @@ impl Progression for Layer {
         change(zone, player, &key, |r| {
             let s = r.standing.entry(faction.to_owned()).or_insert(0);
             *s = s.saturating_add(amount).clamp(-1000, 1000);
-        });
-        true
+        })
+        .is_some()
+    }
+}
+
+// ---- a kill's spoils
+
+/// The most `HUD_LOOT` rows.
+const MAX_LOOT_ROWS: usize = 8;
+
+/// The longest name `HUD_LOOT` carries, in bytes.
+const MAX_LOOT_NAME: usize = 32;
+
+/// The longest item id `HUD_LOOT` carries, in bytes.
+const MAX_LOOT_ITEM: usize = 32;
+
+/// One loot row as the engine emitted it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Drop {
+    kind: LootKind,
+    amount: i64,
+    item: Option<String>,
+    roll: i64,
+    need: i64,
+    won: bool,
+}
+
+/// What one player earned from one kill.
+#[derive(Debug, Default)]
+struct Earned {
+    xp: i64,
+    drops: Vec<Drop>,
+}
+
+/// One NPC's death in a step.
+#[derive(Debug, Default)]
+struct Kill {
+    name: String,
+    /// Damage by pid, for each player's share.
+    tally: BTreeMap<i64, i64>,
+    by: BTreeMap<i64, Earned>,
+}
+
+/// The kills of one world step, gathered from the engine's `death`, `xp`
+/// (reason `kill`) and `loot` events and settled together at its end
+/// ([`settle`]).
+#[derive(Debug, Default)]
+pub struct Spoils {
+    kills: BTreeMap<usize, Kill>,
+}
+
+impl Spoils {
+    /// NPC `n`, named `name`, died with the damage `tally`.
+    pub fn death(&mut self, n: usize, name: &str, tally: Option<&BTreeMap<i64, i64>>) {
+        let k = self.kills.entry(n).or_default();
+        k.name = name.to_owned();
+        if let Some(t) = tally {
+            k.tally = t.clone();
+        }
+    }
+
+    /// An `xp` event of reason `kill` from NPC `n`.
+    pub fn xp(&mut self, n: usize, ev: &oss_npc::engine::Event) {
+        let (Some(pid), Some(amount)) = (ev.get("pid").as_int(), ev.get("amount").as_int()) else {
+            return;
+        };
+        if amount > 0 {
+            let e = self.kills.entry(n).or_default().by.entry(pid).or_default();
+            e.xp = e.xp.saturating_add(amount);
+        }
+    }
+
+    /// A `loot` event from NPC `n`.
+    pub fn loot(&mut self, n: usize, ev: &oss_npc::engine::Event) {
+        let Some(pid) = ev.get("pid").as_int() else {
+            return;
+        };
+        let kind = match ev.get("kind").as_str() {
+            Some("points") => LootKind::Points,
+            Some("credits") => LootKind::Credits,
+            Some("item") => LootKind::Item,
+            _ => return,
+        };
+        let drop = Drop {
+            kind,
+            amount: ev.get("amount").as_int().unwrap_or(1),
+            item: ev.get("item").as_str().map(str::to_owned),
+            roll: ev.get("roll").as_int().unwrap_or(0),
+            need: ev.get("need").as_int().unwrap_or(0),
+            won: matches!(ev.get("won"), oss_npc::Value::Bool(true)),
+        };
+        self.kills
+            .entry(n)
+            .or_default()
+            .by
+            .entry(pid)
+            .or_default()
+            .drops
+            .push(drop);
+    }
+}
+
+/// A real player in `arena` with pid `pid` who may be paid: not a fake
+/// player or a bot.
+fn payee(zone: &Zone, arena: ArenaId, pid: i64) -> Option<PlayerId> {
+    let id = PlayerId(u16::try_from(pid).ok()?);
+    zone.players
+        .get(id)
+        .filter(|p| p.kind != ClientKind::Fake && p.arena == Some(arena))
+        .filter(|_| !bots::is_bot(zone, id))
+        .map(|p| p.id)
+}
+
+/// Cuts `s` to at most `max` bytes, on a character boundary.
+fn cut(s: &str, max: usize) -> Vec<u8> {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.as_bytes()[..end].to_vec()
+}
+
+/// Settles a step's kills in `arena`: each contributor's experience, through
+/// the [`Progression`] (all of a step's in one database transaction), then
+/// each won drop through the zone's ledger (points as `FlagPoints`, credits
+/// into the wallet, items into the current hull), and then what they got
+/// as one `HUD_LOOT` per kill (at most 8 rows, the experience last), or to a
+/// player without the HUD, when they won a drop, a chat line of what they
+/// got. A won drop shows what was paid: an item the player can't hold more
+/// of is cut to what fits, and left out when nothing does, as is one that
+/// couldn't be paid at all. Nothing goes to fake players or bots.
+pub fn settle(zone: &mut Zone, arena: ArenaId, spoils: Spoils) {
+    if spoils.kills.is_empty() {
+        return;
+    }
+    let prog = zone.iface::<dyn Progression>();
+    // experience first, in one transaction
+    let xps: Vec<(PlayerId, i64)> = spoils
+        .kills
+        .values()
+        .flat_map(|k| k.by.iter())
+        .filter(|(_, e)| e.xp > 0)
+        .filter_map(|(&pid, e)| payee(zone, arena, pid).map(|p| (p, e.xp)))
+        .collect();
+    if let Some(prog) = prog.as_ref().filter(|_| !xps.is_empty()) {
+        let tx = matches!(
+            persist::with_db(zone, |db| db.execute_batch("BEGIN")),
+            Some(Ok(()))
+        );
+        for &(p, xp) in &xps {
+            prog.give_xp(zone, p, xp, "kill");
+        }
+        if tx {
+            match persist::with_db(zone, |db| db.execute_batch("COMMIT")) {
+                Some(Ok(())) => {}
+                failed => {
+                    tracing::warn!(target: "npc", ?failed, "kill experience not stored: read again");
+                    let _ = persist::with_db(zone, |db| db.execute_batch("ROLLBACK"));
+                    forget(zone, xps.iter().map(|(p, _)| *p));
+                    for &(p, _) in &xps {
+                        refresh(zone, p);
+                    }
+                }
+            }
+        }
+    }
+    let mut points = false;
+    for (n, kill) in spoils.kills {
+        let total: i64 = kill.tally.values().sum();
+        let name = if kill.name.is_empty() {
+            "NPC".to_owned()
+        } else {
+            kill.name.clone()
+        };
+        for (pid, earned) in kill.by {
+            let Some(p) = payee(zone, arena, pid) else {
+                continue;
+            };
+            let mut rows = Vec::new();
+            let mut won = Vec::new();
+            for d in earned.drops {
+                let Some(row) = pay(zone, p, &name, &d, &mut points) else {
+                    continue;
+                };
+                if row.won {
+                    won.push((false, describe(&row)));
+                }
+                rows.push(row);
+            }
+            let xp_row = (earned.xp > 0 && prog.is_some()).then(|| LootRow {
+                kind: LootKind::Xp,
+                amount: u32::try_from(earned.xp).unwrap_or(u32::MAX),
+                item: None,
+                roll: None,
+                won: true,
+            });
+            rows.truncate(MAX_LOOT_ROWS - usize::from(xp_row.is_some()));
+            if let Some(x) = xp_row {
+                won.push((true, describe(&x)));
+                rows.push(x);
+            }
+            if rows.is_empty() {
+                continue;
+            }
+            let share = kill
+                .tally
+                .get(&pid)
+                .filter(|_| total > 0)
+                .map_or(0, |d| (d.saturating_mul(10_000) / total).clamp(0, 10_000));
+            let loot = Loot {
+                unit: dialogue::unit_of(n),
+                share: u16::try_from(share).unwrap_or(0),
+                name: cut(&name, MAX_LOOT_NAME),
+                rows,
+            };
+            let by_hud = match hud::loot(zone, p, &loot) {
+                Ok(sent) => sent,
+                Err(e) => {
+                    tracing::warn!(target: "npc", pid = p.0, "loot not shown: {e:?}");
+                    false
+                }
+            };
+            // experience alone is not news: a level-up says so itself
+            if !by_hud && won.iter().any(|(xp, _)| !xp) {
+                let won: Vec<&str> = won.iter().map(|(_, s)| s.as_str()).collect();
+                chat::message(zone, p, &format!("{name}: {}.", won.join(", ")));
+            }
+        }
+    }
+    if points && let Some(st) = zone.iface::<dyn Stats>() {
+        st.send_updates(zone, None);
+    }
+}
+
+/// Pays `p` drop `d` if they won it, and returns its row as paid (a won
+/// row with what was given), or `None` when it can't be shown or paid.
+fn pay(zone: &mut Zone, p: PlayerId, name: &str, d: &Drop, points: &mut bool) -> Option<LootRow> {
+    if d.amount < 1 {
+        return None;
+    }
+    let item = match d.kind {
+        LootKind::Item => {
+            let id = d
+                .item
+                .as_deref()
+                .filter(|i| (1..=MAX_LOOT_ITEM).contains(&i.len()))?;
+            Some(id.as_bytes().to_vec())
+        }
+        _ => None,
+    };
+    // a drop sure to be won was not really rolled for
+    let roll = (d.need < 100).then(|| {
+        (
+            u8::try_from(d.roll.clamp(0, 100)).unwrap_or(0),
+            u8::try_from(d.need.clamp(0, 100)).unwrap_or(0),
+        )
+    });
+    let won = roll.map_or(d.won, |(r, n)| r <= n);
+    let mut amount = d.amount;
+    if won {
+        amount = match d.kind {
+            LootKind::Points => {
+                let st = zone.iface::<dyn Stats>()?;
+                let n = i32::try_from(d.amount).unwrap_or(i32::MAX);
+                st.increment(zone, p, stat::FLAG_POINTS, n);
+                *points = true;
+                i64::from(n)
+            }
+            LootKind::Credits => {
+                let notice = items::Notice::new(oss_proto::ext::shop::reason::KILL, name);
+                let done = items::reward_wallets(zone, &[(p, d.amount, 0)], "npc loot", &notice);
+                done.first()?.as_ref()?.money_delta
+            }
+            LootKind::Item => {
+                let key = d.item.as_deref()?;
+                dialogue::move_items(zone, p, key, d.amount, "npc loot")
+            }
+            LootKind::Xp => return None,
+        };
+        if amount < 1 {
+            tracing::warn!(target: "npc", pid = p.0, kind = ?d.kind, "loot not paid");
+            return None;
+        }
+    }
+    Some(LootRow {
+        kind: d.kind,
+        amount: u32::try_from(amount).unwrap_or(u32::MAX),
+        item,
+        roll,
+        won,
+    })
+}
+
+/// A row as a classic client reads it.
+fn describe(r: &LootRow) -> String {
+    match r.kind {
+        LootKind::Points => format!("{} points", r.amount),
+        LootKind::Credits => format!("{} credits", r.amount),
+        LootKind::Xp => format!("{} experience", r.amount),
+        LootKind::Item => format!(
+            "{} {}",
+            r.amount,
+            String::from_utf8_lossy(r.item.as_deref().unwrap_or_default())
+        ),
+    }
+}
+
+/// Drops what the layer holds of `players`, to be read again.
+fn forget(zone: &Zone, players: impl Iterator<Item = PlayerId>) {
+    if let Some(r) = zone.res.get::<Rpg>() {
+        let mut held = lock(r);
+        for p in players {
+            held.remove(&p);
+        }
     }
 }
 
