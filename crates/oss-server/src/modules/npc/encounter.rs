@@ -25,8 +25,6 @@
 //!   rest are left out, with a warning.
 //!
 //! Without the `bricks` module loaded, nothing is dropped.
-//!
-//! The spawner queue and `BossReserve` are still to come.
 
 use oss_npc::engine::Event;
 use oss_proto::common::Brick;

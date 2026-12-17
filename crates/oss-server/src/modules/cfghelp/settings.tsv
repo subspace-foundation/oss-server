@@ -350,7 +350,7 @@ Net	MaxOutlistSize	Global	Integer			500	How many S2C packets the server will buf
 Net	PositionExtraPixels	Arena	Integer			8000	How far away to send positions of players on radar
 Net	SimplePingPopulationMode	Global	Integer			1	Display what value in the simple ping reponse (used by continuum)? 1 = display total player count (default); 2 = display playing count (in ships); 3 = alternate between 1 and 2
 Net	WeaponPixels	Arena	Integer			2000	How far away to always send weapons (in pixels)
-Npc	BossReserve	Arena	Integer	0-8	npc	2	NPC slots kept for prominent NPCs (prominence 3 and above) when the arena is at its limit.
+Npc	BossReserve	Arena	Integer	0-8	npc	2	NPC places kept for prominent NPCs (prominence 3 and above): the last places under whichever limit binds, the arena's or the zone's, are not given to other NPCs from spawners and spawn lines. Staff spawns obey only the limits.
 Npc	EmitsPerArena	Arena	Integer	1-1000	npc	160	The most projectiles the arena's NPCs may fire in a second; the rest are dropped and counted.
 Npc	EmitsPerNpc	Arena	Integer	1-200	npc	60	The most projectiles one NPC may fire in a second; the rest are dropped and counted.
 Npc	MaxNpcFake	Global	Integer	1-256	npc	96	The most fake players NPCs may use in the zone, bodies and emitters together. A spawn needing more is refused.

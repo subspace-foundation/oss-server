@@ -11,6 +11,9 @@
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use oss_npc::engine::{Room, SpawnFrom};
+
+use crate::arena::ArenaId;
 use crate::clientset::names::SHIP_NAMES;
 use crate::config::ConfigFile;
 
@@ -34,8 +37,11 @@ pub struct Limits {
     /// Fake players NPCs use in the zone, bodies and emitters (1–256,
     /// default 96).
     pub max_npc_fake: i64,
-    /// Slots kept for prominent NPCs (0–8, default 2); the spawner queue
-    /// that uses them comes with encounters.
+    /// Places kept for prominent NPCs (0–8, default 2): the last places
+    /// under whichever limit binds, the arena's or the zone's, go to the
+    /// engine's spawns and spawn lines only for NPCs of prominence
+    /// [`BOSS_PROMINENCE`] and above ([`Places`]). A staff spawn is a
+    /// deliberate choice: it may take them, and obeys only the limits.
     pub boss_reserve: i64,
     /// Projectiles one NPC may fire in a second (1–200, default 60).
     pub emits_per_npc: i64,
@@ -90,7 +96,10 @@ impl Limits {
         }
     }
 
-    /// The limits and settings the engine holds, to tell when they changed.
+    /// The limits and settings the world is built with, to tell when they
+    /// changed. `MaxPerArena` and `MaxPerZone` are among them, so a change
+    /// to either rebuilds the world, though the module applies them itself
+    /// ([`Limits::engine`]).
     pub fn engine_key(&self) -> (i64, i64, i64, i64, u64) {
         (
             self.max_per_arena,
@@ -101,13 +110,162 @@ impl Limits {
         )
     }
 
-    /// The limits as the engine takes them.
+    /// The limits as the engine takes them. Its NPC limits are the most
+    /// either may be: the module bounds its spawns itself, across the zone,
+    /// with the room it gives it each tick ([`Places`]), so a spawn it
+    /// refuses waits for room rather than being refused outright.
     pub fn engine(&self) -> oss_npc::engine::ZoneLimits {
         oss_npc::engine::ZoneLimits {
-            max_per_arena: self.max_per_arena,
-            max_per_zone: self.max_per_zone,
+            max_per_arena: MAX_PER_ARENA.3,
+            max_per_zone: MAX_PER_ZONE.3,
             emits_per_npc: self.emits_per_npc,
             emits_per_arena: self.emits_per_arena,
+        }
+    }
+}
+
+/// The zone's `MaxPerZone`, clamped into its range without the warning
+/// [`Limits::read`] gives, as it is read every tick.
+pub fn max_per_zone(global: &ConfigFile) -> i64 {
+    let Key(name, def, lo, hi) = MAX_PER_ZONE;
+    i64::from(global.get_int(SECTION, name, def as i32)).clamp(lo, hi)
+}
+
+/// The least prominence that may take a place of the boss reserve.
+pub const BOSS_PROMINENCE: i64 = 3;
+
+/// A spawn waiting for room, in the zone's spawn queue.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Queued {
+    /// Its arena.
+    pub arena: ArenaId,
+    /// The NPC's id.
+    pub id: String,
+    /// Its prominence, for the boss reserve.
+    pub prominence: i64,
+    /// What asks for it.
+    pub from: Asker,
+    /// The zone tick it was last listed refused, for a spawner's entry.
+    pub seen: u64,
+    /// The ticks between its last two listings: a spawner's retry period,
+    /// once seen.
+    pub every: Option<u64>,
+}
+
+/// The most entries the queue keeps for staff spawns asked to wait.
+pub const MAX_STAFF_QUEUED: usize = 64;
+
+/// What a queued spawn is for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Asker {
+    /// One of the world's own: a spawner or an encounter's respawn, which
+    /// the engine tries again itself.
+    Engine(SpawnFrom),
+    /// A spawn line or a staff spawn asked to wait, which the module makes
+    /// when its place comes: at (`x`, `y`) pixels, with these parameters.
+    Host {
+        /// Where, in pixels.
+        at: (i64, i64),
+        /// Its parameters, key and value.
+        params: Vec<(String, String)>,
+        /// A staff spawn's, which may take the boss reserve; otherwise a
+        /// spawn line's.
+        staff: bool,
+    },
+}
+
+/// The places for spawns, across the zone, for one tick.
+///
+/// The queue goes first, in order: each entry takes a place if its arena
+/// and the zone both have one, outside the boss reserve unless it is
+/// prominent or a staff spawn. An entry that can't is passed over, so an ordinary spawn
+/// waiting in a full arena, or for the reserve, doesn't hold up one that
+/// can go. What is left is each arena's open places, for spawns that
+/// aren't queued, shared with the other arenas as they step.
+#[derive(Debug, Clone, Default)]
+pub struct Places {
+    zone: i64,
+    arenas: BTreeMap<ArenaId, (i64, i64)>,
+}
+
+impl Places {
+    /// `max_zone` places in the zone, less `arenas`' living NPCs; each
+    /// arena given as (arena, its `MaxPerArena`, its living NPCs, its
+    /// `BossReserve`).
+    pub fn new(
+        max_zone: i64,
+        arenas: impl IntoIterator<Item = (ArenaId, i64, i64, i64)>,
+    ) -> Places {
+        let mut zone = max_zone;
+        let arenas = arenas
+            .into_iter()
+            .map(|(a, max, alive, reserve)| {
+                zone -= alive;
+                (a, (max - alive, reserve))
+            })
+            .collect();
+        Places { zone, arenas }
+    }
+
+    /// Gives places to the queue's entries, in order: whether each got
+    /// one.
+    pub fn grant(&mut self, queue: &[Queued]) -> Vec<bool> {
+        queue
+            .iter()
+            .map(|e| {
+                let Some((free, reserve)) = self.arenas.get_mut(&e.arena) else {
+                    return false;
+                };
+                let room = (*free).min(self.zone);
+                let staff = matches!(e.from, Asker::Host { staff: true, .. });
+                let need = if staff || e.prominence >= BOSS_PROMINENCE {
+                    1
+                } else {
+                    *reserve + 1
+                };
+                let ok = room >= need;
+                if ok {
+                    *free -= 1;
+                    self.zone -= 1;
+                }
+                ok
+            })
+            .collect()
+    }
+
+    /// `arena`'s room for a step or a spawn now, with `grants` for its
+    /// queued spawns: its open places, or none when only the reserve is
+    /// left and then the reserve for prominent NPCs. While ordinary
+    /// spawns may take a place, the reserve waits for the next room.
+    pub fn room(&self, arena: ArenaId, grants: Vec<SpawnFrom>) -> Room {
+        let (free, reserve) = self.arenas.get(&arena).copied().unwrap_or((0, 0));
+        let open = free.min(self.zone).max(0);
+        let (open, min_prominence) = if open > reserve {
+            (open - reserve, 0)
+        } else {
+            (open, BOSS_PROMINENCE)
+        };
+        Room {
+            grants,
+            open: usize::try_from(open).unwrap_or(0),
+            min_prominence,
+        }
+    }
+
+    /// `arena`'s room for a staff spawn now: every place left once the
+    /// queue has its own, the boss reserve's too.
+    pub fn staff_room(&self, arena: ArenaId) -> Room {
+        let (free, _) = self.arenas.get(&arena).copied().unwrap_or((0, 0));
+        Room::open(usize::try_from(free.min(self.zone)).unwrap_or(0))
+    }
+
+    /// Notes that `arena`'s living NPCs went from `before` to `after` over
+    /// its step, of which `granted` came from its grants (already counted).
+    pub fn stepped(&mut self, arena: ArenaId, before: i64, after: i64, granted: i64) {
+        let more = after - before - granted;
+        self.zone -= more;
+        if let Some((free, _)) = self.arenas.get_mut(&arena) {
+            *free -= more;
         }
     }
 }
@@ -294,5 +452,79 @@ mod tests {
         assert_eq!(l[1].params[1], ("room".to_string(), "north".to_string()));
         let bad = ConfigFile::from_text("[Npc]\nSpawn1 = drone 1\nSpawn2 = d 1 1\n");
         assert_eq!(spawn_lines(&bad).len(), 1);
+    }
+
+    fn drone(arena: u32, from: SpawnFrom) -> Queued {
+        Queued {
+            arena: ArenaId(arena),
+            id: "drone".into(),
+            prominence: 0,
+            from: Asker::Engine(from),
+            seen: 0,
+            every: None,
+        }
+    }
+
+    fn tyrant(arena: u32) -> Queued {
+        Queued {
+            prominence: BOSS_PROMINENCE,
+            id: "tyrant".into(),
+            ..drone(arena, SpawnFrom::Respawn(9))
+        }
+    }
+
+    #[test]
+    fn the_queue_goes_first_in_order_and_what_cannot_go_is_passed_over() {
+        // the zone has 2 places; arena 1 is full
+        let mut p = Places::new(5, [(ArenaId(0), 10, 2, 0), (ArenaId(1), 1, 1, 0)]);
+        let q = [
+            drone(1, SpawnFrom::Spawner(0)),
+            drone(0, SpawnFrom::Spawner(0)),
+            drone(0, SpawnFrom::Spawner(1)),
+            drone(0, SpawnFrom::Spawner(2)),
+        ];
+        assert_eq!(p.grant(&q), vec![false, true, true, false]);
+        // nothing is left for spawns that aren't queued
+        assert_eq!(p.room(ArenaId(0), vec![]).open, 0);
+    }
+
+    #[test]
+    fn the_reserve_is_kept_at_whichever_limit_binds() {
+        // the arena binds: 3 places there, 1 kept
+        let arena = Places::new(64, [(ArenaId(0), 3, 0, 1)]);
+        // the zone binds: 3 places in the zone, 1 kept
+        let zone = Places::new(3, [(ArenaId(0), 24, 0, 1)]);
+        for p in [arena, zone] {
+            let r = p.room(ArenaId(0), vec![]);
+            assert_eq!((r.open, r.min_prominence), (2, 0));
+            let mut p = p.clone();
+            let q = [
+                drone(0, SpawnFrom::Spawner(0)),
+                drone(0, SpawnFrom::Spawner(1)),
+                drone(0, SpawnFrom::Spawner(2)),
+                tyrant(0),
+            ];
+            // two drones, not the third; the tyrant takes the reserve
+            assert_eq!(p.grant(&q), vec![true, true, false, true]);
+            let r = p.room(ArenaId(0), vec![]);
+            assert_eq!((r.open, r.min_prominence), (0, BOSS_PROMINENCE));
+        }
+        // only the reserve left: open to prominent NPCs only
+        let p = Places::new(3, [(ArenaId(0), 24, 2, 1)]);
+        let r = p.room(ArenaId(0), vec![]);
+        assert_eq!((r.open, r.min_prominence), (1, BOSS_PROMINENCE));
+    }
+
+    #[test]
+    fn an_arena_s_step_spends_the_zone_s_places_for_the_next() {
+        let mut p = Places::new(4, [(ArenaId(0), 10, 0, 0), (ArenaId(1), 10, 0, 0)]);
+        assert_eq!(p.room(ArenaId(1), vec![]).open, 4);
+        // arena 0 spawned 3, one of them granted
+        p.grant(&[drone(0, SpawnFrom::Spawner(0))]);
+        p.stepped(ArenaId(0), 0, 3, 1);
+        assert_eq!(p.room(ArenaId(1), vec![]).open, 1);
+        // a death frees a place
+        p.stepped(ArenaId(0), 3, 2, 0);
+        assert_eq!(p.room(ArenaId(1), vec![]).open, 2);
     }
 }

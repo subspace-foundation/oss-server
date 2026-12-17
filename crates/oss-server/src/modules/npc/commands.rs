@@ -2,16 +2,19 @@
 //!
 //! - `?npc list`: the arena's NPCs and the packs they came from;
 //! - `?npc status <n>`: one NPC, with its encounter and bricks;
-//! - `?npc spawn <id> [<x> <y>] [key=value ...]`: at the sender's position by
-//!   default, in pixels; "full" at a limit;
+//! - `?npc spawn <id> [<x> <y>] [key=value ...] [queue]`: at the sender's
+//!   position by default, in pixels; "full" at `MaxPerArena` or
+//!   `MaxPerZone` (a staff spawn may take the boss reserve's places), or
+//!   with `queue`, a place in the zone's spawn queue, to spawn when room
+//!   frees;
 //! - `?npc reset <n>`: resets its encounter, as on a wipe;
 //! - `?npc kill <n>`: kills it, with no rewards;
 //! - `?npc despawn <n>`: removes it without a death;
-//! - `?npcstatus`: the zone's NPCs against the limits.
+//! - `?npcstatus`: the zone's NPCs against the limits, and its spawn queue.
 //!
 //! An NPC is named by its index, as `?npc list` shows it.
 
-use oss_npc::engine::KillMode;
+use oss_npc::engine::{KillMode, SpawnFrom};
 
 use crate::arena::ArenaId;
 use crate::commands::Invocation;
@@ -19,13 +22,13 @@ use crate::player::PlayerId;
 use crate::registry::Owner;
 use crate::zone::Zone;
 
+use super::limits::Asker;
 use super::outputs::EmitCounts;
 use super::world::{self, BuildError};
 use super::{CAP_MANAGE, players};
 
-const NPC_HELP: &str = "Module: npc\nTargets: none\nArgs: list | status <n> | spawn <id> [<x> <y>] [key=value ...] | reset <n> | kill <n> | despawn <n>\nManages the arena's NPCs. Needs the managenpcs capability.\n";
-const NPCSTATUS_HELP: &str =
-    "Module: npc\nTargets: none\nArgs: none\nShows the zone's NPCs against its limits.\n";
+const NPC_HELP: &str = "Module: npc\nTargets: none\nArgs: list | status <n> | spawn <id> [<x> <y>] [key=value ...] [queue] | reset <n> | kill <n> | despawn <n>\nManages the arena's NPCs. Needs the managenpcs capability.\n";
+const NPCSTATUS_HELP: &str = "Module: npc\nTargets: none\nArgs: none\nShows the zone's NPCs against its limits, and its spawn queue.\n";
 
 /// Registers the commands.
 pub fn register(zone: &mut Zone, me: Owner) {
@@ -166,8 +169,14 @@ fn on_npc(zone: &mut Zone, p: PlayerId, arena: ArenaId, sub: &str, n: usize) {
 }
 
 fn spawn(zone: &mut Zone, p: PlayerId, arena: ArenaId, rest: &[&str]) {
+    let queue = rest.len() > 1 && rest.last().is_some_and(|w| w.eq_ignore_ascii_case("queue"));
+    let rest = if queue { &rest[..rest.len() - 1] } else { rest };
     let Some(id) = rest.first() else {
-        say(zone, p, "Usage: ?npc spawn <id> [<x> <y>] [key=value ...]");
+        say(
+            zone,
+            p,
+            "Usage: ?npc spawn <id> [<x> <y>] [key=value ...] [queue]",
+        );
         return;
     };
     let nums: Vec<i64> = rest[1..]
@@ -204,28 +213,58 @@ fn spawn(zone: &mut Zone, p: PlayerId, arena: ArenaId, rest: &[&str]) {
             return;
         }
     }
-    let zone_alive = super::alive(zone, None) as i64;
     let fakes = players::count(zone);
     let Some(mut npcs) = super::take(zone) else {
         return;
     };
+    // the room left once the queue has its places, so a spawn doesn't jump
+    // it; the boss reserve's places too, as a staff spawn may take them
+    let room = super::places(zone, &npcs, None).staff_room(arena);
+    let mut waited = None;
+    let staff_queue_full = npcs
+        .queue
+        .iter()
+        .filter(|e| matches!(e.from, Asker::Host { staff: true, .. }))
+        .count()
+        >= super::limits::MAX_STAFF_QUEUED;
     let answer = match npcs.arenas.get_mut(&arena) {
         None => "No NPC world here.".to_string(),
         Some(st) => match st.defs.get(*id).map(players::NpcDef::fakes) {
             None => format!("No NPC {id} in this arena's packs."),
             Some(need) => {
-                if zone_alive >= st.limits.max_per_zone
-                    || fakes + need > st.limits.max_npc_fake as usize
-                {
+                if fakes + need > st.limits.max_npc_fake as usize {
                     "full".to_string()
                 } else {
+                    st.world.set_spawn_room(Some(room));
                     match st.world.spawn(id, at, world::params(&pairs)) {
-                        Some(n) => format!("Spawned {id} as #{n}."),
-                        None => "full".to_string(),
+                        Some(n) => {
+                            st.pending += 1;
+                            format!("Spawned {id} as #{n}.")
+                        }
+                        None => {
+                            let waits = st.world.take_waiting();
+                            if queue && !waits.is_empty() && !staff_queue_full {
+                                waited = Some(waits);
+                            }
+                            "full".to_string()
+                        }
                     }
                 }
             }
         },
+    };
+    let answer = match waited {
+        Some(waits) => {
+            super::queue_host(
+                &mut npcs,
+                arena,
+                ((*id).to_owned(), at, pairs),
+                true,
+                &waits,
+            );
+            format!("full; queued, {} waiting.", npcs.queue.len())
+        }
+        None => answer,
     };
     super::put(zone, npcs);
     say(zone, p, &answer);
@@ -296,9 +335,50 @@ fn c_npcstatus(zone: &mut Zone, inv: &Invocation<'_>) {
             "Emits {}: {} projectiles sent, {} dropped over the budgets",
             total.emits, total.projectiles, total.dropped
         ),
-        "Spawn queue: empty".to_string(),
+        queue_line(zone),
     ];
     for l in lines {
         say(zone, p, &l);
     }
+}
+
+/// The most queue entries `?npcstatus` names.
+const QUEUE_SHOWN: usize = 8;
+
+/// `?npcstatus`'s line for the spawn queue: its first entries, in order.
+fn queue_line(zone: &Zone) -> String {
+    let queue = super::with(zone, |n| n.queue.clone()).unwrap_or_default();
+    if queue.is_empty() {
+        return "Spawn queue: empty".to_string();
+    }
+    let shown: Vec<String> = queue
+        .iter()
+        .take(QUEUE_SHOWN)
+        .map(|e| {
+            let name = zone
+                .arenas
+                .get(e.arena)
+                .map(|a| a.name.clone())
+                .unwrap_or_default();
+            let what = match e.from {
+                Asker::Engine(SpawnFrom::Spawner(_)) => "spawner",
+                Asker::Engine(SpawnFrom::Respawn(_)) => "respawn",
+                Asker::Engine(_) => "engine",
+                Asker::Host { staff: true, .. } => "staff",
+                Asker::Host { staff: false, .. } => "spawn line",
+            };
+            format!("{name} {} ({what})", e.id)
+        })
+        .collect();
+    let more = queue.len().saturating_sub(QUEUE_SHOWN);
+    format!(
+        "Spawn queue: {} waiting: {}{}",
+        queue.len(),
+        shown.join(", "),
+        if more > 0 {
+            format!(", and {more} more")
+        } else {
+            String::new()
+        }
+    )
 }
