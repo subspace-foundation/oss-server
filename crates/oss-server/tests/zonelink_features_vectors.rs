@@ -24,7 +24,7 @@ use oss_server::modules::core as core_mod;
 use oss_server::modules::features::ops::{self as fops, Bundle, Install, OpError, Scope, Who};
 use oss_server::modules::features::{
     LoadCheck, LoadCheckSource, ModuleState, ModuleStatus, NativeCapabilities, ServerApi,
-    StatusSource, bundle, store,
+    StatusSource, WriteCheck, WriteCheckSource, bundle, store,
 };
 use oss_server::modules::zonelink::features::allowed;
 use oss_server::modules::zonelink::fetch::{Fetch, FetchError, Fetching};
@@ -199,6 +199,23 @@ fn folder_exists(h: &H, arena: &str) -> bool {
         .is_some_and(|d| d.root().join("arenas").join(folder(arena)).is_dir())
 }
 
+/// The zone packs' look values for `target` (`"zone"` or an arena), as
+/// `[Look:<pack_id>]` sections. A target that is not one of the case's
+/// arenas has no configuration to keep them in, so it gets none.
+fn look_lines(i: &Value, target: &str) -> String {
+    let mut out = String::new();
+    for (pack, by) in i["zone_pack_settings"].as_object().into_iter().flatten() {
+        let Some(values) = by[target].as_object() else {
+            continue;
+        };
+        out += &format!("[Look:{pack}]\n");
+        for (k, v) in values {
+            out += &format!("{k} = {}\n", v.as_str().expect("value"));
+        }
+    }
+    out
+}
+
 /// The case's zone, laid out on disk.
 fn zone_dir(i: &Value) -> TempDir {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -295,13 +312,28 @@ fn zone_dir(i: &Value) -> TempDir {
         .map(|(s, lines)| format!("[{s}]\n{}\n", lines.join("\n")))
         .collect();
     w("conf/staff.conf", staff.as_bytes());
-    w("arenas/(default)/arena.conf", b"[Lua]\nModules =\n");
+    // the zone packs' archives and look values (zone-link 0.23.0)
+    for (entry, f) in i["zone_pack_files"].as_object().into_iter().flatten() {
+        let (id, version) = entry.split_once(' ').expect("id version");
+        w(
+            &format!("packs/{id}-{version}.zip"),
+            &fixture(f["archive_file"].as_str().expect("archive_file")),
+        );
+    }
+    w(
+        "arenas/(default)/arena.conf",
+        format!("[Lua]\nModules =\n{}", look_lines(i, "zone")).as_bytes(),
+    );
     for a in i["zone"]["arenas"].as_array().expect("arenas") {
         let name = a["name"].as_str().expect("arena name");
         let folder = folder(name);
         w(
             &format!("arenas/{folder}/arena.conf"),
-            format!("[General]\nMap = {name}.lvl\n[Lua]\nModules =\n").as_bytes(),
+            format!(
+                "[General]\nMap = {name}.lvl\n[Lua]\nModules =\n{}",
+                look_lines(i, name)
+            )
+            .as_bytes(),
         );
         w(
             &format!("arenas/{folder}/{name}.lvl"),
@@ -422,6 +454,31 @@ impl ModuleStatus for Status {
             });
         }
         running
+    }
+}
+
+/// `write_fails` (zone pack ops): the first store write fails. With
+/// `rollback_fails`, the records file then becomes something the rollback
+/// can't read, as for the feature ops: the files go back, and it fails.
+struct Writes {
+    model: Arc<Model>,
+    write_fails: bool,
+    records: PathBuf,
+    failed: AtomicBool,
+}
+
+impl WriteCheck for Writes {
+    fn check(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let store = path.extension().is_some_and(|e| e == "settings");
+        if !(self.write_fails && store) || self.failed.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        // put back by `finish`, as the feature ops' sabotage is
+        if self.model.rollback_fails && !self.model.sabotaged.swap(true, Ordering::SeqCst) {
+            let _ = std::fs::remove_file(&self.records);
+            std::fs::create_dir_all(self.records.join("in-the-way"))?;
+        }
+        Err(std::io::Error::other("the case's store write fails"))
     }
 }
 
@@ -785,6 +842,13 @@ fn run(c: &Value) -> Value {
     z.res
         .insert(LoadCheckSource(Arc::new(Loads(model.clone()))));
     z.res.insert(LogSource(Arc::new(Logs(model.clone()))));
+    let records = fops::paths(z).records();
+    z.res.insert(WriteCheckSource(Arc::new(Writes {
+        model: model.clone(),
+        write_fails: i["write_fails"].as_bool().unwrap_or(false),
+        records,
+        failed: AtomicBool::new(false),
+    })));
     let net: BTreeMap<String, Value> = i["fetch"]
         .as_object()
         .into_iter()
@@ -1057,6 +1121,13 @@ fn finish(
             .expect("after")
             .insert("stores".into(), stores);
     }
+    // the zone packs as list_zone_packs shows them (zone-link 0.23.0)
+    if want.get("zone_packs").is_some() {
+        after
+            .as_object_mut()
+            .expect("after")
+            .insert("zone_packs".into(), fops::list_zone_packs(&h.zone).into());
+    }
     if want.get("records").is_some() {
         let book = arenaown::book(&h.zone).expect("arenaown");
         let a = after.as_object_mut().expect("after");
@@ -1134,12 +1205,20 @@ fn stores(zone: &mut oss_server::zone::Zone, i: &Value) -> Value {
                 .flatten()
                 .filter_map(|(_, v)| v["archive_file"].as_str()),
         );
-    let packs: BTreeSet<String> = files
+    let mut packs: BTreeSet<String> = files
         .filter_map(|f| {
             let checked = bundle::check_feature(&fixture(f)).ok()?;
             checked.feature.pack.map(|p| p.id)
         })
         .collect();
+    // the zone packs' (zone-link 0.23.0)
+    packs.extend(
+        i["zone_pack_files"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(e, _)| e.split_once(' ').map(|(id, _)| id.to_owned())),
+    );
     let mut out = Map::new();
     for a in i["zone"]["arenas"].as_array().into_iter().flatten() {
         let name = a["name"].as_str().expect("name");
@@ -1249,6 +1328,12 @@ fn one_pack_vectors() {
 #[test]
 fn look_vectors() {
     run_all(load("look"), 8);
+}
+
+/// zone-link 0.23.0, Zone packs.
+#[test]
+fn zone_packs_vectors() {
+    run_all(load("zone-packs"), 31);
 }
 
 fn run_all(cases: Vec<Value>, count: usize) {

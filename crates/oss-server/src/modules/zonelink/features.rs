@@ -13,8 +13,9 @@ use crate::modules::features::bundle::Migrated;
 use crate::modules::features::ops::{self as fops, ArenaState, Change, OpError, Scope};
 use crate::modules::features::store::Record;
 
-/// The feature operations, in the spec's order.
-pub const OPS: [&str; 7] = [
+/// The feature operations, in the spec's order, then the zone pack ops
+/// (zone-link 0.23.0).
+pub const OPS: [&str; 9] = [
     "list_features",
     "check_feature",
     "install_feature",
@@ -22,6 +23,8 @@ pub const OPS: [&str; 7] = [
     "update_feature",
     "remove_feature",
     "feature_log",
+    "list_zone_packs",
+    "configure_zone_pack",
 ];
 /// The scope the feature operations are in.
 pub const SCOPE: &str = "features";
@@ -48,7 +51,9 @@ pub fn changes(op: &str, args: &Map<String, Value>) -> bool {
         | "install_arena_feature"
         | "set_arena_feature_settings"
         | "remove_arena_feature" => true,
-        "configure_feature" => args.get("preview") != Some(&Value::Bool(true)),
+        "configure_feature" | "configure_zone_pack" => {
+            args.get("preview") != Some(&Value::Bool(true))
+        }
         _ => false,
     }
 }
@@ -221,6 +226,15 @@ pub enum Request {
         id: String,
         arena: Option<String>,
     },
+    /// `list_zone_packs` (zone-link 0.23.0).
+    ZoneList,
+    /// `configure_zone_pack` (zone-link 0.23.0).
+    ZoneConfigure {
+        pack_id: String,
+        target: String,
+        settings: BTreeMap<String, Option<String>>,
+        preview: bool,
+    },
 }
 
 impl Request {
@@ -231,7 +245,11 @@ impl Request {
                 Scope::Arenas(l) => l.iter().map(String::as_str).collect(),
                 Scope::Zone => Vec::new(),
             },
-            Request::Configure { target, .. } if target != "zone" => vec![target.as_str()],
+            Request::Configure { target, .. } | Request::ZoneConfigure { target, .. }
+                if target != "zone" =>
+            {
+                vec![target.as_str()]
+            }
             Request::Log { arena: Some(a), .. } => vec![a.as_str()],
             _ => Vec::new(),
         }
@@ -371,6 +389,14 @@ fn install_args(args: &Map<String, Value>) -> Result<InstallArgs, Bad> {
     })
 }
 
+/// `target`: `"zone"` or an arena name.
+fn target(args: &Map<String, Value>) -> Result<String, Bad> {
+    Ok(match string(args, "target")? {
+        "zone" => "zone".to_owned(),
+        t => arena_name(t).ok_or("target must be \"zone\" or an arena name.")?,
+    })
+}
+
 /// A feature op's arguments, or why they are `bad_request`.
 pub fn parse(op: &str, args: &Map<String, Value>) -> Result<Request, Bad> {
     Ok(match op {
@@ -379,13 +405,9 @@ pub fn parse(op: &str, args: &Map<String, Value>) -> Result<Request, Bad> {
         "install_feature" => Request::Install(install_args(args)?),
         "configure_feature" => {
             let id = feature_id(args)?;
-            let target = match string(args, "target")? {
-                "zone" => "zone".to_owned(),
-                t => arena_name(t).ok_or("target must be \"zone\" or an arena name.")?,
-            };
             Request::Configure {
                 id,
-                target,
+                target: target(args)?,
                 settings: settings(args, true)?,
                 preview: flag(args, "preview")?,
             }
@@ -411,6 +433,19 @@ pub fn parse(op: &str, args: &Map<String, Value>) -> Result<Request, Bad> {
                 id,
                 delete_data,
                 confirm,
+            }
+        }
+        "list_zone_packs" => Request::ZoneList,
+        "configure_zone_pack" => {
+            let pack_id = string(args, "pack_id")?;
+            if !crate::modules::extension::valid_pack_id(pack_id) {
+                return Err("pack_id must be a pack id.".into());
+            }
+            Request::ZoneConfigure {
+                pack_id: pack_id.to_owned(),
+                target: target(args)?,
+                settings: settings(args, true)?,
+                preview: flag(args, "preview")?,
             }
         }
         "feature_log" => Request::Log {
@@ -481,10 +516,12 @@ pub fn authorize(
     {
         return Err(no("bad_request", "A public arena never requires a pack."));
     }
-    let reads = matches!(req, Request::List | Request::Log { .. });
+    let reads = matches!(req, Request::List | Request::Log { .. } | Request::ZoneList);
     let may = view.has_cap(&player, None, crate::modules::features::CAP_FEATURES)
         || (reads && view.has_cap(&player, None, super::ops::CAP_ZONE));
-    if !may && view.owner_may().0 && view.owns_any_active(&player) {
+    // no owner route exists for zone packs (zone-link 0.23.0)
+    let zone_pack = matches!(req, Request::ZoneList | Request::ZoneConfigure { .. });
+    if !may && !zone_pack && view.owner_may().0 && view.owns_any_active(&player) {
         // since 0.5.0 owners use the owner feature ops only
         return Err(no(
             "owner_route_removed",
@@ -582,6 +619,9 @@ pub fn error(op: &str, args: &Map<String, Value>, e: &OpError) -> ErrorObj {
     let d = &e.detail;
     if let Some(a) = &d.arena {
         o.extra.insert("arena".into(), a.clone().into());
+    } else if op == "configure_zone_pack" && e.code == "rollback_failed" {
+        // not tied to an arena (zone-link 0.23.0)
+        o.extra.insert("arena".into(), Value::Null);
     }
     if let Some(c) = &d.check {
         o.extra.insert(

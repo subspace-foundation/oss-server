@@ -208,6 +208,50 @@ valid, with no look settings, or no variants.
 OwnerLookText = on   ; off keeps owners from setting a pack's text
 ```
 
+### The zone's own packs
+
+The packs on the zone's own list (global `[Packs]`, without the entries the
+features store adds for features' packs) have a look too, which staff see
+and set with two ops in scope `features` (zone-link 0.23.0):
+`list_zone_packs` (also with global `zonelink_zone`) reports each pack the
+zone serves, sorted by id, with its look and the values set for the zone and
+for each arena folder; `configure_zone_pack` sets values for `"zone"` or one
+arena, with `preview`. Values are checked as a feature's look settings are,
+and an op without `preview` changes features: `busy` and `blocked` apply, it
+is journaled and rolled back like a feature op, and it goes in the audit log
+under the pack's id and version.
+
+- **Where they are kept.** In the configuration, in `[Look:<pack id>]`:
+  the zone's in `arenas/(default)/arena.conf`, an arena's in its own
+  `arena.conf` (arenas named alike, `duel` and `duel2`, share it, as they
+  share their configuration; the public arenas' folder is listed as `0`).
+  An operator may write them by hand. A value the file can't keep as given
+  (spaces at either end, a `\` at the end) is `invalid`. The op
+  writes the section at the end of the file and leaves the rest as it was;
+  for an arena without a file of its own it makes one that starts with an
+  `#include` of the file the arena read until then.
+
+```ini
+[Look:example.zone-hud]
+look.credits = top_right
+look.accent = #FF8800
+```
+
+- **In the store.** Each arena's store for the pack gets the zone's values
+  with the arena's own on top, written as a feature's look settings are,
+  except in an arena where a feature with the same pack id runs, or one
+  sharing its store (`duel2` with `duel`): there the feature's look settings
+  apply, so a feature installed in one arena changes the look of no other. The zone writes the stores at start (once the pack
+  settings module is loaded), when an arena comes into existence, in
+  `configure_zone_pack`, and in every feature op.
+- **Another version.** A value the served version doesn't read is kept,
+  left out of `list_zone_packs` and of the stores, and logged at start;
+  `configure_zone_pack` removes it from the target it writes. A pack taken
+  off the list keeps its values and its keys are deleted from the stores,
+  until it is listed again.
+- **Owners** have no way to set a zone pack's values in this version: only
+  staff with `zonelink_features` do. A player without it is `forbidden`.
+
 ### Features for arena owners
 
 By default (`[Features] OwnerMay = none`) only `zonelink_features` lets a

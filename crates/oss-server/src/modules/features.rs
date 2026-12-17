@@ -100,6 +100,17 @@ pub trait LoadCheck: Send + Sync {
 /// The zone's [`LoadCheck`], if any.
 pub struct LoadCheckSource(pub Arc<dyn LoadCheck>);
 
+/// A check run before each file an op's changes write, as a zone resource:
+/// an error fails that write as the disk would, and the op rolls back. For a
+/// test zone that models a failed write.
+pub trait WriteCheck: Send + Sync {
+    /// Whether `path` may be written now.
+    fn check(&self, path: &std::path::Path) -> std::io::Result<()>;
+}
+
+/// The zone's [`WriteCheck`], if any.
+pub struct WriteCheckSource(pub Arc<dyn WriteCheck>);
+
 /// The store's own state in the zone.
 pub(crate) struct Store {
     owner: Owner,

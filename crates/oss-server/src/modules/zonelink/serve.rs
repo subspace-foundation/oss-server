@@ -368,6 +368,42 @@ fn first(
             Err(e) => Err(err(&e)),
         }),
         Request::Log { id, arena } => First::Done(log(z, &id, arena, &refuse, &err)),
+        Request::ZoneList => First::Done(Ok(obj(json!({
+            "packs": fops::list_zone_packs(z),
+        })))),
+        Request::ZoneConfigure {
+            pack_id,
+            target,
+            settings,
+            preview,
+        } => {
+            let (tx, rx) = oneshot::channel();
+            let (op, args) = (op.to_owned(), args.clone());
+            fops::configure_zone_pack(
+                z,
+                who,
+                fops::ConfigureZonePack {
+                    pack_id,
+                    target,
+                    settings,
+                    preview,
+                },
+                Box::new(move |_, r| {
+                    let a = match r {
+                        Ok((changes, pack)) => {
+                            let mut m = obj(json!({"changes": lf::changes_json(&changes)}));
+                            if !preview {
+                                m.insert("pack".into(), pack);
+                            }
+                            Ok(m)
+                        }
+                        Err(e) => Err(lf::error(&op, &args, &e)),
+                    };
+                    let _ = tx.send(a);
+                }),
+            );
+            First::Later(rx)
+        }
         Request::Configure {
             id,
             target,
