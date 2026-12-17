@@ -26,6 +26,7 @@ fn load(name: &str) -> Vec<Value> {
         "owner-settings" => include_str!("vectors/extensions/zone-link/owner-settings.json"),
         "arena-controls" => include_str!("vectors/extensions/zone-link/arena-controls.json"),
         "adopt" => include_str!("vectors/extensions/zone-link/adopt.json"),
+        "limits" => include_str!("vectors/extensions/zone-link/limits.json"),
         _ => include_str!("vectors/extensions/zone-link/answer.json"),
     };
     let v: Value = serde_json::from_str(text).expect("json");
@@ -203,6 +204,19 @@ fn book(i: &Value) -> Book {
         records: records.into_iter().map(|r| (r.name.clone(), r)).collect(),
         log: serde_json::from_value(i.get("log").cloned().unwrap_or(json!([]))).expect("log"),
         controls,
+        // zone-link 0.21.0: the players' own limits
+        limits: i["limits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|l| {
+                let n = l["per_player"].as_u64().expect("per_player");
+                (
+                    l["player"].as_str().expect("player").to_owned(),
+                    u32::try_from(n).expect("limit"),
+                )
+            })
+            .collect(),
     }
 }
 
@@ -662,6 +676,10 @@ fn arena_vectors() {
     let adopt = load("adopt");
     assert_eq!(adopt.len(), 17);
     cases.extend(adopt);
+    // zone-link 0.21.0, arena limits
+    let limits = load("limits");
+    assert_eq!(limits.len(), 52);
+    cases.extend(limits);
     let mut ran = 0;
     let mut failed: Vec<String> = Vec::new();
     let mut check = |c: &Value, got: Result<Value, &str>| {
@@ -752,10 +770,14 @@ fn arena_vectors() {
                                 .map(|e| serde_json::to_value(b.frame(e)).expect("value")),
                         );
                         let records: Vec<&Record> = b.records.values().collect();
-                        let got = json!({
+                        let mut got = json!({
                             "frames": frames,
                             "after": { "records": records, "events": answer.events },
                         });
+                        // zone-link 0.21.0: set_arena_limit's limits afterwards
+                        if op == "set_arena_limit" {
+                            got["after"]["limits"] = b.limits_list();
+                        }
                         check(c, Ok(got));
                     }
                 }
@@ -771,7 +793,7 @@ fn arena_vectors() {
     );
     assert_eq!(
         ran,
-        281 + 4 + 17 - 12 - 1,
+        281 + 4 + 17 + 52 - 12 - 1,
         "the owners' feature ops run elsewhere"
     );
 }

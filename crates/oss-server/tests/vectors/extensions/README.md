@@ -197,3 +197,13 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `oss_server::modules::arenaown::answer`. `tests/zonelink_vectors.rs` runs
   it with the arena cases and checks the case count;
   `tests/arenaown_adopt.rs` covers `?arenaowner`.
+- `zone-link/limits.json` (copied at commit
+  `8f7c81662c7521bdfb76890bf4973212a77042c9`, zone-link 0.21.0), with
+  `adopt.json`, `answer.json`, `arenas.json`, `bots.json`, `comods.json` and
+  `owner-settings.json` from the same commit (their op lists still without
+  `set_arena_npc_pack`, as above): arena limits for players and not staff,
+  `create_arena`, a player's own limit with `set_arena_limit` and
+  `list_arena_limits`, `list_my_arenas`' `per_player` and `transfer_arena`
+  without a limit, through `oss_server::modules::zonelink::arenas`.
+  `tests/zonelink_vectors.rs` runs them with the arena cases and checks the
+  case count; `tests/arenaown_limits.rs` covers the zone keeping the limits.
