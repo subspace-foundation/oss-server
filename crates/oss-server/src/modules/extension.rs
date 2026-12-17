@@ -38,7 +38,10 @@
 //!   satisfied by anyone, so it refuses everyone and the error is logged; an
 //!   optional pack the catalog doesn't list is skipped with a warning.
 //!
-//! Entering an arena whose `Required` list is not empty waits until the
+//! The server refuses entry if a required pack needs a newer script API
+//! or extension protocol than the client's `CAPS` reports, even for a
+//! cached pack. It ignores `PACK_WANT` for incompatible packs.
+//! Otherwise, entering an arena whose `Required` list is not empty waits until the
 //! client holds each required pack: listed in its `CAPS`, or sent to it. A
 //! client that never sent `CAPS` (Continuum, or any classic client), that
 //! can't get a required pack, or that misses the entry deadline is refused.
@@ -284,6 +287,8 @@ pub struct ZonePack {
     pub version: [u16; 3],
     /// SHA-256 of the archive.
     pub sha256: [u8; 32],
+    api_version: u8,
+    min_ext_protocol: u8,
     /// The manifest says `cosmetic = true`: never required.
     pub cosmetic: bool,
     /// The manifest's `game_hud`: the game HUD version a HUD pack reads.
@@ -415,6 +420,8 @@ fn load_pack_as(
         pack_id: r.pack_id.clone(),
         version,
         sha256,
+        api_version: checked.manifest.api_version,
+        min_ext_protocol: checked.manifest.min_ext_protocol,
         cosmetic,
         game_hud,
         blob,
@@ -513,8 +520,7 @@ fn read_setting(cfg: &crate::config::ConfigFile) -> Result<PacksSetting, PacksEr
 /// What an arena needs, from its `[Packs]`.
 #[derive(Debug, Default)]
 struct ArenaPacks {
-    /// Hashes of the required packs.
-    required: Vec<[u8; 32]>,
+    required: Vec<Arc<ZonePack>>,
     /// `[Packs]` was invalid or a required pack couldn't be loaded: nobody
     /// can satisfy this arena.
     broken: bool,
@@ -647,6 +653,8 @@ struct PackHold {
 /// A player's extension session, created by their first valid `CAPS`.
 #[derive(Debug)]
 struct Session {
+    api_version: u8,
+    ext_protocol: u8,
     /// Packs offered in `CAPS_ACK`; the index is the `pack_idx`.
     offered: Vec<Arc<ZonePack>>,
     /// Hashes the client said it holds.
@@ -677,6 +685,10 @@ fn datagram_via(zone: &Zone, player: PlayerId) -> Via {
 }
 
 impl Session {
+    fn supports(&self, pack: &ZonePack) -> bool {
+        pack.api_version <= self.api_version && pack.min_ext_protocol <= self.ext_protocol
+    }
+
     fn has(&self, sha: &[u8; 32]) -> bool {
         self.held.contains(sha) || self.sent.contains(sha)
     }
@@ -720,7 +732,11 @@ fn standing(zone: &Zone, player: PlayerId, arena: ArenaId) -> Standing {
     else {
         return Standing::Refused;
     };
-    if let Some(sha) = needs.required.iter().find(|sha| !s.offers(sha)) {
+    // Even a cached or sent pack stays inactive if either compatibility gate fails.
+    if needs.required.iter().any(|p| !s.supports(p)) {
+        return Standing::Refused;
+    }
+    if let Some(pack) = needs.required.iter().find(|p| !s.offers(&p.sha256)) {
         // A pack the zone has just added (its install reloaded the arena's
         // config) is announced to a pack_list session once the install has
         // succeeded: hold entry until then rather than refuse, as long as
@@ -729,7 +745,7 @@ fn standing(zone: &Zone, player: PlayerId, arena: ArenaId) -> Standing {
             && zone.res.get::<Catalog>().is_some_and(|c| {
                 c.packs
                     .iter()
-                    .any(|(p, _)| p.sha256 == *sha && listed_now(zone, p))
+                    .any(|(p, _)| p.sha256 == pack.sha256 && listed_now(zone, p))
             });
         return if coming {
             Standing::Coming
@@ -737,7 +753,7 @@ fn standing(zone: &Zone, player: PlayerId, arena: ArenaId) -> Standing {
             Standing::Refused
         };
     }
-    if needs.required.iter().all(|sha| s.has(sha)) {
+    if needs.required.iter().all(|p| s.has(&p.sha256)) {
         Standing::Ok
     } else {
         Standing::Waiting
@@ -892,7 +908,7 @@ fn on_arena(zone: &mut Zone, arena: ArenaId, kind: ArenaActionKind) {
                             Some(p) if p.cosmetic => {
                                 tracing::warn!(target: "extension", arena = arena.0, pack = %r.pack_id, version = %r.version, "required pack is cosmetic; it holds no one out of the arena");
                             }
-                            Some(p) => needs.required.push(p.sha256),
+                            Some(p) => needs.required.push(p),
                             None => {
                                 match failed_pack(zone, r) {
                                     Some(why) => {
@@ -1055,6 +1071,8 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         ack.packs.len()
     };
     let session = Session {
+        api_version: caps.api_version,
+        ext_protocol: caps.ext_protocol,
         offered: packs.into_iter().take(offered).map(|(p, _)| p).collect(),
         held: caps.packs.iter().map(|p| p.sha256).collect(),
         sent: HashSet::new(),
@@ -1285,6 +1303,10 @@ fn on_pack_want(zone: &mut Zone, player: PlayerId, sha256: [u8; 32]) {
     else {
         return;
     };
+    let pack = s.offered.iter().find(|p| p.sha256 == sha256).cloned();
+    if pack.as_ref().is_some_and(|p| !s.supports(p)) {
+        return;
+    }
     // Only progress on this arena's required packs extends its hold.
     let hold = s
         .waiting
@@ -1295,9 +1317,9 @@ fn on_pack_want(zone: &mut Zone, player: PlayerId, sha256: [u8; 32]) {
             zone.arenas
                 .get(w.arena)
                 .and_then(|a| a.ext.get::<ArenaPacks>())
-                .is_some_and(|needs| needs.required.contains(&sha256))
+                .is_some_and(|needs| needs.required.iter().any(|p| p.sha256 == sha256))
         });
-    let Some(pack) = s.offered.iter().find(|p| p.sha256 == sha256).cloned() else {
+    let Some(pack) = pack else {
         if let Some(w) = hold {
             w.unavailable = true;
         }
