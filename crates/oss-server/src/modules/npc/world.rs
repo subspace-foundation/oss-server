@@ -17,11 +17,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use oss_npc::check::{CheckContext, NpcPack, PACK_MAX_UNPACKED};
+use oss_npc::check::{CheckContext, NpcPack, PACK_MAX_UNPACKED, SettingDecl, standard_settings};
 use oss_npc::engine::{PlayerState, Region, WorldOptions};
 use oss_npc::{Value, World};
 
 use crate::arena::ArenaId;
+use crate::lua::settings::{self, Kind, Manifest, Setting};
 use crate::player::{ClientKind, PlayerId};
 use crate::time::Ticks;
 use crate::zone::Zone;
@@ -154,6 +155,181 @@ fn regions(zone: &Zone, arena: ArenaId) -> BTreeMap<String, Region> {
         .collect()
 }
 
+/// The pack's declared settings, for the checker, and the arena's values
+/// for them and for the engine's standard block, by key.
+#[derive(Debug, Default)]
+pub struct PackSettings {
+    /// The settings `server/module.toml` declares, that a setting reference
+    /// may name.
+    pub decls: Vec<SettingDecl>,
+    /// The arena's valid values, by key as declared. A key the arena leaves
+    /// unset is absent, so each reference keeps its own default.
+    pub values: BTreeMap<String, Value>,
+}
+
+/// The manifest path of a pack with a module.
+const MANIFEST: &str = "server/module.toml";
+
+/// Reads the arena's values (`section`, key → text, keys in any case) for
+/// the settings of the pack of `files`: its module manifest's, and the
+/// engine's standard block, by the module API's rules. A value that isn't
+/// valid for its setting, and a key that names none, is left out with a
+/// warning, so the default applies. Map-bound settings (`region`, `point`,
+/// `path` and the like) are not read yet (#385): a reference to one
+/// resolves as it would with no value.
+pub fn pack_settings(
+    files: &BTreeMap<String, String>,
+    section: &BTreeMap<String, String>,
+    regions: &BTreeSet<String>,
+) -> Result<PackSettings, BuildError> {
+    let own = match files.get(MANIFEST) {
+        Some(text) => {
+            settings::parse_manifest(text)
+                .map_err(|e| BuildError::Pack(vec![format!("{MANIFEST}: {e}")]))?
+                .settings
+        }
+        None => Vec::new(),
+    };
+    let (own, unread): (Vec<Setting>, Vec<Setting>) =
+        own.into_iter().partition(|s| !s.kind.map_bound());
+    for s in &unread {
+        tracing::warn!(target: "npc", key = %s.key, "pack setting not read yet: its references keep their defaults");
+    }
+    let decls = own.iter().filter_map(decl).collect();
+    let mut all = standard(files);
+    all.extend(own);
+    let m = Manifest {
+        id: String::new(),
+        name: String::new(),
+        version: String::new(),
+        api: String::new(),
+        summary: String::new(),
+        pack: None,
+        hud: None,
+        settings: all,
+        uses: Vec::new(),
+    };
+    let read = settings::read(&m, section, regions)
+        .map_err(|e| BuildError::Pack(vec![format!("{MANIFEST}: {e}")]))?;
+    let mut bad = BTreeSet::new();
+    for (key, problem) in &read.warnings {
+        tracing::warn!(target: "npc", key = %key, problem, "pack setting not used: its default applies");
+        bad.insert(key.to_ascii_lowercase());
+    }
+    // only what the arena sets: a reference's own default stands for the rest
+    let set: BTreeSet<String> = section.keys().map(|k| k.to_ascii_lowercase()).collect();
+    let values = read
+        .values
+        .iter()
+        .filter(|(k, _)| {
+            let k = k.to_ascii_lowercase();
+            set.contains(&k) && !bad.contains(&k)
+        })
+        .map(|(k, v)| (k.clone(), npc_value(v)))
+        .collect();
+    Ok(PackSettings { decls, values })
+}
+
+/// A declared setting as the checker reads it.
+fn decl(s: &Setting) -> Option<SettingDecl> {
+    let (kind, min, max) = match &s.kind {
+        Kind::Int { min, max } => ("int", Some(*min as f64), Some(*max as f64)),
+        Kind::Number { min, max } => ("number", Some(*min), Some(*max)),
+        Kind::Bool => ("bool", None, None),
+        Kind::Choice(_) => ("choice", None, None),
+        Kind::Text { .. } => ("text", None, None),
+        _ => return None,
+    };
+    Some(SettingDecl {
+        key: s.key.clone(),
+        kind: kind.to_owned(),
+        min,
+        max,
+    })
+}
+
+/// The engine's standard block for the NPCs of `files`, as settings.
+fn standard(files: &BTreeMap<String, String>) -> Vec<Setting> {
+    let setting = |key: String, kind: Kind, default: toml::Value| Setting {
+        key,
+        kind,
+        label: String::new(),
+        help: String::new(),
+        group: String::new(),
+        default: Some(default),
+        advanced: false,
+    };
+    let mut out: Vec<Setting> = standard_settings()
+        .iter()
+        .filter_map(|d| {
+            let key = d["key"].as_str()?.to_owned();
+            let f = |k: &str| d[k].as_f64();
+            let (kind, default) = match d["type"].as_str()? {
+                "choice" => (
+                    Kind::Choice(
+                        d["choices"]
+                            .as_array()?
+                            .iter()
+                            .filter_map(|c| c.as_str().map(str::to_owned))
+                            .collect(),
+                    ),
+                    toml::Value::String(d["default"].as_str()?.to_owned()),
+                ),
+                "bool" => (Kind::Bool, toml::Value::Boolean(d["default"].as_bool()?)),
+                "int" => (
+                    Kind::Int {
+                        min: f("min")? as i64,
+                        max: f("max")? as i64,
+                    },
+                    toml::Value::Integer(f("default")? as i64),
+                ),
+                _ => (
+                    Kind::Number {
+                        min: f("min")?,
+                        max: f("max")?,
+                    },
+                    toml::Value::Float(f("default")?),
+                ),
+            };
+            Some(setting(key, kind, default))
+        })
+        .collect();
+    let ids: Vec<&str> = files
+        .keys()
+        .filter_map(|p| p.strip_prefix("server/npcs/")?.strip_suffix(".npc.toml"))
+        .filter(|id| !id.contains('/'))
+        .collect();
+    // the default stands for the NPC's own, the arena's value being left out
+    // when unset
+    for id in &ids {
+        out.push(setting(
+            format!("Prominence.{id}"),
+            Kind::Int { min: 0, max: 4 },
+            toml::Value::Integer(0),
+        ));
+    }
+    for id in &ids {
+        out.push(setting(
+            format!("Enabled.{id}"),
+            Kind::Bool,
+            toml::Value::Boolean(true),
+        ));
+    }
+    out
+}
+
+/// A settings value as the engine takes it.
+fn npc_value(v: &oss_sandbox::Value) -> Value {
+    use oss_sandbox::Value as S;
+    match v {
+        S::Bool(b) => Value::Bool(*b),
+        S::Number(n) if n.fract() == 0.0 && n.abs() < 9e15 => Value::Int(*n as i64),
+        S::Number(n) => Value::Float(*n),
+        S::String(b) => Value::Str(String::from_utf8_lossy(b).into_owned()),
+        _ => Value::Null,
+    }
+}
+
 /// Builds the world for `arena` from its config.
 pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
     let a = zone.arenas.get(arena).ok_or(BuildError::NoPacks)?;
@@ -178,9 +354,12 @@ pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
         return Err(BuildError::Pack(vec![problem.message]));
     }
     let regions = regions(zone, arena);
+    let names: BTreeSet<String> = regions.keys().cloned().collect();
+    let ps = pack_settings(&pack.files, &limits::pack_section(&cfg), &names)?;
     let reserved = limits::reserved_ships(&cfg);
     let cx = CheckContext {
-        regions: Some(regions.keys().cloned().collect()),
+        settings: ps.decls.clone(),
+        regions: Some(names),
         reserved_ships: (0..8)
             .filter(|&s| reserved[s])
             .map(|s| Value::Int(s as i64 + 1))
@@ -194,6 +373,7 @@ pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
         pack_id: dialogue::pack_id(&packs),
         zone: lim.engine(),
         regions,
+        values: ps.values.clone(),
         sample_every: limits::SAMPLE_EVERY,
         ..WorldOptions::default()
     };
@@ -221,7 +401,7 @@ pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
     Ok(ArenaNpcs {
         defs: players::read_defs(&pack.files),
         talk: dialogue::talkers(&pack.files),
-        hud: hud::ArenaHud::new(arena, hud::defs(&pack.files)),
+        hud: hud::ArenaHud::new(arena, hud::defs(&pack.files, &ps)),
         world,
         packs,
         fakes: BTreeMap::new(),

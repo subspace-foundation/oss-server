@@ -229,6 +229,10 @@ fn zone_dir(i: &Value) -> TempDir {
     if i.get("owner_list").is_some() {
         global += &format!("OwnerList = {}\n", strings(&i["owner_list"]).join(", "));
     }
+    // zone-link 0.18.0
+    if let Some(v) = i["owner_look_text"].as_str() {
+        global += &format!("OwnerLookText = {v}\n");
+    }
     // the owner writes' policy (zone-link 0.4.0 and 0.5.0)
     let mut arenas = String::new();
     for (k, key) in [
@@ -1146,7 +1150,7 @@ fn stores(zone: &mut oss_server::zone::Zone, i: &Value) -> Value {
             let keys: Map<String, Value> = store
                 .entries
                 .iter()
-                .filter(|(k, _)| k.starts_with("feature."))
+                .filter(|(k, _)| k.starts_with("feature.") || k.starts_with("look."))
                 .map(|(k, v)| (k.clone(), String::from_utf8_lossy(v).into_owned().into()))
                 .collect();
             if !keys.is_empty() {
@@ -1237,6 +1241,14 @@ fn comod_feature_vectors() {
 #[test]
 fn one_pack_vectors() {
     run_all(load("one-pack"), 4);
+}
+
+/// zone-link 0.18.0: a feature's pack's look, as `look.<key>` settings, in
+/// the store, dropped on update, and set by owners within `[owner]` and
+/// `OwnerLookText`.
+#[test]
+fn look_vectors() {
+    run_all(load("look"), 8);
 }
 
 fn run_all(cases: Vec<Value>, count: usize) {

@@ -5,9 +5,9 @@
 //!   riding its body's ship. From its file: its name, `title`, `level`,
 //!   `attitude`, `prominence`, `marker` and `elite`, its number of phases,
 //!   and a notch on the health bar at each phase's `until_hp` but the
-//!   last's, which never ends a phase (a setting reference counts as its
-//!   default until the world is given the arena's settings, #380). From the
-//!   engine's events: its health, phase, shield, enrage and the seconds to
+//!   last's, which never ends a phase; `prominence`, `until_hp` and the
+//!   enrage times as the arena's settings make them, as the engine reads
+//!   them. From the engine's events: its health, phase, shield, enrage and the seconds to
 //!   the next enrage stage (counted from the engage), its engaged players
 //!   and its target. Its engaged players are its encounter's, and its
 //!   threat table as the events show it: every player still in the arena
@@ -61,6 +61,7 @@ use crate::zone::Zone;
 
 use super::dialogue;
 use super::world::ArenaNpcs;
+use super::world::PackSettings;
 
 /// How long an NPC's banner shows, in milliseconds.
 pub const BANNER_MS: u16 = 3000;
@@ -114,8 +115,7 @@ pub struct HudDef {
     pub sequenced_parts: BTreeSet<String>,
 }
 
-/// A number, or a setting reference's `default` (which stands for it until
-/// the arena gives a value).
+/// A number, or a setting reference's `default`.
 fn number(v: Option<&toml::Value>) -> Option<f64> {
     match v? {
         toml::Value::Integer(i) => Some(*i as f64),
@@ -123,6 +123,49 @@ fn number(v: Option<&toml::Value>) -> Option<f64> {
         toml::Value::Table(t) => number(t.get("default")),
         _ => None,
     }
+}
+
+/// A number field (`lo`–`hi`), with a setting
+/// reference resolved as the checker resolves it: to the arena's value of
+/// the pack setting it names, if the pack declares it and the value suits
+/// the field's range, else to its `default`. (The pack is valid, so a
+/// reference to a declared setting has a type the field takes, and the
+/// arena's value is in the setting's range.)
+fn resolved(v: Option<&toml::Value>, ps: &PackSettings, lo: f64, hi: f64) -> Option<f64> {
+    let Some(toml::Value::Table(t)) = v else {
+        return number(v);
+    };
+    let default = number(t.get("default"));
+    let Some(key) = t.get("setting").and_then(toml::Value::as_str) else {
+        return default;
+    };
+    // a standard key is not the pack's own, so a reference to one is unknown
+    if !ps.decls.iter().any(|d| d.key.eq_ignore_ascii_case(key)) {
+        return default;
+    }
+    let x = ps.values.iter().find_map(|(k, v)| {
+        if !k.eq_ignore_ascii_case(key) {
+            return None;
+        }
+        match v {
+            Value::Int(i) => Some(*i as f64),
+            Value::Float(f) => Some(*f),
+            _ => None,
+        }
+    });
+    match x {
+        Some(x) if lo <= x && x <= hi => Some(x),
+        _ => default,
+    }
+}
+
+/// The arena's `Prominence.<id>` for NPC `id`, if it sets a valid one.
+fn prominence(ps: &PackSettings, id: &str) -> Option<u8> {
+    let key = format!("Prominence.{id}");
+    ps.values.iter().find_map(|(k, v)| match v {
+        Value::Int(p) if k.eq_ignore_ascii_case(&key) && (0..=4).contains(p) => Some(*p as u8),
+        _ => None,
+    })
 }
 
 /// Whether a list of steps has any.
@@ -135,8 +178,9 @@ fn text(v: Option<&toml::Value>) -> String {
     v.and_then(toml::Value::as_str).unwrap_or("").to_owned()
 }
 
-/// Reads the HUD's part of each NPC file of `files` that parses, by id.
-pub fn defs(files: &BTreeMap<String, String>) -> BTreeMap<String, HudDef> {
+/// Reads the HUD's part of each NPC file of `files` that parses, by id,
+/// with the arena's values of the pack's settings `ps`.
+pub fn defs(files: &BTreeMap<String, String>, ps: &PackSettings) -> BTreeMap<String, HudDef> {
     files
         .iter()
         .filter(|(path, _)| path.starts_with("server/npcs/") && path.ends_with(".npc.toml"))
@@ -150,7 +194,7 @@ pub fn defs(files: &BTreeMap<String, String>) -> BTreeMap<String, HudDef> {
             // the last phase never ends, so its `until_hp` marks nothing
             let mut notches: Vec<u16> = phases[..phases.len().saturating_sub(1)]
                 .iter()
-                .filter_map(|p| number(p.get("until_hp")))
+                .filter_map(|p| resolved(p.get("until_hp"), ps, 0.0, 1.0))
                 // a notch at either end marks nothing
                 .filter(|f| *f > 0.0 && *f < 1.0)
                 .map(|f| (f * 65535.0).round() as u16)
@@ -159,7 +203,9 @@ pub fn defs(files: &BTreeMap<String, String>) -> BTreeMap<String, HudDef> {
             notches.dedup();
             notches.truncate(hud::MAX_NOTCHES);
             let enrage = t.get("enrage");
-            let secs = |k: &str| number(enrage.and_then(|e| e.get(k))).map(|s| s as i64);
+            let secs = |k: &str| {
+                resolved(enrage.and_then(|e| e.get(k)), ps, 1.0, 86400.0).map(|s| s as i64)
+            };
             let def = HudDef {
                 name: t
                     .get("name")
@@ -174,7 +220,9 @@ pub fn defs(files: &BTreeMap<String, String>) -> BTreeMap<String, HudDef> {
                         .unwrap_or("hostile"),
                 )
                 .unwrap_or(Attitude::Hostile),
-                prominence: number(t.get("prominence")).map_or(0, |p| p.clamp(0.0, 4.0) as u8),
+                prominence: prominence(ps, &id).unwrap_or_else(|| {
+                    number(t.get("prominence")).map_or(0, |p| p.clamp(0.0, 4.0) as u8)
+                }),
                 marker: UnitMarker::parse(
                     t.get("marker")
                         .and_then(toml::Value::as_str)

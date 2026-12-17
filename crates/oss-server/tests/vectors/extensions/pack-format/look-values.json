@@ -1,0 +1,1190 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "pack-format",
+  "spec_version": "0.5.0",
+  "description": "Reading a look setting's value from its text form, as a client reads look.<key> from the pack settings store: the value, or null when the text is not a valid value of the setting.",
+  "cases": [
+    {
+      "id": "color",
+      "description": "A colour is read upper-case.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "color",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "palette": null,
+          "default": "#FFFFFF",
+          "show_if": null
+        },
+        "variants": [],
+        "text": "#46e0ee"
+      },
+      "expect": {
+        "ok": {
+          "value": "#46E0EE"
+        }
+      }
+    },
+    {
+      "id": "color-alpha",
+      "description": "A colour with alpha.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "color",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "palette": null,
+          "default": "#FFFFFF",
+          "show_if": null
+        },
+        "variants": [],
+        "text": "#46E0EE80"
+      },
+      "expect": {
+        "ok": {
+          "value": "#46E0EE80"
+        }
+      }
+    },
+    {
+      "id": "color-short",
+      "description": "#RGB is not a colour form.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "color",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "palette": null,
+          "default": "#FFFFFF",
+          "show_if": null
+        },
+        "variants": [],
+        "text": "#4ee"
+      },
+      "expect": {
+        "ok": {
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "color-space",
+      "description": "No spaces.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "color",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "palette": null,
+          "default": "#FFFFFF",
+          "show_if": null
+        },
+        "variants": [],
+        "text": " #46E0EE"
+      },
+      "expect": {
+        "ok": {
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "color-palette-out",
+      "description": "A colour outside the palette.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "color",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "palette": [
+            "#FFFFFF"
+          ],
+          "default": "#FFFFFF",
+          "show_if": null
+        },
+        "variants": [],
+        "text": "#000000"
+      },
+      "expect": {
+        "ok": {
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "per-team",
+      "description": "A per_team value is its teams' values separated by ;.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "team_colors",
+          "type": "color",
+          "name": "Team colours",
+          "group": "Colours",
+          "help": null,
+          "player": true,
+          "per_team": 4,
+          "palette": null,
+          "default": [
+            "#F5D04A",
+            "#4AA8F5",
+            "#E8503A",
+            "#5BD49A"
+          ],
+          "show_if": null
+        },
+        "variants": [],
+        "text": "#F5D04A;#4AA8F5;#e8503a;#5BD49A"
+      },
+      "expect": {
+        "ok": {
+          "value": [
+            "#F5D04A",
+            "#4AA8F5",
+            "#E8503A",
+            "#5BD49A"
+          ]
+        }
+      }
+    },
+    {
+      "id": "per-team-short",
+      "description": "Too few parts.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "team_colors",
+          "type": "color",
+          "name": "Team colours",
+          "group": "Colours",
+          "help": null,
+          "player": true,
+          "per_team": 4,
+          "palette": null,
+          "default": [
+            "#F5D04A",
+            "#4AA8F5",
+            "#E8503A",
+            "#5BD49A"
+          ],
+          "show_if": null
+        },
+        "variants": [],
+        "text": "#F5D04A;#4AA8F5"
+      },
+      "expect": {
+        "ok": {
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "per-team-bad-part",
+      "description": "One bad part makes the whole value invalid.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "team_colors",
+          "type": "color",
+          "name": "Team colours",
+          "group": "Colours",
+          "help": null,
+          "player": true,
+          "per_team": 4,
+          "palette": null,
+          "default": [
+            "#F5D04A",
+            "#4AA8F5",
+            "#E8503A",
+            "#5BD49A"
+          ],
+          "show_if": null
+        },
+        "variants": [],
+        "text": "#F5D04A;#4AA8F5;red;#5BD49A"
+      },
+      "expect": {
+        "ok": {
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "text",
+      "description": "Text with a token it takes.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "text",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "max": 16,
+          "tokens": [
+            "team"
+          ],
+          "default": "",
+          "show_if": null
+        },
+        "variants": [],
+        "text": "{team} scores"
+      },
+      "expect": {
+        "ok": {
+          "value": "{team} scores"
+        }
+      }
+    },
+    {
+      "id": "text-empty",
+      "description": "Empty text is a value.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "text",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "max": 16,
+          "tokens": [
+            "team"
+          ],
+          "default": "",
+          "show_if": null
+        },
+        "variants": [],
+        "text": ""
+      },
+      "expect": {
+        "ok": {
+          "value": ""
+        }
+      }
+    },
+    {
+      "id": "text-token-other",
+      "description": "A token it does not take.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "text",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "max": 16,
+          "tokens": [
+            "team"
+          ],
+          "default": "",
+          "show_if": null
+        },
+        "variants": [],
+        "text": "{player} scores"
+      },
+      "expect": {
+        "ok": {
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "text-too-long",
+      "description": "Over max bytes.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "text",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "max": 16,
+          "tokens": [
+            "team"
+          ],
+          "default": "",
+          "show_if": null
+        },
+        "variants": [],
+        "text": "aaaaaaaaaaaaaaaaa"
+      },
+      "expect": {
+        "ok": {
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "text-control",
+      "description": "A control character.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "text",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "max": 16,
+          "tokens": [
+            "team"
+          ],
+          "default": "",
+          "show_if": null
+        },
+        "variants": [],
+        "text": "a\tb"
+      },
+      "expect": {
+        "ok": {
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "int",
+      "description": "An int.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "int",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "min": -10,
+          "max": 10,
+          "step": 2,
+          "unit": null,
+          "default": 0,
+          "show_if": null
+        },
+        "variants": [],
+        "text": "-4"
+      },
+      "expect": {
+        "ok": {
+          "value": -4
+        }
+      }
+    },
+    {
+      "id": "int-off-step",
+      "description": "Off the step from min.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "int",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "min": -10,
+          "max": 10,
+          "step": 2,
+          "unit": null,
+          "default": 0,
+          "show_if": null
+        },
+        "variants": [],
+        "text": "3"
+      },
+      "expect": {
+        "ok": {
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "int-leading-zero",
+      "description": "No leading zeros.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "int",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "min": -10,
+          "max": 10,
+          "step": 2,
+          "unit": null,
+          "default": 0,
+          "show_if": null
+        },
+        "variants": [],
+        "text": "04"
+      },
+      "expect": {
+        "ok": {
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "int-plus",
+      "description": "No plus sign.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "int",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "min": -10,
+          "max": 10,
+          "step": 2,
+          "unit": null,
+          "default": 0,
+          "show_if": null
+        },
+        "variants": [],
+        "text": "+4"
+      },
+      "expect": {
+        "ok": {
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "int-out",
+      "description": "Out of range.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "int",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "min": -10,
+          "max": 10,
+          "step": 2,
+          "unit": null,
+          "default": 0,
+          "show_if": null
+        },
+        "variants": [],
+        "text": "12"
+      },
+      "expect": {
+        "ok": {
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "number",
+      "description": "A number with a point.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "number",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "min": 0,
+          "max": 1,
+          "step": null,
+          "unit": null,
+          "default": 0,
+          "show_if": null
+        },
+        "variants": [],
+        "text": "0.25"
+      },
+      "expect": {
+        "ok": {
+          "value": 0.25
+        }
+      }
+    },
+    {
+      "id": "number-whole",
+      "description": "A whole number.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "number",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "min": 0,
+          "max": 1,
+          "step": null,
+          "unit": null,
+          "default": 0,
+          "show_if": null
+        },
+        "variants": [],
+        "text": "1"
+      },
+      "expect": {
+        "ok": {
+          "value": 1
+        }
+      }
+    },
+    {
+      "id": "number-exponent",
+      "description": "No exponent.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "number",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "min": 0,
+          "max": 1,
+          "step": null,
+          "unit": null,
+          "default": 0,
+          "show_if": null
+        },
+        "variants": [],
+        "text": "1e-1"
+      },
+      "expect": {
+        "ok": {
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "number-trailing-point",
+      "description": "No point without digits after it.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "number",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "min": 0,
+          "max": 1,
+          "step": null,
+          "unit": null,
+          "default": 0,
+          "show_if": null
+        },
+        "variants": [],
+        "text": "1."
+      },
+      "expect": {
+        "ok": {
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "number-seven-places",
+      "description": "At most six digits after the point.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "number",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "min": 0,
+          "max": 1,
+          "step": null,
+          "unit": null,
+          "default": 0,
+          "show_if": null
+        },
+        "variants": [],
+        "text": "0.1234567"
+      },
+      "expect": {
+        "ok": {
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "bool-on",
+      "description": "1 is on.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "bool",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "default": false,
+          "show_if": null
+        },
+        "variants": [],
+        "text": "1"
+      },
+      "expect": {
+        "ok": {
+          "value": true
+        }
+      }
+    },
+    {
+      "id": "bool-off",
+      "description": "0 is off.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "bool",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "default": false,
+          "show_if": null
+        },
+        "variants": [],
+        "text": "0"
+      },
+      "expect": {
+        "ok": {
+          "value": false
+        }
+      }
+    },
+    {
+      "id": "bool-word",
+      "description": "Only 1 and 0.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "bool",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "default": false,
+          "show_if": null
+        },
+        "variants": [],
+        "text": "true"
+      },
+      "expect": {
+        "ok": {
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "choice",
+      "description": "A choice's id.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "choice",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "choices": [
+            {
+              "id": "dash",
+              "name": "Dash"
+            }
+          ],
+          "default": "dash",
+          "show_if": null
+        },
+        "variants": [],
+        "text": "dash"
+      },
+      "expect": {
+        "ok": {
+          "value": "dash"
+        }
+      }
+    },
+    {
+      "id": "choice-case",
+      "description": "Ids are exact.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "choice",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "choices": [
+            {
+              "id": "dash",
+              "name": "Dash"
+            }
+          ],
+          "default": "dash",
+          "show_if": null
+        },
+        "variants": [],
+        "text": "Dash"
+      },
+      "expect": {
+        "ok": {
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "variant",
+      "description": "A variant of the set.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "variant",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "from": "banner",
+          "default": "classic",
+          "show_if": null
+        },
+        "variants": [
+          {
+            "set": "banner",
+            "id": "classic",
+            "name": "Classic",
+            "description": null,
+            "dir": "assets/banners/classic",
+            "preview": "assets/banners/classic/preview.png"
+          },
+          {
+            "set": "banner",
+            "id": "neon",
+            "name": "Neon",
+            "description": "Glowing lines.",
+            "dir": "assets/banners/neon",
+            "preview": null
+          }
+        ],
+        "text": "neon"
+      },
+      "expect": {
+        "ok": {
+          "value": "neon"
+        }
+      }
+    },
+    {
+      "id": "variant-unknown",
+      "description": "Not a variant of the set.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "variant",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "from": "banner",
+          "default": "classic",
+          "show_if": null
+        },
+        "variants": [
+          {
+            "set": "banner",
+            "id": "classic",
+            "name": "Classic",
+            "description": null,
+            "dir": "assets/banners/classic",
+            "preview": "assets/banners/classic/preview.png"
+          },
+          {
+            "set": "banner",
+            "id": "neon",
+            "name": "Neon",
+            "description": "Glowing lines.",
+            "dir": "assets/banners/neon",
+            "preview": null
+          }
+        ],
+        "text": "stencil"
+      },
+      "expect": {
+        "ok": {
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "anchor-bare",
+      "description": "An anchor alone has no offset.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "anchor",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "default": {
+            "anchor": "tc",
+            "dx": 0,
+            "dy": 0
+          },
+          "show_if": null
+        },
+        "variants": [],
+        "text": "br"
+      },
+      "expect": {
+        "ok": {
+          "value": {
+            "anchor": "br",
+            "dx": 0,
+            "dy": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "anchor-offset",
+      "description": "An anchor with its offset.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "anchor",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "default": {
+            "anchor": "tc",
+            "dx": 0,
+            "dy": 0
+          },
+          "show_if": null
+        },
+        "variants": [],
+        "text": "br,-16,8"
+      },
+      "expect": {
+        "ok": {
+          "value": {
+            "anchor": "br",
+            "dx": -16,
+            "dy": 8
+          }
+        }
+      }
+    },
+    {
+      "id": "anchor-one-offset",
+      "description": "Both offsets or neither.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "anchor",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "default": {
+            "anchor": "tc",
+            "dx": 0,
+            "dy": 0
+          },
+          "show_if": null
+        },
+        "variants": [],
+        "text": "br,-16"
+      },
+      "expect": {
+        "ok": {
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "anchor-far",
+      "description": "An offset over 200.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "anchor",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "default": {
+            "anchor": "tc",
+            "dx": 0,
+            "dy": 0
+          },
+          "show_if": null
+        },
+        "variants": [],
+        "text": "tc,0,201"
+      },
+      "expect": {
+        "ok": {
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "scale",
+      "description": "A scale.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "scale",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "min": 0.5,
+          "max": 2.0,
+          "default": 1.0,
+          "show_if": null
+        },
+        "variants": [],
+        "text": "1.25"
+      },
+      "expect": {
+        "ok": {
+          "value": 1.25
+        }
+      }
+    },
+    {
+      "id": "scale-three-places",
+      "description": "At most two digits after the point.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "scale",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "min": 0.5,
+          "max": 2.0,
+          "default": 1.0,
+          "show_if": null
+        },
+        "variants": [],
+        "text": "1.125"
+      },
+      "expect": {
+        "ok": {
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "scale-out",
+      "description": "Out of 0.5 to 2.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "scale",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "min": 0.5,
+          "max": 2.0,
+          "default": 1.0,
+          "show_if": null
+        },
+        "variants": [],
+        "text": "0.25"
+      },
+      "expect": {
+        "ok": {
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "volume",
+      "description": "A volume.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "volume",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "default": 100,
+          "show_if": null
+        },
+        "variants": [],
+        "text": "40"
+      },
+      "expect": {
+        "ok": {
+          "value": 40
+        }
+      }
+    },
+    {
+      "id": "volume-over",
+      "description": "Over 100.",
+      "section": "look-values",
+      "op": "read_look_value",
+      "input": {
+        "setting": {
+          "key": "a",
+          "type": "volume",
+          "name": "A",
+          "group": null,
+          "help": null,
+          "player": false,
+          "per_team": null,
+          "default": 100,
+          "show_if": null
+        },
+        "variants": [],
+        "text": "101"
+      },
+      "expect": {
+        "ok": {
+          "value": null
+        }
+      }
+    }
+  ]
+}

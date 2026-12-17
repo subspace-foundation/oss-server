@@ -513,6 +513,29 @@ fn is_setting_key(s: &str) -> bool {
     (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+/// The prefix of an `[owner] settings` key that names a look setting of the
+/// bundle's pack (0.8.0), matched without regard to case.
+pub const LOOK_PREFIX: &str = "look.";
+
+/// The look setting key an `[owner] settings` key names, `look.` and the
+/// rest without regard to case, or `None` for any other key.
+pub fn look_key(key: &str) -> Option<&str> {
+    let head = key.get(..LOOK_PREFIX.len())?;
+    head.eq_ignore_ascii_case(LOOK_PREFIX)
+        .then(|| &key[LOOK_PREFIX.len()..])
+}
+
+/// An `[owner] settings` key (0.8.0): a setting key, or `look.` and 1–24 of
+/// letters, digits and `_`.
+fn is_owner_key(s: &str) -> bool {
+    match look_key(s) {
+        Some(k) => {
+            (1..=24).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        }
+        None => is_setting_key(s),
+    }
+}
+
 /// Parses `feature.toml`, stopping at the first problem in the spec's order.
 pub fn parse_feature(text_: &str) -> Result<Feature, Problem> {
     let doc: toml::Table = text_.parse().map_err(|_| {
@@ -710,7 +733,7 @@ fn parse_owner(v: &toml::Value) -> Result<Owner, Problem> {
     let mut seen = BTreeSet::new();
     let mut settings = Vec::new();
     for (key, entry) in entries {
-        if !is_setting_key(key) || !seen.insert(key.to_ascii_lowercase()) {
+        if !is_owner_key(key) || !seen.insert(key.to_ascii_lowercase()) {
             return Err(bad_owner("owner.settings", key));
         }
         let e = entry
@@ -1505,13 +1528,15 @@ pub fn check_files(
         None => None,
         Some(_) => Some(check_module(&feature, &files)?),
     };
-    // 11.6 and 12: the entries that name a pack choice are checked at 13.5
+    // 11.6 and 12: the entries that name a pack choice are checked at
+    // 13.5, and with a pack those that name a look setting at 13.6
     if let Some(o) = &feature.owner {
         let module_only = Owner {
             settings: o
                 .settings
                 .iter()
                 .filter(|(k, _)| feature.pack_choice(k).is_none())
+                .filter(|(k, _)| feature.pack.is_none() || look_key(k).is_none())
                 .cloned()
                 .collect(),
         };
@@ -1636,8 +1661,9 @@ fn check_module(
     })
 }
 
-/// Steps 13.4 and 13.5: each pack choice has what it chooses from, and the
-/// `[owner] settings` entries that name one fit it.
+/// Steps 13.4 to 13.6: each pack choice has what it chooses from, and the
+/// `[owner] settings` entries that name one fit it, then (0.8.0) those that
+/// name a look setting of the pack fit that.
 fn check_pack_choices(feature: &Feature, pack: &PackHalf) -> Result<(), Problem> {
     let layouts = &pack.checked.manifest.layouts;
     for (key, choice) in &feature.pack_settings {
@@ -1697,6 +1723,74 @@ fn check_pack_choices(feature: &Feature, pack: &PackHalf) -> Result<(), Problem>
                 key,
                 &format!("\"{bad}\" is not one of the pack's layouts."),
             ));
+        }
+    }
+    check_owner_look(owner, pack)
+}
+
+/// Step 13.6 (0.8.0): each `[owner] settings` entry whose key starts with
+/// `look.` fits the pack's look setting it names, in byte order of the
+/// keys: the pack declares it; `choices` only for a `choice` setting (its
+/// choices' ids) or a `variant` setting (ids of variants of its set); `min`
+/// and `max` only for an `int`, `number` or `scale` setting, within its own
+/// range; `min` at most `max`.
+fn check_owner_look(owner: &Owner, pack: &PackHalf) -> Result<(), Problem> {
+    let mut look = None;
+    for (key, lim) in &owner.settings {
+        let Some(k) = look_key(key) else { continue };
+        let look = look.get_or_insert_with(|| crate::modules::look::of_archive(&pack.archive));
+        let Some(set) = look.find(k) else {
+            return Err(owner_mismatch(key, "the pack has no such look setting."));
+        };
+        let t = set.type_name();
+        let not_for =
+            |m: &str| owner_mismatch(key, &format!("{m} is not allowed for a {t} setting."));
+        let ranged = matches!(t, "int" | "number" | "scale");
+        let float_ok = matches!(t, "number" | "scale");
+        let (lo, hi) = (set.min().unwrap_or_default(), set.max().unwrap_or_default());
+        for (m, v) in [("min", lim.min), ("max", lim.max)] {
+            let Some(v) = v else { continue };
+            if !ranged || (!float_ok && matches!(v, OwnerNum::Float(_))) {
+                return Err(not_for(m));
+            }
+            let x = v.as_f64();
+            let inside = if m == "min" { x >= lo } else { x <= hi };
+            if !inside {
+                return Err(owner_mismatch(
+                    key,
+                    &format!("{m} is outside the setting's own range."),
+                ));
+            }
+        }
+        if let Some(c) = &lim.choices {
+            match (t, set.from()) {
+                ("choice", _) => {
+                    let own = set.choice_ids();
+                    if let Some(bad) = c.iter().find(|x| !own.contains(&x.as_str())) {
+                        return Err(owner_mismatch(
+                            key,
+                            &format!("\"{bad}\" is not one of the setting's choices."),
+                        ));
+                    }
+                }
+                ("variant", Some(from)) => {
+                    let own = look.variant_ids(from);
+                    if let Some(bad) = c.iter().find(|x| !own.contains(&x.as_str())) {
+                        return Err(owner_mismatch(
+                            key,
+                            &format!("\"{bad}\" is not a variant of the set \"{from}\"."),
+                        ));
+                    }
+                }
+                _ => return Err(not_for("choices")),
+            }
+        }
+        if ranged {
+            let a = lim.min.map_or(lo, OwnerNum::as_f64);
+            let b = lim.max.map_or(hi, OwnerNum::as_f64);
+            if a > b {
+                return Err(owner_mismatch(key, "min is greater than max."));
+            }
         }
     }
     Ok(())
