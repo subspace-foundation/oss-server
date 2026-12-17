@@ -185,6 +185,13 @@ one into the book:
 A line in an arena's section has to go: while it is there it comes first,
 so a different owner the book names would not get the group in that arena.
 
+An operator of a live zone should check their own `conf/staff.conf` for
+such entries before relying on the site's owner tools: a player an entry
+covers acts as an owner in game, but the site shows them as staff and
+refuses their owner writes. The warnings name only the arenas and the
+groups; no player name or password is ever logged or copied anywhere. The
+example zone's `staff.conf` has none.
+
 The owner's group applies only while the record is active, and only in that
 arena. A line for the owner in that arena's section of `conf/staff.conf`
 comes first. The same goes for co-moderators and `arenacomod`.
