@@ -243,6 +243,7 @@ mod tests {
         assert!(got.is_empty());
         assert_eq!(bad.into_iter().collect::<Vec<_>>(), vec![key(ZONE)]);
     }
+
     #[test]
     fn a_row_whose_columns_are_not_text_is_that_row_s_problem() {
         let db = db();

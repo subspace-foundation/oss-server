@@ -44,9 +44,13 @@
 //! - `shop`: the zone's shop, as if they typed `?shop`, where the `items`
 //!   module runs and the arena's shop is on;
 //! - `signal` and `end`: the engine's own;
-//! - `start_quest` and `standing`: the engine updates its copy, and the
-//!   state is also kept here, by player name and pack, so that it holds
-//!   across talks while the player is in the zone.
+//! - `start_quest`: the engine updates its copy, and the state is also
+//!   kept here, by player name and pack, so that it holds across talks
+//!   while the player is in the zone;
+//! - `standing`: the engine updates its copy, and [`Progression`] keeps it;
+//!   a change it can't keep (or with no layer) is kept here for the
+//!   session, as `start_quest` is, and goes into the layer with the next
+//!   change it can keep.
 //!
 //! **Progression.** Levels, experience and the lasting flags belong to the
 //! RPG layer, which provides [`Progression`]. Without one every player is
@@ -131,6 +135,12 @@ pub trait Progression: Send + Sync {
     /// Gives `player` `amount` experience (already scaled) for `reason`
     /// (`kill` or `dialogue`).
     fn give_xp(&self, zone: &mut Zone, player: PlayerId, amount: i64, reason: &str);
+    /// [`Progression::give_xp`], returning how much was kept: 0 when
+    /// nothing was. The default gives it and says all of it was.
+    fn give_xp_kept(&self, zone: &mut Zone, player: PlayerId, amount: i64, reason: &str) -> i64 {
+        self.give_xp(zone, player, amount, reason);
+        amount.max(0)
+    }
     /// The flags `player` has from `pack`.
     fn flags(&self, zone: &Zone, player: PlayerId, pack: &str) -> BTreeSet<String>;
     /// Sets (`on`) or clears `player`'s flag `flag` from `pack`.
@@ -604,27 +614,37 @@ fn action(zone: &mut Zone, st: &ArenaNpcs, n: usize, p: PlayerId, ev: &Event) {
         }
         "standing" => {
             let amount = ev.get("amount").as_int().unwrap_or(0);
-            if zone
-                .iface::<dyn Progression>()
-                .is_some_and(|prog| prog.add_standing(zone, p, &pack, &arg, amount))
-            {
-                return;
-            }
-            // not kept by the layer (or no layer): kept for the session,
-            // from the standing the player has now
+            // where the player stands now, the session's value over the
+            // layer's, and where this puts them
             let id = format!("{pack}/{arg}");
             let now = player_data(zone, p, &pack)
                 .standing
                 .get(&id)
                 .copied()
                 .unwrap_or(0);
+            let target = now.saturating_add(amount).clamp(-1000, 1000);
             let key = (name_of(zone, p), pack);
+            if let Some(prog) = zone.iface::<dyn Progression>() {
+                // the layer is moved from what it keeps to the target, so a
+                // value held for the session goes into it once it has room
+                let kept = prog
+                    .standing(zone, p)
+                    .and_then(|s| s.get(&id).copied())
+                    .unwrap_or(0);
+                if prog.add_standing(zone, p, &key.1, &arg, target.saturating_sub(kept)) {
+                    if let Some(g) = talks(zone).given.get_mut(&key) {
+                        g.standing.remove(&id);
+                    }
+                    return;
+                }
+            }
+            // not kept by the layer (or no layer): kept for the session
             talks(zone)
                 .given
                 .entry(key)
                 .or_default()
                 .standing
-                .insert(id, now.saturating_add(amount).clamp(-1000, 1000));
+                .insert(id, target);
         }
         "start_quest" => {
             let key = (name_of(zone, p), pack);
@@ -681,13 +701,9 @@ fn item_counts(zone: &Zone, p: PlayerId) -> BTreeMap<String, i64> {
     out
 }
 
-/// Gives (`delta` > 0) or takes items of `key` in one ledger transaction:
-/// a give goes into the current hull (the first for a spectator), up to
-/// what a hull holds; a take takes at most what the player has, from the
-/// current hull first, then the others in order.
 /// Gives `p` `delta` of item `key` (takes, when negative) in one ledger
 /// transaction with `reason`: a gift goes into their current hull, at most
-/// up to the catalogue's limit; a take comes from their current hull first,
+/// up to the catalogue's limit (the first hull for a spectator); a take comes from their current hull first,
 /// then the others. Returns how many moved, 0 when nothing could.
 pub(super) fn move_items(zone: &mut Zone, p: PlayerId, key: &str, delta: i64, reason: &str) -> i64 {
     let Some(acc) = items::accounts(zone) else {
@@ -722,13 +738,13 @@ pub(super) fn move_items(zone: &mut Zone, p: PlayerId, key: &str, delta: i64, re
         let mut cs = Vec::new();
         if delta > 0 {
             let h = held(current);
-            let count = (i64::from(h) + delta).min(i64::from(most));
+            let count = i64::from(h).saturating_add(delta).min(i64::from(most));
             let count = u16::try_from(count).unwrap_or(most);
             if count > h {
                 cs.push(commit(current, h, count));
             }
         } else {
-            let mut left = -delta;
+            let mut left = delta.saturating_neg();
             let order = std::iter::once(current).chain((0..8).filter(|&s| s != current));
             for ship in order {
                 if left == 0 {

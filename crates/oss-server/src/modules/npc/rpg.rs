@@ -502,11 +502,11 @@ fn key_for(zone: &Zone, p: PlayerId, pack: &str) -> Key {
     {
         return t.key;
     }
+    // per arena group if any arena runs it so
     let per_arena = zone.res.get::<Rpg>().and_then(|r| {
-        r.arenas
-            .values()
-            .find(|t| t.key.pack == pack)
-            .map(|t| t.per_arena)
+        let mut runs = r.arenas.values().filter(|t| t.key.pack == pack).peekable();
+        runs.peek()?;
+        Some(runs.any(|t| t.per_arena))
     });
     if per_arena.is_none() {
         tracing::warn!(target: "npc", pid = p.0, pack, "progress for a pack no arena runs: kept as the zone's");
@@ -545,11 +545,15 @@ impl Progression for Layer {
     }
 
     fn give_xp(&self, zone: &mut Zone, player: PlayerId, amount: i64, reason: &str) {
+        self.give_xp_kept(zone, player, amount, reason);
+    }
+
+    fn give_xp_kept(&self, zone: &mut Zone, player: PlayerId, amount: i64, reason: &str) -> i64 {
         let Ok(gain) = u64::try_from(amount) else {
-            return;
+            return 0;
         };
         if gain == 0 {
-            return;
+            return 0;
         }
         let Some(track) = zone
             .players
@@ -557,17 +561,17 @@ impl Progression for Layer {
             .and_then(|p| p.arena)
             .and_then(|a| track_in(zone, a))
         else {
-            return;
+            return 0;
         };
         let Some((old, new)) = change(zone, player, &track.key, |r| {
             r.xp = r.xp.saturating_add(gain).min(store::MAX_XP);
         }) else {
-            return;
+            return 0;
         };
         // what was added, which is less at the most experience
         let gained = new.xp - old.xp;
         if gained == 0 {
-            return;
+            return 0;
         }
         let c = curve(zone);
         let (was, now) = (c.level(old.xp), c.level(new.xp));
@@ -581,6 +585,7 @@ impl Progression for Layer {
                 &format!("You reached level {now} in {}.", track.key.pack),
             );
         }
+        i64::try_from(gained).unwrap_or(i64::MAX)
     }
 
     fn flags(&self, zone: &Zone, player: PlayerId, pack: &str) -> BTreeSet<String> {
@@ -767,21 +772,26 @@ pub fn settle(zone: &mut Zone, arena: ArenaId, spoils: Spoils) {
         return;
     }
     let prog = zone.iface::<dyn Progression>();
-    // experience first, in one transaction
-    let xps: Vec<(PlayerId, i64)> = spoils
+    // experience first, in one transaction; what was kept, by kill and
+    // player, is what their loot shows
+    let xps: Vec<(usize, i64, PlayerId, i64)> = spoils
         .kills
-        .values()
-        .flat_map(|k| k.by.iter())
-        .filter(|(_, e)| e.xp > 0)
-        .filter_map(|(&pid, e)| payee(zone, arena, pid).map(|p| (p, e.xp)))
+        .iter()
+        .flat_map(|(&n, k)| k.by.iter().map(move |(&pid, e)| (n, pid, e.xp)))
+        .filter(|&(_, _, xp)| xp > 0)
+        .filter_map(|(n, pid, xp)| payee(zone, arena, pid).map(|p| (n, pid, p, xp)))
         .collect();
+    let mut kept: HashMap<(usize, i64), i64> = HashMap::new();
     if let Some(prog) = prog.as_ref().filter(|_| !xps.is_empty()) {
         let tx = matches!(
             persist::with_db(zone, |db| db.execute_batch("BEGIN")),
             Some(Ok(()))
         );
-        for &(p, xp) in &xps {
-            prog.give_xp(zone, p, xp, "kill");
+        for &(n, pid, p, xp) in &xps {
+            let got = prog.give_xp_kept(zone, p, xp, "kill");
+            if got > 0 {
+                kept.insert((n, pid), got);
+            }
         }
         if tx {
             match persist::with_db(zone, |db| db.execute_batch("COMMIT")) {
@@ -789,8 +799,9 @@ pub fn settle(zone: &mut Zone, arena: ArenaId, spoils: Spoils) {
                 failed => {
                     tracing::warn!(target: "npc", ?failed, "kill experience not stored: read again");
                     let _ = persist::with_db(zone, |db| db.execute_batch("ROLLBACK"));
-                    forget(zone, xps.iter().map(|(p, _)| *p));
-                    for &(p, _) in &xps {
+                    kept.clear();
+                    forget(zone, xps.iter().map(|&(_, _, p, _)| p));
+                    for &(_, _, p, _) in &xps {
                         refresh(zone, p);
                     }
                 }
@@ -820,9 +831,9 @@ pub fn settle(zone: &mut Zone, arena: ArenaId, spoils: Spoils) {
                 }
                 rows.push(row);
             }
-            let xp_row = (earned.xp > 0 && prog.is_some()).then(|| LootRow {
+            let xp_row = kept.get(&(n, pid)).map(|&xp| LootRow {
                 kind: LootKind::Xp,
-                amount: u32::try_from(earned.xp).unwrap_or(u32::MAX),
+                amount: u32::try_from(xp).unwrap_or(u32::MAX),
                 item: None,
                 roll: None,
                 won: true,
@@ -888,7 +899,11 @@ fn pay(zone: &mut Zone, p: PlayerId, name: &str, d: &Drop, points: &mut bool) ->
             u8::try_from(d.need.clamp(0, 100)).unwrap_or(0),
         )
     });
-    let won = roll.map_or(d.won, |(r, n)| r <= n);
+    let won = d.won;
+    if roll.is_some_and(|(r, n)| (r <= n) != won) {
+        tracing::warn!(target: "npc", pid = p.0, roll = d.roll, need = d.need, won, "loot whose roll doesn't say whether it was won: left out");
+        return None;
+    }
     let mut amount = d.amount;
     if won {
         amount = match d.kind {

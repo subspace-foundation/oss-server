@@ -95,6 +95,25 @@ drops = [
 ]
 "#;
 
+/// More drops than `HUD_LOOT` carries, all sure, and experience.
+const HOARD: &str = r#"format = 1
+id = "hoard"
+name = "Hoard"
+attitude = "neutral"
+[stats]
+hp = 100
+ship = 7
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+[rewards]
+xp = 5
+drops = [
+  { points = 1 }, { points = 2 }, { points = 3 }, { points = 4 }, { points = 5 },
+  { points = 6 }, { points = 7 }, { points = 8 }, { points = 9 },
+]
+"#;
+
 const KEEPER: &str = r#"format = 1
 id = "keeper"
 name = "Keeper"
@@ -142,7 +161,7 @@ options = [
 /// Where the NPCs stand, and where a player stays to talk to them.
 const SPAWNS: &str = "Spawn1 = drone 8192 8192\nSpawn2 = drone 8300 8192\n\
 Spawn3 = hulk 8192 8300\nSpawn6 = hulk 8300 8300\nSpawn4 = keeper 8100 8100\nSpawn5 = envoy 8150 8100\n\
-Spawn7 = cache 8400 8400\nSpawn8 = cache 8450 8400\nSpawn9 = cache 8500 8400\nSpawn10 = cache 8550 8400\n";
+Spawn11 = hoard 8600 8600\nSpawn7 = cache 8400 8400\nSpawn8 = cache 8450 8400\nSpawn9 = cache 8500 8400\nSpawn10 = cache 8550 8400\n";
 const NEAR: (i16, i16) = (8120, 8110);
 
 struct TempDir(PathBuf);
@@ -214,6 +233,10 @@ fn zone(arenas: &[&str], feature: Option<&str>) -> TempDir {
         (
             "packs/dock.npcs/server/npcs/cache.npc.toml".into(),
             CACHE.into(),
+        ),
+        (
+            "packs/dock.npcs/server/npcs/hoard.npc.toml".into(),
+            HOARD.into(),
         ),
         // a second pack, for an arena that changes to it
         (
@@ -1176,6 +1199,20 @@ fn standing_the_store_refuses_is_kept_for_the_session() {
         "{envoy:?}"
     );
     assert!(!envoy.iter().any(|l| l.contains("[Friend]")), "{envoy:?}");
+    // with room again, the next change goes into the store with the
+    // session's
+    for c in 'a'..='z' {
+        prog.set_flag(&mut h.zone, p, "dock.npcs", &c.to_string(), false);
+    }
+    h.talk(p, "Envoy", "1");
+    let kept = prog.standing(&h.zone, p).expect("the layer keeps standing");
+    assert_eq!(kept.get("dock.npcs/dock"), Some(&40), "{kept:?}");
+    // and the session holds no more of it: a change made in the store
+    // alone counts from then on
+    assert!(prog.add_standing(&mut h.zone, p, "dock.npcs", "dock", -100));
+    h.talk(p, "Envoy", "1");
+    let kept = prog.standing(&h.zone, p).expect("the layer keeps standing");
+    assert_eq!(kept.get("dock.npcs/dock"), Some(&-40), "{kept:?}");
 }
 
 #[test]
@@ -1237,4 +1274,43 @@ fn players_see_the_new_track_when_their_arena_changes_pack() {
 
 fn shown_at(level: u8, xp: u32, xp_next: u32) -> Progress {
     shown(level, xp, xp_next, 0, Reason::None, false)
+}
+
+#[test]
+fn loot_shows_at_most_eight_rows_with_the_experience_last() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("lamp-pilot", true, "rpg1");
+    let points = h.points(p);
+    h.got(p);
+    h.kill(p, "hoard");
+    // all nine are paid; seven show, and the experience
+    assert_eq!(h.points(p), points + 45);
+    let loot = h.loot(p);
+    assert_eq!(loot.len(), 1, "{loot:?}");
+    let amounts: Vec<(LootKind, u32)> = loot[0].rows.iter().map(|r| (r.kind, r.amount)).collect();
+    let mut want: Vec<(LootKind, u32)> = (1..=7).map(|n| (LootKind::Points, n)).collect();
+    want.push((LootKind::Xp, 5));
+    assert_eq!(amounts, want);
+}
+
+#[test]
+fn experience_the_store_refuses_is_not_shown_as_loot() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("dock-pilot", false, "rpg1");
+    h.give(p, 1);
+    // the stored record is made unreadable, so nothing is kept for it
+    persist::with_db(&h.zone, |db| {
+        db.execute_batch("UPDATE npc_progress SET data = 'not json'")
+    })
+    .expect("persist")
+    .expect("updated");
+    let mut h = h.restart();
+    let p = h.join("dock-pilot", false, "rpg1");
+    h.got(p);
+    h.kill(p, "cache");
+    let said = h.chats(p);
+    assert!(
+        said.contains(&"Cache: 30 points, 25 credits, 2 lamp_oil.".to_owned()),
+        "{said:?}"
+    );
 }
