@@ -5,7 +5,7 @@
 //! clamped into it, with a warning.
 //!
 //! The arena's values for its NPC pack's settings are in the section named
-//! after the pack, `[<pack id>]` ([`pack_settings`]), as a module's are in
+//! after the pack, `[<pack id>]` ([`pack_section`]), as a module's are in
 //! the section named after the module.
 
 use std::collections::BTreeMap;
@@ -47,7 +47,7 @@ pub struct Limits {
     /// How far, in pixels, players are tracked for NPCs (256–4096, default
     /// 1500); used with combat inputs.
     pub track_px: i64,
-    /// A fingerprint of the arena's [`pack_settings`], which the world is
+    /// A fingerprint of the arena's [`pack_section`], which the world is
     /// built with, to tell when they changed.
     pub settings: u64,
 }
@@ -86,7 +86,7 @@ impl Limits {
             emits_per_arena: read_key(arena, &EMITS_PER_ARENA),
             position_hz: read_key(arena, &POSITION_HZ),
             track_px: read_key(arena, &TRACK_PX),
-            settings: fingerprint(&pack_settings(arena)),
+            settings: fingerprint(&pack_section(arena)),
         }
     }
 
@@ -113,9 +113,15 @@ impl Limits {
 }
 
 /// The arena's values for its NPC pack's settings: the section named after
-/// the pack (the first of `[Npc] Packs`), key as written → text.
-pub fn pack_settings(arena: &ConfigFile) -> BTreeMap<String, String> {
+/// the pack (the first of `[Npc] Packs`), key as written → text. A pack
+/// whose id is [`FALLBACK_PACK_ID`](super::dialogue::FALLBACK_PACK_ID) (its
+/// directory isn't a pack id, or is `npc`) has none: that section is
+/// `[Npc]`, the module's own.
+pub fn pack_section(arena: &ConfigFile) -> BTreeMap<String, String> {
     let id = super::dialogue::pack_id(&packs(arena));
+    if id.eq_ignore_ascii_case(SECTION) {
+        return BTreeMap::new();
+    }
     arena
         .iter()
         .filter_map(|(k, v)| {
@@ -236,6 +242,36 @@ mod tests {
         let arena = ConfigFile::from_text("[Npc]\nMaxPerArena = 500\nPositionHz = 1\n");
         let l = Limits::read(&empty, &arena);
         assert_eq!((l.max_per_arena, l.position_hz), (64, 10));
+    }
+
+    #[test]
+    fn the_pack_s_section_rebuilds_and_the_npc_section_does_not() {
+        let empty = ConfigFile::from_text("");
+        let key = |text: &str| Limits::read(&empty, &ConfigFile::from_text(text)).engine_key();
+        let base = "[Npc]\nPacks = packs/yard.npcs\nPositionHz = 10\n[yard.npcs]\nOgreHp = 2000\n";
+        // a value of the pack's changes; a respelt key or a non-engine limit doesn't
+        assert_ne!(key(base), key(&base.replace("2000", "3000")));
+        assert_eq!(key(base), key(&base.replace("OgreHp", "ogrehp")));
+        assert_eq!(
+            key(base),
+            key(&base.replace("PositionHz = 10", "PositionHz = 20"))
+        );
+        assert_eq!(
+            pack_section(&ConfigFile::from_text(base)),
+            BTreeMap::from([("OgreHp".to_owned(), "2000".to_owned())])
+        );
+        // a pack whose id falls back to `npc` has no section: not `[Npc]`
+        for packs in ["packs/Yard Pack", "packs/npc"] {
+            let cfg = format!("[Npc]\nPacks = {packs}\nPositionHz = 10\nTrackPx = 50\n");
+            assert!(
+                pack_section(&ConfigFile::from_text(&cfg)).is_empty(),
+                "{packs}"
+            );
+            assert_eq!(
+                key(&cfg),
+                key(&cfg.replace("PositionHz = 10", "PositionHz = 20"))
+            );
+        }
     }
 
     #[test]

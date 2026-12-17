@@ -355,7 +355,7 @@ pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
     }
     let regions = regions(zone, arena);
     let names: BTreeSet<String> = regions.keys().cloned().collect();
-    let ps = pack_settings(&pack.files, &limits::pack_settings(&cfg), &names)?;
+    let ps = pack_settings(&pack.files, &limits::pack_section(&cfg), &names)?;
     let reserved = limits::reserved_ships(&cfg);
     let cx = CheckContext {
         settings: ps.decls.clone(),

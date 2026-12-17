@@ -274,9 +274,10 @@ pub fn drop_world(zone: &mut Zone, arena: ArenaId) {
 }
 
 /// Reads `arena`'s reserved ships, packs and limits. The world is built, or
-/// rebuilt, when the arena is created, when its packs change, and when a
-/// limit the engine holds changes (MaxPerArena, MaxPerZone, EmitsPerNpc,
-/// EmitsPerArena); the others apply at once.
+/// rebuilt, when the arena is created, when its packs change, when a limit
+/// the engine holds changes (MaxPerArena, MaxPerZone, EmitsPerNpc,
+/// EmitsPerArena), and when the arena's values for the pack's settings
+/// change ([`limits::pack_section`]); the others apply at once.
 fn sync(zone: &mut Zone, arena: ArenaId, created: bool) {
     let Some(cfg) = zone.arenas.get(arena).map(|a| a.cfg.clone()) else {
         return;
@@ -307,7 +308,7 @@ fn sync(zone: &mut Zone, arena: ArenaId, created: bool) {
         return;
     }
     if !created {
-        tracing::info!(target: "npc", arena = arena.0, "NPC world rebuilt: its packs or engine limits changed");
+        tracing::info!(target: "npc", arena = arena.0, "NPC world rebuilt: its packs, engine limits or pack settings changed");
     }
     drop_world(zone, arena);
     if !packs.is_empty() {

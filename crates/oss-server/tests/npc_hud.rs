@@ -1621,6 +1621,12 @@ fn a_value_that_is_not_valid_keeps_the_default() {
     assert_eq!(u.notches, vec![notch(0.5)]);
     let clock = u.enrage_s.expect("the enrage clock runs");
     assert!((28..=30).contains(&clock), "{clock}");
+    // OgreRage = 5 is below the setting's 10: the hard enrage keeps its 60
+    h.run(&[(ann, BY_LANCER)], 3100);
+    let clock = unit(&h.seen(ann), 0)
+        .enrage_s
+        .expect("the enrage clock runs");
+    assert!((28..=30).contains(&clock), "{clock}");
 }
 
 #[test]
