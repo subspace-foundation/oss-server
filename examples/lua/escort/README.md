@@ -134,8 +134,15 @@ attackers with the beacon, the clock, the round wins, and banners.
 
 Every announcement also goes out as an arena message, with a sound for
 classic clients (`SoundCheckpoint`, `SoundAlert` and `SoundWin`; which sound
-each number plays is the client's). Classic clients don't see the beacon
-itself.
+each number plays is the client's). Classic clients see the beacon as a flag
+in the attackers' colour (`CartAsFlag`, on by default): the module takes one
+of the arena's flags and moves it to the beacon about once a second, and no
+one can pick it up. If another module runs the arena's flags, there is no
+flag, and the module says so in its log. Whichever module takes the arena's
+flags first keeps them, and an arena's modules start in the order of their
+names, not the order `[Lua] Modules` lists them in. So in an arena that also
+runs a Lua flag game, set `CartAsFlag = 0`: then the flag game has the flags
+whatever its name.
 
 ## Setting it up
 
@@ -151,6 +158,8 @@ with `oss-server --zone <dir>`.
 
 ## Versions
 
+- **0.5.0**: classic clients see the beacon as a flag (`CartAsFlag`, on by default;
+  oss-server#109).
 - **0.4.0**: no change to the module. It pairs with the Escort HUD 1.1.0 and its three layouts
   (oss-client#356), so the Hub's Escort bundle can carry that HUD as 0.4.0: a bundle's version is
   its module's.
