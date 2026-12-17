@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use oss_proto::Packet;
@@ -17,6 +17,7 @@ use oss_server::modules::features::ops::{
     self, Bundle, Change, ConfigureZonePack, Install, OpError, Scope, Who,
 };
 use oss_server::modules::features::store;
+use oss_server::modules::features::{WriteCheck, WriteCheckSource};
 use oss_server::modules::packsettings;
 use oss_server::net::Loopback;
 use oss_server::player::ClientKind;
@@ -189,6 +190,19 @@ fn keys(list: &[(&str, &str)]) -> BTreeMap<String, String> {
 
 fn read(dir: &TempDir, path: &str) -> String {
     std::fs::read_to_string(dir.0.join(path)).expect("read")
+}
+
+/// No token of `s` is an absolute path: none starts with `/`, and none has
+/// a drive letter (`C:`).
+fn no_absolute_path(s: &str) {
+    for token in s.split_whitespace() {
+        assert!(!token.starts_with('/'), "absolute path in {s:?}");
+        let b = token.as_bytes();
+        assert!(
+            !(b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic()),
+            "drive letter in {s:?}"
+        );
+    }
 }
 
 #[test]
@@ -503,6 +517,27 @@ fn a_damaged_store_fails_the_op_that_must_write_it_and_no_other() {
 }
 
 #[test]
+fn the_unreadable_store_answer_names_no_path() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir, &["extension", "packsettings", "features"]);
+    let store_dir = packsettings::store_dir(&h.zone).expect("store dir");
+    let file = packsettings::settings_path(&store_dir, "duel", PACK);
+    std::fs::write(&file, b"\xff not a store").expect("damage");
+    let e = h
+        .configure("duel", &[("look.notices", Some("1"))])
+        .expect_err("its store can't be read");
+    assert_eq!(
+        (e.code, e.stage, e.rolled_back),
+        ("internal", Some("installing"), false),
+        "{e:?}"
+    );
+    // the answer names the arena and the pack, and no path
+    assert!(e.message.contains("duel"), "{e:?}");
+    assert!(e.message.contains(PACK), "{e:?}");
+    no_absolute_path(&e.message);
+}
+
+#[test]
 fn the_targets_listed_are_the_arenas_that_read_each_file() {
     let dir = temp_zone();
     for (folder, value) in [("(public)", "1"), ("duel2", "1"), ("0", "1")] {
@@ -557,4 +592,82 @@ fn a_kept_value_the_file_would_not_keep_is_refused_not_rewritten() {
         read(&dir, "arenas/duel/arena.conf"),
         "[Look:example.look-hud]\nlook.mode = digits\n"
     );
+}
+
+/// A feature whose id is `id`, with module `module`, in the store's records
+/// (data/features/installed.json), for a test that needs one installed.
+fn seed(dir: &TempDir, id: &str, module: &str) {
+    let record = serde_json::json!({
+        "id": id,
+        "version": "1.0.0",
+        "sha256": "0".repeat(64),
+        "name": "Seeded",
+        "module": module,
+        "pack": null,
+        "scope": "zone",
+        "arenas": [],
+        "requires_features": [],
+        "uses": {"ledger": null, "store": "none", "scope": ["zone"]},
+        "settings": {},
+    });
+    let mut map = serde_json::Map::new();
+    map.insert(id.to_string(), record);
+    let path = dir.0.join("data/features/installed.json");
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+    std::fs::write(
+        &path,
+        serde_json::to_string(&serde_json::Value::Object(map)).expect("json"),
+    )
+    .expect("records");
+}
+
+/// The store write fails, and the arena's config file then becomes a folder
+/// the rollback can't write over: the rollback fails, and the zone is
+/// blocked.
+struct Writes {
+    arena: PathBuf,
+    failed: AtomicBool,
+    sabotaged: AtomicBool,
+}
+
+impl WriteCheck for Writes {
+    fn check(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let store = path.extension().is_some_and(|e| e == "settings");
+        if !store || self.failed.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        if !self.sabotaged.swap(true, Ordering::SeqCst) {
+            let _ = std::fs::remove_file(&self.arena);
+            std::fs::create_dir_all(self.arena.join("in-the-way"))?;
+        }
+        Err(std::io::Error::other("the store write fails"))
+    }
+}
+
+#[test]
+fn a_configured_zone_pack_holds_no_module_of_a_feature_with_its_id() {
+    let dir = temp_zone();
+    // a feature whose id is the zone pack's, with a module
+    seed(&dir, PACK, "hud");
+    let mut h = H::new(&dir, &["extension", "packsettings", "features"]);
+    let p = ops::paths(&h.zone);
+    h.zone.res.insert(WriteCheckSource(Arc::new(Writes {
+        arena: p.root.join("arenas/duel/arena.conf"),
+        failed: AtomicBool::new(false),
+        sabotaged: AtomicBool::new(false),
+    })));
+    let e = h
+        .configure("duel", &[("look.notices", Some("1"))])
+        .expect_err("failed");
+    assert_eq!(e.code, "rollback_failed", "{e:?}");
+    assert_eq!(e.stage, Some("installing"), "{e:?}");
+    assert!(!e.rolled_back);
+    assert!(store::is_blocked(&p));
+    let journal = match store::read_journal(&p) {
+        store::Found::Whole(j) => j,
+        _ => panic!("the journal stays for the rollback that failed"),
+    };
+    // the pack's id is no feature's: its module is not held
+    assert!(journal.modules.is_empty(), "{:?}", journal.modules);
+    assert!(oss_server::lua::host::held_modules(&h.zone).is_empty());
 }

@@ -100,9 +100,11 @@ pub trait LoadCheck: Send + Sync {
 /// The zone's [`LoadCheck`], if any.
 pub struct LoadCheckSource(pub Arc<dyn LoadCheck>);
 
-/// A check run before each file an op's changes write, as a zone resource:
-/// an error fails that write as the disk would, and the op rolls back. For a
-/// test zone that models a failed write.
+/// A check run on the config and store files `apply` writes, as a zone
+/// resource: an error fails that write as the disk would, and the op rolls
+/// back. It is not run on the journal, the unpacked bundle, the archive, the
+/// live markers, `write_keys` or the rollback. For a test zone that models a
+/// failed write.
 pub trait WriteCheck: Send + Sync {
     /// Whether `path` may be written now.
     fn check(&self, path: &std::path::Path) -> std::io::Result<()>;
