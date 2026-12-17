@@ -1,0 +1,277 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "feature-bundle",
+  "spec_version": "0.8.0",
+  "description": "[owner] settings that name a pack's look settings (look.<key>), checked against the pack.",
+  "cases": [
+    {
+      "id": "look-owner-valid",
+      "description": "[owner] names look settings of the pack, matched without regard to case: a variant narrowed by id, a scale by min and max, a colour and a text as they are.",
+      "section": "owner",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/look-owner-valid.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "3e1315aa3b40ad6294c2d9089474a734c90619b51ef04d59c5dd531876c7ac6b",
+          "feature": {
+            "id": "example.flag-duel",
+            "version": "1.3.0",
+            "name": "Flag duel",
+            "summary": "Hold the base flag longer than the other side.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": null,
+            "pack": {
+              "id": "example.duel-hud",
+              "version": "1.3.0",
+              "sha256": "3b0c412c5c2fde937c908d6f3f931c5e5f7dae833494eeb89081d88149c7ba6b",
+              "cosmetic": false
+            },
+            "requires": {
+              "server_api": null,
+              "client_api": ">=0.15",
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ]
+            },
+            "migrate": {},
+            "owner": {
+              "settings": {
+                "look.Banner": {
+                  "choices": [
+                    "classic",
+                    "neon"
+                  ]
+                },
+                "look.capture_text": {},
+                "look.panel_scale": {
+                  "min": 0.75,
+                  "max": 1.25
+                },
+                "look.team_colors": {}
+              }
+            }
+          },
+          "module": null,
+          "pack": {
+            "path": "pack/example.duel-hud-1.3.0.zip",
+            "archive_sha256_hex": "3b0c412c5c2fde937c908d6f3f931c5e5f7dae833494eeb89081d88149c7ba6b",
+            "content_hash_hex": "725c53f4daa70d546a3ab3d354d637f95610a19877c3ebab3ace6f56fb156060",
+            "layouts": []
+          }
+        }
+      }
+    },
+    {
+      "id": "look-owner-unknown",
+      "description": "A look. key the pack does not declare.",
+      "section": "owner",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/look-owner-unknown.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "owner_mismatch",
+          "where": "owner.settings",
+          "message": "[owner] settings \"look.trail\" does not fit the module: the pack has no such look setting."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "look-owner-not-a-variant",
+      "description": "choices for a variant setting are ids of variants of its set.",
+      "section": "owner",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/look-owner-not-a-variant.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "owner_mismatch",
+          "where": "owner.settings",
+          "message": "[owner] settings \"look.banner\" does not fit the module: \"stencil\" is not a variant of the set \"banner\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "look-owner-choice-not-own",
+      "description": "choices for a choice setting are its own choices' ids.",
+      "section": "owner",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/look-owner-choice-not-own.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "owner_mismatch",
+          "where": "owner.settings",
+          "message": "[owner] settings \"look.mode\" does not fit the module: \"pie\" is not one of the setting's choices."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "look-owner-member-for-type",
+      "description": "A colour setting takes no members.",
+      "section": "owner",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/look-owner-member-for-type.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "owner_mismatch",
+          "where": "owner.settings",
+          "message": "[owner] settings \"look.team_colors\" does not fit the module: choices is not allowed for a color setting."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "look-owner-text-max",
+      "description": "A text setting takes no members either.",
+      "section": "owner",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/look-owner-text-max.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "owner_mismatch",
+          "where": "owner.settings",
+          "message": "[owner] settings \"look.capture_text\" does not fit the module: max is not allowed for a text setting."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "look-owner-outside-range",
+      "description": "A scale's max above the setting's own max.",
+      "section": "owner",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/look-owner-outside-range.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "owner_mismatch",
+          "where": "owner.settings",
+          "message": "[owner] settings \"look.panel_scale\" does not fit the module: max is outside the setting's own range."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "look-owner-min-over-max",
+      "description": "A scale's min above the setting's own max, 1.5, with no max given.",
+      "section": "owner",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/look-owner-min-over-max.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "owner_mismatch",
+          "where": "owner.settings",
+          "message": "[owner] settings \"look.panel_scale\" does not fit the module: min is greater than max."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "look-owner-byte-order",
+      "description": "Entries are checked in byte order of their keys: look.Banner before look.mode.",
+      "section": "owner",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/look-owner-byte-order.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "owner_mismatch",
+          "where": "owner.settings",
+          "message": "[owner] settings \"look.Banner\" does not fit the module: \"stencil\" is not a variant of the set \"banner\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "look-owner-bad-key",
+      "description": "A look. key is look. and a setting key: no dash.",
+      "section": "manifest-problems",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.3.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\npack = { id = \"example.duel-hud\", version = \"1.3.0\", sha256 = \"0000000000000000000000000000000000000000000000000000000000000000\" }\n\n[requires]\nclient_api = \">=0.15\"\n\n[owner.settings]\n\"look.team-colors\" = {}\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_owner",
+          "where": "owner",
+          "message": "owner.settings \"look.team-colors\" is not allowed in [owner]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "look-owner-two-spellings",
+      "description": "Two spellings of one look. key.",
+      "section": "manifest-problems",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.flag-duel\"\nversion = \"1.3.0\"\nname = \"Flag duel\"\nsummary = \"Hold the base flag longer than the other side.\"\nlicense = \"MIT\"\npack = { id = \"example.duel-hud\", version = \"1.3.0\", sha256 = \"0000000000000000000000000000000000000000000000000000000000000000\" }\n\n[requires]\nclient_api = \">=0.15\"\n\n[owner.settings]\n\"look.banner\" = {}\n\"look.Banner\" = {}\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_owner",
+          "where": "owner",
+          "message": "owner.settings \"look.banner\" is not allowed in [owner]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}

@@ -48,6 +48,7 @@ pub mod items;
 pub mod jackpot;
 pub mod koth;
 pub mod lagdata;
+pub mod look;
 pub mod mapdata;
 pub mod mapnewsdl;
 pub mod matchmaking;

@@ -1,0 +1,5210 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "pack-format",
+  "spec_version": "0.5.0",
+  "description": "Reading a pack's look, its [[variant]] and [[setting]] tables: the variants and settings it offers, or each table's first problem, which leaves the pack valid without them.",
+  "cases": [
+    {
+      "id": "none",
+      "description": "A manifest with neither table has no look, and that is no problem.",
+      "section": "look",
+      "op": "load_look",
+      "input": {
+        "setting": null,
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "showcase",
+      "description": "A HUD's look: team colours, banner variants, a capture text, a toggle and the panel's place and size.",
+      "section": "look",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "team_colors",
+            "type": "color",
+            "name": "Team colours",
+            "group": "Colours",
+            "per_team": 4,
+            "player": true,
+            "default": [
+              "#f5d04a",
+              "#4AA8F5",
+              "#E8503A",
+              "#5BD49A"
+            ]
+          },
+          {
+            "key": "banner",
+            "type": "variant",
+            "from": "banner",
+            "name": "Banner style",
+            "group": "Banners"
+          },
+          {
+            "key": "capture_text",
+            "type": "text",
+            "max": 32,
+            "tokens": [
+              "team",
+              "player"
+            ],
+            "default": "{team} CAPTURES!",
+            "name": "Capture text",
+            "group": "Banners"
+          },
+          {
+            "key": "arrows",
+            "type": "bool",
+            "default": true,
+            "name": "Edge arrows"
+          },
+          {
+            "key": "panel",
+            "type": "anchor",
+            "default": {
+              "anchor": "tc"
+            },
+            "name": "Main panel"
+          },
+          {
+            "key": "panel_scale",
+            "type": "scale",
+            "player": true,
+            "name": "Panel size"
+          }
+        ],
+        "variant": [
+          {
+            "set": "banner",
+            "id": "classic",
+            "name": "Classic",
+            "dir": "assets/banners/classic",
+            "preview": "assets/banners/classic/preview.png"
+          },
+          {
+            "set": "banner",
+            "id": "neon",
+            "name": "Neon",
+            "description": "Glowing lines.",
+            "dir": "assets/banners/neon"
+          },
+          {
+            "set": "sounds",
+            "id": "classic",
+            "name": "Classic",
+            "dir": "sounds/classic"
+          },
+          {
+            "set": "sounds",
+            "id": "arena",
+            "name": "Arena",
+            "dir": "sounds/arena"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [
+            {
+              "set": "banner",
+              "id": "classic",
+              "name": "Classic",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": "assets/banners/classic/preview.png"
+            },
+            {
+              "set": "banner",
+              "id": "neon",
+              "name": "Neon",
+              "description": "Glowing lines.",
+              "dir": "assets/banners/neon",
+              "preview": null
+            },
+            {
+              "set": "sounds",
+              "id": "classic",
+              "name": "Classic",
+              "description": null,
+              "dir": "sounds/classic",
+              "preview": null
+            },
+            {
+              "set": "sounds",
+              "id": "arena",
+              "name": "Arena",
+              "description": null,
+              "dir": "sounds/arena",
+              "preview": null
+            }
+          ],
+          "settings": [
+            {
+              "key": "team_colors",
+              "type": "color",
+              "name": "Team colours",
+              "group": "Colours",
+              "help": null,
+              "player": true,
+              "per_team": 4,
+              "palette": null,
+              "default": [
+                "#F5D04A",
+                "#4AA8F5",
+                "#E8503A",
+                "#5BD49A"
+              ],
+              "show_if": null
+            },
+            {
+              "key": "banner",
+              "type": "variant",
+              "name": "Banner style",
+              "group": "Banners",
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "from": "banner",
+              "default": "classic",
+              "show_if": null
+            },
+            {
+              "key": "capture_text",
+              "type": "text",
+              "name": "Capture text",
+              "group": "Banners",
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "max": 32,
+              "tokens": [
+                "team",
+                "player"
+              ],
+              "default": "{team} CAPTURES!",
+              "show_if": null
+            },
+            {
+              "key": "arrows",
+              "type": "bool",
+              "name": "Edge arrows",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": true,
+              "show_if": null
+            },
+            {
+              "key": "panel",
+              "type": "anchor",
+              "name": "Main panel",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "show_if": null
+            },
+            {
+              "key": "panel_scale",
+              "type": "scale",
+              "name": "Panel size",
+              "group": null,
+              "help": null,
+              "player": true,
+              "per_team": null,
+              "min": 0.5,
+              "max": 2.0,
+              "default": 1.0,
+              "show_if": null
+            }
+          ],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "variants-two-sets",
+      "description": "Two sets, in the manifest's order; each set's first variant is its default.",
+      "section": "variants",
+      "op": "load_look",
+      "input": {
+        "setting": null,
+        "variant": [
+          {
+            "set": "banner",
+            "id": "classic",
+            "name": "Classic",
+            "dir": "assets/banners/classic",
+            "preview": "assets/banners/classic/preview.png"
+          },
+          {
+            "set": "banner",
+            "id": "neon",
+            "name": "Neon",
+            "description": "Glowing lines.",
+            "dir": "assets/banners/neon"
+          },
+          {
+            "set": "sounds",
+            "id": "classic",
+            "name": "Classic",
+            "dir": "sounds/classic"
+          },
+          {
+            "set": "sounds",
+            "id": "arena",
+            "name": "Arena",
+            "dir": "sounds/arena"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [
+            {
+              "set": "banner",
+              "id": "classic",
+              "name": "Classic",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": "assets/banners/classic/preview.png"
+            },
+            {
+              "set": "banner",
+              "id": "neon",
+              "name": "Neon",
+              "description": "Glowing lines.",
+              "dir": "assets/banners/neon",
+              "preview": null
+            },
+            {
+              "set": "sounds",
+              "id": "classic",
+              "name": "Classic",
+              "description": null,
+              "dir": "sounds/classic",
+              "preview": null
+            },
+            {
+              "set": "sounds",
+              "id": "arena",
+              "name": "Arena",
+              "description": null,
+              "dir": "sounds/arena",
+              "preview": null
+            }
+          ],
+          "settings": [],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "variant-not-list",
+      "description": "variant must be a list of tables.",
+      "section": "variants",
+      "op": "load_look",
+      "input": {
+        "setting": null,
+        "variant": {
+          "set": "banner"
+        },
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "variant_type",
+              "where": "variant",
+              "message": "variant must be a list of tables, each with the text fields set, id, name and dir."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "variant-field-type",
+      "description": "A field of the wrong type is variant_type.",
+      "section": "variants",
+      "op": "load_look",
+      "input": {
+        "setting": null,
+        "variant": [
+          {
+            "set": "banner",
+            "id": "classic",
+            "name": "Classic",
+            "dir": "assets/banners/classic",
+            "preview": 3
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "variant_type",
+              "where": "variant",
+              "message": "variant must be a list of tables, each with the text fields set, id, name and dir."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "variant-empty",
+      "description": "An empty list.",
+      "section": "variants",
+      "op": "load_look",
+      "input": {
+        "setting": null,
+        "variant": [],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "variant_count",
+              "where": "variant",
+              "message": "variant must list 1 to 128 variants."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "variant-missing-dir",
+      "description": "A variant without dir.",
+      "section": "variants",
+      "op": "load_look",
+      "input": {
+        "setting": null,
+        "variant": [
+          {
+            "set": "banner",
+            "id": "classic",
+            "name": "Classic"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "variant_missing",
+              "where": "variant.1.dir",
+              "message": "variant 1 is missing the field \"dir\"."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "variant-set-upper",
+      "description": "A set must be lowercase, starting with a letter.",
+      "section": "variants",
+      "op": "load_look",
+      "input": {
+        "setting": null,
+        "variant": [
+          {
+            "set": "Banner",
+            "id": "classic",
+            "name": "Classic",
+            "dir": "assets/banners/classic",
+            "preview": "assets/banners/classic/preview.png"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "variant_set",
+              "where": "variant.1.set",
+              "message": "variant 1 set \"Banner\" is not valid: use lowercase letters, digits or \"_\", starting with a letter (at most 24)."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "variant-id-path",
+      "description": "An id with a slash.",
+      "section": "variants",
+      "op": "load_look",
+      "input": {
+        "setting": null,
+        "variant": [
+          {
+            "set": "banner",
+            "id": "../neon",
+            "name": "Classic",
+            "dir": "assets/banners/classic",
+            "preview": "assets/banners/classic/preview.png"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "variant_id",
+              "where": "variant.1.id",
+              "message": "variant 1 id \"../neon\" is not valid: use lowercase letters, digits, \"_\" or \"-\" (at most 32)."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "variant-duplicate",
+      "description": "The same id twice in one set.",
+      "section": "variants",
+      "op": "load_look",
+      "input": {
+        "setting": null,
+        "variant": [
+          {
+            "set": "banner",
+            "id": "classic",
+            "name": "Classic",
+            "dir": "assets/banners/classic",
+            "preview": "assets/banners/classic/preview.png"
+          },
+          {
+            "set": "banner",
+            "id": "classic",
+            "name": "Neon",
+            "description": "Glowing lines.",
+            "dir": "assets/banners/neon"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "variant_duplicate",
+              "where": "variant.2.id",
+              "message": "variant 2 id \"classic\" is already used by an earlier variant of set \"banner\"."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "variant-same-id-other-set",
+      "description": "The same id in two sets is fine.",
+      "section": "variants",
+      "op": "load_look",
+      "input": {
+        "setting": null,
+        "variant": [
+          {
+            "set": "banner",
+            "id": "classic",
+            "name": "Classic",
+            "dir": "assets/banners/classic",
+            "preview": "assets/banners/classic/preview.png"
+          },
+          {
+            "set": "sounds",
+            "id": "classic",
+            "name": "Classic",
+            "dir": "sounds/classic"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [
+            {
+              "set": "banner",
+              "id": "classic",
+              "name": "Classic",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": "assets/banners/classic/preview.png"
+            },
+            {
+              "set": "sounds",
+              "id": "classic",
+              "name": "Classic",
+              "description": null,
+              "dir": "sounds/classic",
+              "preview": null
+            }
+          ],
+          "settings": [],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "variant-nine-sets",
+      "description": "A ninth set.",
+      "section": "variants",
+      "op": "load_look",
+      "input": {
+        "setting": null,
+        "variant": [
+          {
+            "set": "s0",
+            "id": "a",
+            "name": "A",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "s1",
+            "id": "a",
+            "name": "A",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "s2",
+            "id": "a",
+            "name": "A",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "s3",
+            "id": "a",
+            "name": "A",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "s4",
+            "id": "a",
+            "name": "A",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "s5",
+            "id": "a",
+            "name": "A",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "s6",
+            "id": "a",
+            "name": "A",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "s7",
+            "id": "a",
+            "name": "A",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "s8",
+            "id": "a",
+            "name": "A",
+            "dir": "assets/banners/classic"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "variant_sets",
+              "where": "variant.9.set",
+              "message": "variant 9 set \"s8\" would be a ninth set: a pack has at most 8."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "variant-seventeen-in-a-set",
+      "description": "A seventeenth variant in one set.",
+      "section": "variants",
+      "op": "load_look",
+      "input": {
+        "setting": null,
+        "variant": [
+          {
+            "set": "banner",
+            "id": "v0",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v1",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v2",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v3",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v4",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v5",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v6",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v7",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v8",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v9",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v10",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v11",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v12",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v13",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v14",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v15",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v16",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "variant_set_full",
+              "where": "variant.17.id",
+              "message": "variant 17 would be the 17th variant of set \"banner\": a set has at most 16."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "variant-sixteen-in-a-set",
+      "description": "Sixteen variants in one set, the most.",
+      "section": "variants",
+      "op": "load_look",
+      "input": {
+        "setting": null,
+        "variant": [
+          {
+            "set": "banner",
+            "id": "v0",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v1",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v2",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v3",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v4",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v5",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v6",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v7",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v8",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v9",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v10",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v11",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v12",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v13",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v14",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          },
+          {
+            "set": "banner",
+            "id": "v15",
+            "name": "V",
+            "dir": "assets/banners/classic"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [
+            {
+              "set": "banner",
+              "id": "v0",
+              "name": "V",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": null
+            },
+            {
+              "set": "banner",
+              "id": "v1",
+              "name": "V",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": null
+            },
+            {
+              "set": "banner",
+              "id": "v2",
+              "name": "V",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": null
+            },
+            {
+              "set": "banner",
+              "id": "v3",
+              "name": "V",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": null
+            },
+            {
+              "set": "banner",
+              "id": "v4",
+              "name": "V",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": null
+            },
+            {
+              "set": "banner",
+              "id": "v5",
+              "name": "V",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": null
+            },
+            {
+              "set": "banner",
+              "id": "v6",
+              "name": "V",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": null
+            },
+            {
+              "set": "banner",
+              "id": "v7",
+              "name": "V",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": null
+            },
+            {
+              "set": "banner",
+              "id": "v8",
+              "name": "V",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": null
+            },
+            {
+              "set": "banner",
+              "id": "v9",
+              "name": "V",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": null
+            },
+            {
+              "set": "banner",
+              "id": "v10",
+              "name": "V",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": null
+            },
+            {
+              "set": "banner",
+              "id": "v11",
+              "name": "V",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": null
+            },
+            {
+              "set": "banner",
+              "id": "v12",
+              "name": "V",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": null
+            },
+            {
+              "set": "banner",
+              "id": "v13",
+              "name": "V",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": null
+            },
+            {
+              "set": "banner",
+              "id": "v14",
+              "name": "V",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": null
+            },
+            {
+              "set": "banner",
+              "id": "v15",
+              "name": "V",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": null
+            }
+          ],
+          "settings": [],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "variant-name-long",
+      "description": "A name over 64 characters.",
+      "section": "variants",
+      "op": "load_look",
+      "input": {
+        "setting": null,
+        "variant": [
+          {
+            "set": "banner",
+            "id": "classic",
+            "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+            "dir": "assets/banners/classic",
+            "preview": "assets/banners/classic/preview.png"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "variant_length",
+              "where": "variant.1.name",
+              "message": "variant 1 name must be 1 to 64 characters long."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "variant-dir-not-folder",
+      "description": "A dir with no file under it.",
+      "section": "variants",
+      "op": "load_look",
+      "input": {
+        "setting": null,
+        "variant": [
+          {
+            "set": "banner",
+            "id": "classic",
+            "name": "Classic",
+            "dir": "assets/banners/stencil",
+            "preview": "assets/banners/classic/preview.png"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "variant_dir",
+              "where": "variant.1.dir",
+              "message": "variant 1 dir \"assets/banners/stencil\" is not a folder of the pack."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "variant-dir-is-file",
+      "description": "A dir that names a file, not a folder.",
+      "section": "variants",
+      "op": "load_look",
+      "input": {
+        "setting": null,
+        "variant": [
+          {
+            "set": "banner",
+            "id": "classic",
+            "name": "Classic",
+            "dir": "scripts/main.lua",
+            "preview": "assets/banners/classic/preview.png"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "variant_dir",
+              "where": "variant.1.dir",
+              "message": "variant 1 dir \"scripts/main.lua\" is not a folder of the pack."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "variant-dir-unsafe",
+      "description": "A dir that is not a pack path.",
+      "section": "variants",
+      "op": "load_look",
+      "input": {
+        "setting": null,
+        "variant": [
+          {
+            "set": "banner",
+            "id": "classic",
+            "name": "Classic",
+            "dir": "../assets",
+            "preview": "assets/banners/classic/preview.png"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "variant_dir",
+              "where": "variant.1.dir",
+              "message": "variant 1 dir \"../assets\" is not a folder of the pack."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "variant-preview-missing",
+      "description": "A preview that is not in the pack.",
+      "section": "variants",
+      "op": "load_look",
+      "input": {
+        "setting": null,
+        "variant": [
+          {
+            "set": "banner",
+            "id": "classic",
+            "name": "Classic",
+            "dir": "assets/banners/classic",
+            "preview": "assets/banners/classic/none.png"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "variant_preview",
+              "where": "variant.1.preview",
+              "message": "variant 1 preview \"assets/banners/classic/none.png\" is not a .png file of the pack."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "variant-preview-not-png",
+      "description": "A preview that is not a .png file.",
+      "section": "variants",
+      "op": "load_look",
+      "input": {
+        "setting": null,
+        "variant": [
+          {
+            "set": "banner",
+            "id": "classic",
+            "name": "Classic",
+            "dir": "assets/banners/classic",
+            "preview": "sounds/classic/capture.ogg"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "variant_preview",
+              "where": "variant.1.preview",
+              "message": "variant 1 preview \"sounds/classic/capture.ogg\" is not a .png file of the pack."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "variant-extra-field",
+      "description": "A field this page does not define is ignored.",
+      "section": "variants",
+      "op": "load_look",
+      "input": {
+        "setting": null,
+        "variant": [
+          {
+            "set": "banner",
+            "id": "classic",
+            "name": "Classic",
+            "dir": "assets/banners/classic",
+            "preview": "assets/banners/classic/preview.png",
+            "colour": "red"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [
+            {
+              "set": "banner",
+              "id": "classic",
+              "name": "Classic",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": "assets/banners/classic/preview.png"
+            }
+          ],
+          "settings": [],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "variant-bad-settings-fine",
+      "description": "A bad [[variant]] leaves no variants, and the settings are still read without them.",
+      "section": "look",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "arrows",
+            "type": "bool",
+            "name": "Edge arrows"
+          }
+        ],
+        "variant": [
+          {
+            "set": "banner"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [
+            {
+              "key": "arrows",
+              "type": "bool",
+              "name": "Edge arrows",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            }
+          ],
+          "problems": [
+            {
+              "code": "variant_missing",
+              "where": "variant.1.id",
+              "message": "variant 1 is missing the field \"id\"."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "variant-bad-setting-from",
+      "description": "With no variants, a variant setting names no set: both tables report a problem.",
+      "section": "look",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "banner",
+            "type": "variant",
+            "from": "banner",
+            "name": "Banner"
+          }
+        ],
+        "variant": [
+          {
+            "set": "banner"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "variant_missing",
+              "where": "variant.1.id",
+              "message": "variant 1 is missing the field \"id\"."
+            },
+            {
+              "code": "setting_from",
+              "where": "setting.1.from",
+              "message": "setting 1 from \"banner\" names no variant set of the pack."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "setting-not-list",
+      "description": "setting must be a list of tables.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": "x",
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_type",
+              "where": "setting",
+              "message": "setting must be a list of tables, each with the text fields key, type and name."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "setting-field-type",
+      "description": "A key that is not text is setting_type.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": 1,
+            "type": "bool",
+            "name": "X"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_type",
+              "where": "setting",
+              "message": "setting must be a list of tables, each with the text fields key, type and name."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "setting-player-type",
+      "description": "player must be true or false.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "x",
+            "type": "bool",
+            "name": "X",
+            "player": "yes"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_type",
+              "where": "setting",
+              "message": "setting must be a list of tables, each with the text fields key, type and name."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "setting-empty",
+      "description": "An empty list.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_count",
+              "where": "setting",
+              "message": "setting must list 1 to 32 settings."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "setting-thirty-three",
+      "description": "Thirty-three settings.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "k0",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k1",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k2",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k3",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k4",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k5",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k6",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k7",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k8",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k9",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k10",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k11",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k12",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k13",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k14",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k15",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k16",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k17",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k18",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k19",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k20",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k21",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k22",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k23",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k24",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k25",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k26",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k27",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k28",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k29",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k30",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k31",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k32",
+            "type": "bool",
+            "name": "K"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_count",
+              "where": "setting",
+              "message": "setting must list 1 to 32 settings."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "setting-thirty-two",
+      "description": "Thirty-two settings, the most.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "k0",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k1",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k2",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k3",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k4",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k5",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k6",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k7",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k8",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k9",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k10",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k11",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k12",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k13",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k14",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k15",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k16",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k17",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k18",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k19",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k20",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k21",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k22",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k23",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k24",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k25",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k26",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k27",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k28",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k29",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k30",
+            "type": "bool",
+            "name": "K"
+          },
+          {
+            "key": "k31",
+            "type": "bool",
+            "name": "K"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [
+            {
+              "key": "k0",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k1",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k2",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k3",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k4",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k5",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k6",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k7",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k8",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k9",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k10",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k11",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k12",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k13",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k14",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k15",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k16",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k17",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k18",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k19",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k20",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k21",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k22",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k23",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k24",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k25",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k26",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k27",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k28",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k29",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k30",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            },
+            {
+              "key": "k31",
+              "type": "bool",
+              "name": "K",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            }
+          ],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "setting-missing-key",
+      "description": "A setting without key.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "type": "bool",
+            "name": "X"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_missing",
+              "where": "setting.1.key",
+              "message": "setting 1 is missing the field \"key\"."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "setting-key-upper",
+      "description": "A key must be lowercase.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "Arrows",
+            "type": "bool",
+            "name": "X"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_key",
+              "where": "setting.1.key",
+              "message": "setting 1 key \"Arrows\" is not valid: use lowercase letters, digits or \"_\", starting with a letter (at most 24)."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "setting-key-long",
+      "description": "A key of 25 characters.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "aaaaaaaaaaaaaaaaaaaaaaaaa",
+            "type": "bool",
+            "name": "X"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_key",
+              "where": "setting.1.key",
+              "message": "setting 1 key \"aaaaaaaaaaaaaaaaaaaaaaaaa\" is not valid: use lowercase letters, digits or \"_\", starting with a letter (at most 24)."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "setting-key-dot",
+      "description": "A dot is not allowed in a key: look.<key> is the store's key.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a.b",
+            "type": "bool",
+            "name": "X"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_key",
+              "where": "setting.1.key",
+              "message": "setting 1 key \"a.b\" is not valid: use lowercase letters, digits or \"_\", starting with a letter (at most 24)."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "setting-duplicate",
+      "description": "The same key twice.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "x",
+            "type": "bool",
+            "name": "X"
+          },
+          {
+            "key": "x",
+            "type": "int",
+            "name": "Y",
+            "default": 1
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_duplicate",
+              "where": "setting.2.key",
+              "message": "setting 2 key \"x\" is already used by an earlier setting."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "setting-unknown-type",
+      "description": "A type this page does not define.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "x",
+            "type": "layout",
+            "name": "X"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_kind",
+              "where": "setting.1.type",
+              "message": "setting 1 type \"layout\" is not a setting type."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "setting-missing-name",
+      "description": "A setting without name.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "x",
+            "type": "bool"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_missing",
+              "where": "setting.1.name",
+              "message": "setting 1 is missing the field \"name\"."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "setting-group-long",
+      "description": "A group over 32 characters.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "x",
+            "type": "bool",
+            "name": "X",
+            "group": "ggggggggggggggggggggggggggggggggg"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_length",
+              "where": "setting.1.group",
+              "message": "setting 1 group must be 1 to 32 characters long."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "setting-help-long",
+      "description": "Help over 200 characters.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "x",
+            "type": "bool",
+            "name": "X",
+            "help": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_length",
+              "where": "setting.1.help",
+              "message": "setting 1 help must be 1 to 200 characters long."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "setting-player-text",
+      "description": "A player may not override text: overrides are for readability.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "x",
+            "type": "text",
+            "name": "X",
+            "default": "",
+            "player": true
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_player",
+              "where": "setting.1.player",
+              "message": "setting 1 player may be true only on a color, bool, scale or volume setting."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "setting-player-variant",
+      "description": "A player may not override a variant.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "x",
+            "type": "variant",
+            "from": "banner",
+            "name": "X",
+            "player": true
+          }
+        ],
+        "variant": [
+          {
+            "set": "banner",
+            "id": "classic",
+            "name": "Classic",
+            "dir": "assets/banners/classic",
+            "preview": "assets/banners/classic/preview.png"
+          },
+          {
+            "set": "banner",
+            "id": "neon",
+            "name": "Neon",
+            "description": "Glowing lines.",
+            "dir": "assets/banners/neon"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [
+            {
+              "set": "banner",
+              "id": "classic",
+              "name": "Classic",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": "assets/banners/classic/preview.png"
+            },
+            {
+              "set": "banner",
+              "id": "neon",
+              "name": "Neon",
+              "description": "Glowing lines.",
+              "dir": "assets/banners/neon",
+              "preview": null
+            }
+          ],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_player",
+              "where": "setting.1.player",
+              "message": "setting 1 player may be true only on a color, bool, scale or volume setting."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "setting-per-team-nine",
+      "description": "per_team over 8.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "x",
+            "type": "color",
+            "name": "X",
+            "per_team": 9,
+            "default": "#FFFFFF"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_per_team",
+              "where": "setting.1.per_team",
+              "message": "setting 1 per_team must be a whole number from 1 to 8, on a color, bool, int or number setting."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "setting-per-team-text",
+      "description": "per_team on a text setting.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "x",
+            "type": "text",
+            "name": "X",
+            "per_team": 2,
+            "default": "a"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_per_team",
+              "where": "setting.1.per_team",
+              "message": "setting 1 per_team must be a whole number from 1 to 8, on a color, bool, int or number setting."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "setting-per-team-one-default",
+      "description": "A per_team setting with one default gives it to every team.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "x",
+            "type": "int",
+            "name": "X",
+            "per_team": 3,
+            "default": 5
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [
+            {
+              "key": "x",
+              "type": "int",
+              "name": "X",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": 3,
+              "min": -2147483648,
+              "max": 2147483647,
+              "step": 1,
+              "unit": null,
+              "default": [
+                5,
+                5,
+                5
+              ],
+              "show_if": null
+            }
+          ],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "setting-per-team-wrong-count",
+      "description": "A per_team default list of the wrong length.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "x",
+            "type": "int",
+            "name": "X",
+            "per_team": 3,
+            "default": [
+              1,
+              2
+            ]
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_default",
+              "where": "setting.1.default",
+              "message": "setting 1 default is not a valid value for it."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "color-forms",
+      "description": "A colour default may be #RRGGBB or #RRGGBBAA, either case; it is read upper-case.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "color",
+            "name": "A",
+            "default": "#46e0ee"
+          },
+          {
+            "key": "b",
+            "type": "color",
+            "name": "B",
+            "default": "#46E0EE80"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [
+            {
+              "key": "a",
+              "type": "color",
+              "name": "A",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "palette": null,
+              "default": "#46E0EE",
+              "show_if": null
+            },
+            {
+              "key": "b",
+              "type": "color",
+              "name": "B",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "palette": null,
+              "default": "#46E0EE80",
+              "show_if": null
+            }
+          ],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "color-bad",
+      "description": "A colour default that is not hex.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "color",
+            "name": "A",
+            "default": "teal"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_default",
+              "where": "setting.1.default",
+              "message": "setting 1 default is not a valid value for it."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "color-missing-default",
+      "description": "A colour without a default.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "color",
+            "name": "A"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_missing",
+              "where": "setting.1.default",
+              "message": "setting 1 is missing the field \"default\"."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "color-palette",
+      "description": "A palette, and a default from it.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "color",
+            "name": "A",
+            "palette": [
+              "#ff0000",
+              "#00FF00"
+            ],
+            "default": "#FF0000"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [
+            {
+              "key": "a",
+              "type": "color",
+              "name": "A",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "palette": [
+                "#FF0000",
+                "#00FF00"
+              ],
+              "default": "#FF0000",
+              "show_if": null
+            }
+          ],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "color-palette-not-in",
+      "description": "A default that is not in the palette.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "color",
+            "name": "A",
+            "palette": [
+              "#FF0000"
+            ],
+            "default": "#00FF00"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_default",
+              "where": "setting.1.default",
+              "message": "setting 1 default is not a valid value for it."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "color-palette-duplicate",
+      "description": "The same colour twice in a palette, in another case.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "color",
+            "name": "A",
+            "palette": [
+              "#ff0000",
+              "#FF0000"
+            ],
+            "default": "#FF0000"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_range",
+              "where": "setting.1.palette",
+              "message": "setting 1 palette is not valid for a color setting."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "text-defaults",
+      "description": "A text setting's max is 32 and it takes no tokens, unless it says.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "text",
+            "name": "A",
+            "default": "Go!"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [
+            {
+              "key": "a",
+              "type": "text",
+              "name": "A",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "max": 32,
+              "tokens": [],
+              "default": "Go!",
+              "show_if": null
+            }
+          ],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "text-max-65",
+      "description": "max over 64.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "text",
+            "name": "A",
+            "max": 65,
+            "default": ""
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_range",
+              "where": "setting.1.max",
+              "message": "setting 1 max is not valid for a text setting."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "text-token-unknown",
+      "description": "A token this page does not define.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "text",
+            "name": "A",
+            "tokens": [
+              "map"
+            ],
+            "default": ""
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_range",
+              "where": "setting.1.tokens",
+              "message": "setting 1 tokens is not valid for a text setting."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "text-default-token-not-allowed",
+      "description": "A default using a token the setting does not take.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "text",
+            "name": "A",
+            "tokens": [
+              "team"
+            ],
+            "default": "{player} wins"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_default",
+              "where": "setting.1.default",
+              "message": "setting 1 default is not a valid value for it."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "text-default-brace",
+      "description": "A lone brace in a default.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "text",
+            "name": "A",
+            "default": "a { b"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_default",
+              "where": "setting.1.default",
+              "message": "setting 1 default is not a valid value for it."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "text-default-control",
+      "description": "A control character in a default.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "text",
+            "name": "A",
+            "default": "a\nb"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_default",
+              "where": "setting.1.default",
+              "message": "setting 1 default is not a valid value for it."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "text-default-bytes",
+      "description": "max counts bytes: 11 two-byte characters are 22 bytes, over a max of 20.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "text",
+            "name": "A",
+            "max": 20,
+            "default": "ééééééééééé"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_default",
+              "where": "setting.1.default",
+              "message": "setting 1 default is not a valid value for it."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "int-range",
+      "description": "An int with min, max, step and unit.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "int",
+            "name": "A",
+            "min": 1,
+            "max": 6,
+            "step": 1,
+            "unit": "s",
+            "default": 3
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [
+            {
+              "key": "a",
+              "type": "int",
+              "name": "A",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "min": 1,
+              "max": 6,
+              "step": 1,
+              "unit": "s",
+              "default": 3,
+              "show_if": null
+            }
+          ],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "int-off-step",
+      "description": "An int default off its step from min.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "int",
+            "name": "A",
+            "min": 0,
+            "max": 100,
+            "step": 10,
+            "default": 15
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_default",
+              "where": "setting.1.default",
+              "message": "setting 1 default is not a valid value for it."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "int-min-above-max",
+      "description": "min above max.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "int",
+            "name": "A",
+            "min": 5,
+            "max": 4,
+            "default": 5
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_range",
+              "where": "setting.1.max",
+              "message": "setting 1 max is not valid for a int setting."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "int-float-default",
+      "description": "An int whose default is not a whole number.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "int",
+            "name": "A",
+            "default": 1.5
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_default",
+              "where": "setting.1.default",
+              "message": "setting 1 default is not a valid value for it."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "int-unit-long",
+      "description": "A unit over 16 bytes.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "int",
+            "name": "A",
+            "unit": "uuuuuuuuuuuuuuuuu",
+            "default": 0
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_range",
+              "where": "setting.1.unit",
+              "message": "setting 1 unit is not valid for a int setting."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "number-range",
+      "description": "A number with min, max and step; the step is a hint for the control, not a rule.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "number",
+            "name": "A",
+            "min": 0,
+            "max": 1,
+            "step": 0.1,
+            "default": 0.25
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [
+            {
+              "key": "a",
+              "type": "number",
+              "name": "A",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "min": 0,
+              "max": 1,
+              "step": 0.1,
+              "unit": null,
+              "default": 0.25,
+              "show_if": null
+            }
+          ],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "number-seven-places",
+      "description": "A number default with seven digits after the point.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "number",
+            "name": "A",
+            "default": 0.1234567
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_default",
+              "where": "setting.1.default",
+              "message": "setting 1 default is not a valid value for it."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "number-over-limit",
+      "description": "max beyond a billion.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "number",
+            "name": "A",
+            "max": 2000000000,
+            "default": 0
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_range",
+              "where": "setting.1.max",
+              "message": "setting 1 max is not valid for a number setting."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "bool-default-false",
+      "description": "A bool without a default is off.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "bool",
+            "name": "A"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [
+            {
+              "key": "a",
+              "type": "bool",
+              "name": "A",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            }
+          ],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "choice",
+      "description": "A choice; without a default it is the first.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "choice",
+            "name": "A",
+            "choices": [
+              {
+                "id": "dash",
+                "name": "1 – 0"
+              },
+              {
+                "id": "colon",
+                "name": "1:0"
+              }
+            ]
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [
+            {
+              "key": "a",
+              "type": "choice",
+              "name": "A",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "choices": [
+                {
+                  "id": "dash",
+                  "name": "1 – 0"
+                },
+                {
+                  "id": "colon",
+                  "name": "1:0"
+                }
+              ],
+              "default": "dash",
+              "show_if": null
+            }
+          ],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "choice-missing",
+      "description": "A choice without choices.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "choice",
+            "name": "A"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_missing",
+              "where": "setting.1.choices",
+              "message": "setting 1 is missing the field \"choices\"."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "choice-duplicate",
+      "description": "Two choices with one id.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "choice",
+            "name": "A",
+            "choices": [
+              {
+                "id": "x",
+                "name": "X"
+              },
+              {
+                "id": "x",
+                "name": "Y"
+              }
+            ]
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_range",
+              "where": "setting.1.choices",
+              "message": "setting 1 choices is not valid for a choice setting."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "choice-bad-default",
+      "description": "A default that is not a choice.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "choice",
+            "name": "A",
+            "choices": [
+              {
+                "id": "x",
+                "name": "X"
+              }
+            ],
+            "default": "y"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_default",
+              "where": "setting.1.default",
+              "message": "setting 1 default is not a valid value for it."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "variant-setting-default",
+      "description": "A variant setting is its set's first variant unless it says.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "variant",
+            "from": "sounds",
+            "name": "A"
+          },
+          {
+            "key": "b",
+            "type": "variant",
+            "from": "banner",
+            "name": "B",
+            "default": "neon"
+          }
+        ],
+        "variant": [
+          {
+            "set": "banner",
+            "id": "classic",
+            "name": "Classic",
+            "dir": "assets/banners/classic",
+            "preview": "assets/banners/classic/preview.png"
+          },
+          {
+            "set": "banner",
+            "id": "neon",
+            "name": "Neon",
+            "description": "Glowing lines.",
+            "dir": "assets/banners/neon"
+          },
+          {
+            "set": "sounds",
+            "id": "classic",
+            "name": "Classic",
+            "dir": "sounds/classic"
+          },
+          {
+            "set": "sounds",
+            "id": "arena",
+            "name": "Arena",
+            "dir": "sounds/arena"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [
+            {
+              "set": "banner",
+              "id": "classic",
+              "name": "Classic",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": "assets/banners/classic/preview.png"
+            },
+            {
+              "set": "banner",
+              "id": "neon",
+              "name": "Neon",
+              "description": "Glowing lines.",
+              "dir": "assets/banners/neon",
+              "preview": null
+            },
+            {
+              "set": "sounds",
+              "id": "classic",
+              "name": "Classic",
+              "description": null,
+              "dir": "sounds/classic",
+              "preview": null
+            },
+            {
+              "set": "sounds",
+              "id": "arena",
+              "name": "Arena",
+              "description": null,
+              "dir": "sounds/arena",
+              "preview": null
+            }
+          ],
+          "settings": [
+            {
+              "key": "a",
+              "type": "variant",
+              "name": "A",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "from": "sounds",
+              "default": "classic",
+              "show_if": null
+            },
+            {
+              "key": "b",
+              "type": "variant",
+              "name": "B",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "from": "banner",
+              "default": "neon",
+              "show_if": null
+            }
+          ],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "variant-setting-no-set",
+      "description": "from names a set the pack does not have.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "variant",
+            "from": "icons",
+            "name": "A"
+          }
+        ],
+        "variant": [
+          {
+            "set": "banner",
+            "id": "classic",
+            "name": "Classic",
+            "dir": "assets/banners/classic",
+            "preview": "assets/banners/classic/preview.png"
+          },
+          {
+            "set": "banner",
+            "id": "neon",
+            "name": "Neon",
+            "description": "Glowing lines.",
+            "dir": "assets/banners/neon"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [
+            {
+              "set": "banner",
+              "id": "classic",
+              "name": "Classic",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": "assets/banners/classic/preview.png"
+            },
+            {
+              "set": "banner",
+              "id": "neon",
+              "name": "Neon",
+              "description": "Glowing lines.",
+              "dir": "assets/banners/neon",
+              "preview": null
+            }
+          ],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_from",
+              "where": "setting.1.from",
+              "message": "setting 1 from \"icons\" names no variant set of the pack."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "variant-setting-bad-default",
+      "description": "A default that is not a variant of its set.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "variant",
+            "from": "banner",
+            "name": "A",
+            "default": "arena"
+          }
+        ],
+        "variant": [
+          {
+            "set": "banner",
+            "id": "classic",
+            "name": "Classic",
+            "dir": "assets/banners/classic",
+            "preview": "assets/banners/classic/preview.png"
+          },
+          {
+            "set": "banner",
+            "id": "neon",
+            "name": "Neon",
+            "description": "Glowing lines.",
+            "dir": "assets/banners/neon"
+          },
+          {
+            "set": "sounds",
+            "id": "classic",
+            "name": "Classic",
+            "dir": "sounds/classic"
+          },
+          {
+            "set": "sounds",
+            "id": "arena",
+            "name": "Arena",
+            "dir": "sounds/arena"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [
+            {
+              "set": "banner",
+              "id": "classic",
+              "name": "Classic",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": "assets/banners/classic/preview.png"
+            },
+            {
+              "set": "banner",
+              "id": "neon",
+              "name": "Neon",
+              "description": "Glowing lines.",
+              "dir": "assets/banners/neon",
+              "preview": null
+            },
+            {
+              "set": "sounds",
+              "id": "classic",
+              "name": "Classic",
+              "description": null,
+              "dir": "sounds/classic",
+              "preview": null
+            },
+            {
+              "set": "sounds",
+              "id": "arena",
+              "name": "Arena",
+              "description": null,
+              "dir": "sounds/arena",
+              "preview": null
+            }
+          ],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_default",
+              "where": "setting.1.default",
+              "message": "setting 1 default is not a valid value for it."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "anchor",
+      "description": "An anchor's dx and dy are 0 unless it says.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "anchor",
+            "name": "A",
+            "default": {
+              "anchor": "br",
+              "dy": -12
+            }
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [
+            {
+              "key": "a",
+              "type": "anchor",
+              "name": "A",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": {
+                "anchor": "br",
+                "dx": 0,
+                "dy": -12
+              },
+              "show_if": null
+            }
+          ],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "anchor-bad",
+      "description": "An anchor that is not one of the nine.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "anchor",
+            "name": "A",
+            "default": {
+              "anchor": "top"
+            }
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_default",
+              "where": "setting.1.default",
+              "message": "setting 1 default is not a valid value for it."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "anchor-far",
+      "description": "An offset over 200.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "anchor",
+            "name": "A",
+            "default": {
+              "anchor": "tc",
+              "dx": 201
+            }
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_default",
+              "where": "setting.1.default",
+              "message": "setting 1 default is not a valid value for it."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "scale-defaults",
+      "description": "A scale is 0.5 to 2, and 1 unless it says.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "scale",
+            "name": "A"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [
+            {
+              "key": "a",
+              "type": "scale",
+              "name": "A",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "min": 0.5,
+              "max": 2.0,
+              "default": 1.0,
+              "show_if": null
+            }
+          ],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "scale-narrow-no-default",
+      "description": "A range that leaves out 1 needs a default.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "scale",
+            "name": "A",
+            "min": 1.25,
+            "max": 2
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_default",
+              "where": "setting.1.default",
+              "message": "setting 1 default is not a valid value for it."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "scale-three-places",
+      "description": "A scale has at most two digits after the point.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "scale",
+            "name": "A",
+            "default": 1.125
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_default",
+              "where": "setting.1.default",
+              "message": "setting 1 default is not a valid value for it."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "scale-out",
+      "description": "A scale max over 2.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "scale",
+            "name": "A",
+            "max": 3
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_range",
+              "where": "setting.1.max",
+              "message": "setting 1 max is not valid for a scale setting."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "volume",
+      "description": "A volume is 100 unless it says.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "volume",
+            "name": "A",
+            "player": true
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [
+            {
+              "key": "a",
+              "type": "volume",
+              "name": "A",
+              "group": null,
+              "help": null,
+              "player": true,
+              "per_team": null,
+              "default": 100,
+              "show_if": null
+            }
+          ],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "volume-over",
+      "description": "A volume over 100.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "volume",
+            "name": "A",
+            "default": 101
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_default",
+              "where": "setting.1.default",
+              "message": "setting 1 default is not a valid value for it."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "show-if",
+      "description": "show_if names a bool, choice or variant, and one of its values; it may name a later setting.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "capture_text",
+            "type": "text",
+            "name": "Capture text",
+            "default": "",
+            "show_if": {
+              "key": "banner",
+              "equals": "neon"
+            }
+          },
+          {
+            "key": "banner",
+            "type": "variant",
+            "from": "banner",
+            "name": "Banner"
+          }
+        ],
+        "variant": [
+          {
+            "set": "banner",
+            "id": "classic",
+            "name": "Classic",
+            "dir": "assets/banners/classic",
+            "preview": "assets/banners/classic/preview.png"
+          },
+          {
+            "set": "banner",
+            "id": "neon",
+            "name": "Neon",
+            "description": "Glowing lines.",
+            "dir": "assets/banners/neon"
+          }
+        ],
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [
+            {
+              "set": "banner",
+              "id": "classic",
+              "name": "Classic",
+              "description": null,
+              "dir": "assets/banners/classic",
+              "preview": "assets/banners/classic/preview.png"
+            },
+            {
+              "set": "banner",
+              "id": "neon",
+              "name": "Neon",
+              "description": "Glowing lines.",
+              "dir": "assets/banners/neon",
+              "preview": null
+            }
+          ],
+          "settings": [
+            {
+              "key": "capture_text",
+              "type": "text",
+              "name": "Capture text",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "max": 32,
+              "tokens": [],
+              "default": "",
+              "show_if": {
+                "key": "banner",
+                "equals": "neon"
+              }
+            },
+            {
+              "key": "banner",
+              "type": "variant",
+              "name": "Banner",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "from": "banner",
+              "default": "classic",
+              "show_if": null
+            }
+          ],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "show-if-self",
+      "description": "show_if may not name its own setting.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "bool",
+            "name": "A",
+            "show_if": {
+              "key": "a",
+              "equals": true
+            }
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_show_if",
+              "where": "setting.1.show_if",
+              "message": "setting 1 show_if must name another setting that is a bool, choice or variant, and one of its values."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "show-if-int",
+      "description": "show_if may not name an int.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "bool",
+            "name": "A",
+            "show_if": {
+              "key": "b",
+              "equals": 1
+            }
+          },
+          {
+            "key": "b",
+            "type": "int",
+            "name": "B",
+            "default": 1
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_show_if",
+              "where": "setting.1.show_if",
+              "message": "setting 1 show_if must name another setting that is a bool, choice or variant, and one of its values."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "show-if-bad-value",
+      "description": "show_if's value must be one of the named setting's.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "bool",
+            "name": "A",
+            "show_if": {
+              "key": "b",
+              "equals": "on"
+            }
+          },
+          {
+            "key": "b",
+            "type": "bool",
+            "name": "B"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_show_if",
+              "where": "setting.1.show_if",
+              "message": "setting 1 show_if must name another setting that is a bool, choice or variant, and one of its values."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "first-problem",
+      "description": "Only the first problem is reported, in entry and field order.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "bool",
+            "name": ""
+          },
+          {
+            "key": "B",
+            "type": "bool",
+            "name": "B"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [],
+          "problems": [
+            {
+              "code": "setting_length",
+              "where": "setting.1.name",
+              "message": "setting 1 name must be 1 to 64 characters long."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "extra-field",
+      "description": "A field this page does not define is ignored.",
+      "section": "look-settings",
+      "op": "load_look",
+      "input": {
+        "setting": [
+          {
+            "key": "a",
+            "type": "bool",
+            "name": "A",
+            "colour": "red"
+          }
+        ],
+        "variant": null,
+        "files": [
+          "scripts/main.lua",
+          "assets/banners/classic/capture.png",
+          "assets/banners/classic/preview.png",
+          "assets/banners/neon/capture.png",
+          "assets/banners/neon/preview.png",
+          "sounds/arena/capture.ogg",
+          "sounds/classic/capture.ogg"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "variants": [],
+          "settings": [
+            {
+              "key": "a",
+              "type": "bool",
+              "name": "A",
+              "group": null,
+              "help": null,
+              "player": false,
+              "per_team": null,
+              "default": false,
+              "show_if": null
+            }
+          ],
+          "problems": []
+        }
+      }
+    }
+  ]
+}

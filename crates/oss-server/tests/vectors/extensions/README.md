@@ -211,3 +211,21 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   without a limit, through `oss_server::modules::zonelink::arenas`.
   `tests/zonelink_vectors.rs` runs them with the arena cases and checks the
   case count; `tests/arenaown_limits.rs` covers the zone keeping the limits.
+- `pack-format/look.json` and `look-values.json` (copied at commit
+  `0c630f38175e448d8e20fefa8f0bb2f481c713f6`, pack-format 0.5.0): a pack's
+  look, `load_look` and `read_look_value`, which
+  `oss_server::modules::look::{load_look, read_value}` implement; they name
+  no fixtures. `tests/look_vectors.rs` runs every case, checks the case
+  counts, and checks the look's serde form against each `load_look` result.
+- `pack-settings/zone-keys.json`, `feature-bundle/look.json` with
+  `fixtures/feature-bundle/look-owner-*.feature.zip`, and `zone-link/look.json`
+  with `fixtures/zone-link/look-race-*.feature.zip` (copied at the same
+  commit, pack-settings 0.4.0, feature-bundle 0.8.0 and zone-link 0.18.0): a
+  pack's look as `look.<key>` settings, zone keys with their room, checked
+  against `[owner]` and written to the store, through
+  `oss_server::modules::{packsettings, features}`.
+  `tests/packsettings_zone_keys.rs`, `tests/features_vectors.rs` and
+  `tests/zonelink_features_vectors.rs` run them and check the case counts.
+  `zone-link/look.json` and `look-race-1.1.0.feature.zip` were copied again
+  at commit `f65733dafb878c9d5b4fc915c6f2342ac76c6d4d`, whose rebuilt 1.1.0
+  bundle narrows `[owner]` to the variants its pack has.

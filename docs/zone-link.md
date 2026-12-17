@@ -109,7 +109,9 @@ checks and journal as any bundle, but nothing runs on the server:
 - **Installing** copies its pack into `packs/` and lists it in the chosen
   arenas, or zone-wide in the default arena, Required or Optional as the
   install asks. Players who are online hear of it at once.
-- **It has no settings**: a setting given to it is `bad_settings`.
+- **It has no settings** but its [pack choices](#pack-choices) and its
+  pack's [look](#a-packs-look): any other setting given to it is
+  `bad_settings`.
 - **Updating** lists the new pack where the old one was, Required or
   Optional as before. An update to a version with a module is checked as an
   install is. An update that drops an installed module is refused
@@ -151,6 +153,60 @@ default.` for each arena of that target.
 An arena created later, such as a newly owned one, gets its keys when it is
 created, written and journaled as an op's are. If an op is applying at the
 time, they are written once it finishes.
+
+### A pack's look
+
+A pack may declare a **look** (pack-format 0.5.0): knobs in `[[setting]]`
+such as team colours, a banner style or a panel size, and art in
+`[[variant]]` that a `variant` setting switches between. The zone reads the
+look of a feature's pack when it checks the bundle, and each look setting
+becomes a setting of the feature named `look.` and its key
+(`look.team_colors`), in a bundle with a module or without one (zone-link
+0.18.0). A `[[setting]]` or `[[variant]]` that breaks a rule leaves the pack
+valid, with no look settings, or no variants.
+
+- **Values** are the setting's text form: a colour `#F5D04A`, a number
+  `1.25`, a `bool` `1` or `0`, an anchor `br` or `br,-16,8`, a choice's or
+  variant's id, and for a `per_team` setting each team's value separated by
+  `;` with no spaces. A value the setting doesn't read (outside its range,
+  not in its palette, not one of its choices or of its set's variants, too
+  long a text) is `invalid`, and `look.` with a key the pack doesn't declare
+  is `unknown`. They are checked after the pack choices, in the order of the
+  pack's `[[setting]]`.
+- **In the store.** As for pack choices, the zone writes each arena's
+  values, the zone's with the arena's own on top, to the pack's settings
+  store as `look.<key>` in one form whatever form it was given in (colours
+  upper-case, an anchor alone when both offsets are 0, no trailing zeros),
+  and deletes the key when neither sets it, so the pack uses its default.
+  The writes are part of the op, journaled and rolled back with it, and
+  players in the arena get the new `SETTINGS` at once. A player's own
+  `SETTINGS_SET` that names a `look.` key is `denied`, staff included, and
+  the store keeps room for every look setting not yet set, so players'
+  own keys can't crowd the look out (pack-settings 0.4.0).
+- **Updates.** A value the new version's pack doesn't read (the setting is
+  gone, or no longer takes it, such as a variant the pack dropped) is
+  dropped, shown in `migrated` as dropped, and the feature's log gets
+  `look.<key> "<value>" does not fit <pack id> <version>; using the zone's
+  or the default.` for each arena of that target.
+- **Owners** set a look setting only when the bundle's `[owner] settings`
+  names it as `look.<key>`, within its `choices` (for a `choice` or
+  `variant` setting) and its `min` and `max` (for an `int`, `number` or
+  `scale` one), for every team of a `per_team` value. Anything else an
+  owner gives is `not_owner` or `invalid`.
+- **Text.** `[Features] OwnerLookText`, `on` by default, lets owners set the
+  `text` look settings that `[owner]` names. With `off`, an owner's text
+  look setting is `not_owner`; staff are not affected. Any other value is
+  `on`, with a warning in the log.
+- **The site** gets the pack's look in `list_features` and in an owner's
+  feature entries, as `look` (`settings` and `variants`), so it can draw the
+  controls without the pack.
+- **Every accepted look write is logged**: the op, the feature, who (binding
+  and player), the arena, the pack and the keys.
+
+```ini
+[Features]
+OwnerLookText = on   ; off keeps owners from setting a pack's text
+```
 
 ### Features for arena owners
 

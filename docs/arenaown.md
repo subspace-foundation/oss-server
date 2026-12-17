@@ -504,6 +504,10 @@ signature is checked as for any install. Each arena holds at most
   the installed version, and any other is `wrong_version`.
 - An owner's rectangle settings (`rect:x1,y1,x2,y2`, in tiles) become regions
   named `<module id>:<key>` for that module in that arena.
+- A feature's pack's look settings that `[owner]` names as `look.<key>`
+  are an owner's to set, within `[owner]`'s limits, `text` ones only while
+  `[Features] OwnerLookText` is `on`, the default ([A pack's
+  look](zone-link.md#a-packs-look)).
 - Removing it from the last arena removes the feature, keeping its saved
   data.
 - `arena_content` lists the arena's owner features, in the order they were
