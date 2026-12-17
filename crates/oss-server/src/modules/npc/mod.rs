@@ -145,9 +145,11 @@ pub fn with<R>(zone: &Zone, f: impl FnOnce(&mut Npcs) -> R) -> Option<R> {
 /// before it takes the worlds. The arena manager fires those actions from
 /// its own timer and from config changes made by commands, timers and the
 /// HTTP API, never from inside another event's handler. A step makes and
-/// ends fake players, sends packets and messages, drops bricks, pays
-/// wallets and draws HUDs, and the only command it runs is a dialogue's
-/// `?shop`: none of that changes arenas or config, or runs `?npc`.
+/// ends fake players (an ended fake drops any game flags it carries), sends
+/// packets and messages, drops bricks, pays wallets, draws HUDs, and through
+/// a dialogue gives and takes items and sets a player's dialogue flags,
+/// standing and quests; the only command it runs is a dialogue's `?shop`.
+/// None of that changes arenas or config, or runs `?npc`.
 /// [`ensure_world`] and this function check it in debug builds.
 pub fn take(zone: &Zone) -> Option<Npcs> {
     debug_assert!(
@@ -162,8 +164,11 @@ pub fn take(zone: &Zone) -> Option<Npcs> {
     Some(WORLDS.with(|w| std::mem::replace(w.borrow_mut().entry(k).or_default(), stand_in)))
 }
 
-/// Gives back worlds from [`take`]: worlds dropped meanwhile are dropped
-/// now, ending their fake players, and players who left are forgotten.
+/// Gives back worlds from [`take`], with what the stand-in collected
+/// meanwhile: players who left are forgotten, and worlds dropped are
+/// dropped now, ending their fake players. The stand-in's worlds, packs,
+/// keys and queue entries are kept too, though nothing adds any while the
+/// worlds are taken.
 pub fn put(zone: &mut Zone, mut npcs: Npcs) {
     let Some(k) = key(zone) else {
         return;
