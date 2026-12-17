@@ -134,6 +134,9 @@ pub fn load(
         match read {
             Ok(mut rec) => {
                 rec.xp = rec.xp.min(MAX_XP);
+                for v in rec.standing.values_mut() {
+                    *v = (*v).clamp(-1000, 1000);
+                }
                 out.insert(Key { pack, scope }, rec);
             }
             Err(e) => {
@@ -242,6 +245,22 @@ mod tests {
         let (got, bad) = load(&db, "lamp-pilot").expect("loaded");
         assert!(got.is_empty());
         assert_eq!(bad.into_iter().collect::<Vec<_>>(), vec![key(ZONE)]);
+    }
+
+    #[test]
+    fn a_standing_out_of_range_is_read_within_it() {
+        let db = db();
+        db.execute(
+            "INSERT INTO npc_progress VALUES ('lamp-pilot', 'lantern-run', 'zone', \
+             '{\"xp\":0,\"flags\":[],\"standing\":{\"dock\":-9223372036854775808,\"quay\":5000}}')",
+            [],
+        )
+        .expect("inserted");
+        let (got, bad) = load(&db, "lamp-pilot").expect("loaded");
+        assert!(bad.is_empty());
+        let standing = &got[&key(ZONE)].standing;
+        assert_eq!(standing.get("dock"), Some(&-1000));
+        assert_eq!(standing.get("quay"), Some(&1000));
     }
 
     #[test]

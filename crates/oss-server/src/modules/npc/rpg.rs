@@ -491,6 +491,64 @@ fn reason_of(reason: &str) -> Reason {
     }
 }
 
+/// Experience stored for a player, to be shown ([`announce`]).
+struct Gain {
+    track: Track,
+    xp: u64,
+    gained: u64,
+    /// The level reached, when it is a new one.
+    up: Option<u8>,
+}
+
+/// Adds `amount` experience to `player`'s record for their arena's pack and
+/// says what was added (less at the most experience), or `None` when
+/// nothing was: no pack, a record not kept, or nothing to add.
+fn store_xp(zone: &Zone, player: PlayerId, amount: i64, reason: &str) -> Option<Gain> {
+    let gain = u64::try_from(amount).ok().filter(|&g| g > 0)?;
+    let track = zone
+        .players
+        .get(player)
+        .and_then(|p| p.arena)
+        .and_then(|a| track_in(zone, a))?;
+    let (old, new) = change(zone, player, &track.key, |r| {
+        r.xp = r.xp.saturating_add(gain).min(store::MAX_XP);
+    })?;
+    let gained = new.xp - old.xp;
+    if gained == 0 {
+        return None;
+    }
+    let c = curve(zone);
+    let (was, now) = (c.level(old.xp), c.level(new.xp));
+    tracing::info!(target: "npc", pid = player.0, pack = track.key.pack, gained, reason, xp = new.xp, level = now, "experience");
+    Some(Gain {
+        track,
+        xp: new.xp,
+        gained,
+        up: (now > was).then_some(now),
+    })
+}
+
+/// Shows `player` a [`Gain`]: on the HUD, and a new level in a chat
+/// message when it couldn't go there.
+fn announce(zone: &mut Zone, player: PlayerId, g: &Gain, reason: &str) {
+    let by_hud = send(
+        zone,
+        player,
+        &g.track,
+        g.xp,
+        g.gained,
+        reason_of(reason),
+        g.up.is_some(),
+    );
+    if let Some(now) = g.up.filter(|_| !by_hud) {
+        chat::message(
+            zone,
+            player,
+            &format!("You reached level {now} in {}.", g.track.key.pack),
+        );
+    }
+}
+
 /// The record key of `p`'s progress in `pack`: the track of their arena
 /// when it runs that pack. Else the pack's own scope, as an arena running
 /// it says: per arena group, that of the player's arena; the zone's when
@@ -549,43 +607,11 @@ impl Progression for Layer {
     }
 
     fn give_xp_kept(&self, zone: &mut Zone, player: PlayerId, amount: i64, reason: &str) -> i64 {
-        let Ok(gain) = u64::try_from(amount) else {
+        let Some(g) = store_xp(zone, player, amount, reason) else {
             return 0;
         };
-        if gain == 0 {
-            return 0;
-        }
-        let Some(track) = zone
-            .players
-            .get(player)
-            .and_then(|p| p.arena)
-            .and_then(|a| track_in(zone, a))
-        else {
-            return 0;
-        };
-        let Some((old, new)) = change(zone, player, &track.key, |r| {
-            r.xp = r.xp.saturating_add(gain).min(store::MAX_XP);
-        }) else {
-            return 0;
-        };
-        // what was added, which is less at the most experience
-        let gained = new.xp - old.xp;
-        if gained == 0 {
-            return 0;
-        }
-        let c = curve(zone);
-        let (was, now) = (c.level(old.xp), c.level(new.xp));
-        tracing::info!(target: "npc", pid = player.0, pack = track.key.pack, gained, reason, xp = new.xp, level = now, "experience");
-        let up = now > was;
-        let by_hud = send(zone, player, &track, new.xp, gained, reason_of(reason), up);
-        if up && !by_hud {
-            chat::message(
-                zone,
-                player,
-                &format!("You reached level {now} in {}.", track.key.pack),
-            );
-        }
-        i64::try_from(gained).unwrap_or(i64::MAX)
+        announce(zone, player, &g, reason);
+        i64::try_from(g.gained).unwrap_or(i64::MAX)
     }
 
     fn flags(&self, zone: &Zone, player: PlayerId, pack: &str) -> BTreeSet<String> {
@@ -787,30 +813,52 @@ pub fn settle(zone: &mut Zone, arena: ArenaId, spoils: Spoils) {
             persist::with_db(zone, |db| db.execute_batch("BEGIN")),
             Some(Ok(()))
         );
+        // with the layer, a gain is shown once it is stored, so that a
+        // level the commit rolls back is never announced
+        let ours = zone.res.get::<Rpg>().is_some();
+        let mut gains = Vec::new();
         for &(n, pid, p, xp) in &xps {
-            let got = prog.give_xp_kept(zone, p, xp, "kill");
+            let got = if ours {
+                store_xp(zone, p, xp, "kill").map_or(0, |g| {
+                    let got = i64::try_from(g.gained).unwrap_or(i64::MAX);
+                    gains.push((p, g));
+                    got
+                })
+            } else {
+                prog.give_xp_kept(zone, p, xp, "kill")
+            };
             if got > 0 {
                 kept.insert((n, pid), got);
             }
         }
+        let mut stored = true;
         if tx {
             match persist::with_db(zone, |db| db.execute_batch("COMMIT")) {
                 Some(Ok(())) => {}
                 failed => {
+                    stored = false;
                     tracing::warn!(target: "npc", ?failed, "kill experience not stored: read again");
                     let _ = persist::with_db(zone, |db| db.execute_batch("ROLLBACK"));
                     kept.clear();
-                    forget(zone, xps.iter().map(|&(_, _, p, _)| p));
-                    for &(_, _, p, _) in &xps {
+                    let mut players: Vec<PlayerId> = xps.iter().map(|&(_, _, p, _)| p).collect();
+                    players.sort_unstable();
+                    players.dedup();
+                    forget(zone, players.iter().copied());
+                    for p in players {
                         refresh(zone, p);
                     }
                 }
             }
         }
+        if stored {
+            for (p, g) in &gains {
+                announce(zone, *p, g, "kill");
+            }
+        }
     }
     let mut points = false;
     for (n, kill) in spoils.kills {
-        let total: i64 = kill.tally.values().sum();
+        let total: i64 = kill.tally.values().fold(0, |t, &d| t.saturating_add(d));
         let name = if kill.name.is_empty() {
             "NPC".to_owned()
         } else {

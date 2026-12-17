@@ -1159,10 +1159,11 @@ fn a_bot_gets_no_loot() {
         .expect("there")
         .ext
         .insert(BotMark);
-    let money = h.money(p);
+    let (money, points) = (h.money(p), h.points(p));
     h.got(p);
     h.kill(p, "cache");
     assert_eq!(h.money(p), money);
+    assert_eq!(h.points(p), points);
     assert_eq!(h.held(p, "lamp_oil"), 0);
     assert_eq!(h.loot(p), vec![]);
 }
