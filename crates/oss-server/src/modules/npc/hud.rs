@@ -188,7 +188,8 @@ struct View {
     /// Its encounter's engaged players.
     party: BTreeSet<i64>,
     /// Its threat table, as its events show it: the players it targeted
-    /// or whose hit was not blocked, since it last reset or leashed.
+    /// or whose hit was not blocked, since it last reset or entered a
+    /// `return` state.
     threat: BTreeSet<i64>,
     target: Option<i64>,
     /// Its full health, from its events, for when the engine has let a
@@ -222,7 +223,8 @@ pub struct ArenaHud {
     arena: ArenaId,
     defs: BTreeMap<String, HudDef>,
     views: BTreeMap<usize, View>,
-    /// Each NPC's encounter state, kept past its death for `?npc status`.
+    /// Each NPC's encounter state, kept past its death for `?npc status`
+    /// while the engine keeps the NPC to respawn.
     encounters: BTreeMap<usize, &'static str>,
     next_telegraph: u8,
 }
@@ -240,7 +242,8 @@ impl ArenaHud {
     }
 
     /// NPC `n`'s encounter state (`idle`, `engaged`, `resetting` or
-    /// `defeated`), if it has an encounter and has not been despawned.
+    /// `defeated`), if it has an encounter and the world still has it: it
+    /// has not been despawned, nor let go after a death with no respawn.
     pub fn encounter(&self, n: usize) -> Option<&'static str> {
         self.encounters.get(&n).copied()
     }

@@ -812,6 +812,13 @@ fn a_return_state_drops_its_target_and_threat() {
     let mut h = H::new("Spawn1 = skitter 8192 8192\n");
     let ann = h.join("Ann", true, NEAR);
     h.run(&[(ann, NEAR)], 40);
+    // it took Ann as its target: only its aggro leads home
+    let a = h.arena();
+    let state = npc::with(&h.zone, |w| {
+        w.arenas.get(&a).expect("a world").world.summary()[0]["state"].clone()
+    })
+    .expect("loaded");
+    assert_eq!(state, "home");
     let s = h.seen(ann);
     let u = s.unit(0).expect("unit");
     assert_eq!(
