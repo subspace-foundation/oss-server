@@ -1986,7 +1986,8 @@ pub struct NpcHud {
     views: HashMap<(PlayerId, u16), View>,
     quests: HashMap<PlayerId, QuestSlot>,
     progress: HashMap<PlayerId, BTreeMap<Vec<u8>, Progress>>,
-    progress_sent: HashSet<PlayerId>,
+    /// The tracks each holder has been sent since they last loaded the pack.
+    progress_sent: HashSet<(PlayerId, Vec<u8>)>,
     titles: BTreeMap<u16, Vec<u8>>,
     titles_sent: HashSet<PlayerId>,
     held: HashMap<(PlayerId, u16), Held>,
@@ -2142,14 +2143,14 @@ impl NpcHud {
             }
         }
         self.quests.retain(|_, q| q.live || q.pending);
-        self.progress_sent.retain(|p| holders.contains_key(p));
+        self.progress_sent.retain(|(p, _)| holders.contains_key(p));
         self.titles_sent.retain(|p| holders.contains_key(p));
         for &p in &players {
-            if self.progress_sent.insert(p) {
-                for prog in self.progress.get(&p).into_iter().flat_map(|m| m.values()) {
-                    if let Ok(b) = Message::Progress(prog.clone()).encode() {
-                        out.push((p, b));
-                    }
+            for prog in self.progress.get(&p).into_iter().flat_map(|m| m.values()) {
+                if self.progress_sent.insert((p, prog.track.clone()))
+                    && let Ok(b) = Message::Progress(prog.clone()).encode()
+                {
+                    out.push((p, b));
                 }
             }
             if self.titles_sent.insert(p) {
@@ -2191,8 +2192,12 @@ impl NpcHud {
             .entry(p)
             .or_default()
             .insert(prog.track.clone(), refresh);
-        if !delivered {
-            self.progress_sent.remove(&p);
+        // a track sent now is not sent again at the next check; one the
+        // player couldn't take is, once they hold the pack
+        if delivered {
+            self.progress_sent.insert((p, prog.track.clone()));
+        } else {
+            self.progress_sent.remove(&(p, prog.track.clone()));
         }
         Ok(b)
     }
@@ -2324,7 +2329,7 @@ impl NpcHud {
         self.held.retain(|(q, _), _| *q != p);
         self.quests.remove(&p);
         self.progress.remove(&p);
-        self.progress_sent.remove(&p);
+        self.progress_sent.retain(|(q, _)| *q != p);
         self.titles_sent.remove(&p);
         self.titles.remove(&p.0);
         self.hits.remove(&p);
@@ -2911,5 +2916,57 @@ mod tests {
             ..State::default()
         };
         assert_eq!(stopped.after(5000), stopped);
+    }
+
+    fn gain_on(id: &[u8], gain: u32) -> Progress {
+        Progress {
+            track: id.to_vec(),
+            level: 2,
+            xp: 10,
+            xp_next: 120,
+            gain,
+            reason: if gain == 0 {
+                Reason::None
+            } else {
+                Reason::Kill
+            },
+            level_up: false,
+        }
+    }
+
+    fn progress_due(
+        h: &mut NpcHud,
+        holders: &HashMap<PlayerId, Holder>,
+    ) -> Vec<(PlayerId, Vec<u8>)> {
+        h.due(0, holders, |_| None)
+            .into_iter()
+            .filter_map(|(p, b)| match decode(&b) {
+                Ok(Message::Progress(pr)) => Some((p, pr.track)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_track_sent_to_a_holder_is_not_sent_again_and_the_others_are() {
+        let mut h = NpcHud::default();
+        let p = PlayerId(4);
+        let holders: HashMap<PlayerId, Holder> = [(p, Holder { at: None })].into();
+        // a track the player couldn't take yet, then one sent at once
+        h.progress(p, &gain_on(b"older", 5), false).expect("valid");
+        h.progress(p, &gain_on(b"lantern", 0), true).expect("valid");
+        assert_eq!(progress_due(&mut h, &holders), vec![(p, b"older".to_vec())]);
+        assert_eq!(progress_due(&mut h, &holders), vec![]);
+        // a gain sent at once is not repeated either
+        h.progress(p, &gain_on(b"lantern", 7), true).expect("valid");
+        assert_eq!(progress_due(&mut h, &holders), vec![]);
+        // a player who stops holding the pack is sent every track again
+        assert_eq!(progress_due(&mut h, &HashMap::new()), vec![]);
+        let mut again = progress_due(&mut h, &holders);
+        again.sort();
+        assert_eq!(
+            again,
+            vec![(p, b"lantern".to_vec()), (p, b"older".to_vec())]
+        );
     }
 }
