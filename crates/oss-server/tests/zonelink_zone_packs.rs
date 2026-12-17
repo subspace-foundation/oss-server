@@ -13,7 +13,9 @@ use oss_proto::c2s::{self, GoArena, Login};
 use oss_proto::wire::FixedStr;
 use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::core as core_mod;
-use oss_server::modules::features::ops::{self, Change, ConfigureZonePack, OpError, Who};
+use oss_server::modules::features::ops::{
+    self, Bundle, Change, ConfigureZonePack, Install, OpError, Scope, Who,
+};
 use oss_server::modules::features::store;
 use oss_server::modules::packsettings;
 use oss_server::net::Loopback;
@@ -293,4 +295,145 @@ fn a_failed_store_write_is_rolled_back() {
         (last.op.as_str(), last.id.as_str(), last.result.as_str()),
         ("configure_zone_pack", PACK, "internal")
     );
+}
+
+const FIXTURES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/vectors/extensions/fixtures/zone-link"
+);
+/// The vectors' key, which signed their bundles.
+const VECTOR_KEY: &str = "b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be";
+const LOOK_RACE_SIG: &str = "feature-bundle-signature 1\nkey b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be\nsig 22698216d517b520f02e2f7647dfc0a258c2e30eedd415afcfbf2e33e6a866bbe764ea3a8f9f1c2e2c91db737970ff5495530ab335acbf2526bb3c21a5a45704\n";
+
+#[test]
+fn an_arena_named_like_a_featured_one_does_not_mix_the_looks_in_their_store() {
+    let dir = temp_zone();
+    // example.look-hud is a zone pack, and the pack of example.look-race
+    std::fs::write(
+        dir.0.join("conf/global.conf"),
+        format!(
+            "[Packs]\nRequired = example.zone-hud 1.0.0\nOptional = example.look-hud 1.0.0\n[Features]\nKeys = {VECTOR_KEY}\n"
+        ),
+    )
+    .expect("global");
+    std::fs::write(
+        dir.0.join("packs/example.look-hud-1.0.0.zip"),
+        std::fs::read(format!("{FIXTURES}/example.look-hud-1.0.0.zip")).expect("archive"),
+    )
+    .expect("archive");
+    std::fs::write(
+        dir.0.join("arenas/(default)/arena.conf"),
+        "[Lua]\nModules =\n[Look:example.look-hud]\nlook.banner = classic\n",
+    )
+    .expect("default");
+    let mut h = H::new(&dir, &["extension", "packsettings", "features", "lua"]);
+    let bytes = std::fs::read(format!("{FIXTURES}/look-race-1.0.0.feature.zip")).expect("bundle");
+    let slot: Arc<Mutex<Option<Result<store::Record, OpError>>>> = Arc::default();
+    let s2 = slot.clone();
+    ops::install(
+        &mut h.zone,
+        Who::default(),
+        Install {
+            id: "example.look-race".into(),
+            version: "1.0.0".into(),
+            bundle: Bundle {
+                sha256: oss_server::modules::pack_archive::hex(
+                    &oss_server::modules::pack_archive::sha256(&bytes),
+                ),
+                bytes,
+                signature: LOOK_RACE_SIG.into(),
+            },
+            scope: Scope::Arenas(vec!["duel".into()]),
+            settings: BTreeMap::from([("look.banner".into(), "neon".into())]),
+            pack_required: false,
+        },
+        Box::new(move |_, r| *s2.lock().expect("lock") = Some(r)),
+    );
+    for _ in 0..100 {
+        if slot.lock().expect("lock").is_some() {
+            break;
+        }
+        h.tick(1);
+    }
+    let installed = slot.lock().expect("lock").take().expect("answered");
+    installed.expect("installed");
+    let banner = |h: &mut H, base: &str| {
+        packsettings::current_base(&mut h.zone, base, "example.look-hud")
+            .entries
+            .get("look.banner")
+            .map(|v| String::from_utf8_lossy(v).into_owned())
+    };
+    assert_eq!(banner(&mut h, "duel").as_deref(), Some("neon"));
+    // duel2 shares duel's store: it is the feature's, not the zone pack's
+    h.enter("someone", "duel2");
+    assert_eq!(banner(&mut h, "duel").as_deref(), Some("neon"));
+    h.enter("another", "race");
+    assert_eq!(banner(&mut h, "race").as_deref(), Some("classic"));
+}
+
+#[test]
+fn a_text_value_the_config_would_not_keep_is_invalid() {
+    let dir = temp_zone();
+    std::fs::write(
+        dir.0.join("conf/global.conf"),
+        "[Packs]\nOptional = example.look-hud 1.0.0\n",
+    )
+    .expect("global");
+    std::fs::write(
+        dir.0.join("packs/example.look-hud-1.0.0.zip"),
+        std::fs::read(format!("{FIXTURES}/example.look-hud-1.0.0.zip")).expect("archive"),
+    )
+    .expect("archive");
+    let mut h = H::new(&dir, &["extension", "packsettings", "features"]);
+    let conf = read(&dir, "arenas/duel/arena.conf");
+    // the pack reads each, but a trailing space is not kept by the config,
+    // and a trailing backslash would join the next line
+    for text in ["GO ", " GO", "GO\\"] {
+        let e = configure_pack(&mut h, "example.look-hud", &[("look.capture_text", text)])
+            .expect_err("invalid");
+        assert_eq!(
+            (e.code, e.stage),
+            ("bad_settings", Some("checking")),
+            "{text:?}"
+        );
+        assert_eq!(e.detail.settings[0].problem, "invalid", "{text:?}");
+    }
+    assert_eq!(read(&dir, "arenas/duel/arena.conf"), conf);
+    configure_pack(
+        &mut h,
+        "example.look-hud",
+        &[("look.capture_text", "GO {team}")],
+    )
+    .expect("kept");
+}
+
+fn configure_pack(
+    h: &mut H,
+    pack: &str,
+    settings: &[(&str, &str)],
+) -> Result<(Vec<Change>, serde_json::Value), OpError> {
+    type Answer = Result<(Vec<Change>, serde_json::Value), OpError>;
+    let slot: Arc<Mutex<Option<Answer>>> = Arc::default();
+    let s2 = slot.clone();
+    ops::configure_zone_pack(
+        &mut h.zone,
+        Who::default(),
+        ConfigureZonePack {
+            pack_id: pack.into(),
+            target: "duel".into(),
+            settings: settings
+                .iter()
+                .map(|(k, v)| (k.to_string(), Some(v.to_string())))
+                .collect(),
+            preview: false,
+        },
+        Box::new(move |_, r| *s2.lock().expect("lock") = Some(r)),
+    );
+    for _ in 0..100 {
+        if let Some(r) = slot.lock().expect("lock").take() {
+            return r;
+        }
+        h.tick(1);
+    }
+    panic!("the op never answered");
 }

@@ -2933,6 +2933,7 @@ fn store_writes_for(
     let mut packs: BTreeSet<String> = with_choices()
         .filter_map(|r| r.pack.as_ref().map(|pk| pk.id.clone()))
         .collect();
+    let choice_packs = packs.clone();
     // the zone packs, and every pack the zone keeps look values for: a
     // pack off the list keeps its values, and its keys are deleted
     let zone_packs = zone_packs(zone);
@@ -2961,9 +2962,12 @@ fn store_writes_for(
         }
         // a zone pack's values, where no feature with its pack runs
         for zp in &zone_packs {
+            // by base name: arenas named alike share one store, and a
+            // feature's look is never mixed with the zone pack's there
             let featured = records.values().any(|r| {
                 r.pack.as_ref().is_some_and(|pk| pk.id == zp.pack_id)
-                    && (r.scope == "zone" || r.arenas.contains(n))
+                    && (r.scope == "zone"
+                        || r.arenas.iter().any(|a| crate::arena::basename(a) == base))
             });
             if featured {
                 continue;
@@ -3000,6 +3004,12 @@ fn store_writes_for(
     for ((base, pack), keys) in want {
         let path = packsettings::settings_path(&dir, &base, &pack);
         let Some(current) = packsettings::read_file(&path) else {
+            // a zone pack's store alone is left as it is, so it fails no
+            // feature op; a feature's pack choices must be written
+            if !choice_packs.contains(&pack) {
+                tracing::error!(target: "features", file = %path.display(), "the pack settings file can't be read; its look values are not written");
+                continue;
+            }
             return Err(std::io::Error::other(format!(
                 "the pack settings file {} can't be read",
                 path.display()
@@ -3134,8 +3144,11 @@ fn apply(zone: &mut Zone, p: Paths, mut tx: Tx, plan: Plan, finish: Done<()>) {
         let old = store::read_records(&p)?;
         let mut modules: BTreeSet<String> = plan.live.iter().map(|(m, _)| m.clone()).collect();
         modules.extend(plan.module.clone());
+        // configure_zone_pack's id is a pack's, never a feature's
+        let feature = tx.op != "configure_zone_pack";
         for r in [plan.records.get(&tx.id), old.get(&tx.id)]
             .into_iter()
+            .filter(|_| feature)
             .flatten()
         {
             modules.extend(r.module.clone());
@@ -3569,6 +3582,12 @@ pub struct ZonePack {
     pub look: look::Look,
 }
 
+/// The zone packs found served so far, by id and version: their hash and
+/// look. The catalog only grows, so a pack once served stays so, and each
+/// archive is read and hashed once, not at every arena's creation.
+#[derive(Default)]
+struct ServedPacks(std::sync::Mutex<BTreeMap<(String, String), (String, look::Look)>>);
+
 /// The zone's own packs, sorted by pack id.
 pub fn zone_packs(zone: &Zone) -> Vec<ZonePack> {
     let src = zone.cfg.source();
@@ -3589,7 +3608,20 @@ pub fn zone_packs(zone: &Zone) -> Vec<ZonePack> {
     );
     let mut out = Vec::new();
     let entries = list.required.iter().map(|r| (r, true));
+    let cache = zone.res.get::<ServedPacks>();
     for (r, required) in entries.chain(list.optional.iter().map(|r| (r, false))) {
+        let key = (r.pack_id.clone(), r.version.clone());
+        let hit = cache.and_then(|c| c.0.lock().ok()?.get(&key).cloned());
+        if let Some((sha256, look)) = hit {
+            out.push(ZonePack {
+                pack_id: r.pack_id.clone(),
+                version: r.version.clone(),
+                sha256,
+                required,
+                look,
+            });
+            continue;
+        }
         let Some(zip) = src.read(&dir.join(format!("{}-{}.zip", r.pack_id, r.version))) else {
             continue;
         };
@@ -3598,12 +3630,16 @@ pub fn zone_packs(zone: &Zone) -> Vec<ZonePack> {
         let Some(zip) = extension::read_pack_archive(zone, &sha) else {
             continue;
         };
+        let (sha256, look) = (hex(&sha), look::of_archive(&zip));
+        if let Some(mut c) = cache.and_then(|c| c.0.lock().ok()) {
+            c.insert(key, (sha256.clone(), look.clone()));
+        }
         out.push(ZonePack {
             pack_id: r.pack_id.clone(),
             version: r.version.clone(),
-            sha256: hex(&sha),
+            sha256,
             required,
-            look: look::of_archive(&zip),
+            look,
         });
     }
     out.sort_by(|a, b| a.pack_id.cmp(&b.pack_id));
@@ -3670,16 +3706,23 @@ fn zone_pack_keys(
 }
 
 /// The targets a zone pack's values may be kept for that exist: `"zone"`,
-/// and each arena folder of the zone's configuration, with their files.
+/// and each arena folder of the zone's configuration, with their files,
+/// named as a target: the public arenas' folder as `0`, the name that
+/// reaches it.
 fn look_targets(p: &Paths) -> Vec<(String, PathBuf)> {
     std::iter::once(("zone".to_string(), look_file(p, "zone")))
         .chain(
             conf_arenas(p)
                 .into_iter()
                 .filter(|n| n != "(default)")
-                .map(|n| {
+                .filter_map(|n| {
                     let f = arena_conf(p, &n);
-                    (n, f)
+                    let target = if n == crate::arena::PUBLIC_BASENAME {
+                        "0".to_string()
+                    } else {
+                        crate::modules::zonelink::ops::arena_name(&n)?
+                    };
+                    Some((target, f))
                 }),
         )
         .collect()
@@ -3797,8 +3840,9 @@ pub fn configure_zone_pack(
         let arena = (req.target != "zone").then(|| req.target.clone());
         for s in &zp.look.settings {
             let key = s.store_key();
+            // a value the pack reads, and that the config keeps as given
             if let Some((k, v)) = after.iter().find(|(k, _)| k.eq_ignore_ascii_case(&key))
-                && look_read(&zp.look, k, v).is_none()
+                && (look_read(&zp.look, k, v).is_none() || !conf::look_value_keeps(k, v))
             {
                 problems.push(SettingProblem {
                     arena: arena.clone(),
@@ -3981,6 +4025,7 @@ fn start_zone_packs(zone: &mut Zone, p: &Paths) {
 /// blocks the zone). Then, unless blocked, the zone packs' look values are
 /// checked and written to the stores (zone-link 0.23.0, Zone packs).
 pub fn recover(zone: &mut Zone) {
+    zone.res.insert(ServedPacks::default());
     let p = paths(zone);
     if store::is_blocked(&p) {
         // left for a sysop: ?features unblock retries the rollback

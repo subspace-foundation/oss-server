@@ -224,7 +224,9 @@ under the pack's id and version.
 - **Where they are kept.** In the configuration, in `[Look:<pack id>]`:
   the zone's in `arenas/(default)/arena.conf`, an arena's in its own
   `arena.conf` (arenas named alike, `duel` and `duel2`, share it, as they
-  share their configuration). An operator may write them by hand. The op
+  share their configuration; the public arenas' folder is listed as `0`).
+  An operator may write them by hand. A value the file can't keep as given
+  (spaces at either end, a `\` at the end) is `invalid`. The op
   writes the section at the end of the file and leaves the rest as it was;
   for an arena without a file of its own it makes one that starts with an
   `#include` of the file the arena read until then.
@@ -237,9 +239,9 @@ look.accent = #FF8800
 
 - **In the store.** Each arena's store for the pack gets the zone's values
   with the arena's own on top, written as a feature's look settings are,
-  except in an arena where a feature with the same pack id runs: there the
-  feature's look settings apply, so a feature installed in one arena changes
-  the look of no other. The zone writes the stores at start (once the pack
+  except in an arena where a feature with the same pack id runs, or one
+  sharing its store (`duel2` with `duel`): there the feature's look settings
+  apply, so a feature installed in one arena changes the look of no other. The zone writes the stores at start (once the pack
   settings module is loaded), when an arena comes into existence, in
   `configure_zone_pack`, and in every feature op.
 - **Another version.** A value the served version doesn't read is kept,

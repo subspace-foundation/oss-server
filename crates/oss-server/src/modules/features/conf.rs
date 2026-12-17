@@ -192,9 +192,15 @@ struct Logical {
 }
 
 enum LineKind {
+    /// A comment or a blank line.
+    Blank,
+    /// A directive, or a line that sets nothing.
     Other,
     Section(String),
-    Set { key: String, value: String },
+    Set {
+        key: String,
+        value: String,
+    },
 }
 
 /// The logical lines of `text`, read as the parser does: directives,
@@ -228,8 +234,10 @@ fn logical_lines(text: &[u8]) -> Vec<Logical> {
         // UTF-8 when it is (the zone writes values so), else Latin-1
         let trimmed = String::from_utf8(line.clone()).unwrap_or_else(|_| latin1(&line));
         let t = trimmed.trim_matches(|c: char| c.is_ascii_whitespace());
-        let kind = if line.first() == Some(&b'#') || t.is_empty() || t.starts_with([';', '/']) {
+        let kind = if line.first() == Some(&b'#') {
             LineKind::Other
+        } else if t.is_empty() || t.starts_with([';', '/']) {
+            LineKind::Blank
         } else if let Some(rest) = t.strip_prefix('[') {
             let name = rest
                 .trim_start_matches(|c: char| c == '[' || c.is_ascii_whitespace())
@@ -315,6 +323,18 @@ pub fn look_values(text: &[u8], pack_id: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Whether a look value written as [`set_look_values`] writes it reads back
+/// as it was given: a value ending in `\\` would join the next line, and
+/// spaces at either end are not kept, so such a value can't be kept.
+pub fn look_value_keeps(key: &str, value: &str) -> bool {
+    // with a line after it, which a trailing `\\` would take
+    let kv = (key.to_string(), value.to_string());
+    let mut text = set_look_values(b"", "x", std::slice::from_ref(&kv));
+    text.extend_from_slice(b"Look:x:\x01 = 1\n");
+    let back = look_values(&text, "x");
+    back.len() == 2 && back.contains(&kv)
+}
+
 /// The pack ids whose look sections a file's own text sets a value in.
 pub fn look_packs(text: &[u8]) -> Vec<String> {
     let mut out: Vec<String> = logical_lines(text)
@@ -361,7 +381,7 @@ pub fn set_look_values(text: &[u8], pack_id: &str, values: &[(String, String)]) 
             .iter()
             .enumerate()
             .take_while(|(_, l)| !matches!(l.kind, LineKind::Section(_)))
-            .all(|(k, l)| drop[n + 1 + k] || !matches!(l.kind, LineKind::Set { .. }));
+            .all(|(k, l)| drop[n + 1 + k] || matches!(l.kind, LineKind::Blank));
         if empty {
             drop[n] = true;
         }
@@ -487,9 +507,26 @@ mod tests {
             latin1(&none),
             "; top\r\n[Lua]\nModules = m\n[Look:y]\nlook.b = 2\n"
         );
-        // a header with no settings left under it goes, other lines stay
+        // a header with only comments left under it goes; one with an
+        // include stays, so the included lines keep their section
+        let gone = set_look_values(b"[Look:x]\nlook.a = 1\n; note\n", "x", &[]);
+        assert_eq!(latin1(&gone), "; note\n");
         let kept = set_look_values(b"[Look:x]\nlook.a = 1\n#include y\n", "x", &[]);
-        assert_eq!(latin1(&kept), "#include y\n");
+        assert_eq!(latin1(&kept), "[Look:x]\n#include y\n");
+    }
+
+    #[test]
+    fn a_value_that_would_not_read_back_is_found() {
+        assert!(look_value_keeps("look.t", "a\\b = c"));
+        assert!(!look_value_keeps("look.t", "a\\"));
+        assert!(!look_value_keeps("look.t", " GO"));
+        assert!(!look_value_keeps("look.t", "GO "));
+        // and a value ending in a backslash would take the next line
+        let text = set_look_values(b"", "x", &[v("look.a", "a\\"), v("look.b", "1")]);
+        assert_ne!(
+            look_values(&text, "x"),
+            [v("look.a", "a\\"), v("look.b", "1")]
+        );
     }
 
     #[test]
