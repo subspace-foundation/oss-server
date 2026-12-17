@@ -44,7 +44,9 @@
 //! ([`limits::Places`]); staff spawns obey only the limits. A summon at a limit
 //! doesn't happen.
 //!
-//! The `rpg` and `quest` submodules are empty places for later issues.
+//! The [`rpg`] submodule is the RPG layer, a module of its own (`rpg`) that
+//! keeps players' progress through [`store`]; `quest` is an empty place for
+//! a later issue.
 //!
 //! The module needs `fake`; it uses `mapdata`'s regions when loaded, and
 //! `shipvisual` for NPC radii when loaded. Players' shots hit NPCs only
@@ -78,6 +80,7 @@ pub mod outputs;
 pub mod players;
 pub mod quest;
 pub mod rpg;
+pub mod store;
 pub mod world;
 
 use world::{ArenaNpcs, BuildError};

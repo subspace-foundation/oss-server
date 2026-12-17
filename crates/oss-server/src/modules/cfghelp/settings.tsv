@@ -435,6 +435,9 @@ Repel	RepelSpeed	Arena	Integer				Speed at which players are repelled
 Repel	RepelTime	Arena	Integer				Time players are affected by the repel (in ticks)
 Rocket	RocketSpeed	Arena	Integer				Speed value given while a rocket is active
 Rocket	RocketThrust	Arena	Integer				Thrust value given while a rocket is active
+Rpg	MaxLevel	Global	Integer	1-99	rpg	50	The top level of NPC pack progress.
+Rpg	XpFirst	Global	Integer	1-1000000	rpg	100	Experience from level 1 to level 2 of NPC pack progress.
+Rpg	XpGrowth	Global	Integer	100-1000	rpg	120	Experience each later level takes, in percent of the level before.
 Security	MaxDeathWithoutFiring	Arena	Integer			5	The number of times a player can die without firing a weapon before being placed in spectator mode.
 Security	SecurityKickoff	Global	Boolean			0	Whether to kick players off of the server for violating security checks.
 SGCompat	TemporarySet	Global	Boolean				If this setting is 0, the `?set` command will be mapped to `?seta`. If this setting is 1, the `?set` command will be mapped to `?seta -t`.

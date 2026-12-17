@@ -129,12 +129,30 @@ pub trait Progression: Send + Sync {
     /// not a calculation.
     fn level(&self, zone: &Zone, player: PlayerId) -> i64;
     /// Gives `player` `amount` experience (already scaled) for `reason`
-    /// (`dialogue`).
+    /// (`kill` or `dialogue`).
     fn give_xp(&self, zone: &mut Zone, player: PlayerId, amount: i64, reason: &str);
     /// The flags `player` has from `pack`.
     fn flags(&self, zone: &Zone, player: PlayerId, pack: &str) -> BTreeSet<String>;
     /// Sets (`on`) or clears `player`'s flag `flag` from `pack`.
     fn set_flag(&self, zone: &mut Zone, player: PlayerId, pack: &str, flag: &str, on: bool);
+    /// `player`'s standings in every pack, keyed `<pack>/<faction>`, if
+    /// this keeps them; `None` (the default) leaves them to the dialogue.
+    fn standing(&self, _zone: &Zone, _player: PlayerId) -> Option<BTreeMap<String, i64>> {
+        None
+    }
+    /// Adds `amount` to `player`'s standing with `pack`'s `faction`, kept
+    /// within −1000 to 1000. False (the default) if this doesn't keep
+    /// standings, which leaves them to the dialogue.
+    fn add_standing(
+        &self,
+        _zone: &mut Zone,
+        _player: PlayerId,
+        _pack: &str,
+        _faction: &str,
+        _amount: i64,
+    ) -> bool {
+        false
+    }
 }
 
 /// What the module needs to know of an NPC to talk to it, from its file.
@@ -436,15 +454,19 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
         "dialog" => send_node(zone, arena, st, n, p, ev),
         "dialog_close" => end_talk(zone, p, Some(n)),
         "action" => action(zone, st, n, p, ev),
-        "xp" if ev.get("reason").as_str() == Some("dialogue") => {
+        "xp" => {
+            let reason = match ev.get("reason").as_str() {
+                Some(r @ ("kill" | "dialogue")) => r,
+                _ => return,
+            };
             let amount = ev.get("amount").as_int().unwrap_or(0);
             if amount <= 0 {
                 return;
             }
             match zone.iface::<dyn Progression>() {
-                Some(prog) => prog.give_xp(zone, p, amount, "dialogue"),
+                Some(prog) => prog.give_xp(zone, p, amount, reason),
                 None => {
-                    tracing::debug!(target: "npc", pid = p.0, amount, "dialogue XP with no progression module");
+                    tracing::debug!(target: "npc", pid = p.0, amount, reason, "XP with no progression module");
                 }
             }
         }
@@ -581,6 +603,12 @@ fn action(zone: &mut Zone, st: &ArenaNpcs, n: usize, p: PlayerId, ev: &Event) {
         }
         "standing" => {
             let amount = ev.get("amount").as_int().unwrap_or(0);
+            if zone
+                .iface::<dyn Progression>()
+                .is_some_and(|prog| prog.add_standing(zone, p, &pack, &arg, amount))
+            {
+                return;
+            }
             let key = (name_of(zone, p), pack);
             let s = talks(zone)
                 .given
@@ -725,13 +753,18 @@ fn player_data(zone: &Zone, p: PlayerId, pack: &str) -> PlayerData {
         .unwrap_or_default();
     // standings are keyed `<pack id>/<faction>`: every pack's, so that a
     // condition may read another pack's
-    let standing = talks
-        .map(|t| {
-            t.given
-                .iter()
-                .filter(|((n, _), _)| *n == name)
-                .flat_map(|(_, g)| g.standing.iter().map(|(k, v)| (k.clone(), *v)))
-                .collect()
+    let kept = zone
+        .iface::<dyn Progression>()
+        .and_then(|prog| prog.standing(zone, p));
+    let standing = kept
+        .or_else(|| {
+            talks.map(|t| {
+                t.given
+                    .iter()
+                    .filter(|((n, _), _)| *n == name)
+                    .flat_map(|(_, g)| g.standing.iter().map(|(k, v)| (k.clone(), *v)))
+                    .collect()
+            })
         })
         .unwrap_or_default();
     PlayerData {

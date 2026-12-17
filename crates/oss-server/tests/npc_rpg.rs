@@ -1,0 +1,915 @@
+//! The RPG layer (`oss_server::modules::npc::rpg`, module `rpg`): kill and
+//! dialogue experience land in the player's record for the arena's pack and
+//! show on the HUD as `HUD_PROGRESS`, a level-up comes at the curve's
+//! boundary (in a chat message for a classic client), the kill falloff
+//! reads the stored level, flags and standing are kept, everything lasts
+//! across a restart, a pack's `progress` scope keeps it zone-wide or per
+//! arena group, fake players earn nothing, and a record stops at 4 KiB.
+//! Every name, pack and map here is invented for the test.
+
+use std::path::PathBuf;
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use oss_proto::Packet;
+use oss_proto::c2s::{self, GoArena, Login};
+use oss_proto::common::chat_type;
+use oss_proto::ext::{self, Capabilities, Caps, Frame, Message as ExtMessage, PackEntry, Via};
+use oss_proto::position::C2SPosition;
+use oss_proto::s2c::{self, ChatBody, S2CChat};
+use oss_proto::wire::FixedStr;
+
+use oss_server::arena::ArenaId;
+use oss_server::lua::hud::{self, Message, Progress, Reason};
+use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::bots::BotMark;
+use oss_server::modules::core as core_mod;
+use oss_server::modules::npc::dialogue::Progression;
+use oss_server::modules::npc::store::{self, MAX_RECORD, MAX_XP};
+use oss_server::modules::npc::world;
+use oss_server::modules::{arenaman, persist};
+use oss_server::modules::{npc, pack_archive};
+use oss_server::net::Loopback;
+use oss_server::player::{ClientKind, PlayerId};
+use oss_server::runtime::ServerBuilder;
+use oss_server::time::Ticks;
+use oss_server::zone::Zone;
+
+const HUD_PACK: &str = "example.rpg-hud";
+
+static HUD_ARCHIVE: LazyLock<Vec<u8>> =
+    LazyLock::new(|| pack_archive::build_archive(HUD_PACK, "1.0.0", "game_hud = \"0.3.0\"", &[]));
+
+/// Level 1, 100 health, a reward of 60 experience.
+const DRONE: &str = r#"format = 1
+id = "drone"
+name = "Drone"
+attitude = "neutral"
+[stats]
+hp = 100
+ship = 3
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+[rewards]
+xp = 60
+"#;
+
+/// Level 2 and no reward of its own: 20 experience, less for players above
+/// level 2.
+const HULK: &str = r#"format = 1
+id = "hulk"
+name = "Hulk"
+level = 2
+attitude = "neutral"
+[stats]
+hp = 100
+ship = 4
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+"#;
+
+const KEEPER: &str = r#"format = 1
+id = "keeper"
+name = "Keeper"
+attitude = "friendly"
+[stats]
+hp = 500
+ship = 2
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+[dialogue]
+start = "s"
+[[dialogue.node]]
+id = "s"
+text = "Mind the lamp."
+options = [
+  { text = "Light the lamp.", do = "set_flag", arg = "lamp", go = "s" },
+  { text = "The lamp is lit.", go = "s", if = "flag:lamp", else_text = "[Dark]" },
+  { text = "Well met.", do = "give_xp", amount = 40, go = "s" },
+]
+"#;
+
+const ENVOY: &str = r#"format = 1
+id = "envoy"
+name = "Envoy"
+attitude = "friendly"
+faction = "dock"
+[stats]
+hp = 500
+ship = 5
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+[dialogue]
+start = "s"
+[[dialogue.node]]
+id = "s"
+text = "The dock remembers its friends."
+options = [
+  { text = "I'll put in a word.", do = "standing", arg = "dock", amount = 20, go = "s" },
+  { text = "Friend of the dock.", go = "s", if = "standing:dock >= 20", else_text = "[Friend]" },
+]
+"#;
+
+/// Where the NPCs stand, and where a player stays to talk to them.
+const SPAWNS: &str = "Spawn1 = drone 8192 8192\nSpawn2 = drone 8300 8192\n\
+Spawn3 = hulk 8192 8300\nSpawn6 = hulk 8300 8300\nSpawn4 = keeper 8100 8100\nSpawn5 = envoy 8150 8100\n";
+const NEAR: (i16, i16) = (8120, 8110);
+
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+fn sha256(data: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    sha2::Sha256::digest(data).into()
+}
+
+/// A zone whose arenas `arenas` (by base name) all run the pack
+/// `packs/dock.npcs`, whose
+/// `feature.toml` is `feature` (none if `None`).
+fn zone(arenas: &[&str], feature: Option<&str>) -> TempDir {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let n = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("oss-npc-rpg-{}-{nanos}-{n}", std::process::id()));
+    std::fs::create_dir(&dir).expect("a directory of this name already exists");
+    let owned = TempDir(dir);
+    let global = format!(
+        "[Chat]\nMessageReliable = 1\nFloodLimit = 0\n[Packs]\nOptional = {HUD_PACK} 1.0.0\n\
+         [Rpg]\nXpFirst = 100\nXpGrowth = 120\nMaxLevel = 10\n"
+    );
+    let arena =
+        format!("[General]\nMap = rpg.lvl\n[Npc]\nPacks = packs/dock.npcs\n{SPAWNS}").into_bytes();
+    let mut files: Vec<(String, Vec<u8>)> = vec![
+        ("conf/global.conf".into(), global.into_bytes()),
+        (
+            "conf/passwd.conf".into(),
+            b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n".to_vec(),
+        ),
+        (
+            "conf/groupdef.conf".into(),
+            b"[default]\ncmd_go = 1\n".to_vec(),
+        ),
+        ("conf/staff.conf".into(), Vec::new()),
+        (
+            "maps/rpg.lvl".into(),
+            oss_formats::Level::default().to_bytes(),
+        ),
+        (format!("packs/{HUD_PACK}-1.0.0.zip"), HUD_ARCHIVE.clone()),
+        (
+            "packs/dock.npcs/server/npcs/drone.npc.toml".into(),
+            DRONE.into(),
+        ),
+        (
+            "packs/dock.npcs/server/npcs/hulk.npc.toml".into(),
+            HULK.into(),
+        ),
+        (
+            "packs/dock.npcs/server/npcs/keeper.npc.toml".into(),
+            KEEPER.into(),
+        ),
+        (
+            "packs/dock.npcs/server/npcs/envoy.npc.toml".into(),
+            ENVOY.into(),
+        ),
+    ];
+    // an arena reads the config of its base name
+    for a in arenas {
+        let base = a.trim_end_matches(|c: char| c.is_ascii_digit());
+        files.push((format!("arenas/{base}/arena.conf"), arena.clone()));
+    }
+    if let Some(f) = feature {
+        files.push(("packs/dock.npcs/feature.toml".into(), f.into()));
+    }
+    for (path, data) in files {
+        let p = owned.0.join(path);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, data).expect("write");
+    }
+    owned
+}
+
+fn modules() -> Vec<&'static str> {
+    let mut m: Vec<&str> = DEFAULT_MODULES.to_vec();
+    m.extend(["extension", "lua", "shipvisual", "fake", "npc", "rpg"]);
+    m
+}
+
+struct H {
+    zone: Zone,
+    lo: Loopback,
+    t: u64,
+    dir: TempDir,
+}
+
+/// What a player was sent that the tests look at.
+#[derive(Debug, Clone, PartialEq)]
+enum Got {
+    Chat(u8, String),
+    Progress(Progress),
+}
+
+impl H {
+    fn new(arenas: &[&str], feature: Option<&str>) -> Self {
+        Self::open(zone(arenas, feature))
+    }
+
+    /// Runs a zone in `dir`, as after a restart.
+    fn open(dir: TempDir) -> Self {
+        let zone = ServerBuilder::new(&dir.0)
+            .modules(modules())
+            .build_zone()
+            .expect("zone");
+        let mut h = Self {
+            zone,
+            lo: Loopback::default(),
+            t: 0,
+            dir,
+        };
+        h.tick(2);
+        h
+    }
+
+    /// Stops this zone and runs another in its directory.
+    fn restart(self) -> Self {
+        let H { zone, dir, .. } = self;
+        drop(zone);
+        Self::open(dir)
+    }
+
+    fn tick(&mut self, n: u64) {
+        for _ in 0..n {
+            self.t += 1;
+            self.zone.set_now(Ticks(self.t));
+            oss_server::timers::run_due(&mut self.zone);
+            self.lo.collect(&mut self.zone);
+        }
+    }
+
+    fn send(&mut self, p: PlayerId, data: &[u8]) {
+        self.zone.handle_packet(p, data);
+        self.lo.collect(&mut self.zone);
+    }
+
+    /// Logs in (with the HUD pack when `window`) and enters `arena` in a
+    /// ship, near the keeper; what was sent so far is left to [`H::got`].
+    fn join(&mut self, name: &str, window: bool, arena: &str) -> PlayerId {
+        let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
+        let mut buf = Vec::new();
+        Login {
+            kind: c2s::kind::LOGIN,
+            flags: 0,
+            name: FixedStr::new(name.as_bytes()),
+            password: FixedStr::new(b"x"),
+            machine_id: 1,
+            connect_type: 4,
+            timezone_bias: 0,
+            unknown1: 0,
+            client_version: 134,
+            field444: 444,
+            bound_ip: 0,
+            permission_id: 1,
+            server_ip: 0,
+            bound_port: 0,
+            redirect_id: 0,
+            using_proxy: 0,
+            unused: 0,
+            cont_id: None,
+        }
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(10);
+        if window {
+            let f = Frame::control(ExtMessage::Caps(Caps {
+                ext_protocol: 1,
+                api_version: 1,
+                caps: Capabilities::default(),
+                packs: vec![PackEntry {
+                    id: HUD_PACK.into(),
+                    version: [1, 0, 0],
+                    sha256: sha256(&HUD_ARCHIVE),
+                }],
+            }));
+            self.send(p, &f.encode(Via::DATAGRAM).expect("encode"));
+            self.tick(2);
+        }
+        self.go(p, arena);
+        if window {
+            assert!(
+                hud::npc_pack(&self.zone, p).is_some(),
+                "{name} holds the HUD"
+            );
+        }
+        p
+    }
+
+    /// Sends `p` to `arena` in a ship, near the keeper.
+    fn go(&mut self, p: PlayerId, arena: &str) {
+        let mut buf = Vec::new();
+        GoArena {
+            ship: 0,
+            x_res: 1024,
+            y_res: 768,
+            arena_type: -3,
+            arena: FixedStr::new(arena.as_bytes()),
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(20);
+        let a = self.arena_of(p);
+        assert!(
+            npc::has_world(&self.zone, a),
+            "{arena}: {:?}",
+            world::build(&self.zone, a).err()
+        );
+        let mut buf = Vec::new();
+        C2SPosition {
+            x: NEAR.0,
+            y: NEAR.1,
+            time: self.t as u32,
+            energy: 1000,
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(5);
+    }
+
+    fn arena_of(&self, p: PlayerId) -> ArenaId {
+        self.zone
+            .players
+            .get(p)
+            .and_then(|x| x.arena)
+            .expect("in an arena")
+    }
+
+    fn prog(&self) -> std::sync::Arc<dyn Progression> {
+        self.zone
+            .iface::<dyn Progression>()
+            .expect("the rpg module provides it")
+    }
+
+    fn level(&self, p: PlayerId) -> i64 {
+        self.prog().level(&self.zone, p)
+    }
+
+    fn give(&mut self, p: PlayerId, amount: i64) {
+        let prog = self.prog();
+        prog.give_xp(&mut self.zone, p, amount, "dialogue");
+        self.lo.collect(&mut self.zone);
+    }
+
+    /// The living NPCs of `id` in `p`'s arena, by number.
+    fn npcs(&self, p: PlayerId, id: &str) -> Vec<usize> {
+        let a = self.arena_of(p);
+        npc::with(&self.zone, |n| {
+            n.arenas.get(&a).map(|st| {
+                st.world
+                    .summary()
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|x| x["alive"].as_bool() == Some(true) && x["id"] == id)
+                    .filter_map(|x| x["npc"].as_u64())
+                    .map(|n| n as usize)
+                    .collect()
+            })
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// `p`'s shot hitting NPC `n` for `damage`, as the weapon tap reports
+    /// it; the next tick sees it.
+    fn hit(&mut self, p: PlayerId, n: usize, damage: i64) {
+        let a = self.arena_of(p);
+        npc::with(&self.zone, |w| {
+            w.arenas.get_mut(&a).expect("a world").world.hit(
+                n,
+                i64::from(p.0),
+                None,
+                "bullet",
+                damage,
+            )
+        })
+        .expect("loaded");
+    }
+
+    /// `p` alone kills the first living `id`.
+    fn kill(&mut self, p: PlayerId, id: &str) {
+        let n = self.npcs(p, id)[0];
+        self.hit(p, n, 1000);
+        self.tick(3);
+        assert!(!self.npcs(p, id).contains(&n), "{id} #{n} died");
+    }
+
+    /// Picks option `n` of the NPC named `name` in private messages.
+    fn talk(&mut self, p: PlayerId, name: &str, said: &str) -> Vec<String> {
+        let to = self.body_near(p, name);
+        let mut buf = Vec::new();
+        c2s::C2SChat(ChatBody {
+            kind: chat_type::PRIVATE,
+            sound: 0,
+            pid: to.0 as i16,
+            text: said.as_bytes().to_vec(),
+        })
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(25);
+        self.got(p)
+            .into_iter()
+            .filter_map(|g| match g {
+                Got::Chat(chat_type::PRIVATE, t) => Some(t),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn body(&self, name: &str) -> PlayerId {
+        self.zone
+            .players
+            .iter()
+            .find(|p| p.kind == ClientKind::Fake && p.name == name)
+            .map(|p| p.id)
+            .expect("the NPC's body")
+    }
+
+    /// The body of the NPC named `name` in `p`'s arena.
+    fn body_near(&self, p: PlayerId, name: &str) -> PlayerId {
+        let a = self.arena_of(p);
+        self.zone
+            .players
+            .iter()
+            .find(|x| x.kind == ClientKind::Fake && x.name == name && x.arena == Some(a))
+            .map(|x| x.id)
+            .expect("the NPC's body in the arena")
+    }
+
+    /// What `p` was sent since the last call.
+    fn got(&mut self, p: PlayerId) -> Vec<Got> {
+        self.lo
+            .take(p)
+            .into_iter()
+            .filter_map(|(d, _)| match d.first() {
+                Some(&s2c::kind::CHAT) => {
+                    let c = S2CChat::decode(&d).expect("chat").0;
+                    Some(Got::Chat(
+                        c.kind,
+                        String::from_utf8_lossy(&c.text).into_owned(),
+                    ))
+                }
+                Some(&ext::TYPE) => match Frame::decode(&d, Via::DATAGRAM).ok()?.message {
+                    ExtMessage::Data(b) => match hud::decode(&b) {
+                        Ok(Message::Progress(pr)) => Some(Got::Progress(pr)),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn progress(&mut self, p: PlayerId) -> Vec<Progress> {
+        self.got(p)
+            .into_iter()
+            .filter_map(|g| match g {
+                Got::Progress(pr) => Some(pr),
+                Got::Chat(..) => None,
+            })
+            .collect()
+    }
+}
+
+fn shown(level: u8, xp: u32, xp_next: u32, gain: u32, reason: Reason, level_up: bool) -> Progress {
+    Progress {
+        track: b"dock.npcs".to_vec(),
+        level,
+        xp,
+        xp_next,
+        gain,
+        reason,
+        level_up,
+    }
+}
+
+#[test]
+fn kills_show_on_the_hud_and_level_up_at_the_curve_boundary() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("lamp-pilot", true, "rpg1");
+    // entering shows the track with nothing gained
+    assert_eq!(
+        h.progress(p),
+        vec![shown(1, 0, 100, 0, Reason::None, false)]
+    );
+    h.kill(p, "drone");
+    assert_eq!(
+        h.progress(p),
+        vec![shown(1, 60, 100, 60, Reason::Kill, false)]
+    );
+    assert_eq!(h.level(p), 1);
+    // 120 passes level 2's start at 100; level 2 to 3 takes 120
+    h.kill(p, "drone");
+    assert_eq!(
+        h.progress(p),
+        vec![shown(2, 20, 120, 60, Reason::Kill, true)]
+    );
+    assert_eq!(h.level(p), 2);
+    // one short of level 3's start at 220, then on it
+    h.give(p, 99);
+    assert_eq!(
+        h.progress(p),
+        vec![shown(2, 119, 120, 99, Reason::Dialogue, false)]
+    );
+    h.give(p, 1);
+    assert_eq!(
+        h.progress(p),
+        vec![shown(3, 0, 144, 1, Reason::Dialogue, true)]
+    );
+}
+
+#[test]
+fn contributors_share_a_kill_with_the_group_bonus() {
+    let mut h = H::new(&["rpg1"], None);
+    let a = h.join("lamp-pilot", true, "rpg1");
+    let b = h.join("dock-pilot", true, "rpg1");
+    h.got(a);
+    h.got(b);
+    let n = h.npcs(a, "drone")[0];
+    h.hit(a, n, 50);
+    h.hit(b, n, 50);
+    h.tick(3);
+    // 60 × a half share × 1.1 for one other contributor
+    for p in [a, b] {
+        assert_eq!(
+            h.progress(p),
+            vec![shown(1, 33, 100, 33, Reason::Kill, false)]
+        );
+    }
+}
+
+#[test]
+fn the_kill_falloff_reads_the_stored_level() {
+    let mut h = H::new(&["rpg1"], None);
+    let low = h.join("lamp-pilot", true, "rpg1");
+    let high = h.join("dock-pilot", true, "rpg1");
+    // level 4 starts at 100 + 120 + 144
+    h.give(high, 364);
+    assert_eq!(h.level(high), 4);
+    h.tick(2);
+    h.got(low);
+    h.got(high);
+    h.kill(low, "hulk");
+    // 10 × the hulk's level 2
+    assert_eq!(h.progress(low)[0].gain, 20);
+    h.kill(high, "hulk");
+    // two levels above it: 20 × (1 − 0.18), in whole experience
+    assert_eq!(h.progress(high)[0].gain, 16);
+}
+
+#[test]
+fn a_classic_player_hears_of_a_level_up_in_a_chat_message() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("lamp-pilot", false, "rpg1");
+    let other = h.join("dock-pilot", false, "rpg1");
+    h.got(p);
+    h.got(other);
+    h.give(p, 99);
+    assert!(h.got(p).is_empty(), "no word below the boundary");
+    h.give(p, 1);
+    assert_eq!(
+        h.got(p),
+        vec![Got::Chat(
+            chat_type::ARENA,
+            "You reached level 2 in dock.npcs.".into()
+        )]
+    );
+    assert!(h.got(other).is_empty(), "to that player alone");
+}
+
+#[test]
+fn experience_flags_and_standing_last_across_a_restart() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("lamp-pilot", false, "rpg1");
+    h.got(p);
+    assert!(
+        h.talk(p, "Keeper", "hi")
+            .iter()
+            .any(|l| l.contains("[Dark]"))
+    );
+    h.talk(p, "Keeper", "1");
+    // the dialogue's own experience
+    h.talk(p, "Keeper", "3");
+    h.talk(p, "Keeper", "bye");
+    assert!(
+        h.talk(p, "Envoy", "hi")
+            .iter()
+            .any(|l| l.contains("[Friend]"))
+    );
+    h.talk(p, "Envoy", "1");
+    h.talk(p, "Envoy", "bye");
+    h.give(p, 70);
+    assert_eq!(h.level(p), 2);
+    let mut h = h.restart();
+    // the name is the same player in any case
+    // (as a classic client, to talk in private messages; the HUD's refresh
+    // after a restart is the arena test's)
+    let p = h.join("Lamp-Pilot", false, "rpg1");
+    assert_eq!(h.level(p), 2);
+    h.got(p);
+    h.give(p, 110);
+    // 110 + 10 into level 2 passes its 120
+    assert_eq!(h.level(p), 3);
+    let keeper = h.talk(p, "Keeper", "hi");
+    assert!(
+        keeper.iter().any(|l| l.starts_with("2. The lamp")),
+        "{keeper:?}"
+    );
+    assert!(!keeper.iter().any(|l| l.contains("[Dark]")), "{keeper:?}");
+    h.talk(p, "Keeper", "bye");
+    let envoy = h.talk(p, "Envoy", "hi");
+    assert!(
+        envoy.iter().any(|l| l.starts_with("2. Friend")),
+        "{envoy:?}"
+    );
+    assert!(!envoy.iter().any(|l| l.contains("[Friend]")), "{envoy:?}");
+}
+
+#[test]
+fn a_zone_pack_shares_progress_between_arena_groups() {
+    for feature in [
+        None,
+        Some("progress = \"zone\"\n"),
+        Some("progress = \"season\"\n"),
+    ] {
+        let mut h = H::new(&["turf1", "dock1"], feature);
+        let p = h.join("lamp-pilot", true, "turf1");
+        h.give(p, 150);
+        h.go(p, "dock1");
+        assert_eq!(h.level(p), 2, "{feature:?}");
+    }
+}
+
+#[test]
+fn an_arena_pack_keeps_progress_per_arena_group() {
+    let mut h = H::new(&["turf1", "turf2", "dock1"], Some("progress = \"arena\"\n"));
+    let p = h.join("lamp-pilot", true, "turf1");
+    h.give(p, 150);
+    assert_eq!(h.level(p), 2);
+    // turf2 is turf1's group
+    h.go(p, "turf2");
+    assert_eq!(h.level(p), 2);
+    assert_eq!(
+        h.progress(p).last(),
+        Some(&shown(2, 50, 120, 0, Reason::None, false))
+    );
+    // dock1 is a group of its own
+    h.go(p, "dock1");
+    assert_eq!(h.level(p), 1);
+    assert_eq!(
+        h.progress(p).last(),
+        Some(&shown(1, 0, 100, 0, Reason::None, false))
+    );
+    h.give(p, 30);
+    h.go(p, "turf1");
+    assert_eq!(
+        h.progress(p).last(),
+        Some(&shown(2, 50, 120, 0, Reason::None, false))
+    );
+    // and so across a restart
+    let mut h = h.restart();
+    let p = h.join("lamp-pilot", true, "dock1");
+    assert_eq!(
+        h.progress(p),
+        vec![shown(1, 30, 100, 0, Reason::None, false)]
+    );
+}
+
+#[test]
+fn fake_players_earn_nothing() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("lamp-pilot", true, "rpg1");
+    let keeper = h.body("Keeper");
+    h.give(keeper, 500);
+    assert_eq!(h.level(keeper), 1);
+    let prog = h.prog();
+    prog.set_flag(&mut h.zone, keeper, "dock.npcs", "lamp", true);
+    assert!(prog.flags(&h.zone, keeper, "dock.npcs").is_empty());
+    // nothing was stored for the name either
+    let rows: i64 = oss_server::modules::persist::with_db(&h.zone, |db| {
+        db.query_row("SELECT COUNT(*) FROM npc_progress", [], |r| r.get(0))
+    })
+    .expect("persist")
+    .expect("counted");
+    assert_eq!(rows, 0);
+    assert_eq!(h.level(p), 1);
+}
+
+#[test]
+fn a_record_stops_at_four_kibibytes() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("lamp-pilot", true, "rpg1");
+    let prog = h.prog();
+    for i in 0..100 {
+        let flag = format!("{i:03}-{}", "f".repeat(60));
+        prog.set_flag(&mut h.zone, p, "dock.npcs", &flag, true);
+    }
+    let kept = prog.flags(&h.zone, p, "dock.npcs");
+    assert!(kept.len() > 50 && kept.len() < 100, "{}", kept.len());
+    // the first ones, in order; the record that would pass the limit was refused
+    let first: Vec<String> = (0..kept.len())
+        .map(|i| format!("{i:03}-{}", "f".repeat(60)))
+        .collect();
+    assert_eq!(kept.iter().cloned().collect::<Vec<_>>(), first);
+    // one-letter flags fill it to within a flag's 4 bytes
+    for c in 'a'..='z' {
+        prog.set_flag(&mut h.zone, p, "dock.npcs", &c.to_string(), true);
+    }
+    let kept = prog.flags(&h.zone, p, "dock.npcs");
+    assert!(kept.contains("a") && !kept.contains("z"), "{kept:?}");
+    let len = |h: &H| -> usize {
+        oss_server::modules::persist::with_db(&h.zone, |db| {
+            db.query_row("SELECT LENGTH(data) FROM npc_progress", [], |r| {
+                r.get::<_, i64>(0)
+            })
+        })
+        .expect("persist")
+        .map_or(0, |n| n as usize)
+    };
+    let full = len(&h);
+    // room is kept for the most experience, 13 digits where 0 takes 1
+    assert!(
+        full + 12 <= MAX_RECORD && full + 12 > MAX_RECORD - 4,
+        "{full}"
+    );
+    // so experience still counts on a full record, past its last bytes
+    h.give(p, 10_000_000);
+    assert_eq!(h.level(p), 10);
+    assert_eq!(len(&h), full + 7);
+    let mut h = h.restart();
+    let p = h.join("lamp-pilot", true, "rpg1");
+    assert_eq!(h.prog().flags(&h.zone, p, "dock.npcs"), kept);
+}
+
+#[test]
+fn the_module_needs_persist() {
+    let dir = zone(&["rpg1"], None);
+    let modules: Vec<&str> = modules().into_iter().filter(|m| *m != "persist").collect();
+    let err = ServerBuilder::new(&dir.0)
+        .modules(modules)
+        .build_zone()
+        .err()
+        .expect("refused");
+    assert!(format!("{err}").contains("persist"), "{err}");
+}
+
+#[test]
+fn the_top_level_has_no_next_and_gains_stop_at_the_most_experience() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("lamp-pilot", true, "rpg1");
+    h.got(p);
+    // level 10, the top here, starts at 2489
+    h.give(p, 2489);
+    assert_eq!(
+        h.progress(p),
+        vec![shown(10, 0, 0, 2489, Reason::Dialogue, true)]
+    );
+    h.give(p, MAX_XP as i64);
+    assert_eq!(
+        h.progress(p),
+        vec![shown(
+            10,
+            0,
+            0,
+            (MAX_XP - 2489).min(u64::from(u32::MAX)) as u32,
+            Reason::Dialogue,
+            false
+        )]
+    );
+    // at the most experience nothing is added, and nothing is shown
+    h.give(p, 5);
+    assert_eq!(h.progress(p), vec![]);
+}
+
+#[test]
+fn a_new_curve_is_shown_at_once() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("lamp-pilot", true, "rpg1");
+    h.give(p, 150);
+    h.got(p);
+    let global = h.dir.0.join("conf/global.conf");
+    let text = std::fs::read_to_string(&global).expect("global.conf");
+    std::fs::write(&global, text.replace("XpFirst = 100", "XpFirst = 200")).expect("written");
+    arenaman::reload_config(&mut h.zone);
+    h.tick(1);
+    // 150 is now short of level 2's 200
+    assert_eq!(h.level(p), 1);
+    assert_eq!(
+        h.progress(p),
+        vec![shown(1, 150, 200, 0, Reason::None, false)]
+    );
+}
+
+#[test]
+fn a_bot_earns_nothing() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("lamp-pilot", true, "rpg1");
+    h.zone
+        .players
+        .get_mut(p)
+        .expect("there")
+        .ext
+        .insert(BotMark);
+    h.got(p);
+    h.give(p, 500);
+    assert_eq!(h.level(p), 1);
+    assert_eq!(h.progress(p), vec![]);
+    let rows: i64 = persist::with_db(&h.zone, |db| {
+        db.query_row("SELECT COUNT(*) FROM npc_progress", [], |r| r.get(0))
+    })
+    .expect("persist")
+    .expect("counted");
+    assert_eq!(rows, 0);
+}
+
+#[test]
+fn standing_is_the_zone_s_under_an_arena_pack() {
+    let mut h = H::new(&["turf1", "dock1"], Some("progress = \"arena\"\n"));
+    let p = h.join("lamp-pilot", false, "turf1");
+    h.got(p);
+    h.talk(p, "Envoy", "hi");
+    h.talk(p, "Envoy", "1");
+    h.talk(p, "Envoy", "bye");
+    h.go(p, "dock1");
+    h.got(p);
+    let envoy = h.talk(p, "Envoy", "hi");
+    assert!(
+        envoy.iter().any(|l| l.starts_with("2. Friend")),
+        "{envoy:?}"
+    );
+    assert!(!envoy.iter().any(|l| l.contains("[Friend]")), "{envoy:?}");
+}
+
+#[test]
+fn a_failed_read_is_remembered_and_tried_again_on_entering() {
+    let mut h = H::new(&["rpg1", "dock1"], None);
+    persist::with_db(&h.zone, |db| db.execute_batch("DROP TABLE npc_progress"))
+        .expect("persist")
+        .expect("dropped");
+    let p = h.join("lamp-pilot", true, "rpg1");
+    assert_eq!(h.progress(p), vec![], "nothing known to show");
+    h.give(p, 150);
+    assert_eq!(h.level(p), 1);
+    // the table is back, but the failure stands until they enter again
+    persist::with_db(&h.zone, store::init)
+        .expect("persist")
+        .expect("made");
+    h.give(p, 150);
+    assert_eq!(h.level(p), 1);
+    h.go(p, "dock1");
+    assert_eq!(
+        h.progress(p),
+        vec![shown(1, 0, 100, 0, Reason::None, false)]
+    );
+    h.give(p, 150);
+    assert_eq!(h.level(p), 2);
+}
+
+#[test]
+fn a_stored_record_that_does_not_read_is_left_as_it_is() {
+    let dir = zone(&["rpg1"], None);
+    let mut h = H::open(dir);
+    persist::with_db(&h.zone, |db| {
+        db.execute(
+            "INSERT INTO npc_progress VALUES ('lamp-pilot', 'dock.npcs', 'zone', '{\"xp\": -4}')",
+            [],
+        )
+    })
+    .expect("persist")
+    .expect("inserted");
+    let p = h.join("lamp-pilot", true, "rpg1");
+    h.got(p);
+    h.give(p, 150);
+    let prog = h.prog();
+    prog.set_flag(&mut h.zone, p, "dock.npcs", "lamp", true);
+    assert_eq!(h.level(p), 1);
+    assert!(prog.flags(&h.zone, p, "dock.npcs").is_empty());
+    let data: String = persist::with_db(&h.zone, |db| {
+        db.query_row("SELECT data FROM npc_progress", [], |r| r.get(0))
+    })
+    .expect("persist")
+    .expect("the one row");
+    assert_eq!(data, "{\"xp\": -4}");
+}
