@@ -217,3 +217,12 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `oss_server::modules::look::{load_look, read_value}` implement; they name
   no fixtures. `tests/look_vectors.rs` runs every case, checks the case
   counts, and checks the look's serde form against each `load_look` result.
+- `pack-settings/zone-keys.json`, `feature-bundle/look.json` with
+  `fixtures/feature-bundle/look-owner-*.feature.zip`, and `zone-link/look.json`
+  with `fixtures/zone-link/look-race-*.feature.zip` (copied at the same
+  commit, pack-settings 0.4.0, feature-bundle 0.8.0 and zone-link 0.18.0): a
+  pack's look as `look.<key>` settings, zone keys with their room, checked
+  against `[owner]` and written to the store, through
+  `oss_server::modules::{packsettings, features}`.
+  `tests/packsettings_zone_keys.rs`, `tests/features_vectors.rs` and
+  `tests/zonelink_features_vectors.rs` run them and check the case counts.

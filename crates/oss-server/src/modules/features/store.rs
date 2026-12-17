@@ -21,6 +21,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use super::bundle::PackChoice;
+use crate::modules::look;
 use serde::{Deserialize, Serialize};
 
 /// The zone's store paths.
@@ -111,8 +112,16 @@ pub struct Record {
     /// spells it → what it chooses from. The zone writes each arena's value
     /// into the pack's settings store as `feature.<key>` (zone-link 0.9.0,
     /// and 0.15.0 for a point or path).
+    /// Since zone-link 0.18.0 also each look setting of its pack, keyed
+    /// `look.<key>` as the pack spells it ([`Choice::Look`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pack_choices: BTreeMap<String, Choice>,
+    /// Its pack's look (pack-format 0.5.0), as `load_look` gives it
+    /// (`{"settings", "variants"}`), when the pack declares one: what the
+    /// zone link's entries carry, and the order its settings are checked
+    /// in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<serde_json::Value>,
 }
 
 /// What a pack choice chooses from, as a record keeps it. A record written
@@ -125,6 +134,39 @@ pub enum Choice {
     Layouts(Vec<String>),
     /// A point or a path on the arena's map (feature-bundle 0.7.0).
     Map(MapChoice),
+    /// A look setting of the pack (zone-link 0.18.0).
+    Look(LookChoice),
+}
+
+/// A look setting as a record keeps it: the setting, and the variants of
+/// its set for a `variant` setting, in the form `load_look` gives them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LookChoice {
+    /// Its place in the pack's `[[setting]]`: look settings are checked in
+    /// that order, after the pack choices.
+    pub order: usize,
+    pub setting: serde_json::Value,
+    pub variants: serde_json::Value,
+}
+
+impl LookChoice {
+    /// The choice for `setting` of `look`.
+    pub fn of(look: &look::Look, order: usize, setting: &look::Setting) -> LookChoice {
+        LookChoice {
+            order,
+            setting: serde_json::to_value(setting).unwrap_or_default(),
+            variants: serde_json::to_value(look.variants_for(setting)).unwrap_or_default(),
+        }
+    }
+
+    /// The setting and its variants, or `None` when the record's copy no
+    /// longer reads (it is then never a value's setting).
+    pub fn read(&self) -> Option<(look::Setting, Vec<look::Variant>)> {
+        Some((
+            serde_json::from_value(self.setting.clone()).ok()?,
+            serde_json::from_value(self.variants.clone()).ok()?,
+        ))
+    }
 }
 
 /// A map-bound pack choice.
@@ -147,15 +189,35 @@ impl Choice {
         }
     }
 
-    /// The bundle's kind of choice this is.
-    pub fn kind(&self) -> PackChoice {
+    /// The bundle's kind of pack choice this is; `None` for a look setting,
+    /// which the pack declares itself.
+    pub fn kind(&self) -> Option<PackChoice> {
         match self {
-            Choice::Layouts(_) => PackChoice::Layout,
-            Choice::Map(MapChoice::Point) => PackChoice::Point,
-            Choice::Map(MapChoice::Path { min, max }) => PackChoice::Path {
+            Choice::Layouts(_) => Some(PackChoice::Layout),
+            Choice::Map(MapChoice::Point) => Some(PackChoice::Point),
+            Choice::Map(MapChoice::Path { min, max }) => Some(PackChoice::Path {
                 min: *min,
                 max: *max,
-            },
+            }),
+            Choice::Look(_) => None,
+        }
+    }
+
+    /// The key in the pack's settings store for the choice keyed `key`:
+    /// `feature.<key>`, or a look setting's own `look.<key>`.
+    pub fn store_key(&self, key: &str) -> String {
+        match self {
+            Choice::Look(_) => key.to_string(),
+            _ => format!("{}{key}", crate::modules::packsettings::ZONE_PREFIX),
+        }
+    }
+
+    /// The room the store keeps for it while it is not set (pack-settings
+    /// 0.3.0 and 0.4.0): its store key's length and its longest value.
+    pub fn room(&self, key: &str) -> usize {
+        match self {
+            Choice::Look(l) => l.read().map_or(0, |(s, _)| s.room()),
+            c => c.kind().map_or(0, |k| k.room(key)),
         }
     }
 
@@ -164,9 +226,15 @@ impl Choice {
     /// path as the `point` and `path` setting types read it, spaces around
     /// its parts allowed, written `tx,ty` separated by `;` with no spaces or
     /// leading zeros (pack-settings 0.3.0).
+    /// Since zone-link 0.18.0 a look setting's value as `read_look_value`
+    /// reads it, in the form a writer writes.
     pub fn canonical(&self, value: &str) -> Option<String> {
         let (lo, hi) = match self {
             Choice::Layouts(ids) => return ids.iter().any(|i| i == value).then(|| value.into()),
+            Choice::Look(l) => {
+                let (s, v) = l.read()?;
+                return look::read_value(&s, &v, value).map(|x| look::text_form(&x));
+            }
             Choice::Map(MapChoice::Point) => (1, 1),
             Choice::Map(MapChoice::Path { min, max }) => (*min, *max),
         };
@@ -186,6 +254,17 @@ impl Choice {
             .collect::<Option<_>>()?;
         (lo..=hi).contains(&tiles.len()).then(|| tiles.join(";"))
     }
+}
+
+/// `choices` in the order their values are checked: the pack choices in
+/// byte order of their keys, then the look settings in the pack's order.
+pub fn check_order(choices: &BTreeMap<String, Choice>) -> Vec<(&String, &Choice)> {
+    let mut out: Vec<(&String, &Choice)> = choices.iter().collect();
+    out.sort_by_key(|(_, c)| match c {
+        Choice::Look(l) => (1, l.order),
+        _ => (0, 0),
+    });
+    out
 }
 
 impl Record {

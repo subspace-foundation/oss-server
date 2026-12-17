@@ -25,7 +25,8 @@ use super::bundle::{self, CheckedBundle, Problem, Unmet, ZoneView};
 use super::conf::{self, Stripped};
 use super::sandbox::{self, SettingProblem};
 use super::store::{
-    self, AuditLine, Choice, Journal, MapChoice, Paths, Record, Records, Saved, SavedLive,
+    self, AuditLine, Choice, Journal, LookChoice, MapChoice, Paths, Record, Records, Saved,
+    SavedLive,
 };
 use super::{ModuleState, NativeCapabilities, StatusSource, Store};
 
@@ -213,6 +214,23 @@ pub fn paths(zone: &Zone) -> Paths {
 /// `[Features] Keys` when its config sets none (zone-link, Signatures and
 /// keys).
 pub const FOUNDATION_KEY: &str = "acdb59af9c06a1dff83ebb60cc0e84ea889315a8454078b15c985de3b0d80aad";
+
+/// `[Features] OwnerLookText` (zone-link 0.18.0): whether owners may set
+/// the `text` look settings that a bundle's `[owner]` names. `on` unless it
+/// is `off`; any other value is `on`, and the zone says so in its log.
+pub fn owner_look_text(zone: &Zone) -> bool {
+    let Some(v) = zone.cfg.global().get("Features", "OwnerLookText") else {
+        return true;
+    };
+    match v.trim().to_ascii_lowercase().as_str() {
+        "on" => true,
+        "off" => false,
+        _ => {
+            tracing::warn!(target: "features", value = v, "[Features] OwnerLookText is not on or off: treated as on");
+            true
+        }
+    }
+}
 
 /// The trusted publisher keys, `[Features] Keys`: [`FOUNDATION_KEY`] when
 /// the key is not set at all. A list replaces the default (name it too to
@@ -428,11 +446,25 @@ fn choices_of(b: &CheckedBundle) -> BTreeMap<String, Choice> {
                 .collect()
         })
         .unwrap_or_default();
-    b.feature
+    let mut out: BTreeMap<String, Choice> = b
+        .feature
         .pack_settings
         .iter()
         .map(|(k, c)| (k.clone(), Choice::of(*c, &ids)))
-        .collect()
+        .collect();
+    // zone-link 0.18.0: each look setting of the pack, as `look.<key>`
+    if let Some(look) = look_of(b) {
+        for (i, s) in look.settings.iter().enumerate() {
+            out.insert(s.store_key(), Choice::Look(LookChoice::of(&look, i, s)));
+        }
+    }
+    out
+}
+
+/// The look of a bundle's pack (pack-format 0.5.0), when it declares one.
+pub fn look_of(b: &CheckedBundle) -> Option<crate::modules::look::Look> {
+    let p = b.pack.as_ref()?;
+    Some(crate::modules::look::of_archive(&p.archive)).filter(|l| l.is_declared())
 }
 
 fn is_choice(choices: &BTreeMap<String, Choice>, key: &str) -> bool {
@@ -460,8 +492,8 @@ fn choice_problems(
     arena: &str,
     values: &BTreeMap<String, String>,
 ) -> Vec<SettingProblem> {
-    choices
-        .iter()
+    store::check_order(choices)
+        .into_iter()
         .filter_map(|(k, c)| {
             let (_, v) = values.iter().find(|(vk, _)| vk.eq_ignore_ascii_case(k))?;
             c.canonical(v).is_none().then(|| SettingProblem {
@@ -540,8 +572,17 @@ fn check_setting_args<'a>(
     Ok(())
 }
 
+/// A setting key in an owner's `settings`: 1–64 of letters, digits and
+/// `_`, or since zone-link 0.18.0 a look setting's, `look.` and 1–24 of
+/// them (an undeclared one is the settings checks' `unknown`).
 pub(crate) fn valid_key(k: &str) -> bool {
-    (1..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    let word = |k: &str, max: usize| {
+        (1..=max).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    match bundle::look_key(k) {
+        Some(rest) => word(rest, 24),
+        None => word(k, 64),
+    }
 }
 
 pub(crate) fn check_version(v: &str) -> Result<(), OpError> {
@@ -936,6 +977,7 @@ fn new_record(c: &Checked, scope: &Scope, pack_required: bool) -> Record {
         owner_arenas: Vec::new(),
         owner_order: BTreeMap::new(),
         pack_choices: choices_of(&c.bundle),
+        look: look_of(&c.bundle).and_then(|l| serde_json::to_value(l).ok()),
     }
 }
 
@@ -1050,6 +1092,7 @@ pub fn install(zone: &mut Zone, who: Who, req: Install, done: Done<Record>) {
         from: None,
         to: Some(record.version.clone()),
         sha256: Some(record.sha256.clone()),
+        looks: Vec::new(),
     };
     let r2 = record.clone();
     apply(
@@ -1184,7 +1227,7 @@ pub fn update(
                     // zone-link 0.9.0: a layout the new pack lacks falls
                     // back to its default; 0.15.0: a point or path whose
                     // type changed, or that no longer fits, to the pack's own
-                    for (k, c) in &choices {
+                    for (k, c) in store::check_order(&choices) {
                         let Some((sk, v)) = m
                             .settings
                             .iter()
@@ -1193,9 +1236,11 @@ pub fn update(
                         else {
                             continue;
                         };
-                        let was = installed.pack_choice(k).map(|(_, o)| o.kind().kind());
+                        let was = installed
+                            .pack_choice(k)
+                            .map(|(_, o)| o.kind().map(|w| w.kind()));
                         let map = matches!(c, Choice::Map(_));
-                        let same_type = !map || was.is_none_or(|w| w == c.kind().kind());
+                        let same_type = !map || was.is_none_or(|w| w == c.kind().map(|w| w.kind()));
                         if same_type && c.canonical(&v).is_some() {
                             continue;
                         }
@@ -1209,7 +1254,11 @@ pub fn update(
                         };
                         covered.sort();
                         for a in covered {
-                            let note = if map {
+                            let note = if matches!(c, Choice::Look(_)) {
+                                format!(
+                                    "{sk} \"{v}\" does not fit {pid} {pver}; using the zone's or the default."
+                                )
+                            } else if map {
                                 format!(
                                     "{sk} \"{v}\" does not fit {pid} {pver}; using the pack's own."
                                 )
@@ -1244,10 +1293,8 @@ pub fn update(
         let declared: BTreeSet<String> = declared
             .into_iter()
             .chain(
-                c.bundle
-                    .feature
-                    .pack_settings
-                    .keys()
+                choices_of(&c.bundle)
+                    .into_keys()
                     .map(|k| k.to_ascii_lowercase()),
             )
             .collect();
@@ -1314,6 +1361,7 @@ pub fn update(
         from: Some(installed.version.clone()),
         to: Some(record.version.clone()),
         sha256: Some(record.sha256.clone()),
+        looks: Vec::new(),
     };
     let r2 = record.clone();
     apply(
@@ -1473,6 +1521,7 @@ pub fn configure(zone: &mut Zone, who: Who, req: Configure, done: Done<(Vec<Chan
         from: Some(record.version.clone()),
         to: Some(record.version.clone()),
         sha256: Some(record.sha256.clone()),
+        looks: Vec::new(),
     };
     apply(
         zone,
@@ -1561,6 +1610,7 @@ pub fn remove(zone: &mut Zone, who: Who, req: Remove, done: Done<bool>) {
         from: Some(installed.version.clone()),
         to: None,
         sha256: Some(installed.sha256.clone()),
+        looks: Vec::new(),
     };
     let module = installed.module.clone();
     let delete = req.delete_data;
@@ -1881,11 +1931,21 @@ fn owner_problems(
         manifest.is_some_and(|m| m.settings.iter().any(|s| s.key.eq_ignore_ascii_case(k)))
             || is_choice(choices, k)
     };
+    // zone-link 0.18.0: with OwnerLookText off, a text look setting is as
+    // one [owner] does not name
+    let look_text = owner_look_text(zone);
     let named = |k: &str| {
         owner
             .settings
             .iter()
             .find(|(o, _)| o.eq_ignore_ascii_case(k))
+            .filter(|_| {
+                look_text
+                    || !matches!(
+                        choices.iter().find(|(c, _)| c.eq_ignore_ascii_case(k)),
+                        Some((_, Choice::Look(l))) if l.read().is_some_and(|(s, _)| s.type_name() == "text")
+                    )
+            })
     };
     let mut out: Vec<SettingProblem> = Vec::new();
     for k in given.keys().filter(|k| !declared(k)) {
@@ -1906,28 +1966,33 @@ fn owner_problems(
     // or path not within its entry's range, or a path's tiles outside
     // [owner]'s min and max
     let choice_problems = || {
-        choices.iter().filter_map(|(k, c)| {
-            let (_, v) = after.iter().find(|(a, _)| a.eq_ignore_ascii_case(k))?;
-            let gave = given
-                .iter()
-                .any(|(g, gv)| g.eq_ignore_ascii_case(k) && gv.is_some());
-            let fit = c.canonical(v);
-            let outside = gave
-                && named(k).is_some_and(|(_, l)| {
-                    l.choices.as_ref().is_some_and(|c| !c.contains(v))
-                        || fit.as_ref().is_some_and(|t| {
-                            let n = t.split(';').count() as f64;
-                            matches!(c, Choice::Map(MapChoice::Path { .. }))
-                                && (l.min.is_some_and(|m| n < m.as_f64())
-                                    || l.max.is_some_and(|m| n > m.as_f64()))
-                        })
-                });
-            (fit.is_none() || outside).then(|| SettingProblem {
-                arena: Some(arena.to_string()),
-                key: k.clone(),
-                problem: "invalid",
+        store::check_order(choices)
+            .into_iter()
+            .filter_map(|(k, c)| {
+                let (_, v) = after.iter().find(|(a, _)| a.eq_ignore_ascii_case(k))?;
+                let gave = given
+                    .iter()
+                    .any(|(g, gv)| g.eq_ignore_ascii_case(k) && gv.is_some());
+                let fit = c.canonical(v);
+                let outside = gave
+                    && named(k).is_some_and(|(_, l)| {
+                        if let Choice::Look(_) = c {
+                            return fit.as_ref().is_some_and(|t| look_outside(l, t));
+                        }
+                        l.choices.as_ref().is_some_and(|c| !c.contains(v))
+                            || fit.as_ref().is_some_and(|t| {
+                                let n = t.split(';').count() as f64;
+                                matches!(c, Choice::Map(MapChoice::Path { .. }))
+                                    && (l.min.is_some_and(|m| n < m.as_f64())
+                                        || l.max.is_some_and(|m| n > m.as_f64()))
+                            })
+                    });
+                (fit.is_none() || outside).then(|| SettingProblem {
+                    arena: Some(arena.to_string()),
+                    key: k.clone(),
+                    problem: "invalid",
+                })
             })
-        })
     };
     let Some(m) = manifest else {
         out.extend(choice_problems());
@@ -1959,6 +2024,21 @@ fn owner_problems(
     }
     out.extend(choice_problems());
     out
+}
+
+/// Whether a look setting's value, in the writer's form, is outside an
+/// `[owner]` entry's limits (zone-link 0.18.0): a `choice` or `variant` not
+/// one of its `choices`, or an `int`, `number` or `scale` below its `min` or
+/// above its `max`, for any team of a `per_team` value.
+fn look_outside(l: &bundle::OwnerLimits, text: &str) -> bool {
+    text.split(';').any(|part| {
+        l.choices
+            .as_ref()
+            .is_some_and(|c| !c.iter().any(|x| x == part))
+            || part.parse::<f64>().is_ok_and(|x| {
+                l.min.is_some_and(|m| x < m.as_f64()) || l.max.is_some_and(|m| x > m.as_f64())
+            })
+    })
 }
 
 fn bad_settings(problems: Vec<SettingProblem>) -> OpError {
@@ -2190,6 +2270,7 @@ pub fn owner_install(
         from: installed.map(|r| r.version),
         to: Some(record.version.clone()),
         sha256: Some(record.sha256.clone()),
+        looks: Vec::new(),
     };
     let r2 = record.clone();
     apply(
@@ -2292,6 +2373,7 @@ pub fn owner_set(
         from: Some(record.version.clone()),
         to: Some(record.version.clone()),
         sha256: Some(record.sha256.clone()),
+        looks: Vec::new(),
     };
     apply(
         zone,
@@ -2364,6 +2446,7 @@ pub fn owner_remove(zone: &mut Zone, who: Who, req: OwnerRemove, still: StillOpe
         from: Some(installed.version.clone()),
         to: None,
         sha256: Some(installed.sha256.clone()),
+        looks: Vec::new(),
     };
     apply(zone, p, tx, plan, done);
 }
@@ -2501,6 +2584,10 @@ struct Tx {
     from: Option<String>,
     to: Option<String>,
     sha256: Option<String>,
+    /// The look writes it makes (zone-link 0.18.0), logged when it
+    /// succeeds: each store's arena base name, pack and changed `look.`
+    /// keys.
+    looks: Vec<(String, String, Vec<String>)>,
 }
 
 /// What an op will change.
@@ -2803,7 +2890,7 @@ fn store_writes_for(
                     .find(|(vk, _)| vk.eq_ignore_ascii_case(k))
                     .and_then(|(_, v)| c.canonical(v))
                 {
-                    keys.insert(format!("{}{k}", packsettings::ZONE_PREFIX), v);
+                    keys.insert(c.store_key(k), v);
                 }
             }
         }
@@ -2927,7 +3014,7 @@ fn write_all(writes: &[(PathBuf, Option<Vec<u8>>)]) -> std::io::Result<()> {
 }
 
 /// The installing stage: journal, then every change; then `starting`.
-fn apply(zone: &mut Zone, p: Paths, tx: Tx, plan: Plan, finish: Done<()>) {
+fn apply(zone: &mut Zone, p: Paths, mut tx: Tx, plan: Plan, finish: Done<()>) {
     let before = last_errors(zone, plan.module.as_deref());
     const STAGE: Option<&str> = Some("installing");
     stage(zone, "installing");
@@ -2969,6 +3056,7 @@ fn apply(zone: &mut Zone, p: Paths, tx: Tx, plan: Plan, finish: Done<()>) {
         Ok(v) => v,
         Err(e) => return fail(zone, &p, &tx, OpError::internal(STAGE, e), finish),
     };
+    tx.looks = look_writes(&p, &plan.records, &writes);
     if let Err(e) = store::write_journal(&p, &journal) {
         return fail(
             zone,
@@ -3153,7 +3241,74 @@ fn finish_pending(zone: &mut Zone, pending: Pending, result: Result<(), OpError>
     }
 }
 
+/// The `look.` keys each store write changes, by the arena base name and
+/// pack the store is for: the stores the records' packs have under the
+/// zone's arena folders.
+fn look_writes(
+    p: &Paths,
+    records: &Records,
+    writes: &[(PathBuf, Option<Vec<u8>>)],
+) -> Vec<(String, String, Vec<String>)> {
+    let packs: BTreeSet<&str> = records
+        .values()
+        .filter_map(|r| r.pack.as_ref().map(|pk| pk.id.as_str()))
+        .collect();
+    let mut out = Vec::new();
+    for (path, bytes) in writes {
+        let Some(dir) = path.parent().and_then(|d| d.parent()) else {
+            continue;
+        };
+        let looks = |b: Option<&[u8]>| -> BTreeMap<String, Vec<u8>> {
+            b.and_then(packsettings::decode_file)
+                .map(|s| s.entries)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(k, _)| k.starts_with(packsettings::LOOK_PREFIX))
+                .collect()
+        };
+        for pack in &packs {
+            for base in conf_arenas(p)
+                .iter()
+                .map(|n| crate::arena::basename(n))
+                .collect::<BTreeSet<_>>()
+            {
+                if &packsettings::settings_path(dir, &base, pack) != path {
+                    continue;
+                }
+                let old = std::fs::read(path).ok();
+                let (was, now) = (looks(old.as_deref()), looks(bytes.as_deref()));
+                let changed: Vec<String> = was
+                    .keys()
+                    .chain(now.keys())
+                    .filter(|k| was.get(*k) != now.get(*k))
+                    .cloned()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                if !changed.is_empty() {
+                    out.push((base, (*pack).to_string(), changed));
+                }
+            }
+        }
+    }
+    out
+}
+
 fn succeed(zone: &mut Zone, p: &Paths, tx: &Tx, remove_after: &[PathBuf], finish: Done<()>) {
+    // the record of every accepted look write (zone-link 0.18.0)
+    for (arena, pack, keys) in &tx.looks {
+        tracing::info!(
+            target: "features",
+            op = tx.op,
+            feature = %tx.id,
+            binding = tx.who.binding.as_deref().unwrap_or(""),
+            player = tx.who.player.as_deref().unwrap_or(""),
+            arena = %arena,
+            pack = %pack,
+            keys = %keys.join(","),
+            "look written"
+        );
+    }
     // The journal goes first: until it is gone a crash rolls back, and the
     // rollback needs the old version's folder. A folder left over by a
     // crash after this is deleted at the next start.
@@ -3428,9 +3583,7 @@ pub(crate) fn sync_grants(zone: &mut Zone, records: &Records) {
                     let rooms = r
                         .pack_choices
                         .iter()
-                        .map(|(k, c)| {
-                            (format!("{}{k}", packsettings::ZONE_PREFIX), c.kind().room(k))
-                        })
+                        .map(|(k, c)| (c.store_key(k), c.room(k)))
                         .collect();
                     (pk.id.clone(), rooms)
                 })

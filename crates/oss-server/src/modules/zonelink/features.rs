@@ -507,50 +507,67 @@ pub fn authorize(
 
 /// A feature as `list_features` shows it.
 pub fn entry(r: &Record, status: &[ArenaState]) -> Value {
-    json!({
-        "id": r.id,
-        "version": r.version,
-        "sha256": r.sha256,
-        "name": r.name,
-        "module": r.module,
-        "pack": r.pack.as_ref().map(|p| json!({
-            "id": p.id, "version": p.version, "sha256": p.sha256, "required": p.required,
-        })),
-        "scope": r.scope,
-        "arenas": r.arenas,
-        "uses": {
-            "ledger": r.uses.ledger.as_ref().map(|l| json!({
-                "earn_per_player_hour": l.earn_per_player_hour,
-                "spend_per_player_hour": l.spend_per_player_hour,
-                "items": l.items,
-                "items_per_player_hour": l.items_per_player_hour,
+    with_look(
+        r,
+        json!({
+            "id": r.id,
+            "version": r.version,
+            "sha256": r.sha256,
+            "name": r.name,
+            "module": r.module,
+            "pack": r.pack.as_ref().map(|p| json!({
+                "id": p.id, "version": p.version, "sha256": p.sha256, "required": p.required,
             })),
-            "store": r.uses.store,
-            "scope": r.uses.scope,
-        },
-        "settings": r.settings,
-        "status": status.iter().map(|s| json!({
-            "arena": s.arena, "state": s.state, "error": s.error,
-        })).collect::<Vec<_>>(),
-    })
+            "scope": r.scope,
+            "arenas": r.arenas,
+            "uses": {
+                "ledger": r.uses.ledger.as_ref().map(|l| json!({
+                    "earn_per_player_hour": l.earn_per_player_hour,
+                    "spend_per_player_hour": l.spend_per_player_hour,
+                    "items": l.items,
+                    "items_per_player_hour": l.items_per_player_hour,
+                })),
+                "store": r.uses.store,
+                "scope": r.uses.scope,
+            },
+            "settings": r.settings,
+            "status": status.iter().map(|s| json!({
+                "arena": s.arena, "state": s.state, "error": s.error,
+            })).collect::<Vec<_>>(),
+        }),
+    )
+}
+
+/// An entry with its pack's look (zone-link 0.18.0), `{"settings",
+/// "variants"}` as `load_look` gives them, when the pack declares one: a
+/// site draws the controls without the pack. Every other entry is
+/// unchanged.
+fn with_look(r: &Record, mut entry: Value) -> Value {
+    if let (Some(look), Some(e)) = (&r.look, entry.as_object_mut()) {
+        e.insert("look".into(), look.clone());
+    }
+    entry
 }
 
 /// An owner feature entry (zone-link 0.5.0): what an owner sees of one of
 /// their arena's owner features, its pack listed there always Optional.
 pub fn owner_entry(r: &Record, arena: &str, status: &ArenaState) -> Value {
-    json!({
-        "id": r.id,
-        "version": r.version,
-        "sha256": r.sha256,
-        "name": r.name,
-        "module": r.module,
-        "pack": r.pack.as_ref().map(|p| json!({
-            "id": p.id, "version": p.version, "sha256": p.sha256, "required": false,
-        })),
-        "settings": r.settings.get(arena).cloned().unwrap_or_default(),
-        "state": status.state,
-        "error": status.error,
-    })
+    with_look(
+        r,
+        json!({
+            "id": r.id,
+            "version": r.version,
+            "sha256": r.sha256,
+            "name": r.name,
+            "module": r.module,
+            "pack": r.pack.as_ref().map(|p| json!({
+                "id": p.id, "version": p.version, "sha256": p.sha256, "required": false,
+            })),
+            "settings": r.settings.get(arena).cloned().unwrap_or_default(),
+            "state": status.state,
+            "error": status.error,
+        }),
+    )
 }
 
 /// A store error as the op's error object.

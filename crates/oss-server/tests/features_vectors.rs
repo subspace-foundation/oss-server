@@ -194,6 +194,11 @@ fn pack_settings_vectors() {
     run_bundle_cases("pack-settings.json", 51);
 }
 
+#[test]
+fn look_vectors() {
+    run_bundle_cases("look.json", 11);
+}
+
 fn check_case(c: &Value, fixtures: &std::path::Path) -> Value {
     {
         let input = &c["input"];

@@ -1408,6 +1408,53 @@ fn parse_one(kind: &Kind, s: &str) -> Option<toml::Value> {
     })
 }
 
+/// The look of a pack archive that passed the archive checks: its
+/// manifest's `[[variant]]` and `[[setting]]`, the variants checked against
+/// its files. A table that breaks a rule leaves the pack valid, without
+/// that part of its look (pack-format 0.5.0); an archive that can't be read
+/// has none.
+pub fn of_archive(bytes: &[u8]) -> Look {
+    use crate::modules::pack_archive::{central_directory, read_entry};
+    let Some(entries) = central_directory(bytes) else {
+        return Look::default();
+    };
+    let names: Vec<&str> = entries
+        .iter()
+        .map(|e| e.name.as_str())
+        .filter(|n| !n.ends_with('/'))
+        .collect();
+    let manifest = entries
+        .iter()
+        .find(|e| e.name == "manifest.toml")
+        .and_then(|e| read_entry(bytes, e).ok())
+        .and_then(|b| String::from_utf8(b).ok());
+    manifest
+        .and_then(|m| Look::from_text(&m, &names))
+        .unwrap_or_default()
+}
+
+impl Look {
+    /// Whether the pack declares a look: a variant or a look setting that
+    /// its manifest's tables gave.
+    pub fn is_declared(&self) -> bool {
+        !self.variants.is_empty() || !self.settings.is_empty()
+    }
+
+    /// The variants a setting reads its value from: those of its set for a
+    /// `variant` setting, none for any other.
+    pub fn variants_for(&self, setting: &Setting) -> Vec<Variant> {
+        match &setting.kind {
+            Kind::Variant { from } => self
+                .variants
+                .iter()
+                .filter(|v| &v.set == from)
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// The spec's `read_look_value`: `setting`'s value from its text form, or
 /// `None` when `text` is not a value of it (a reader then uses the default).
 /// `variants` are the look's, for a `variant` setting.

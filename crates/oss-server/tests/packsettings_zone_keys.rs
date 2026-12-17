@@ -69,7 +69,10 @@ fn run(i: &Value) -> Value {
                     }
                 }
             };
-            (format!("{}{key}", packsettings::ZONE_PREFIX), choice.room(key))
+            (
+                format!("{}{key}", packsettings::ZONE_PREFIX),
+                choice.room(key),
+            )
         })
         .chain(i["look"].as_array().into_iter().flatten().map(|l| {
             let s = look_setting(l);
@@ -109,9 +112,7 @@ fn look_setting(l: &Value) -> look::Setting {
         },
         "bool" => Kind::Bool,
         "anchor" => Kind::Anchor,
-        "variant" => Kind::Variant {
-            from: "set".into(),
-        },
+        "variant" => Kind::Variant { from: "set".into() },
         t => panic!("look type {t}"),
     };
     look::Setting {
