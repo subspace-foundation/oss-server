@@ -84,6 +84,10 @@ name: Release
 #   * Windows x86-64, macOS arm64, macOS x86-64 and Linux x86-64, each built
 #     on a runner of that platform. Nothing is cross-compiled, and each job
 #     checks the runner really is the target its files are named for.
+#   * ci.yml tests Linux x86-64, Windows x86-64, macOS x86-64 and Linux
+#     arm64, but not macOS arm64: its runners are often not acquired (#390).
+#     So aarch64-apple-darwin's tests no longer run natively; its only native
+#     check is the zone start and ping below.
 #   * Linux is built on ubuntu-22.04, not ubuntu-latest, so the binary needs
 #     glibc 2.35 or newer and not whatever the newest image has.
 #   * Nothing is signed. Windows SmartScreen and macOS Gatekeeper warn on first

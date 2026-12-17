@@ -40,7 +40,9 @@
 //!
 //! The server refuses entry if a required pack needs a newer script API
 //! or extension protocol than the client's `CAPS` reports, even for a
-//! cached pack. It ignores `PACK_WANT` for incompatible packs.
+//! cached pack, and answers `PACK_WANT` for an incompatible pack with
+//! `PACK_UNAVAILABLE` reason 2 (refused) rather than the pack (pack-format
+//! 0.10.0, Compatibility gates).
 //! Otherwise, entering an arena whose `Required` list is not empty waits until the
 //! client holds each required pack: listed in its `CAPS`, or sent to it. A
 //! client that never sent `CAPS` (Continuum, or any classic client), that
@@ -1304,7 +1306,14 @@ fn on_pack_want(zone: &mut Zone, player: PlayerId, sha256: [u8; 32]) {
         return;
     };
     let pack = s.offered.iter().find(|p| p.sha256 == sha256).cloned();
+    // pack-format 0.10.0: a pack the client's CAPS versions rule out is not
+    // sent, but the want is still answered, so the client stops waiting
     if pack.as_ref().is_some_and(|p| !s.supports(p)) {
+        send_frame(
+            zone,
+            player,
+            &Frame::control(Message::PackUnavailable { sha256, reason: 2 }),
+        );
         return;
     }
     // Only progress on this arena's required packs extends its hold.
