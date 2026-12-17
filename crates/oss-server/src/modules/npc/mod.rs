@@ -85,6 +85,10 @@ pub struct Npcs {
     pub arenas: BTreeMap<ArenaId, ArenaNpcs>,
     /// The `[Npc] Packs` value each arena had when last read.
     pub packs: BTreeMap<ArenaId, Vec<String>>,
+    /// The [`limits::Limits::engine_key`] each arena had when last read,
+    /// kept when its world failed to build, so that fixing what failed it
+    /// (a pack setting's value, say) builds it.
+    keys: BTreeMap<ArenaId, (i64, i64, i64, i64, u64)>,
     /// True for the stand-in left while the worlds are taken ([`take`]).
     taken: bool,
     /// Arenas whose world was dropped while the worlds were taken; [`put`]
@@ -140,6 +144,7 @@ pub fn put(zone: &mut Zone, mut npcs: Npcs) {
     }
     npcs.arenas.extend(stand_in.arenas);
     npcs.packs.extend(stand_in.packs);
+    npcs.keys.extend(stand_in.keys);
     let mut gone = Vec::new();
     for arena in stand_in.drops {
         if let Some(st) = npcs.arenas.remove(&arena) {
@@ -274,9 +279,10 @@ pub fn drop_world(zone: &mut Zone, arena: ArenaId) {
 }
 
 /// Reads `arena`'s reserved ships, packs and limits. The world is built, or
-/// rebuilt, when the arena is created, when its packs change, and when a
-/// limit the engine holds changes (MaxPerArena, MaxPerZone, EmitsPerNpc,
-/// EmitsPerArena); the others apply at once.
+/// rebuilt, when the arena is created, when its packs change, when a limit
+/// the engine holds changes (MaxPerArena, MaxPerZone, EmitsPerNpc,
+/// EmitsPerArena), and when the arena's values for the pack's settings
+/// change ([`limits::pack_section`]); the others apply at once.
 fn sync(zone: &mut Zone, arena: ArenaId, created: bool) {
     let Some(cfg) = zone.arenas.get(arena).map(|a| a.cfg.clone()) else {
         return;
@@ -293,8 +299,8 @@ fn sync(zone: &mut Zone, arena: ArenaId, created: bool) {
     let rebuild = with(zone, |n| {
         let mut rebuild = n.packs.get(&arena) != Some(&packs);
         n.packs.insert(arena, packs.clone());
+        rebuild |= n.keys.insert(arena, lim.engine_key()) != Some(lim.engine_key());
         if let Some(st) = n.arenas.get_mut(&arena) {
-            rebuild |= st.limits.engine_key() != lim.engine_key();
             st.limits = lim;
             // the weapon tap's copy is rebuilt at the next shot, with the
             // arena's new settings
@@ -306,8 +312,8 @@ fn sync(zone: &mut Zone, arena: ArenaId, created: bool) {
     if !created && !rebuild {
         return;
     }
-    if !created {
-        tracing::info!(target: "npc", arena = arena.0, "NPC world rebuilt: its packs or engine limits changed");
+    if !created && !packs.is_empty() {
+        tracing::info!(target: "npc", arena = arena.0, "NPC world rebuilt: its packs, engine limits or pack settings changed");
     }
     drop_world(zone, arena);
     if !packs.is_empty() {
@@ -373,7 +379,10 @@ fn on_arena(zone: &mut Zone, ev: &ArenaAction) {
         ArenaActionKind::ConfChanged => sync(zone, ev.arena, false),
         ArenaActionKind::Destroy => {
             drop_world(zone, ev.arena);
-            with(zone, |n| n.packs.remove(&ev.arena));
+            with(zone, |n| {
+                n.packs.remove(&ev.arena);
+                n.keys.remove(&ev.arena);
+            });
             if let Some(r) = zone.res.get_mut::<ReservedShips>() {
                 r.0.remove(&ev.arena);
             }
