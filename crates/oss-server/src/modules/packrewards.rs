@@ -1,5 +1,5 @@
-//! Register each installed rewards.toml at startup. Each [[titles]], [[looks]],
-//! [[banners]] or [[items]] row has a local string id and a name. Looks need
+//! Register each installed rewards.toml at startup. Each `[[titles]]`, `[[looks]]`,
+//! `[[banners]]` or `[[items]]` row has a local string id and a name. Looks need
 //! a sheet number. Ships and props use the spelling from global.conf.
 //! Numeric ids stay reserved even when the owning pack is absent.
 
