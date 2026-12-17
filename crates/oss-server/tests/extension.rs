@@ -1174,6 +1174,88 @@ fn a_client_that_never_asks_for_a_required_pack_is_refused_at_the_wait() {
     );
 }
 
+#[test]
+fn only_a_required_request_extends_the_grace() {
+    for (settings, ticks) in [
+        ("", 270),
+        ("PackWaitSeconds = 0", 270),
+        ("PackAskSeconds = 1", 70),
+    ] {
+        let (dir, _) = trails_zone(false, settings, "");
+        let mut h = H::new(&dir);
+        let anchor = h.login("anchor-pilot");
+        h.go(anchor, None);
+        let p = h.login("quiet-pilot");
+        h.frame(p, caps(vec![]));
+        h.go(p, Some("needpack"));
+        if settings.is_empty() {
+            h.frame(
+                p,
+                Frame::control(Message::PackWant {
+                    sha256: sha256(&ARCHIVE[..]),
+                }),
+            );
+        }
+        h.tick(ticks);
+        assert_eq!(h.arena_name(p), None);
+        h.tick(40);
+        assert_eq!(h.arena_name(p).as_deref(), Some("0"), "{settings}");
+    }
+}
+
+#[test]
+fn asking_for_a_required_pack_already_held_does_not_extend_the_grace() {
+    for settings in ["", "PackWaitSeconds = 0"] {
+        let (dir, sha) = trails_zone(false, settings, ", example.voice-menu 1.0.0");
+        let mut h = H::new(&dir);
+        let anchor = h.login("anchor-pilot");
+        h.go(anchor, None);
+        let p = h.login("eager-pilot");
+        h.frame(
+            p,
+            caps(vec![PackEntry {
+                id: "example.trails".into(),
+                version: [1, 0, 0],
+                sha256: sha,
+            }]),
+        );
+        h.go(p, Some("needpack"));
+        for _ in 0..5 {
+            h.tick(48);
+            h.frame(p, Frame::control(Message::PackWant { sha256: sha }));
+        }
+        assert_eq!(h.arena_name(p), None);
+        h.tick(70);
+        assert_eq!(h.arena_name(p).as_deref(), Some("0"), "{settings}");
+    }
+}
+
+#[test]
+fn a_required_request_gets_the_full_download_wait() {
+    let (dir, sha) = trails_zone(
+        false,
+        "PackAskSeconds = 1\nPackWaitSeconds = 5",
+        ", example.voice-menu 1.0.0",
+    );
+    let mut h = H::new(&dir);
+    let anchor = h.login("anchor-pilot");
+    h.go(anchor, None);
+    let p = h.login("slow-pilot");
+    h.frame(p, caps(vec![]));
+    h.go(p, Some("needpack"));
+    h.frame(p, Frame::control(Message::PackWant { sha256: sha }));
+    h.tick(480);
+    assert_eq!(h.arena_name(p), None);
+    h.frame(
+        p,
+        Frame::control(Message::PackWant {
+            sha256: sha256(&ARCHIVE[..]),
+        }),
+    );
+    h.tick(20);
+    assert_eq!(h.arena_name(p).as_deref(), Some("needpack"));
+}
+
 /// A client fetching two required packs one after the other: each
 /// `PACK_WANT` restarts the wait, so it gets in though the whole fetch takes
 /// longer than the wait.
@@ -1715,6 +1797,27 @@ fn a_pack_a_rollback_took_off_the_list_is_never_announced_or_waited_for() {
     );
     h.tick(2);
     assert_eq!(list_adds(&h.packets(p)).0.len(), 0);
+}
+
+#[test]
+fn an_unavailable_required_pack_ends_the_hold() {
+    let dir = temp_zone(&base_files());
+    let mut h = H::new(&dir);
+    let anchor = h.login("anchor-pilot");
+    h.go(anchor, None);
+    let p = list_client(&mut h, "list-pilot", None);
+    let sha = install_pack(&dir, "example.escort-hud", "1.0.0");
+    oss_server::modules::arenaman::reload_config(&mut h.zone);
+    h.go(p, Some("escort"));
+    assert_eq!(h.arena_name(p), None);
+    h.frame(p, Frame::control(Message::PackWant { sha256: sha }));
+    assert!(
+        ext_frames(&h.packets(p))
+            .iter()
+            .any(|f| matches!(f.message, Message::PackUnavailable { sha256, .. } if sha256 == sha))
+    );
+    h.tick(10);
+    assert_eq!(h.arena_name(p).as_deref(), Some("0"));
 }
 
 #[test]
