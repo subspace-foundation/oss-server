@@ -643,7 +643,12 @@ fn value_of(kind: &Kind, v: &toml::Value, variants: &[Variant]) -> Option<Value>
             text_ok(s, *max, tokens).then(|| Value::Text(s.to_string()))
         }
         Kind::Int { min, max, step, .. } => match v {
-            toml::Value::Integer(i) if (min..=max).contains(&i) && (i - min) % step == 0 => {
+            // in i128, so no bounds overflow; a step below 1 reads nothing
+            toml::Value::Integer(i)
+                if (min..=max).contains(&i)
+                    && *step >= 1
+                    && (i128::from(*i) - i128::from(*min)) % i128::from(*step) == 0 =>
+            {
                 Some(Value::Int(*i))
             }
             _ => None,
@@ -1228,7 +1233,9 @@ impl Setting {
             "int" => Kind::Int {
                 min: int("min")?,
                 max: int("max")?,
-                step: int("step")?,
+                step: Some(int("step")?)
+                    .filter(|s| *s >= 1)
+                    .ok_or("look setting: \"step\" is below 1")?,
                 unit: opt_text("unit")?,
             },
             "number" => Kind::Number {
@@ -1511,6 +1518,26 @@ mod tests {
 
     fn code(setting: &str) -> &'static str {
         one(setting).unwrap_err().code
+    }
+
+    #[test]
+    fn an_int_at_the_widest_bounds_reads_without_overflow() {
+        let s = one("key = \"n\"\ntype = \"int\"\nmin = -9223372036854775808\nmax = 9223372036854775807\ndefault = 9223372036854775807\nname = \"N\"")
+            .expect("valid");
+        assert_eq!(
+            read_value(&s, &[], "9223372036854775807"),
+            Some(Value::Int(i64::MAX))
+        );
+    }
+
+    #[test]
+    fn a_stored_int_setting_with_a_step_below_1_is_refused() {
+        let s = one("key = \"n\"\ntype = \"int\"\ndefault = 0\nname = \"N\"").expect("valid");
+        let mut j = s.to_json();
+        j["step"] = json!(0);
+        assert!(Setting::of_json(&j).is_err());
+        j["step"] = json!(-1);
+        assert!(Setting::of_json(&j).is_err());
     }
 
     #[test]

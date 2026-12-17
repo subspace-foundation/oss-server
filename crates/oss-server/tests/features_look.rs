@@ -54,9 +54,9 @@ fn sign(zip: &[u8]) -> String {
 
 // ---- the bundle --------------------------------------------------------------
 
-/// The pack's look: banners `classic` and, with `neon`, `neon`; a motto; a
-/// panel size from 0.5 to 1.5.
-fn look(neon: bool) -> String {
+/// The pack's look: banners `classic` and, with `neon`, `neon`; with
+/// `motto`, a motto; a panel size from 0.5 to 1.5.
+fn look_with(neon: bool, motto: bool) -> String {
     let mut s = String::from(
         "[[variant]]\nset = \"banner\"\nid = \"classic\"\nname = \"Classic\"\ndir = \"assets/banners/classic\"\n\n",
     );
@@ -64,30 +64,42 @@ fn look(neon: bool) -> String {
         s += "[[variant]]\nset = \"banner\"\nid = \"neon\"\nname = \"Neon\"\ndir = \"assets/banners/neon\"\n\n";
     }
     s += "[[setting]]\nkey = \"banner\"\ntype = \"variant\"\nfrom = \"banner\"\nname = \"Banner\"\n\n";
-    s += "[[setting]]\nkey = \"motto\"\ntype = \"text\"\nmax = 24\ndefault = \"\"\nname = \"Motto\"\n\n";
+    if motto {
+        s += "[[setting]]\nkey = \"motto\"\ntype = \"text\"\nmax = 24\ndefault = \"\"\nname = \"Motto\"\n\n";
+    }
     s += "[[setting]]\nkey = \"panel_scale\"\ntype = \"scale\"\nmin = 0.5\nmax = 1.5\nname = \"Panel size\"\n";
     s
 }
 
 fn pack(version: &str, neon: bool) -> Vec<u8> {
+    pack_with(version, neon, true)
+}
+
+fn pack_with(version: &str, neon: bool, motto: bool) -> Vec<u8> {
     let mut files: Vec<(&str, &[u8])> = vec![("assets/banners/classic/about.txt", b"classic")];
     if neon {
         files.push(("assets/banners/neon/about.txt", b"neon"));
     }
-    pack_archive::build_archive(PACK, version, &look(neon), &files)
+    pack_archive::build_archive(PACK, version, &look_with(neon, motto), &files)
 }
 
 /// A pack-only bundle whose `[owner]` names the banner (narrowed to what
 /// the pack has), the motto and the panel size (0.75 to 1.25).
 fn bundle(version: &str, neon: bool) -> Bundle {
-    let pack = pack(version, neon);
+    bundle_with(version, neon, true)
+}
+
+/// [`bundle`], whose pack and `[owner]` have the motto only when `motto`.
+fn bundle_with(version: &str, neon: bool, motto: bool) -> Bundle {
+    let pack = pack_with(version, neon, motto);
+    let motto_owner = if motto { "\"look.motto\" = {}\n" } else { "" };
     let choices = if neon {
         "[\"classic\", \"neon\"]"
     } else {
         "[\"classic\"]"
     };
     let feature = format!(
-        "id = \"{ID}\"\nversion = \"{version}\"\nname = \"Banner run\"\nsummary = \"Run under the arena's banner.\"\nlicense = \"MIT\"\npack = {{ id = \"{PACK}\", version = \"{version}\", sha256 = \"{}\" }}\n\n[requires]\nclient_api = \">=0.15\"\n\n[owner.settings]\n\"look.banner\" = {{ choices = {choices} }}\n\"look.motto\" = {{}}\n\"look.panel_scale\" = {{ min = 0.75, max = 1.25 }}\n",
+        "id = \"{ID}\"\nversion = \"{version}\"\nname = \"Banner run\"\nsummary = \"Run under the arena's banner.\"\nlicense = \"MIT\"\npack = {{ id = \"{PACK}\", version = \"{version}\", sha256 = \"{}\" }}\n\n[requires]\nclient_api = \">=0.15\"\n\n[owner.settings]\n\"look.banner\" = {{ choices = {choices} }}\n{motto_owner}\"look.panel_scale\" = {{ min = 0.75, max = 1.25 }}\n",
         pack_archive::hex(&pack_archive::sha256(&pack)),
     );
     let pack_path = format!("pack/{PACK}-{version}.zip");
@@ -397,11 +409,15 @@ impl H {
     }
 
     fn update(&mut self, neon: bool) -> Result<store::Record, OpError> {
+        self.update_with(bundle("1.1.0", neon))
+    }
+
+    fn update_with(&mut self, bundle: Bundle) -> Result<store::Record, OpError> {
         let (s, done) = slot();
         let req = Update {
             id: ID.into(),
             version: "1.1.0".into(),
-            bundle: bundle("1.1.0", neon),
+            bundle,
             settings: BTreeMap::new(),
         };
         ops::update(&mut self.zone, Who::default(), req, done);
@@ -603,6 +619,34 @@ fn an_update_whose_pack_drops_a_variant_falls_back_and_says_so() {
             "warn",
             format!(
                 "look.banner \"neon\" does not fit {PACK} 1.1.0; using the zone's or the default."
+            ),
+        )],
+        "the feature's log says why"
+    );
+}
+
+#[test]
+fn an_update_whose_pack_drops_a_setting_drops_its_value_and_says_so() {
+    let dir = temp_zone("");
+    let mut h = H::new(&dir);
+    h.install(&[("look.banner", "neon"), ("look.motto", "Go")])
+        .expect("installed");
+    let r = h
+        .update_with(bundle_with("1.1.0", true, false))
+        .expect("updated, not refused for a key the pack no longer has");
+    assert_eq!(
+        r.settings[ARENA],
+        strings(&[("look.banner", "neon")]),
+        "the motto is dropped"
+    );
+    assert_eq!(h.look_keys(), strings(&[("look.banner", "neon")]));
+    assert_eq!(
+        oss_server::modules::features::notes(&h.zone, ID, &[ARENA.into()]),
+        [(
+            ARENA.to_string(),
+            "warn",
+            format!(
+                "look.motto \"Go\" does not fit {PACK} 1.1.0; using the zone's or the default."
             ),
         )],
         "the feature's log says why"

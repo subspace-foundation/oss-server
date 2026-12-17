@@ -1689,8 +1689,8 @@
             "id": "example.look-race",
             "version": "1.1.0",
             "url": "https://subspacefoundation.com/features/look-race-1.1.0.feature.zip",
-            "sha256": "59aabde0bb905a9db2f01baa39494596e69771db7ccfb41ee91458df31a408f3",
-            "signature": "feature-bundle-signature 1\nkey b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be\nsig 66ec8632d23c9630e6d0f0df4c3065a77287c5fb4a49dbd2adbe36f2b16c37eda747e4d53e4d20bbde021d769171863def65f1644ddb5b62586c96fd2f30fc01\n"
+            "sha256": "2bb676dc46930a5d67e18ed1975277aa317246bda84b41b8ae4bf3be8ea79176",
+            "signature": "feature-bundle-signature 1\nkey b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be\nsig 244df15f15c0c9bc82fd71d43971f7b6eed9d2c5fdfdc31bb4f587137d0464520b8db8e3847bc6616a8bad65a77572ba0d3c4deed98f6e73a02ddd5cf4895d05\n"
           }
         },
         "installed": [
@@ -1740,7 +1740,7 @@
                 "feature": {
                   "id": "example.look-race",
                   "version": "1.1.0",
-                  "sha256": "59aabde0bb905a9db2f01baa39494596e69771db7ccfb41ee91458df31a408f3",
+                  "sha256": "2bb676dc46930a5d67e18ed1975277aa317246bda84b41b8ae4bf3be8ea79176",
                   "name": "Look race",
                   "module": null,
                   "pack": {
@@ -1881,7 +1881,7 @@
               {
                 "id": "example.look-race",
                 "version": "1.1.0",
-                "sha256": "59aabde0bb905a9db2f01baa39494596e69771db7ccfb41ee91458df31a408f3",
+                "sha256": "2bb676dc46930a5d67e18ed1975277aa317246bda84b41b8ae4bf3be8ea79176",
                 "name": "Look race",
                 "module": null,
                 "pack": {
@@ -2015,7 +2015,7 @@
                 "id": "example.look-race",
                 "from": "1.0.0",
                 "to": "1.1.0",
-                "sha256": "59aabde0bb905a9db2f01baa39494596e69771db7ccfb41ee91458df31a408f3",
+                "sha256": "2bb676dc46930a5d67e18ed1975277aa317246bda84b41b8ae4bf3be8ea79176",
                 "result": "done"
               }
             ],

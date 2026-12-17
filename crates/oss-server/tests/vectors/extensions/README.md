@@ -226,3 +226,6 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `oss_server::modules::{packsettings, features}`.
   `tests/packsettings_zone_keys.rs`, `tests/features_vectors.rs` and
   `tests/zonelink_features_vectors.rs` run them and check the case counts.
+  `zone-link/look.json` and `look-race-1.1.0.feature.zip` were copied again
+  at commit `f65733dafb878c9d5b4fc915c6f2342ac76c6d4d`, whose rebuilt 1.1.0
+  bundle narrows `[owner]` to the variants its pack has.

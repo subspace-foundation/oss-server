@@ -1268,6 +1268,37 @@ pub fn update(
                             notes.borrow_mut().push((a, note));
                         }
                     }
+                    // zone-link 0.18.0: a look setting the new pack no
+                    // longer declares is dropped too, as a value it doesn't
+                    // read
+                    let gone: Vec<(String, String)> = m
+                        .settings
+                        .iter()
+                        .filter(|(sk, _)| {
+                            bundle::look_key(sk).is_some()
+                                && !choices.keys().any(|k| k.eq_ignore_ascii_case(sk))
+                        })
+                        .map(|(sk, v)| (sk.clone(), v.clone()))
+                        .collect();
+                    for (sk, v) in gone {
+                        m.settings.remove(&sk);
+                        m.dropped.push(sk.clone());
+                        let (pid, pver) = pack.clone().unwrap_or_default();
+                        let mut covered = if t == "zone" {
+                            arenas_of(zone, &p, &Scope::Zone)
+                        } else {
+                            vec![t.clone()]
+                        };
+                        covered.sort();
+                        for a in covered {
+                            notes.borrow_mut().push((
+                                a,
+                                format!(
+                                    "{sk} \"{v}\" does not fit {pid} {pver}; using the zone's or the default."
+                                ),
+                            ));
+                        }
+                    }
                     let mut s = m.settings.clone();
                     apply_changes(&mut s, &req.settings);
                     migrated.borrow_mut().insert(t.clone(), m);
@@ -3050,13 +3081,14 @@ fn apply(zone: &mut Zone, p: Paths, mut tx: Tx, plan: Plan, finish: Done<()>) {
                 .filter(|a| !a.exists()),
             stores: store_files(zone, writes.iter().map(|(path, _)| path.clone())),
         };
-        Ok::<_, std::io::Error>((writes, journal))
+        let looks = look_writes(zone, &p, &plan.records, &old, &writes);
+        Ok::<_, std::io::Error>((writes, journal, looks))
     })();
-    let (writes, journal) = match prepared {
+    let (writes, journal, looks) = match prepared {
         Ok(v) => v,
         Err(e) => return fail(zone, &p, &tx, OpError::internal(STAGE, e), finish),
     };
-    tx.looks = look_writes(&p, &plan.records, &writes);
+    tx.looks = looks;
     if let Err(e) = store::write_journal(&p, &journal) {
         return fail(
             zone,
@@ -3242,52 +3274,53 @@ fn finish_pending(zone: &mut Zone, pending: Pending, result: Result<(), OpError>
 }
 
 /// The `look.` keys each store write changes, by the arena base name and
-/// pack the store is for: the stores the records' packs have under the
-/// zone's arena folders.
+/// pack the store is for: the arenas and packs [`store_writes`] writes for,
+/// before the op and after it.
 fn look_writes(
+    zone: &Zone,
     p: &Paths,
     records: &Records,
+    old: &Records,
     writes: &[(PathBuf, Option<Vec<u8>>)],
 ) -> Vec<(String, String, Vec<String>)> {
-    let packs: BTreeSet<&str> = records
-        .values()
+    let Some(dir) = packsettings::store_dir(zone) else {
+        return Vec::new();
+    };
+    let all = || records.values().chain(old.values());
+    let packs: BTreeSet<&str> = all()
         .filter_map(|r| r.pack.as_ref().map(|pk| pk.id.as_str()))
         .collect();
+    let mut names: BTreeSet<String> = conf_arenas(p).into_iter().collect();
+    names.extend(zone.arenas.iter().map(|a| a.name.clone()));
+    names.extend(all().flat_map(|r| r.arenas.iter().cloned()));
+    let bases: BTreeSet<String> = names.iter().map(|n| crate::arena::basename(n)).collect();
+    let looks = |b: Option<&[u8]>| -> BTreeMap<String, Vec<u8>> {
+        b.and_then(packsettings::decode_file)
+            .map(|s| s.entries)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(k, _)| k.starts_with(packsettings::LOOK_PREFIX))
+            .collect()
+    };
     let mut out = Vec::new();
-    for (path, bytes) in writes {
-        let Some(dir) = path.parent().and_then(|d| d.parent()) else {
-            continue;
-        };
-        let looks = |b: Option<&[u8]>| -> BTreeMap<String, Vec<u8>> {
-            b.and_then(packsettings::decode_file)
-                .map(|s| s.entries)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|(k, _)| k.starts_with(packsettings::LOOK_PREFIX))
-                .collect()
-        };
+    for base in &bases {
         for pack in &packs {
-            for base in conf_arenas(p)
-                .iter()
-                .map(|n| crate::arena::basename(n))
+            let path = packsettings::settings_path(&dir, base, pack);
+            let Some((_, bytes)) = writes.iter().find(|(w, _)| *w == path) else {
+                continue;
+            };
+            let old = std::fs::read(&path).ok();
+            let (was, now) = (looks(old.as_deref()), looks(bytes.as_deref()));
+            let changed: Vec<String> = was
+                .keys()
+                .chain(now.keys())
+                .filter(|k| was.get(*k) != now.get(*k))
+                .cloned()
                 .collect::<BTreeSet<_>>()
-            {
-                if &packsettings::settings_path(dir, &base, pack) != path {
-                    continue;
-                }
-                let old = std::fs::read(path).ok();
-                let (was, now) = (looks(old.as_deref()), looks(bytes.as_deref()));
-                let changed: Vec<String> = was
-                    .keys()
-                    .chain(now.keys())
-                    .filter(|k| was.get(*k) != now.get(*k))
-                    .cloned()
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .collect();
-                if !changed.is_empty() {
-                    out.push((base, (*pack).to_string(), changed));
-                }
+                .into_iter()
+                .collect();
+            if !changed.is_empty() {
+                out.push((base.clone(), (*pack).to_string(), changed));
             }
         }
     }
