@@ -631,9 +631,12 @@ pub fn grant_max_datagram(offered: Option<u16>, ceiling: u16) -> Option<u16> {
 struct PackHold {
     /// The arena whose entry is held.
     arena: ArenaId,
-    /// When the hold started, or when the download wait last restarted.
+    /// When the hold began. It is never updated: a restart is recorded in
+    /// `asked`, and the wait is measured from that or from here.
     since: Ticks,
-    /// When it last asked with `PACK_WANT` for a missing required pack.
+    /// When the wait last restarted: set by the first `PACK_WANT` for a
+    /// required pack the server hasn't sent and the client doesn't hold. A
+    /// repeat request for the same pack leaves it unchanged.
     asked: Option<Ticks>,
     /// A required pack it asked for can't be sent, so the hold ends.
     unavailable: bool,
