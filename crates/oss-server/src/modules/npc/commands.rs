@@ -14,8 +14,9 @@
 //!   player's progress in a pack (the `rpg` module's records): its
 //!   zone-wide records with its standing, or the sender's arena group's.
 //!   Without a scope, the one the pack keeps in the sender's arena. Without
-//!   `confirm` it says what it would clear and changes nothing; with it, it
-//!   clears, and the reset is logged with who asked;
+//!   `confirm` it says what it would clear and changes nothing; `confirm`
+//!   needs the scope named, and then it clears, and the reset is logged
+//!   with who asked;
 //! - `?npcstatus`: the zone's NPCs against the limits, and its spawn queue.
 //!
 //! An NPC is named by its index, as `?npc list` shows it.
@@ -45,7 +46,7 @@ fn queue_help() -> String {
 
 static NPC_HELP: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "Module: npc\nTargets: none\nArgs: list | status <n> | spawn <id> [<x> <y>] [key=value ...] [queue] | reset <n> | kill <n> | despawn <n> | resetprogress <pack> [zone|arena] [confirm]\nManages the arena's NPCs. Needs the managenpcs capability.\n{}\nresetprogress clears every player's progress in a pack: without confirm it only says what it would clear.\n",
+        "Module: npc\nTargets: none\nArgs: list | status <n> | spawn <id> [<x> <y>] [key=value ...] [queue] | reset <n> | kill <n> | despawn <n> | resetprogress <pack> [zone|arena] [confirm]\nManages the arena's NPCs. Needs the managenpcs capability.\n{}\nresetprogress clears every player's progress in a pack: without confirm it only says what it would clear; confirm needs zone or arena named.\n",
         queue_help()
     )
 });
@@ -156,18 +157,22 @@ fn reset_progress(zone: &mut Zone, p: PlayerId, arena: ArenaId, rest: &[&str]) {
     };
     let confirm = match more {
         [] => false,
-        [w] if w.eq_ignore_ascii_case("confirm") => true,
+        [w] if w.eq_ignore_ascii_case("confirm") && which.is_some() => true,
         _ => {
             say(zone, p, RESET_USAGE);
             return;
         }
     };
-    let Some(key) = rpg::reset_key(zone, arena, pack, which) else {
+    if !rpg::loaded(zone) {
         say(
             zone,
             p,
             "Progress isn't kept here: the rpg module isn't loaded.",
         );
+        return;
+    }
+    let Some(key) = rpg::reset_key(zone, arena, pack, which) else {
+        say(zone, p, "This arena has no group to reset.");
         return;
     };
     let scope = if key.scope == store::ZONE {
@@ -189,7 +194,8 @@ fn reset_progress(zone: &mut Zone, p: PlayerId, arena: ArenaId, rest: &[&str]) {
             zone,
             p,
             &format!(
-                "This clears {n} players' progress in {pack} {scope}. To go ahead: ?npc resetprogress {pack} {word} confirm"
+                "This clears {} progress in {pack} {scope}. To go ahead: ?npc resetprogress {pack} {word} confirm",
+                whose(n)
             ),
         );
         return;
@@ -211,8 +217,20 @@ fn reset_progress(zone: &mut Zone, p: PlayerId, arena: ArenaId, rest: &[&str]) {
     say(
         zone,
         p,
-        &format!("Cleared {n} players' progress in {pack} {scope}."),
+        &format!(
+            "Cleared {} progress in {pack} {scope}.",
+            whose(i64::try_from(n).unwrap_or(i64::MAX))
+        ),
     );
+}
+
+/// "1 player's", "2 players'".
+fn whose(n: i64) -> String {
+    if n == 1 {
+        "1 player's".to_owned()
+    } else {
+        format!("{n} players'")
+    }
 }
 
 fn on_npc(zone: &mut Zone, p: PlayerId, arena: ArenaId, sub: &str, n: usize) {

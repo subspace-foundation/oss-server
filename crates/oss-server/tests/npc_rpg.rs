@@ -1433,7 +1433,7 @@ fn staff_reset_a_pack_s_progress_after_a_confirm() {
     assert_eq!(
         said,
         vec![
-            "This clears 1 players' progress in dock.npcs zone-wide. \
+            "This clears 1 player's progress in dock.npcs zone-wide. \
              To go ahead: ?npc resetprogress dock.npcs zone confirm"
                 .to_owned()
         ]
@@ -1443,7 +1443,7 @@ fn staff_reset_a_pack_s_progress_after_a_confirm() {
     let said = h.npc_cmd(staff, "resetprogress dock.npcs zone confirm");
     assert_eq!(
         said,
-        vec!["Cleared 1 players' progress in dock.npcs zone-wide.".to_owned()]
+        vec!["Cleared 1 player's progress in dock.npcs zone-wide.".to_owned()]
     );
     assert_eq!(h.records(), 0);
     assert!(h.prog().flags(&h.zone, p, "dock.npcs").is_empty());
@@ -1483,7 +1483,7 @@ fn an_arena_reset_clears_only_that_arena_group() {
     assert_eq!(
         said,
         vec![
-            "This clears 1 players' progress in dock.npcs for arena:turf. \
+            "This clears 1 player's progress in dock.npcs for arena:turf. \
              To go ahead: ?npc resetprogress dock.npcs arena confirm"
                 .to_owned()
         ]
@@ -1539,14 +1539,24 @@ fn bell_zone(settings: &str) -> H {
     H::open(dir)
 }
 
-/// How often the bell rang for `p` in ten seconds, and its health.
-fn bell(settings: &str) -> (usize, i64) {
+/// The ticks between the bell's rings for `p` over ten seconds, and its
+/// health.
+fn bell(settings: &str) -> (Vec<u64>, i64) {
     let mut h = bell_zone(settings);
     let p = h.join("lamp-pilot", false, "bell1");
     h.tick(200);
     h.got(p);
-    h.tick(1000);
-    let rang = h.chats(p).iter().filter(|l| l.ends_with("Ring!")).count();
+    let mut at = Vec::new();
+    for t in 0..1000 {
+        h.tick(1);
+        at.extend(
+            h.chats(p)
+                .iter()
+                .filter(|l| l.ends_with("Ring!"))
+                .map(|_| t),
+        );
+    }
+    let gaps = at.windows(2).map(|w| w[1] - w[0]).collect();
     let n = h.npcs(p, "bell")[0];
     let a = h.arena_of(p);
     let hp = npc::with(&h.zone, |w| {
@@ -1560,25 +1570,24 @@ fn bell(settings: &str) -> (usize, i64) {
     })
     .flatten()
     .expect("the bell's health");
-    (rang, hp)
+    (gaps, hp)
 }
 
 #[test]
 fn the_standard_settings_change_health_and_rate_as_the_table_says() {
     // Difficulty: health x0.6, 1, 1.4 or 2, and rate x0.8, 1, 1.15 or 1.3:
-    // a ring every 1.25, 1, 0.87 or 0.77 seconds
-    let normal = bell("");
-    assert_eq!(normal.1, 100);
-    assert!((9..=10).contains(&normal.0), "{normal:?}");
-    let story = bell("Difficulty = story\n");
-    assert_eq!(story.1, 60);
-    assert!((7..=8).contains(&story.0), "{story:?}");
-    let hard = bell("Difficulty = hard\n");
-    assert_eq!(hard.1, 140);
-    assert!((11..=12).contains(&hard.0), "{hard:?}");
-    let heroic = bell("Difficulty = heroic\n");
-    assert_eq!(heroic.1, 200);
-    assert!((12..=13).contains(&heroic.0), "{heroic:?}");
+    // the 1-second cooldown divided by the rate, in whole ticks
+    for (settings, hp, gap) in [
+        ("", 100, 100),
+        ("Difficulty = story\n", 60, 125),
+        ("Difficulty = hard\n", 140, 86),
+        ("Difficulty = heroic\n", 200, 76),
+    ] {
+        let (gaps, max) = bell(settings);
+        assert_eq!(max, hp, "{settings}");
+        assert!(gaps.len() >= 7, "{settings}: {gaps:?}");
+        assert!(gaps.iter().all(|g| *g == gap), "{settings}: {gaps:?}");
+    }
     // HpScale multiplies on top
     assert_eq!(bell("Difficulty = hard\nHpScale = 2.5\n").1, 350);
 }
@@ -1630,4 +1639,25 @@ fn personal_rolls_are_the_same_for_the_same_seed() {
     // each player rolls for themselves
     assert!(first.chunks(2).any(|c| c[0] != c[1]), "{first:?}");
     assert_eq!(rolls(), first);
+}
+
+#[test]
+fn a_reset_confirms_only_with_its_scope_named() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("lamp-pilot", true, "rpg1");
+    let staff = h.join("harbour-master", false, "rpg1");
+    h.kill(p, "drone");
+    for args in [
+        "resetprogress dock.npcs confirm",
+        "resetprogress dock.npcs zone confirm now",
+        "resetprogress",
+    ] {
+        let said = h.npc_cmd(staff, args);
+        assert_eq!(
+            said,
+            vec!["Usage: ?npc resetprogress <pack> [zone|arena] [confirm]".to_owned()],
+            "{args}"
+        );
+    }
+    assert_eq!(h.records(), 1);
 }

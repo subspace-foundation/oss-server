@@ -683,6 +683,11 @@ pub enum ResetScope {
     Arena,
 }
 
+/// Whether the layer is loaded.
+pub fn loaded(zone: &Zone) -> bool {
+    zone.res.get::<Rpg>().is_some()
+}
+
 /// The records `?npc resetprogress` clears for `pack` from `arena`: the
 /// zone's, or `arena`'s group's; by default, where the pack keeps progress
 /// in that arena, as a player there keeps their flags. `None`
@@ -731,7 +736,8 @@ pub fn progress_count(zone: &Zone, key: &Key) -> Option<i64> {
 /// Clears every player's progress at `key`, and returns how many records
 /// went. Players held in memory lose the record too, and those in an arena
 /// whose track it is are shown where they now stand; for the zone's
-/// records, the standing the session held for the pack goes as well.
+/// records, the standing and quests the session held for the pack go as
+/// well.
 /// `None`, clearing nothing, without the layer or its database, or when
 /// the database refuses.
 pub fn reset_progress(zone: &mut Zone, key: &Key) -> Option<usize> {
@@ -752,7 +758,7 @@ pub fn reset_progress(zone: &mut Zone, key: &Key) -> Option<usize> {
         n
     };
     if key.scope == ZONE {
-        dialogue::forget_standing(zone, &key.pack);
+        dialogue::forget_session(zone, &key.pack);
     }
     let players: Vec<PlayerId> = zone
         .players

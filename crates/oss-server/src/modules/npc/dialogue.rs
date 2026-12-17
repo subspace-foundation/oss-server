@@ -284,14 +284,11 @@ fn talks(zone: &mut Zone) -> &mut Talks {
     zone.res.get_or_default::<Talks>()
 }
 
-/// Drops the standings held for the session in `pack`, for every player:
-/// its progress was reset.
-pub(super) fn forget_standing(zone: &mut Zone, pack: &str) {
-    let prefix = format!("{pack}/");
-    for ((_, p), g) in &mut talks(zone).given {
-        if p == pack {
-            g.standing.retain(|k, _| !k.starts_with(&prefix));
-        }
+/// Drops what the session held for `pack` (standing and quests), for
+/// every player: its progress was reset.
+pub(super) fn forget_session(zone: &mut Zone, pack: &str) {
+    if let Some(t) = zone.res.get_mut::<Talks>() {
+        t.given.retain(|(_, p), _| p != pack);
     }
 }
 
