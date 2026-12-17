@@ -6,7 +6,7 @@
 //!   position by default, in pixels; "full" at `MaxPerArena` or
 //!   `MaxPerZone` (a staff spawn may take the boss reserve's places), or
 //!   with `queue`, waits for room only while fewer than 64 staff spawns
-//!   are queued in the zone. Otherwise answers "full; queue is full";
+//!   are queued in the zone. Otherwise answers "full; queue is full (64 waiting).";
 //! - `?npc reset <n>`: resets its encounter, as on a wipe;
 //! - `?npc kill <n>`: kills it, with no rewards;
 //! - `?npc despawn <n>`: removes it without a death;
@@ -31,7 +31,7 @@ use super::{CAP_MANAGE, players};
 
 fn queue_help() -> String {
     format!(
-        "queue waits for room only while fewer than {MAX_STAFF_QUEUED} staff spawns are queued in the zone. Otherwise it answers 'full; queue is full'."
+        "queue waits for room only while fewer than {MAX_STAFF_QUEUED} staff spawns are queued in the zone. Otherwise it answers 'full; queue is full ({MAX_STAFF_QUEUED} waiting).'."
     )
 }
 
