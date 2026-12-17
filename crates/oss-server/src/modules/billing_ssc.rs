@@ -544,10 +544,19 @@ fn drop_connection(zone: &mut Zone, new_state: LinkState) {
 
 // ---- authentication ---------------------------------------------------------
 
+// Cutting a cleaned name can leave a space at the end again.
+fn limited_name(name: &str, limit: usize) -> String {
+    let mut name: String = name.chars().take(limit).collect();
+    if name.ends_with(' ') {
+        name.pop();
+    }
+    name
+}
+
 fn not_found(name: &str) -> AuthData {
     let n = format!("^{name}");
     let mut ad = AuthData::ok(&n);
-    ad.send_name = n.chars().take(19).collect();
+    ad.send_name = limited_name(&n, 19);
     ad
 }
 
@@ -560,7 +569,7 @@ fn cache_done(zone: &mut Zone, p: PlayerId, result: CacheResult) {
         CacheResult::Match => {
             let mut ad = AuthData::ok(&login.name);
             // shown as 19, as the biller's own answer is below
-            ad.send_name = login.name.chars().take(19).collect();
+            ad.send_name = limited_name(&login.name, 19);
             ad.authenticated = true;
             ad
         }
@@ -1064,17 +1073,6 @@ fn player_for(zone: &Zone, connection_id: u32) -> Option<PlayerId> {
     zone.players.get(id).map(|_| id)
 }
 
-/// The biller's name for an account, with spaces as a login name has them
-/// (`core`'s cleaning): none at either end and no runs. Otherwise a biller
-/// that answers `Nova ` brings back a player who looks like `Nova` and is
-/// not. Everything else in the name is the biller's to decide.
-fn spaces_cleaned(name: &str) -> String {
-    name.split(' ')
-        .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 fn process_user_login(zone: &mut Zone, data: &[u8], pkt: BillerLogin) {
     if data.len() < 178 {
         tracing::warn!(target: "billing_ssc", len = data.len(), "invalid login packet");
@@ -1111,15 +1109,17 @@ fn process_user_login(zone: &mut Zone, data: &[u8], pkt: BillerLogin) {
             bd.billing_id = pkt.user_id;
             bd.saved_score = PlayerScore::default();
         }
-        let name = match spaces_cleaned(&latin1(pkt.name.as_bytes())) {
-            n if n.is_empty() => login.name.clone(),
-            n => n,
+        let cleaned = super::core::clean_name(pkt.name.as_bytes());
+        let name = if cleaned.is_empty() {
+            login.name.clone()
+        } else {
+            limited_name(&latin1(&cleaned), super::core::MAX_NAME)
         };
         let ad = AuthData {
             code: auth_code::OK,
             demo_data: pkt.result == login_result::ASK_DEMOGRAPHICS,
             authenticated: true,
-            send_name: name.chars().take(19).collect(),
+            send_name: limited_name(&name, 19),
             name,
             squad: latin1(pkt.squad.as_bytes()),
             custom_text: String::new(),
