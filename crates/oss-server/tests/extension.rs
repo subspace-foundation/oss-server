@@ -1443,12 +1443,21 @@ fn a_required_pack_needing_a_newer_api_or_protocol_sends_the_player_elsewhere() 
     }
 }
 
+/// A `PACK_WANT` for a pack the client's CAPS versions rule out gets
+/// `PACK_UNAVAILABLE` reason 2 (refused) and not the pack (pack-format
+/// 0.10.0, Compatibility gates), so the client still gets an answer.
 #[test]
-fn pack_want_does_not_send_an_incompatible_pack() {
+fn pack_want_for_an_incompatible_pack_is_refused_not_sent() {
     for (api, protocol) in [(3, 1), (2, 2)] {
-        let (_dir, mut h, p, sha256) = incompatible_pack(api, protocol);
-        h.frame(p, Frame::control(Message::PackWant { sha256 }));
-        assert!(ext_frames(&h.packets(p)).is_empty());
+        let (_dir, mut h, p, sha) = incompatible_pack(api, protocol);
+        h.frame(p, Frame::control(Message::PackWant { sha256: sha }));
+        let frames = ext_frames(&h.packets(p));
+        assert_eq!(frames.len(), 1, "one answer, no pack: {frames:?}");
+        assert!(
+            matches!(frames[0].message, Message::PackUnavailable { sha256, reason: 2 } if sha256 == sha),
+            "refused: {:?}",
+            frames[0].message
+        );
     }
 }
 
