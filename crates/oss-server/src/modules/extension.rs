@@ -47,9 +47,9 @@
 //! held doesn't count. A shorter nonzero `Extensions:PackWaitSeconds` caps
 //! this grace. Each new request for a missing required pack restarts the
 //! download wait (default 30 seconds, unlimited at 0). A refused player is told why
-//! and sent to the first running arena that requires no packs. If
-//! there is none, they are told so and disconnected, as pack-format 0.8.0
-//! says: no message refuses arena entry, so a client kept connected outside
+//! and sent to the first running arena they can enter. If there is none,
+//! they are told so and disconnected, as pack-format 0.8.0 says: the protocol
+//! has no message that refuses arena entry, so a client kept connected outside
 //! any arena would wait on its loading screen for an arena that never comes.
 //! Arenas with an empty `Required` list admit everyone, and a client
 //! that never sent `CAPS` is never sent an extension frame.
