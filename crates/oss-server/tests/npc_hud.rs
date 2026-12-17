@@ -1,0 +1,677 @@
+//! NPCs on the game HUD (`oss_server::modules::npc::hud`): a boss's unit
+//! follows its health, phase and enrage clock; its phase banners show; hits
+//! go to the shooter and telegraphs to the players near; the unit goes when
+//! the NPC dies, is despawned, or its world is dropped; `?npc status` shows
+//! the encounter's state; and a classic client is sent none of it. Every
+//! name, pack and map here is invented for the test.
+
+use std::path::PathBuf;
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use oss_proto::Packet;
+use oss_proto::c2s::{self, GoArena, Login};
+use oss_proto::common::chat_type;
+use oss_proto::ext::{self, Capabilities, Caps, Frame, Message as ExtMessage, PackEntry, Via};
+use oss_proto::position::C2SPosition;
+use oss_proto::s2c::{self, ChatBody, S2CChat};
+use oss_proto::wire::FixedStr;
+
+use oss_server::arena::ArenaId;
+use oss_server::lua::hud::{
+    self, Attitude, Hit, HitKind, Message, Shape, Style, Telegraph, Unit, UnitMarker, unit_flags,
+};
+use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::core as core_mod;
+use oss_server::modules::npc::{self, world};
+use oss_server::modules::pack_archive;
+use oss_server::net::Loopback;
+use oss_server::player::{ClientKind, PlayerId};
+use oss_server::runtime::ServerBuilder;
+use oss_server::time::Ticks;
+use oss_server::zone::Zone;
+
+/// A boss with an encounter on the yard, two phases split at half health,
+/// a weak point, an enrage clock, and a slam it telegraphs and calls out.
+const COLOSSUS: &str = r#"format = 1
+id = "colossus"
+name = "Iron Colossus"
+title = "Breaker of Hulls"
+level = 30
+attitude = "hostile"
+prominence = 4
+elite = true
+[stats]
+hp = 10000
+ship = 4
+radius = 30
+[behaviour]
+initial = "i"
+aggro_radius = 0
+states = [ { id = "i", kind = "idle" } ]
+[encounter]
+trigger = "yard"
+reset_after = 2
+[enrage]
+soft_at = 60
+hard_at = 120
+[[part]]
+id = "core"
+offset = [0, -40]
+radius = 8
+mult = 2.0
+[[phase]]
+id = "one"
+banner = "The colossus stirs"
+until_hp = 0.5
+skills = ["slam"]
+[[phase]]
+id = "two"
+banner = "The colossus breaks loose"
+skills = ["slam"]
+[[skill]]
+id = "slam"
+cooldown_ms = 3000
+steps = [
+  { at_ms = 0, do = "telegraph", shape = "circle", size = 200, ms = 500 },
+  { at_ms = 0, do = "say", text = "Brace!", to = "banner" },
+]
+"#;
+
+/// A quiet trader: no fight, no phases, a shop marker.
+const TRADER: &str = r#"format = 1
+id = "trader"
+name = "Trader Oll"
+level = 3
+attitude = "friendly"
+prominence = 2
+marker = "shop"
+[stats]
+hp = 400
+ship = 2
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+"#;
+
+const PLACES: &str = "[circle]\nyard = { x = 8192, y = 8192, r = 500 }\n";
+
+const GROUPS: &str = "[default]\ncmd_npc = 1\nmanagenpcs\n";
+
+const HUD_PACK: &str = "example.npc-hud";
+
+static HUD_ARCHIVE: LazyLock<Vec<u8>> =
+    LazyLock::new(|| pack_archive::build_archive(HUD_PACK, "1.0.0", "game_hud = \"0.3.0\"", &[]));
+
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+fn sha256(data: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    sha2::Sha256::digest(data).into()
+}
+
+/// A zone whose public arena has the NPC pack and the spawn lines `spawns`.
+fn zone(spawns: &str) -> TempDir {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let n = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("oss-npc-hud-{}-{nanos}-{n}", std::process::id()));
+    std::fs::create_dir(&dir).expect("a directory of this name already exists");
+    let owned = TempDir(dir);
+    let global = format!(
+        "[Chat]\nMessageReliable = 1\nFloodLimit = 0\n[Packs]\nOptional = {HUD_PACK} 1.0.0\n"
+    );
+    let arena = format!("[General]\nMap = yard.lvl\n[Npc]\nPacks = packs/yard.npcs\n{spawns}");
+    let files: Vec<(String, Vec<u8>)> = vec![
+        ("conf/global.conf".into(), global.into_bytes()),
+        (
+            "conf/passwd.conf".into(),
+            b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n".to_vec(),
+        ),
+        ("conf/groupdef.conf".into(), GROUPS.as_bytes().to_vec()),
+        ("conf/staff.conf".into(), Vec::new()),
+        ("arenas/(default)/arena.conf".into(), arena.into_bytes()),
+        (
+            "maps/yard.lvl".into(),
+            oss_formats::Level::default().to_bytes(),
+        ),
+        (format!("packs/{HUD_PACK}-1.0.0.zip"), HUD_ARCHIVE.clone()),
+        (
+            "packs/yard.npcs/server/places.toml".into(),
+            PLACES.as_bytes().to_vec(),
+        ),
+        (
+            "packs/yard.npcs/server/npcs/colossus.npc.toml".into(),
+            COLOSSUS.as_bytes().to_vec(),
+        ),
+        (
+            "packs/yard.npcs/server/npcs/trader.npc.toml".into(),
+            TRADER.as_bytes().to_vec(),
+        ),
+    ];
+    for (path, data) in files {
+        let p = owned.0.join(path);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, data).expect("write");
+    }
+    owned
+}
+
+/// What a player was sent of the HUD's NPC messages, and their chat.
+#[derive(Debug, Default)]
+struct Seen {
+    units: Vec<(u16, Option<Unit>)>,
+    hits: Vec<Hit>,
+    telegraphs: Vec<(u8, Option<Telegraph>)>,
+    banners: Vec<(Style, String)>,
+    chat: Vec<String>,
+}
+
+impl Seen {
+    /// The last state of unit `id` sent, `None` if it was removed.
+    fn unit(&self, id: u16) -> Option<&Unit> {
+        self.units
+            .iter()
+            .rev()
+            .find(|(u, _)| *u == id)
+            .and_then(|(_, x)| x.as_ref())
+    }
+
+    fn removed(&self, id: u16) -> bool {
+        self.units.iter().any(|(u, x)| *u == id && x.is_none())
+    }
+
+    fn banner(&self, text: &str) -> Option<Style> {
+        self.banners
+            .iter()
+            .find(|(_, t)| t == text)
+            .map(|(s, _)| *s)
+    }
+
+    /// True when nothing of the 0.3.0 HUD came.
+    fn no_hud(&self) -> bool {
+        self.units.is_empty()
+            && self.hits.is_empty()
+            && self.telegraphs.is_empty()
+            && self.banners.is_empty()
+    }
+}
+
+struct H {
+    zone: Zone,
+    lo: Loopback,
+    t: u64,
+    _dir: TempDir,
+}
+
+impl H {
+    fn new(spawns: &str) -> Self {
+        let dir = zone(spawns);
+        let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
+        modules.extend(["extension", "lua", "shipvisual", "fake", "npc"]);
+        let zone = ServerBuilder::new(&dir.0)
+            .modules(modules)
+            .build_zone()
+            .expect("zone");
+        let mut h = Self {
+            zone,
+            lo: Loopback::default(),
+            t: 0,
+            _dir: dir,
+        };
+        h.tick(2);
+        h
+    }
+
+    fn tick(&mut self, n: u64) {
+        for _ in 0..n {
+            self.t += 1;
+            self.zone.set_now(Ticks(self.t));
+            oss_server::timers::run_due(&mut self.zone);
+            self.lo.collect(&mut self.zone);
+        }
+    }
+
+    fn send(&mut self, p: PlayerId, data: &[u8]) {
+        self.zone.handle_packet(p, data);
+        self.lo.collect(&mut self.zone);
+    }
+
+    fn arena(&self) -> ArenaId {
+        self.zone.arenas.ids().into_iter().next().expect("an arena")
+    }
+
+    /// Logs in (with the HUD pack when `granted`), enters the public arena
+    /// in a ship and flies to (`x`, `y`).
+    fn join(&mut self, name: &str, granted: bool, (x, y): (i16, i16)) -> PlayerId {
+        let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
+        let mut buf = Vec::new();
+        Login {
+            kind: c2s::kind::LOGIN,
+            flags: 0,
+            name: FixedStr::new(name.as_bytes()),
+            password: FixedStr::new(b"x"),
+            machine_id: 1,
+            connect_type: 4,
+            timezone_bias: 0,
+            unknown1: 0,
+            client_version: 134,
+            field444: 444,
+            bound_ip: 0,
+            permission_id: 1,
+            server_ip: 0,
+            bound_port: 0,
+            redirect_id: 0,
+            using_proxy: 0,
+            unused: 0,
+            cont_id: None,
+        }
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(10);
+        if granted {
+            let f = Frame::control(ExtMessage::Caps(Caps {
+                ext_protocol: 1,
+                api_version: 1,
+                caps: Capabilities::default(),
+                packs: vec![PackEntry {
+                    id: HUD_PACK.into(),
+                    version: [1, 0, 0],
+                    sha256: sha256(&HUD_ARCHIVE),
+                }],
+            }));
+            self.send(p, &f.encode(Via::DATAGRAM).expect("encode"));
+            self.tick(2);
+        }
+        let mut buf = Vec::new();
+        GoArena {
+            ship: 0,
+            x_res: 1024,
+            y_res: 768,
+            arena_type: -1,
+            arena: FixedStr::new(b""),
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(20);
+        self.move_to(p, x, y);
+        self.tick(2);
+        if granted {
+            assert!(
+                hud::npc_pack(&self.zone, p).is_some(),
+                "{name} holds the HUD"
+            );
+        }
+        p
+    }
+
+    fn move_to(&mut self, p: PlayerId, x: i16, y: i16) {
+        let mut buf = Vec::new();
+        C2SPosition {
+            x,
+            y,
+            time: self.t as u32,
+            energy: 1000,
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.send(p, &buf);
+    }
+
+    /// Ticks `n` times with each of `held` kept where it is, so the world
+    /// keeps them alive and present.
+    fn run(&mut self, held: &[(PlayerId, (i16, i16))], n: u64) {
+        for i in 0..n {
+            if i % 10 == 0 {
+                for &(p, (x, y)) in held {
+                    self.move_to(p, x, y);
+                }
+            }
+            self.tick(1);
+        }
+    }
+
+    /// What `p` was sent since the last call.
+    fn seen(&mut self, p: PlayerId) -> Seen {
+        let mut s = Seen::default();
+        for (d, _) in self.lo.take(p) {
+            match d.first() {
+                Some(&s2c::kind::CHAT) => {
+                    let c = S2CChat::decode(&d).expect("chat").0;
+                    s.chat.push(String::from_utf8_lossy(&c.text).into_owned());
+                }
+                Some(&ext::TYPE) => {
+                    let Ok(f) = Frame::decode(&d, Via::DATAGRAM) else {
+                        continue;
+                    };
+                    let ExtMessage::Data(b) = f.message else {
+                        continue;
+                    };
+                    match hud::decode(&b) {
+                        Ok(Message::Unit { id, unit }) => s.units.push((id, unit)),
+                        Ok(Message::Hit(h)) => s.hits.push(h),
+                        Ok(Message::Telegraph { id, telegraph }) => {
+                            s.telegraphs.push((id, telegraph));
+                        }
+                        Ok(Message::Banner { style, text, .. }) => {
+                            s.banners
+                                .push((style, String::from_utf8_lossy(&text).into_owned()));
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        s
+    }
+
+    /// A shot of `p`'s landing on NPC `n` (on `part`), as the weapon tap
+    /// reports it.
+    fn hit(&mut self, n: usize, p: PlayerId, part: Option<&str>, damage: i64) {
+        let a = self.arena();
+        npc::with(&self.zone, |w| {
+            w.arenas.get_mut(&a).expect("a world").world.hit(
+                n,
+                i64::from(p.0),
+                part,
+                "bullet",
+                damage,
+            )
+        })
+        .expect("loaded");
+    }
+
+    fn command(&mut self, p: PlayerId, text: &str) -> Vec<String> {
+        self.command_seen(p, text).chat
+    }
+
+    /// Everything `p` was sent while running command `text`.
+    fn command_seen(&mut self, p: PlayerId, text: &str) -> Seen {
+        let mut buf = Vec::new();
+        c2s::C2SChat(ChatBody {
+            kind: chat_type::PUBLIC,
+            sound: 0,
+            pid: 0,
+            text: text.as_bytes().to_vec(),
+        })
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(2);
+        self.seen(p)
+    }
+
+    /// The fake player that is the body of the NPC named `name`.
+    fn body(&self, name: &str) -> PlayerId {
+        let f: Vec<PlayerId> = self
+            .zone
+            .players
+            .iter()
+            .filter(|p| p.kind == ClientKind::Fake && p.name == name)
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(f.len(), 1, "one fake named {name}");
+        f[0]
+    }
+}
+
+const IN_YARD: (i16, i16) = (8192, 8400);
+const FAR: (i16, i16) = (12000, 12000);
+const BETWEEN: (i16, i16) = (8600, 8600);
+
+/// A notch at `fraction` of the health bar.
+fn notch(fraction: f64) -> u16 {
+    (fraction * 65535.0).round() as u16
+}
+
+#[test]
+fn a_boss_unit_follows_its_engage_and_phases_with_banners() {
+    let mut h = H::new("Spawn1 = colossus 8192 8192\n");
+    let ann = h.join("Ann", true, FAR);
+    h.run(&[(ann, FAR)], 30);
+    let body = h.body("Iron Colossus");
+    let s = h.seen(ann);
+    let u = s.unit(0).expect("the colossus's unit, before the fight");
+    assert_eq!(u.pid, Some(body.0), "it rides the body");
+    assert_eq!(u.name, b"Iron Colossus");
+    assert_eq!(u.title, b"Breaker of Hulls");
+    assert_eq!(
+        (u.level, u.prominence, u.attitude, u.marker),
+        (30, 4, Attitude::Hostile, UnitMarker::None)
+    );
+    assert_eq!(u.flags & unit_flags::ELITE, unit_flags::ELITE);
+    assert_eq!(u.flags & unit_flags::ENGAGED, 0);
+    assert_eq!((u.hp, u.hp_max), (10000, 10000));
+    assert_eq!(u.notches, vec![notch(0.5)]);
+    assert_eq!((u.phase, u.phases), (0, 0), "no phase before the engage");
+    assert_eq!(u.enrage_s, None);
+
+    // flying into the yard engages it
+    h.move_to(ann, IN_YARD.0, IN_YARD.1);
+    h.run(&[(ann, IN_YARD)], 50);
+    let s = h.seen(ann);
+    assert_eq!(
+        s.banner("Iron Colossus"),
+        Some(Style::Boss),
+        "{:?}",
+        s.banners
+    );
+    assert_eq!(s.banner("The colossus stirs"), Some(Style::Boss));
+    let u = s.unit(0).expect("unit");
+    assert_eq!((u.phase, u.phases), (1, 2));
+    assert_eq!(u.flags & unit_flags::ENGAGED, unit_flags::ENGAGED);
+    assert_eq!(
+        u.flags & unit_flags::YOU_ARE_TARGET,
+        unit_flags::YOU_ARE_TARGET
+    );
+    let clock = u.enrage_s.expect("the enrage clock runs");
+    assert!((59..=60).contains(&clock), "{clock}");
+    let said = h.command(ann, "?npc status 0");
+    assert_eq!(
+        said.last().map(String::as_str),
+        Some(format!("target {}, phase 1, encounter engaged", ann.0).as_str()),
+        "{said:?}"
+    );
+
+    // the clock counts down
+    h.run(&[(ann, IN_YARD)], 300);
+    let u = h.seen(ann).unit(0).cloned().expect("unit");
+    let later = u.enrage_s.expect("still running");
+    assert!(later + 2 <= clock, "{later} after {clock}");
+
+    // past half health: phase two
+    h.hit(0, ann, None, 6000);
+    h.run(&[(ann, IN_YARD)], 20);
+    let s = h.seen(ann);
+    assert_eq!(s.banner("The colossus breaks loose"), Some(Style::Boss));
+    let u = s.unit(0).expect("unit");
+    assert_eq!((u.phase, u.phases), (2, 2));
+    assert_eq!(u.hp, 4000);
+}
+
+/// Joins Ann (granted) and flies her into the yard, so the colossus engages.
+fn engaged(h: &mut H) -> PlayerId {
+    let ann = h.join("Ann", true, IN_YARD);
+    h.run(&[(ann, IN_YARD)], 50);
+    h.seen(ann);
+    ann
+}
+
+#[test]
+fn hits_go_to_the_shooter_alone_with_their_part_and_kind() {
+    let mut h = H::new("Spawn1 = colossus 8192 8192\n");
+    let ann = engaged(&mut h);
+    let cy = h.join("Cy", true, IN_YARD);
+    h.run(&[(ann, IN_YARD), (cy, IN_YARD)], 20);
+    h.seen(ann);
+    h.seen(cy);
+
+    h.hit(0, ann, None, 100);
+    h.run(&[(ann, IN_YARD), (cy, IN_YARD)], 5);
+    h.hit(0, ann, Some("core"), 100);
+    h.run(&[(ann, IN_YARD), (cy, IN_YARD)], 5);
+    let s = h.seen(ann);
+    let at = |h: &Hit| (h.unit, h.part, h.kind, h.amount);
+    assert_eq!(
+        s.hits.iter().map(at).collect::<Vec<_>>(),
+        vec![(0, 0, HitKind::Hit, 100), (0, 1, HitKind::WeakPoint, 200)],
+    );
+    assert_eq!((s.hits[0].x, s.hits[0].y), (8192, 8192), "at the NPC");
+    assert!(h.seen(cy).hits.is_empty(), "Cy shot nothing");
+}
+
+#[test]
+fn telegraphs_reach_the_players_near_and_say_banners_everyone() {
+    let mut h = H::new("Spawn1 = colossus 8192 8192\n");
+    let dee = h.join("Dee", true, FAR);
+    let ann = h.join("Ann", true, IN_YARD);
+    // the first slam comes once phase one starts
+    h.run(&[(ann, IN_YARD), (dee, FAR)], 60);
+    let near = h.seen(ann);
+    let far = h.seen(dee);
+    let (id, t) = near
+        .telegraphs
+        .iter()
+        .find_map(|(id, t)| t.map(|t| (*id, t)))
+        .expect("a telegraph near the colossus");
+    assert_eq!(id, 0, "the arena's first telegraph id");
+    assert_eq!(
+        (t.shape, t.unit, t.x, t.y, t.size, t.ms),
+        (Shape::Circle, Some(0), 8192, 8192, 200, 500)
+    );
+    assert!(
+        far.telegraphs.iter().all(|(_, t)| t.is_none()),
+        "Dee is out of range: {:?}",
+        far.telegraphs
+    );
+    assert_eq!(near.banner("Brace!"), Some(Style::Info));
+    assert_eq!(
+        far.banner("Brace!"),
+        Some(Style::Info),
+        "a banner is arena-wide"
+    );
+
+    // the next slam takes the next id
+    h.run(&[(ann, IN_YARD), (dee, FAR)], 320);
+    let ids: Vec<u8> = h
+        .seen(ann)
+        .telegraphs
+        .iter()
+        .filter(|(_, t)| t.is_some())
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(ids.first(), Some(&1), "{ids:?}");
+}
+
+#[test]
+fn a_classic_client_is_sent_none_of_it() {
+    let mut h = H::new("Spawn1 = colossus 8192 8192\n");
+    let bo = h.join("Bo", false, IN_YARD);
+    let ann = h.join("Ann", true, IN_YARD);
+    h.run(&[(ann, IN_YARD), (bo, IN_YARD)], 60);
+    h.hit(0, bo, None, 6000);
+    h.run(&[(ann, IN_YARD), (bo, IN_YARD)], 20);
+    let classic = h.seen(bo);
+    assert!(classic.no_hud(), "{classic:?}");
+    let granted = h.seen(ann);
+    assert!(granted.unit(0).is_some() && !granted.banners.is_empty());
+}
+
+#[test]
+fn a_dead_npc_shows_defeated_and_is_removed_three_seconds_later() {
+    let mut h = H::new("Spawn1 = colossus 8192 8192\n");
+    let ann = engaged(&mut h);
+    h.hit(0, ann, None, 20000);
+    h.run(&[(ann, IN_YARD)], 5);
+    let s = h.seen(ann);
+    assert_eq!(s.hits.last().map(|x| x.kind), Some(HitKind::Kill));
+    let u = s.unit(0).expect("the defeated unit");
+    assert_eq!(u.flags & unit_flags::DEFEATED, unit_flags::DEFEATED);
+    assert_eq!(
+        (u.hp, u.pid, u.x, u.y),
+        (0, None, 8192, 8192),
+        "where it died"
+    );
+    assert!(!s.removed(0));
+    h.run(&[(ann, IN_YARD)], 310);
+    assert!(h.seen(ann).removed(0), "gone 3 seconds after");
+}
+
+#[test]
+fn a_despawn_or_a_dropped_world_removes_the_unit_without_waiting() {
+    let mut h = H::new("Spawn1 = colossus 8192 8192\nSpawn2 = colossus 9000 9000\n");
+    // near both, outside the yard; a boss is sent arena-wide, so only the
+    // removal takes its unit away
+    let ann = h.join("Ann", true, BETWEEN);
+    h.run(&[(ann, BETWEEN)], 20);
+    let s = h.seen(ann);
+    assert!(s.unit(0).is_some() && s.unit(1).is_some(), "{:?}", s.units);
+
+    let mut s = h.command_seen(ann, "?npc despawn 1");
+    // the host sends units every 100 ms
+    h.tick(10);
+    s.units.extend(h.seen(ann).units);
+    assert!(s.removed(1), "{:?}", s.units);
+    assert!(!s.removed(0));
+
+    let a = h.arena();
+    let mut npcs = npc::take(&h.zone).expect("loaded");
+    let mut st = npcs.arenas.remove(&a).expect("a world");
+    world::end_all(&mut h.zone, &mut st);
+    npc::put(&mut h.zone, npcs);
+    h.tick(10);
+    assert!(h.seen(ann).removed(0));
+}
+
+#[test]
+fn an_npc_without_an_encounter_shows_its_file_and_no_encounter_state() {
+    let mut h = H::new("Spawn1 = trader 8192 8192\n");
+    let ann = h.join("Ann", true, IN_YARD);
+    h.run(&[(ann, IN_YARD)], 20);
+    let s = h.seen(ann);
+    let u = s.unit(0).expect("the trader's unit");
+    assert_eq!(u.name, b"Trader Oll");
+    assert!(u.title.is_empty());
+    assert_eq!(
+        (u.level, u.prominence, u.attitude, u.marker),
+        (3, 2, Attitude::Friendly, UnitMarker::Shop)
+    );
+    assert_eq!((u.phases, u.enrage_s, u.flags), (0, None, 0));
+    assert!(u.notches.is_empty());
+    let said = h.command(ann, "?npc status 0");
+    assert_eq!(
+        said.last().map(String::as_str),
+        Some("target null, phase 0")
+    );
+}
+
+#[test]
+fn a_reset_encounter_clears_the_phase_engage_and_enrage_clock() {
+    let mut h = H::new("Spawn1 = colossus 8192 8192\n");
+    let ann = engaged(&mut h);
+    // out of the yard for its 2 s reset_after
+    h.move_to(ann, FAR.0, FAR.1);
+    h.run(&[(ann, FAR)], 300);
+    let s = h.seen(ann);
+    let u = s.unit(0).expect("unit");
+    assert_eq!((u.phase, u.phases, u.enrage_s), (0, 0, None), "{u:?}");
+    assert_eq!(
+        u.flags & (unit_flags::ENGAGED | unit_flags::YOU_ARE_TARGET),
+        0
+    );
+    let said = h.command(ann, "?npc status 0");
+    assert_eq!(
+        said.last().map(String::as_str),
+        Some("target null, phase 0, encounter idle")
+    );
+}

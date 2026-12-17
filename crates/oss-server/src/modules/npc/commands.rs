@@ -120,10 +120,21 @@ fn on_npc(zone: &mut Zone, p: PlayerId, arena: ArenaId, sub: &str, n: usize) {
     };
     if sub == "status" {
         say(zone, p, &line(&entry));
+        let encounter = super::with(zone, |w| {
+            w.arenas.get(&arena).and_then(|a| a.hud.encounter(n))
+        })
+        .flatten();
         say(
             zone,
             p,
-            &format!("target {}, phase {}", entry["target"], entry["phase"]),
+            &format!(
+                "target {}, phase {}{}",
+                entry["target"],
+                entry["phase"],
+                encounter
+                    .map(|e| format!(", encounter {e}"))
+                    .unwrap_or_default()
+            ),
         );
         return;
     }

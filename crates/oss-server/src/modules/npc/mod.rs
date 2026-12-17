@@ -59,6 +59,7 @@ pub mod combat;
 pub mod commands;
 pub mod dialogue;
 pub mod encounter;
+pub mod hud;
 pub mod limits;
 pub mod outputs;
 pub mod players;
