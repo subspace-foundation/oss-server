@@ -233,6 +233,7 @@ General	NewsRefreshMinutes	Global	Integer			5	How often to check for an updated 
 General	PublicArenas	Global	String		ap_multipub		A list of public arena types that the server will place people in when they don't request a specific arena.
 General	RequireAuthenticationToSetPassword	File: passwd.conf	Boolean		auth_file	1	If true, you must be authenticated (have used a correct password) according to this module or some other module before using ?local_password to change your local password.
 General	ScoreGroup	Arena	String				If this is set, it will be used as the score identifier for shared scores for this arena (unshared scores, e.g. per-game scores, always use the arena name as the identifier). Setting this to the same value in several different arenas will cause them to share scores.
+Items	PackStatItems	Global	Boolean		items	0	Allow installed packs to add items that change ship settings
 Kill	BountyIncreaseForKill	Arena	Integer				Number of points added to players bounty each time he kills an opponent
 Kill	EnterDelay	Arena	Integer				How long after a player dies before he can re-enter the game (in ticks)
 Kill	FixedKillReward	Arena	Integer			-1	If -1 use the bounty of the killed player to calculate kill reward. Otherwise use this fixed value */
