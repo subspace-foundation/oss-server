@@ -172,5 +172,7 @@ fn pack_rewards() {
         10
     );
     drop(z);
-    fs::remove_dir_all(path).unwrap();
+    // best-effort cleanup, as the other suites do: Windows can still hold a
+    // file of the dropped zone open for a moment
+    let _ = fs::remove_dir_all(path);
 }
