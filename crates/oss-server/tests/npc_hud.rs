@@ -177,6 +177,31 @@ cooldown_ms = 60000
 steps = [ { at_ms = 0, do = "telegraph", shape = "circle", size = 150, ms = 5000 } ]
 "#;
 
+/// A spinner: on its aggro it marks two fans of 8 lines, all of an
+/// arena's telegraph ids.
+const SPINNER: &str = r#"format = 1
+id = "spinner"
+name = "Spinner"
+attitude = "hostile"
+[stats]
+hp = 1000
+ship = 4
+[behaviour]
+initial = "i"
+aggro_radius = 400
+states = [ { id = "i", kind = "idle" } ]
+[[phase]]
+id = "one"
+skills = ["spin"]
+[[skill]]
+id = "spin"
+cooldown_ms = 60000
+steps = [
+  { at_ms = 0, do = "telegraph", shape = "line", size = 300, ms = 5000, arms = 8 },
+  { at_ms = 0, do = "telegraph", shape = "line", size = 600, ms = 5000, arms = 8 },
+]
+"#;
+
 /// The lancer with an encounter on the yard, which resets a second after
 /// the last player leaves it.
 fn warlancer() -> String {
@@ -276,6 +301,10 @@ fn zone(spawns: &str) -> TempDir {
         (
             "packs/yard.npcs/server/npcs/warlancer.npc.toml".into(),
             warlancer().into_bytes(),
+        ),
+        (
+            "packs/yard.npcs/server/npcs/spinner.npc.toml".into(),
+            SPINNER.as_bytes().to_vec(),
         ),
         (
             "packs/yard.npcs/server/npcs/trader.npc.toml".into(),
@@ -1157,4 +1186,42 @@ fn a_new_sequence_cancels_the_last_s_telegraphs_only() {
         .map(|(id, _)| *id)
         .collect();
     assert_eq!(got, vec![ring]);
+}
+
+#[test]
+fn a_cancel_goes_only_to_the_players_still_showing_it() {
+    // a spinner 4000 pixels east, beyond a telegraph's range of Ann
+    let mut h = H::new("Spawn1 = lancer 8192 8192\nSpawn2 = spinner 12192 8192\n");
+    let (ann, lane, glow) = marked(&mut h);
+    // Bob, by the spinner: its 16 lines take every id, the lancer's too,
+    // but only for Bob
+    let by_spinner = (12192, 8392);
+    let bob = h.join("Bob", true, by_spinner);
+    h.run(&[(ann, BY_LANCER), (bob, by_spinner)], 30);
+    let lines = h
+        .seen(bob)
+        .telegraphs
+        .iter()
+        .filter(|(_, t)| t.is_some())
+        .count();
+    assert_eq!(lines, 16);
+    assert_eq!(h.seen(ann).telegraphs, vec![]);
+    // the spinner dies: Bob's lines are cancelled, Ann keeps the lancer's
+    h.hit(1, bob, None, 5000);
+    h.run(&[(ann, BY_LANCER), (bob, by_spinner)], 5);
+    assert_eq!(cancels(&mut h, bob).len(), 16);
+    assert_eq!(
+        cancels(&mut h, ann),
+        Vec::<u8>::new(),
+        "Ann still shows the lancer's"
+    );
+    // the lancer dies: Ann's are cancelled, and Bob shows none of them
+    h.hit(0, ann, None, 5000);
+    h.run(&[(ann, BY_LANCER), (bob, by_spinner)], 5);
+    let mut got = cancels(&mut h, ann);
+    got.sort_unstable();
+    let mut want = vec![lane, glow];
+    want.sort_unstable();
+    assert_eq!(got, want);
+    assert_eq!(cancels(&mut h, bob), Vec::<u8>::new());
 }

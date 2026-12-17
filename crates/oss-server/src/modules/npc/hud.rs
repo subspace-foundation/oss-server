@@ -28,7 +28,7 @@
 //! - **Telegraphs.** Each `telegraph` event goes to the holders near its
 //!   origin as a `HUD_TELEGRAPH`, one per arm (at most [`MAX_ARMS`]), each
 //!   with the arena's next of [`hud::MAX_TELEGRAPHS`] ids, so an attack
-//!   replaces the oldest still shown. A telegraph warns of an attack that
+//!   replaces the oldest still shown to the players it goes to. A telegraph warns of an attack that
 //!   what made it will land: the skill the NPC runs, a background skill of
 //!   its phase, or its sequence (a phase's `on_exit` and `on_enter`, a
 //!   part's `on_destroy`). While it still shows, it is cancelled when the
@@ -36,7 +36,8 @@
 //!   reset; its skills, not its sequence, on entering a `return` state; the
 //!   skill it runs on a hard enrage, and on entering a phase, with its
 //!   sequence if the phase starts a new one; its sequence when a destroyed
-//!   part starts a new one.
+//!   part starts a new one. A cancel goes only to the players still showing
+//!   that telegraph, not to those whose id now shows another's.
 //! - **Banners.** A boss (prominence 4) shows its name as a `boss` banner when
 //!   its encounter engages, and every NPC its phase's `banner` text when it
 //!   enters the phase; `say` to `banner` is an `info` banner. Each shows for
@@ -279,12 +280,14 @@ pub struct ArenaHud {
     /// while the engine keeps the NPC to respawn.
     encounters: BTreeMap<usize, &'static str>,
     next_telegraph: u8,
-    /// The telegraph each id shows, while it shows.
-    live: [Option<Live>; hud::MAX_TELEGRAPHS as usize],
+    /// The telegraph each id shows each player it was sent to, while it
+    /// shows: a new telegraph on the id goes only to the players near it,
+    /// so those further off still show the last.
+    live: [BTreeMap<PlayerId, Live>; hud::MAX_TELEGRAPHS as usize],
 }
 
 /// A telegraph still shown: whose, what made it, and the tick it ends.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct Live {
     npc: usize,
     by: By,
@@ -716,14 +719,17 @@ fn telegraph(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, ev: 
             hold_ms: int_in(ev.get("hold_ms"), 0, 10000),
         };
         let id = st.hud.next_telegraph;
-        match hud::telegraph(zone, arena, id, Some(&t)) {
-            Ok(()) => {
+        match hud::telegraph_near(zone, arena, id, &t) {
+            Ok(sent) => {
                 st.hud.next_telegraph = (id + 1) % hud::MAX_TELEGRAPHS;
-                st.hud.live[usize::from(id)] = Some(Live {
+                let l = Live {
                     npc: n,
                     by,
                     until: ends(ev.tick, &t),
-                });
+                };
+                let shown = &mut st.hud.live[usize::from(id)];
+                shown.retain(|_, l| l.until > ev.tick);
+                shown.extend(sent.into_iter().map(|p| (p, l)));
             }
             Err(e) => tracing::debug!(target: "npc", npc = n, "telegraph not sent: {e:?}"),
         }
@@ -740,24 +746,21 @@ fn cancel(
     tick: i64,
     stopped: Stopped,
 ) {
-    let mut ids = Vec::new();
-    for (id, slot) in st.hud.live.iter_mut().enumerate() {
-        let Some(l) = slot else { continue };
-        if l.npc != n {
+    for id in 0..hud::MAX_TELEGRAPHS {
+        let shown = &mut st.hud.live[usize::from(id)];
+        shown.retain(|_, l| l.until > tick);
+        let to: Vec<PlayerId> = shown
+            .iter()
+            .filter(|(_, l)| l.npc == n && stopped.stops(l.by))
+            .map(|(p, _)| *p)
+            .collect();
+        if to.is_empty() {
             continue;
         }
-        if l.until <= tick {
-            *slot = None;
-            continue;
+        for p in &to {
+            shown.remove(p);
         }
-        if !stopped.stops(l.by) {
-            continue;
-        }
-        *slot = None;
-        ids.extend(u8::try_from(id).ok());
-    }
-    for id in ids {
-        if let Err(e) = hud::telegraph(zone, arena, id, None) {
+        if let Err(e) = hud::telegraph_cancel(zone, arena, id, &to) {
             tracing::debug!(target: "npc", npc = n, "telegraph cancel not sent: {e:?}");
         }
     }
@@ -904,7 +907,7 @@ pub fn gone_all(zone: &mut Zone, st: &mut ArenaNpcs) {
     st.hud.encounters.clear();
     let mut all: BTreeSet<usize> = st.hud.views.keys().copied().collect();
     // and any NPC with a telegraph recorded, without a view
-    all.extend(st.hud.live.iter().flatten().map(|l| l.npc));
+    all.extend(st.hud.live.iter().flat_map(|m| m.values()).map(|l| l.npc));
     for n in all {
         gone(zone, st, n);
     }
