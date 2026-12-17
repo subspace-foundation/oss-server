@@ -96,7 +96,10 @@ impl Limits {
         }
     }
 
-    /// The limits and settings the engine holds, to tell when they changed.
+    /// The limits and settings the world is built with, to tell when they
+    /// changed. `MaxPerArena` and `MaxPerZone` are among them, so a change
+    /// to either rebuilds the world, though the module applies them itself
+    /// ([`Limits::engine`]).
     pub fn engine_key(&self) -> (i64, i64, i64, i64, u64) {
         (
             self.max_per_arena,
@@ -121,9 +124,11 @@ impl Limits {
     }
 }
 
-/// The zone's `MaxPerZone`.
+/// The zone's `MaxPerZone`, clamped into its range without the warning
+/// [`Limits::read`] gives, as it is read every tick.
 pub fn max_per_zone(global: &ConfigFile) -> i64 {
-    read_key(global, &MAX_PER_ZONE)
+    let Key(name, def, lo, hi) = MAX_PER_ZONE;
+    i64::from(global.get_int(SECTION, name, def as i32)).clamp(lo, hi)
 }
 
 /// The least prominence that may take a place of the boss reserve.
@@ -140,7 +145,15 @@ pub struct Queued {
     pub prominence: i64,
     /// What asks for it.
     pub from: Asker,
+    /// The zone tick it was last listed refused, for a spawner's entry.
+    pub seen: u64,
+    /// The ticks between its last two listings: a spawner's retry period,
+    /// once seen.
+    pub every: Option<u64>,
 }
+
+/// The most entries the queue keeps for staff spawns asked to wait.
+pub const MAX_STAFF_QUEUED: usize = 64;
 
 /// What a queued spawn is for.
 #[derive(Debug, Clone, PartialEq)]
@@ -447,6 +460,8 @@ mod tests {
             id: "drone".into(),
             prominence: 0,
             from: Asker::Engine(from),
+            seen: 0,
+            every: None,
         }
     }
 

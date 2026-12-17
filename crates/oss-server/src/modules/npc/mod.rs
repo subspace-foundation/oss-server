@@ -284,6 +284,8 @@ pub(super) fn queue_host(
         id,
         prominence,
         from: limits::Asker::Host { at, params, staff },
+        seen: 0,
+        every: None,
     });
 }
 
@@ -370,9 +372,12 @@ pub fn drop_world(zone: &mut Zone, arena: ArenaId) {
 
 /// Reads `arena`'s reserved ships, packs and limits. The world is built, or
 /// rebuilt, when the arena is created, when its packs change, when a limit
-/// the engine holds changes (MaxPerArena, MaxPerZone, EmitsPerNpc,
-/// EmitsPerArena), and when the arena's values for the pack's settings
-/// change ([`limits::pack_section`]); the others apply at once.
+/// it is built with changes (MaxPerArena, MaxPerZone, EmitsPerNpc,
+/// EmitsPerArena; [`limits::Limits::engine_key`]), and when the arena's
+/// values for the pack's settings change ([`limits::pack_section`]); the
+/// others apply at once. A `BossReserve` that leaves no place outside it
+/// is warned of: then only prominent NPCs come from spawners and spawn
+/// lines.
 fn sync(zone: &mut Zone, arena: ArenaId, created: bool) {
     let Some(cfg) = zone.arenas.get(arena).map(|a| a.cfg.clone()) else {
         return;
@@ -386,6 +391,9 @@ fn sync(zone: &mut Zone, arena: ArenaId, created: bool) {
     }
     let packs = limits::packs(&cfg);
     let lim = limits::Limits::read(zone.cfg.global(), &cfg);
+    if !packs.is_empty() && lim.boss_reserve >= lim.max_per_arena.min(lim.max_per_zone) {
+        tracing::warn!(target: "npc", arena = arena.0, "BossReserve {} leaves no place outside it under MaxPerArena {} or MaxPerZone {}: only prominent NPCs come from spawners and spawn lines", lim.boss_reserve, lim.max_per_arena, lim.max_per_zone);
+    }
     let rebuild = with(zone, |n| {
         let mut rebuild = n.packs.get(&arena) != Some(&packs);
         n.packs.insert(arena, packs.clone());
@@ -528,7 +536,14 @@ fn tick(zone: &mut Zone) {
         world::step(zone, arena, st, elsewhere);
         places.stepped(arena, before, st.alive() as i64, granted);
         let waiting = st.world.take_waiting();
-        requeue(&mut npcs.queue, arena, &waiting, &st.tried);
+        let now = zone.now().0;
+        requeue(
+            &mut npcs.queue,
+            arena,
+            &waiting,
+            (&st.tried, st.spawners_retry),
+            now,
+        );
         let waits = npcs.queue.iter().any(|e| e.arena == arena);
         if st.t % 100 == 0 && !waits && world::idle_long_enough(zone, st) {
             done.push(arena);
@@ -543,28 +558,50 @@ fn tick(zone: &mut Zone) {
     put(zone, npcs);
 }
 
-/// Updates the queue for `arena` after its step: a spawner's entry stays
-/// until it spawns and is not refused again (it tries again only at its
-/// respawn period); an encounter respawn's while it is refused (it tries
-/// each tick); the world's new refusals join the end. Summons, which the
-/// engine doesn't try again, don't wait.
+/// Updates the queue for `arena` after its step, at zone tick `now`, with
+/// the ids its spawners spawned in it and whether they try again:
+/// - a spawner's entry stays until it spawns and is not refused again (it
+///   tries again only at its respawn period), or until it has missed two of
+///   its retries, as the ticks between its listings measure them; a
+///   spawner that doesn't try again (`RespawnScale` 0) doesn't wait. The
+///   engine's spawn events don't name their spawner, so a spawn of the same
+///   NPC id without a summoner, in the same step, counts as its own: its
+///   entry goes, and it is listed again, at the end, at its next refusal;
+/// - an encounter respawn's while it is refused (it tries each tick);
+/// - the world's new refusals join the end. Summons, which the engine
+///   doesn't try again, don't wait.
 fn requeue(
     queue: &mut Vec<limits::Queued>,
     arena: ArenaId,
     waiting: &[oss_npc::engine::Waiting],
-    tried: &std::collections::BTreeSet<String>,
+    (tried, retry): (&std::collections::BTreeSet<String>, bool),
+    now: u64,
 ) {
     let listed = |f: SpawnFrom| waiting.iter().any(|w| w.from == f);
+    for e in queue.iter_mut() {
+        if e.arena == arena
+            && let limits::Asker::Engine(f @ SpawnFrom::Spawner(_)) = e.from
+            && listed(f)
+        {
+            e.every = Some(now.saturating_sub(e.seen));
+            e.seen = now;
+        }
+    }
     queue.retain(|e| match e.from {
         limits::Asker::Engine(f) if e.arena == arena => match f {
-            SpawnFrom::Spawner(_) => listed(f) || !tried.contains(&e.id),
+            SpawnFrom::Spawner(_) => {
+                let missed = e.every.is_some_and(|p| now > e.seen + 2 * p + 100);
+                listed(f) || (!tried.contains(&e.id) && !missed)
+            }
             _ => listed(f),
         },
         _ => true,
     });
     for w in waiting {
-        if !matches!(w.from, SpawnFrom::Spawner(_) | SpawnFrom::Respawn(_)) {
-            continue;
+        match w.from {
+            SpawnFrom::Spawner(_) if retry => {}
+            SpawnFrom::Respawn(_) => {}
+            _ => continue,
         }
         let from = limits::Asker::Engine(w.from);
         if !queue.iter().any(|e| e.arena == arena && e.from == from) {
@@ -573,6 +610,8 @@ fn requeue(
                 id: w.id.clone(),
                 prominence: w.prominence,
                 from,
+                seen: now,
+                every: None,
             });
         }
     }
@@ -626,5 +665,63 @@ impl Module for NpcModule {
         zone.res.remove::<ReservedShips>();
         // the zone removes its handlers, the tap with them
         zone.res.remove::<Tap>();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use oss_npc::engine::{SpawnFrom, Waiting};
+
+    use super::*;
+
+    fn refused(from: SpawnFrom) -> Waiting {
+        Waiting {
+            id: "drone".into(),
+            prominence: 0,
+            from,
+        }
+    }
+
+    #[test]
+    fn a_spawner_s_entry_goes_when_it_spawns_or_misses_two_retries() {
+        let a = ArenaId(0);
+        let none = BTreeSet::new();
+        let mut q = Vec::new();
+        let sp = SpawnFrom::Spawner(0);
+        requeue(&mut q, a, &[refused(sp)], (&none, true), 100);
+        assert_eq!(q.len(), 1);
+        // not due: it stays
+        requeue(&mut q, a, &[], (&none, true), 150);
+        assert_eq!(q.len(), 1);
+        // refused again 200 ticks on: its period is 200
+        requeue(&mut q, a, &[refused(sp)], (&none, true), 300);
+        assert_eq!((q[0].seen, q[0].every), (300, Some(200)));
+        requeue(&mut q, a, &[], (&none, true), 800);
+        assert_eq!(q.len(), 1, "within two periods");
+        requeue(&mut q, a, &[], (&none, true), 801);
+        assert!(q.is_empty(), "two retries missed");
+        // spawned, and not refused again
+        requeue(&mut q, a, &[refused(sp)], (&none, true), 900);
+        let tried: BTreeSet<String> = ["drone".to_string()].into();
+        requeue(&mut q, a, &[], (&tried, true), 1000);
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn a_spawner_that_does_not_try_again_does_not_wait() {
+        let mut q = Vec::new();
+        let none = BTreeSet::new();
+        let w = [
+            refused(SpawnFrom::Spawner(0)),
+            refused(SpawnFrom::Respawn(3)),
+        ];
+        requeue(&mut q, ArenaId(0), &w, (&none, false), 100);
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].from, limits::Asker::Engine(SpawnFrom::Respawn(3)));
+        // a respawn's entry goes once it isn't refused
+        requeue(&mut q, ArenaId(0), &[], (&none, false), 101);
+        assert!(q.is_empty());
     }
 }

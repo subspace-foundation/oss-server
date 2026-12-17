@@ -72,6 +72,9 @@ pub struct ArenaNpcs {
     /// NPCs the host spawned since its last step, whose fake players come
     /// at the next.
     pub pending: usize,
+    /// Whether its spawners try again after a refusal: not when the arena
+    /// sets the pack's `RespawnScale` to 0.
+    pub spawners_retry: bool,
 }
 
 impl ArenaNpcs {
@@ -419,6 +422,10 @@ pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
         bricks: encounter::ArenaBricks::new(arena),
         tried: BTreeSet::new(),
         pending: 0,
+        spawners_retry: !ps.values.iter().any(|(k, v)| {
+            k.eq_ignore_ascii_case("RespawnScale")
+                && matches!(v, Value::Int(0)) | matches!(v, Value::Float(f) if *f == 0.0)
+        }),
         world,
         packs,
         fakes: BTreeMap::new(),

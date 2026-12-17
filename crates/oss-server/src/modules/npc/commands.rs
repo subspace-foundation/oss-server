@@ -221,6 +221,12 @@ fn spawn(zone: &mut Zone, p: PlayerId, arena: ArenaId, rest: &[&str]) {
     // it; the boss reserve's places too, as a staff spawn may take them
     let room = super::places(zone, &npcs, None).staff_room(arena);
     let mut waited = None;
+    let staff_queue_full = npcs
+        .queue
+        .iter()
+        .filter(|e| matches!(e.from, Asker::Host { staff: true, .. }))
+        .count()
+        >= super::limits::MAX_STAFF_QUEUED;
     let answer = match npcs.arenas.get_mut(&arena) {
         None => "No NPC world here.".to_string(),
         Some(st) => match st.defs.get(*id).map(players::NpcDef::fakes) {
@@ -237,7 +243,7 @@ fn spawn(zone: &mut Zone, p: PlayerId, arena: ArenaId, rest: &[&str]) {
                         }
                         None => {
                             let waits = st.world.take_waiting();
-                            if queue && !waits.is_empty() {
+                            if queue && !waits.is_empty() && !staff_queue_full {
                                 waited = Some(waits);
                             }
                             "full".to_string()
