@@ -12,7 +12,9 @@ required (it no longer falls back to port 5000, which may be another zone on
 the same machine), and the default port is 4543. Changed 2026-12-05: datagrams
 up to 1024 bytes (oss-net's relay::MAX_DATAGRAM) instead of 520, so OpenSec's
 larger datagrams pass too. Changed 2026-12-17: datagrams up to 1152 bytes, and
-QUIC packets pinned at 1200 bytes, so packs download in larger slices.
+QUIC packets pinned at 1200 bytes, so packs download in larger slices. Changed
+2026-12-17: the endpoint record is 8 bytes, ending with MAX_PACKET, so a browser
+client asks the zone for no larger datagrams than this gateway carries.
 """
 
 import argparse
@@ -32,9 +34,9 @@ from aioquic.h3.events import DatagramReceived, HeadersReceived
 from aioquic.quic.configuration import QuicConfiguration
 from aioquic.quic.events import ConnectionTerminated, ProtocolNegotiated, StreamReset
 
-# The largest SubSpace datagram carried, each way. The browser client offers the zone
-# min(this, the browser's own datagrams.maxDatagramSize) as max_datagram (oss-client
-# web/transport.mjs). A QUIC packet of QUIC_PACKET bytes carries a WebTransport datagram
+# The largest SubSpace datagram carried, each way, and stated to the browser client in the
+# endpoint record. The client offers the zone min(1152, this, the browser's own
+# datagrams.maxDatagramSize) as max_datagram (oss-client web/transport.mjs). A QUIC packet of QUIC_PACKET bytes carries a WebTransport datagram
 # of up to 1177 bytes; this leaves 25 bytes of that for the QUIC and HTTP/3 overhead
 # growing (a longer connection ID or session stream ID), because aioquic stops at a
 # datagram that doesn't fit a packet and every later one waits behind it for the rest of
@@ -42,6 +44,14 @@ from aioquic.quic.events import ConnectionTerminated, ProtocolNegotiated, Stream
 MAX_PACKET = 1152
 # The QUIC packet size MAX_PACKET is measured against (aioquic's max_datagram_size).
 QUIC_PACKET = 1200
+
+
+def endpoint_record(server_ip, local_port):
+    """The record on the first unidirectional stream: the zone's IPv4 address (0 if not
+    IPv4), this gateway's port towards it, and the largest datagram it carries, all
+    big-endian. A 6-byte record without the limit tells a client 1024; clients accept
+    both (oss-core docs/protocol/webtransport-gateway.md)."""
+    return struct.pack("!IHH", server_ip, local_port, MAX_PACKET)
 MAX_SESSIONS = 64
 IDLE_SECONDS = 45
 PACKETS_PER_SECOND = 250
@@ -144,7 +154,7 @@ class Gateway(QuicConnectionProtocol):
         local_port = udp.get_extra_info("sockname")[1]
         address = ipaddress.ip_address(self.zone[0])
         server_ip = int(address) if address.version == 4 else 0
-        self._quic.send_stream_data(endpoint, struct.pack("!IH", server_ip, local_port), end_stream=True)
+        self._quic.send_stream_data(endpoint, endpoint_record(server_ip, local_port), end_stream=True)
         self.transmit()
 
     def refresh_expiry(self):
