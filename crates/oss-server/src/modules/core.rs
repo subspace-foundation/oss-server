@@ -483,7 +483,7 @@ fn truncate(s: &str, max_bytes: usize) -> String {
 /// the end, and so does this: `Nova ` logs in as `Nova`, through the same
 /// authentication and duplicate-name check. Every byte outside 32 to 126 is
 /// dropped, so a Latin-1 letter such as `é` is lost rather than kept.
-fn clean_name(raw: &[u8]) -> Vec<u8> {
+pub(super) fn clean_name(raw: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(raw.len());
     let mut last = b' ';
     for &c in raw {

@@ -676,11 +676,11 @@ fn the_biller_is_sent_the_name_as_typed() {
 
 /// The scripted biller's answer to the login with connection id `cid`:
 /// accepted, as the account `name`.
-fn login_reply(cid: u32, name: &str) -> Vec<u8> {
+fn login_reply(cid: u32, name: &[u8]) -> Vec<u8> {
     BillerToServer::UserLogin(BillerLogin {
         result: login_result::OK,
         connection_id: cid,
-        name: FixedStr::new(name.as_bytes()),
+        name: FixedStr::new(name),
         user_id: 77,
         score: Some(PlayerScore::default()),
         ..BillerLogin::default()
@@ -705,7 +705,10 @@ fn scripted_with(name: &str) -> (H, Arc<Mutex<Script>>, PlayerId) {
 fn login_as(h: &mut H, s: &Arc<Mutex<Script>>, name: &str) -> PlayerId {
     let p = h.start_login(name, "pw", false);
     h.tick(1);
-    push(s, LinkEvent::Packet(login_reply(login_cid(s), name)));
+    push(
+        s,
+        LinkEvent::Packet(login_reply(login_cid(s), name.as_bytes())),
+    );
     h.tick(10);
     p
 }
@@ -716,12 +719,26 @@ fn login_as(h: &mut H, s: &Arc<Mutex<Script>>, name: &str) -> PlayerId {
 /// with no name left keeps the name the player logged in with.
 #[test]
 fn the_billers_name_is_trimmed_like_a_login_name() {
-    for (answer, want) in [
-        ("Nova ", "Nova"),
-        ("Nova   ", "Nova"),
-        (" Nova", "Nova"),
-        ("No  va", "No va"),
-        ("   ", "Nova"),
+    for (answer, want, display) in [
+        (&b"Nova "[..], "Nova", "Nova"),
+        (b"Nova   ", "Nova", "Nova"),
+        (b" Nova", "Nova", "Nova"),
+        (b"No  va", "No va", "No va"),
+        (b"   ", "Nova", "Nova"),
+        (
+            b"123456789012345678 012345",
+            "123456789012345678 0123",
+            "123456789012345678",
+        ),
+        (
+            b"1234567890123456789012 45",
+            "1234567890123456789012",
+            "1234567890123456789",
+        ),
+        (b"Nova\xa0", "Nova", "Nova"),
+        (b"No\x01va", "Nova", "Nova"),
+        (b"No:va", "Nova", "Nova"),
+        (b":\xa0\x01", "Nova", "Nova"),
     ] {
         let (mut h, s) = scripted();
         h.tick(10);
@@ -738,7 +755,7 @@ fn the_billers_name_is_trimmed_like_a_login_name() {
         let pl = h.zone.players.get(p).expect("player");
         assert_eq!(pl.name, want, "answer {answer:?}");
         let shown = oss_server::modules::arenaman::player_data(pl).name;
-        assert_eq!(shown.as_bytes(), want.as_bytes(), "answer {answer:?}");
+        assert_eq!(shown.as_bytes(), display.as_bytes(), "answer {answer:?}");
     }
 }
 
@@ -905,7 +922,8 @@ fn a_23_character_name_sends_and_receives_remote_private_messages() {
 /// character, and nothing else past the first character: `%` and `,` are
 /// allowed, because the original clients show no rule against them. An
 /// account that already has a refused name still logs in, through a zone
-/// too, because the zone sends the biller the name as typed.
+/// too, because the zone sends the biller the name as typed; the zone then
+/// shows the biller's answer cleaned like a login name (#355).
 #[test]
 fn the_biller_refuses_a_new_name_with_a_colon_or_a_control_character() {
     use oss_biller::{Biller, BillerConfig, BillerHandle, Registration, Store};
@@ -952,11 +970,14 @@ fn the_biller_refuses_a_new_name_with_a_colon_or_a_control_character() {
             "{name:?} is refused"
         );
     }
-    for (name, pw) in [("Ab:cd", "xpw"), ("Ef\u{1}gh", "ypw")] {
+    // Since #355 the zone cleans the biller's name answer exactly like a
+    // typed login name, so the account still logs in but plays under the
+    // cleaned name: a name a typed login can't hold never reaches the zone.
+    for (name, pw, shown) in [("Ab:cd", "xpw", "Abcd"), ("Ef\u{1}gh", "ypw", "Efgh")] {
         assert_eq!(
             code_for(name, pw, false),
-            (Some(0), Some(name.to_owned())),
-            "the existing account {name:?} logs in"
+            (Some(0), Some(shown.to_owned())),
+            "the existing account {name:?} logs in, shown as {shown:?}"
         );
     }
     biller.stop();
