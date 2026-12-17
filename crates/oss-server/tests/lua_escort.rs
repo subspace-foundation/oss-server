@@ -143,6 +143,10 @@ struct Seen {
     warps: Vec<(i16, i16)>,
     /// Ship resets.
     resets: usize,
+    /// Flags put on the map: id, x and y tiles, owner frequency.
+    flags: Vec<(u16, u16, u16, u16)>,
+    /// Flags picked up: id, by whom.
+    pickups: Vec<(i16, i16)>,
 }
 
 struct H {
@@ -263,6 +267,15 @@ impl H {
         self.tick(2);
     }
 
+    /// `p` touches flag `id`, as a classic client does when it flies over
+    /// one.
+    fn touch(&mut self, p: PlayerId, id: i16) {
+        let mut buf = Vec::new();
+        c2s::PickupFlag { flag_id: id }.encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(2);
+    }
+
     fn leave(&mut self, p: PlayerId) {
         let mut buf = Vec::new();
         c2s::LeaveArena {}.encode(&mut buf);
@@ -330,6 +343,14 @@ impl H {
                         .push((String::from_utf8_lossy(&c.text).into_owned(), c.sound));
                 }
                 Some(&s2c::kind::SHIP_RESET) => seen.resets += 1,
+                Some(&s2c::kind::FLAG_LOCATION) => {
+                    let f = s2c::FlagLocation::decode(&d).expect("flag location");
+                    seen.flags.push((f.flag_id, f.x, f.y, f.freq));
+                }
+                Some(&s2c::kind::FLAG_PICKUP) => {
+                    let f = s2c::FlagPickup::decode(&d).expect("flag pickup");
+                    seen.pickups.push((f.flag_id, f.pid));
+                }
                 Some(&s2c::kind::WARP_TO) => {
                     let w = WarpTo::decode(&d).expect("warp");
                     seen.warps.push((w.x, w.y));
@@ -931,6 +952,20 @@ fn a_matched_round_runs_to_match_end() {
     let st = h.status(eye);
     assert!(st.contains("waiting for a match"), "{st}");
     h.assert_running(a);
+    // a classic player saw the beacon's flag in the attackers' colour while
+    // the match was played, and saw it taken off the map when it ended
+    let flags = h.take(b).flags;
+    assert!(
+        flags
+            .iter()
+            .any(|&(id, _, _, freq)| id == 0 && freq == attack),
+        "{flags:?}"
+    );
+    assert_eq!(
+        flags.last(),
+        Some(&(0, 0xFFFF, 0xFFFF, 0xFFFF)),
+        "removed at the match's end: {flags:?}"
+    );
 }
 
 /// The queue's time limit, shorter than Escort's own clock, ends the round:
@@ -1119,4 +1154,120 @@ fn a_match_escort_cant_play_ends_unrated() {
     assert_eq!(r[0].reason, mm::EndReason::Cancelled);
     let st = h.status(ps[0]);
     assert!(st.contains("waiting for a match"), "{st}");
+}
+
+/// Players without the HUD pack see the beacon as a flag in the attackers'
+/// colour (CartAsFlag, on by default): it starts at the start of the route,
+/// follows the beacon about once a second, and no one can pick it up.
+#[test]
+fn classic_players_see_the_beacon_as_a_flag_they_cant_pick_up() {
+    assert!(
+        MANIFEST.contains("key = \"CartAsFlag\"\ntype = \"bool\""),
+        "the setting"
+    );
+    let dir = zone("");
+    let mut h = H::new(&dir);
+    let eye = h.join("eye-tester", true, None);
+    let att = h.join("alpha-tester", false, Some(0));
+    let def = h.join("beta-tester", false, Some(1));
+    h.assert_running(att);
+    h.command(att, "?escortrestart");
+    // since they came in: at the start of the route (404, 512), in the
+    // attackers' colour
+    let seen = h.take(def);
+    assert_eq!(
+        seen.flags.last(),
+        Some(&(0, 404, 512, 0)),
+        "{:?}",
+        seen.flags
+    );
+
+    let mut v = View::default();
+    // (tick, x, y) of each move a classic player was sent
+    let mut moves: Vec<(u64, u16, u16)> = Vec::new();
+    for _ in 0..80 {
+        play(&mut h, eye, &mut v, &[att], 100);
+        let seen = h.take(def);
+        assert!(seen.pickups.is_empty(), "{:?}", seen.pickups);
+        for &(id, x, y, freq) in &seen.flags {
+            assert_eq!((id, freq), (0, 0));
+            moves.push((h.t, x, y));
+            // where the beacon is now, give or take the second between moves
+            let (bx, by, _) = v.beacon.expect("the beacon");
+            let (dx, dy) = (
+                i32::from(bx / 16) - i32::from(x),
+                i32::from(by / 16) - i32::from(y),
+            );
+            assert!(dx.abs() + dy.abs() <= 30, "flag {x},{y}, beacon {bx},{by}");
+        }
+    }
+    assert!(v.progress() > 0, "the beacon moved");
+    assert!(moves.len() >= 4, "it follows the beacon: {moves:?}");
+    for w in moves.windows(2) {
+        assert!(w[1].0 - w[0].0 >= 90, "about once a second: {moves:?}");
+        assert_ne!((w[0].1, w[0].2), (w[1].1, w[1].2), "only when it moves");
+    }
+
+    // touching it picks nothing up, for either side, and it stays on the map
+    h.touch(att, 0);
+    h.touch(def, 0);
+    play(&mut h, eye, &mut v, &[], 300);
+    for p in [att, def] {
+        let seen = h.take(p);
+        assert!(seen.pickups.is_empty(), "{:?}", seen.pickups);
+    }
+    h.assert_running(att);
+    // a player who comes in later is shown where it is
+    let late = h.join("gamma-tester", false, None);
+    let seen = h.take(late);
+    let (_, x, y) = *moves.last().expect("a move");
+    assert!(
+        seen.flags.iter().any(|&(id, fx, fy, _)| id == 0
+            && (fx, fy) != (404, 512)
+            && (fx.abs_diff(x) + fy.abs_diff(y)) <= 30),
+        "{:?}",
+        seen.flags
+    );
+}
+
+/// With CartAsFlag off the module leaves the arena's flags alone.
+#[test]
+fn cart_as_flag_off_puts_no_flag() {
+    let dir = zone("CartAsFlag = 0\n");
+    let mut h = H::new(&dir);
+    let eye = h.join("eye-tester", true, None);
+    let att = h.join("alpha-tester", false, Some(0));
+    let def = h.join("beta-tester", false, Some(1));
+    h.take(def);
+    h.command(att, "?escortrestart");
+    let mut v = View::default();
+    play(&mut h, eye, &mut v, &[att], 4000);
+    assert!(v.progress() > 0, "the beacon moved");
+    assert!(h.take(def).flags.is_empty());
+    h.assert_running(att);
+}
+
+/// When the sides swap for the next round, the flag goes back to the start
+/// of the route in the new attackers' colour.
+#[test]
+fn the_flag_takes_the_new_attackers_colour_when_sides_swap() {
+    let dir = zone("");
+    let mut h = H::new(&dir);
+    let eye = h.join("eye-tester", true, None);
+    let att = h.join("alpha-tester", false, Some(0));
+    let def = h.join("beta-tester", false, Some(1));
+    h.command(att, "?escortrestart");
+    let mut v = View::default();
+    play_until(&mut h, eye, &mut v, &[att], 60_000, |v| {
+        v.said("Team 0 wins round 1")
+    });
+    let flags = h.take(def).flags;
+    assert!(flags.iter().all(|&(_, _, _, freq)| freq == 0), "{flags:?}");
+    // the pause between rounds, then round 2 with team 1 escorting
+    play_until(&mut h, eye, &mut v, &[], 5_000, |v| {
+        v.said("Round 2: Team 1 escorts")
+    });
+    h.tick(20);
+    let flags = h.take(def).flags;
+    assert_eq!(flags.last(), Some(&(0, 404, 512, 1)), "{flags:?}");
 }

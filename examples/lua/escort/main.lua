@@ -5,7 +5,8 @@
 -- The server decides everything here. Players with the HUD pack see the
 -- beacon on the map, a progress bar with the checkpoints, the clock and
 -- banners; every announcement also goes out as an arena message, with a
--- sound, so players without it can follow.
+-- sound, so players without it can follow, and the beacon stands on the
+-- map as a flag no one can pick up (CartAsFlag).
 
 local S = {
   route = settings.Route,
@@ -28,6 +29,7 @@ local S = {
   max_pushers = settings.MaxPushers,
   rollback_ms = settings.RollbackDelaySecs * 1000,
   rollback_speed = settings.RollbackSpeed,
+  cart_as_flag = settings.CartAsFlag,
   checkpoint_points = settings.CheckpointPoints,
   win_points = settings.WinPoints,
   sound_checkpoint = settings.SoundCheckpoint,
@@ -44,6 +46,10 @@ local SPECTATOR = 8
 -- the checkpoints are HUD markers 1 to 15 (16 markers in all), so at most 15
 -- of them, the end of the route included
 local MAX_MARKS = 15
+-- how often the beacon's flag moves to where the beacon is (CartAsFlag)
+local FLAG_MS = 1000
+-- the flag that is the beacon
+local FLAG = 0
 -- an alert (held, going back) is said at most once in this time
 local ALERT_MS = 5000
 -- the players a round start resets and warps each step: two actions each,
@@ -184,6 +190,51 @@ local function show_beacon()
     freq = G.attack,
     state = G.state,
   })
+end
+
+-- The beacon as a flag, for players without the HUD pack: the module takes
+-- one of the arena's flags and moves it with the beacon, about once a second,
+-- in the attackers' colour. No one can pick it up (flag.touch below). If
+-- another module runs the arena's flags, there is no flag.
+local flag = S.cart_as_flag and flags.take(1)
+if S.cart_as_flag and not flag then
+  print('escort: another module runs the flags; the beacon is shown without one')
+end
+-- where the flag was last put, and when
+local flag_at = {}
+
+-- Moves the flag to the beacon, if it has moved and the last move was a
+-- second ago (`force`: now, as at a round's start). Between matches there
+-- is no beacon, and no flag.
+local function show_flag(now, force)
+  if not flag then
+    return
+  end
+  if G.phase == 'waiting' then
+    if flag_at.tx and flags.remove(FLAG) then
+      flag_at = {}
+    end
+    return
+  end
+  local x, y = point_at(G.d)
+  -- a flag stands on a tile
+  local tx, ty = x // 16, y // 16
+  if tx == flag_at.tx and ty == flag_at.ty and G.attack == flag_at.freq then
+    return
+  end
+  if not force and flag_at.t and now - flag_at.t < FLAG_MS then
+    return
+  end
+  -- one the action quota refuses is tried again next step
+  if flags.place(FLAG, x, y, G.attack) then
+    flag_at = { tx = tx, ty = ty, freq = G.attack, t = now }
+  end
+end
+
+if flag then
+  on('flag.touch', function()
+    return false
+  end)
 end
 
 local function show_checkpoints()
@@ -342,6 +393,7 @@ local function new_round(now)
   show(now)
   show_beacon()
   show_checkpoints()
+  show_flag(now, true)
 end
 
 local function checkpoint(attackers, now)
@@ -405,6 +457,7 @@ local function step()
     finish_match()
   end
   drain()
+  show_flag(now)
   if G.phase == 'waiting' then
     return
   end
