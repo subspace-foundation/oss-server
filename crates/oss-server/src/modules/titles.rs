@@ -67,6 +67,11 @@ fn list(zone: &mut Zone, inv: &Invocation<'_>) {
     }
 }
 
+fn clear(zone: &mut Zone, inv: &Invocation<'_>) {
+    display(zone, inv.sender, None);
+    message(zone, inv.sender, "Title cleared.");
+}
+
 fn choose(zone: &mut Zone, inv: &Invocation<'_>) {
     let p = inv.sender;
     let text = inv.params.trim();
@@ -74,15 +79,21 @@ fn choose(zone: &mut Zone, inv: &Invocation<'_>) {
         list(zone, inv);
         return;
     }
-    if text.eq_ignore_ascii_case("off") {
-        display(zone, p, None);
-        message(zone, p, "Title cleared.");
-        return;
-    }
-    let Some(id) =
-        packrewards::find(zone, KIND, text).filter(|i| grants::held(zone, p, KIND).contains(i))
-    else {
-        message(zone, p, "No such title. ?titles lists yours.");
+    let held = grants::held(zone, p, KIND);
+    let id = held
+        .iter()
+        .copied()
+        .find(|&id| {
+            packrewards::describe(zone, KIND, id)
+                .is_some_and(|name| name.eq_ignore_ascii_case(text))
+        })
+        .or_else(|| packrewards::find(zone, KIND, text).filter(|i| held.contains(i)));
+    let Some(id) = id else {
+        if text.eq_ignore_ascii_case("off") {
+            clear(zone, inv);
+        } else {
+            message(zone, p, "No such title. ?titles lists yours.");
+        }
         return;
     };
     display(zone, p, Some(id));
@@ -135,7 +146,14 @@ impl Module for TitlesModule {
             }
         });
         zone.add_command(me, "titles", None, Some("Lists your titles."), list);
-        zone.add_command(me, "title", None, Some("Args: <name or id | off>"), choose);
+        zone.add_command(me, "title", None, Some("Args: <name or id | off>. Use ?cleartitle to clear even if you own a title named off."), choose);
+        zone.add_command(
+            me,
+            "cleartitle",
+            None,
+            Some("Clears your displayed title."),
+            clear,
+        );
         Ok(())
     }
     fn unload(&self, zone: &mut Zone, me: Owner) {

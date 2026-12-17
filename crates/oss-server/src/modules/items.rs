@@ -1,6 +1,8 @@
 //! `items`: money, per-hull item inventories and a shop (spec page `shop`,
 //! 0.2.0 draft).
 //!
+//! `Items:PackStatItems` defaults to off. Set it to yes to allow pack items with stat-changing props.
+//!
 //! Every player has money (a u32) and, for each of the eight ships, a hull
 //! holding items from the zone's catalogue. An item may change its hull's
 //! ship settings ("energy +150"); the change reaches its owner alone, through
@@ -481,6 +483,13 @@ fn parse_props(s: &str) -> Option<Vec<Prop>> {
 /// reported in the returned warnings; the catalogue id is a hash of the
 /// rest, so it changes whenever they do.
 pub fn catalog_from_config(cfg: &crate::config::ConfigFile) -> (Catalog, Vec<String>) {
+    catalog_excluding(cfg, &HashSet::new())
+}
+
+fn catalog_excluding(
+    cfg: &crate::config::ConfigFile,
+    reserved: &HashSet<u16>,
+) -> (Catalog, Vec<String>) {
     let mut warnings = Vec::new();
     let mut categories: Vec<Category> = Vec::new();
     let mut item_ids: Vec<u16> = Vec::new();
@@ -518,6 +527,10 @@ pub fn catalog_from_config(cfg: &crate::config::ConfigFile) -> (Catalog, Vec<Str
     item_ids.sort_unstable();
     let mut items = Vec::new();
     for id in item_ids {
+        if reserved.contains(&id) {
+            warnings.push(format!("[Item{id}] ignored: id reserved for a pack item"));
+            continue;
+        }
         let sec = format!("Item{id}");
         let get = |k: &str| cfg.get(&sec, k).map(str::trim);
         let item = (|| {
@@ -672,27 +685,48 @@ pub fn catalog(zone: &Zone) -> Option<&Catalog> {
 
 pub(super) fn pack_item(
     zone: &Zone,
-    id: u16,
     key: &str,
     row: &super::packrewards::Row,
-) -> Result<Item, String> {
+    pending: &[Item],
+) -> Result<Option<Item>, String> {
     let props = parse_props(&row.props).ok_or("invalid props")?;
     if !props.is_empty() && zone.cfg.global().get_int("Items", "PackStatItems", 0) == 0 {
         return Err("Items:PackStatItems is off".into());
     }
-    let key = key.replace(['.', ':'], "_");
-    if key.len() > 32
+    // Keep plain keys for dotted packs with simple local ids. Hash ambiguous
+    // spellings before looking at peers so install order cannot change a key.
+    let mut wire = key.replace(['.', ':'], "_");
+    if wire.len() > 32 || key.contains('_') || row.id.contains('.') || wire.contains("__") {
+        let hash = key.bytes().fold(0x811c_9dc5u32, |h, b| {
+            (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+        });
+        wire.truncate(22);
+        wire.push_str(&format!("__{hash:08x}"));
+    }
+    let cat = catalog(zone).ok_or("load items first")?;
+    if cat.items.len() + pending.len() >= usize::from(shop::MAX_ITEMS)
+        || cat
+            .items
+            .iter()
+            .chain(pending)
+            .any(|i| i.key.as_ref() == Some(&wire))
+    {
+        tracing::warn!("Skipping {key} ({wire}): duplicate item key or catalogue full");
+        return Ok(None);
+    }
+    if row.description.len() > 255
+        || props.len() > usize::from(shop::MAX_PROPS)
         || props.iter().any(|p| effect_settings(&p.key).is_none())
         || row.max == Some(0)
     {
         return Err(format!("invalid pack item {key}"));
     }
-    Ok(Item {
-        item_id: id,
+    Ok(Some(Item {
+        item_id: 0,
         category_id: 0,
         name: row.name.clone(),
         description: row.description.clone(),
-        key: Some(key),
+        key: Some(wire),
         ships: parse_ships(row.ships.as_deref().unwrap_or("all")).ok_or("invalid ships")?,
         max_count: row.max.unwrap_or(1),
         props,
@@ -701,7 +735,7 @@ pub(super) fn pack_item(
         usable: false,
         consumed: false,
         cooldown: 0,
-    })
+    }))
 }
 
 pub(super) fn update_pack(zone: &mut Zone, add: Vec<Item>, remove: &[u16]) -> Result<(), String> {
@@ -720,9 +754,6 @@ pub(super) fn update_pack(zone: &mut Zone, add: Vec<Item>, remove: &[u16]) -> Re
         .ok_or("no free item category")?;
     cat.items.retain(|i| !remove.contains(&i.item_id));
     for mut item in add {
-        if cat.items.iter().any(|i| i.key == item.key) {
-            return Err("duplicate item key".into());
-        }
         item.category_id = category;
         cat.items.push(item);
     }
@@ -2461,7 +2492,8 @@ impl Module for ItemsModule {
             None => return Err(failed("load persist first".into())),
         }
         let cfg = zone.cfg.global();
-        let (catalog, warnings) = catalog_from_config(cfg);
+        let hidden = super::packrewards::reserved_ids(zone, "item").map_err(failed)?;
+        let (catalog, warnings) = catalog_excluding(cfg, &hidden);
         for w in &warnings {
             tracing::warn!(target: "items", "catalogue: {w}");
         }
@@ -2500,7 +2532,7 @@ impl Module for ItemsModule {
             catalog: Arc::new(catalog),
             catalog_msg,
             reward_category: None,
-            hidden: super::packrewards::reserved_items(zone),
+            hidden,
         };
         tracing::info!(target: "items", items = shop.catalog.items.len(), catalog_id = shop.catalog.catalog_id, pack = %shop.pack, "catalogue loaded");
         for (item_id, stacks) in withdrawn_items(zone, &shop.catalog) {

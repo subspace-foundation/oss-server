@@ -457,6 +457,33 @@ fn a_classic_client_is_sent_elsewhere_from_a_required_pack_arena() {
 }
 
 #[test]
+fn a_classic_client_is_refused_when_every_arena_requires_a_pack() {
+    let mut files = base_files();
+    files.push((
+        "arenas/(public)/arena.conf",
+        b"[Packs]\nRequired = example.voice-menu 1.0.0\n",
+    ));
+    let dir = temp_zone(&files);
+    let mut h = H::new(&dir);
+    let p = h.login("classic-pilot");
+    h.go(p, None);
+    h.tick(20);
+    assert_eq!(h.arena_name(p), None);
+    assert_eq!(
+        h.zone.players.get(p).unwrap().status,
+        oss_server::player::PlayerStatus::LoggedIn
+    );
+    let line = b"Arena 0 requires add-on packs you don't have. There is no other arena to join.";
+    assert_eq!(
+        h.packets(p)
+            .iter()
+            .filter(|d| d.windows(line.len()).any(|w| w == line))
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn malformed_extension_frames_never_take_the_zone_down() {
     let dir = temp_zone(&base_files());
     let mut h = H::new(&dir);

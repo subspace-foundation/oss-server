@@ -48,8 +48,8 @@
 //! this grace. Each new request for a missing required pack restarts the
 //! download wait (default 30 seconds, unlimited at 0). A refused player is told why
 //! and sent to the first running arena that requires no packs. If
-//! there is none, the refusal is logged and the player stays where they were
-//! sent. Arenas with an empty `Required` list admit everyone, and a client
+//! there is none, the player stays logged in outside any arena.
+//! Arenas with an empty `Required` list admit everyone, and a client
 //! that never sent `CAPS` is never sent an extension frame.
 //!
 //! A pack whose manifest says `cosmetic = true` is always optional
@@ -822,6 +822,14 @@ fn on_pre_enter(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
             && standing(zone, player, id) == Standing::Ok
     });
     let Some(other) = elsewhere else {
+        super::arenaman::leave_arena(zone, player);
+        super::chat::message(
+            zone,
+            player,
+            &format!(
+                "Arena {name} requires add-on packs you don't have. There is no other arena to join."
+            ),
+        );
         tracing::warn!(target: "extension", pid = player.0, arena = %name, "no arena without required packs to send them to");
         return;
     };
