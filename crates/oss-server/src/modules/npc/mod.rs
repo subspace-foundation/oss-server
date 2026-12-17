@@ -312,7 +312,7 @@ fn sync(zone: &mut Zone, arena: ArenaId, created: bool) {
     if !created && !rebuild {
         return;
     }
-    if !created {
+    if !created && !packs.is_empty() {
         tracing::info!(target: "npc", arena = arena.0, "NPC world rebuilt: its packs, engine limits or pack settings changed");
     }
     drop_world(zone, arena);
