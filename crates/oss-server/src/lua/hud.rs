@@ -2480,22 +2480,59 @@ pub fn telegraph(
     id: u8,
     t: Option<&Telegraph>,
 ) -> Result<(), HudError> {
+    match t {
+        Some(t) => telegraph_near(zone, arena, id, t).map(|_| ()),
+        None => {
+            let all: Vec<PlayerId> = holders(zone, arena).into_keys().collect();
+            telegraph_cancel(zone, arena, id, &all)
+        }
+    }
+}
+
+/// Sends telegraph `id` to the arena's holders within 2000 pixels of its
+/// origin, as [`telegraph`] does, and returns the players it went to.
+pub fn telegraph_near(
+    zone: &mut Zone,
+    arena: ArenaId,
+    id: u8,
+    t: &Telegraph,
+) -> Result<Vec<PlayerId>, HudError> {
     let b = Message::Telegraph {
         id,
-        telegraph: t.copied(),
+        telegraph: Some(*t),
     }
     .encode()?;
+    let mut sent = Vec::new();
     for (p, (pack, h)) in holders(zone, arena) {
-        let near = match (t, h.at) {
-            (None, _) => true,
-            (Some(t), Some((x, y))) => {
-                let (dx, dy) = (i64::from(x) - i64::from(t.x), i64::from(y) - i64::from(t.y));
-                dx * dx + dy * dy <= RANGE_PX * RANGE_PX
-            }
-            (Some(_), None) => false,
-        };
-        if near {
-            extension::send_data(zone, p, &pack, &b);
+        let near = h.at.is_some_and(|(x, y)| {
+            let (dx, dy) = (i64::from(x) - i64::from(t.x), i64::from(y) - i64::from(t.y));
+            dx * dx + dy * dy <= RANGE_PX * RANGE_PX
+        });
+        if near && extension::send_data(zone, p, &pack, &b) {
+            sent.push(p);
+        }
+    }
+    Ok(sent)
+}
+
+/// Cancels telegraph `id` for those of `players` still holding the pack in
+/// `arena`: the ones it was sent to, when the id may since show another
+/// telegraph to players further off.
+pub fn telegraph_cancel(
+    zone: &mut Zone,
+    arena: ArenaId,
+    id: u8,
+    players: &[PlayerId],
+) -> Result<(), HudError> {
+    let b = Message::Telegraph {
+        id,
+        telegraph: None,
+    }
+    .encode()?;
+    let mut holders = holders(zone, arena);
+    for p in players {
+        if let Some((pack, _)) = holders.remove(p) {
+            extension::send_data(zone, *p, &pack, &b);
         }
     }
     Ok(())
