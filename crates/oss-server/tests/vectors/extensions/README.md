@@ -20,6 +20,10 @@ check the same cases; `tests/extension.rs` checks the case count.
   implement; `tests/pack_archive_vectors.rs` runs them and checks the case
   counts.
 
+- `banners/` (copied at commit `b1b4d67d799226f28d135946551f8bc7251d6f56`, banners 0.1.0): `messages`,
+  `assemble`, `check` and `frame_at`, which
+  `oss_server::modules::banners` implements; `tests/banner_seq.rs` runs every
+  case and checks the case counts.
 The frame codec's own vectors run in oss-core (`oss-proto`).
 - `zone-link/` and `fixtures/zone-link/` (copied at commit
   `db3d6193e4284d7935dae6b82bfd15245d0e46b1`, zone-link 0.2.1):
