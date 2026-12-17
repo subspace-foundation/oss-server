@@ -1204,6 +1204,33 @@ fn only_a_required_request_extends_the_grace() {
 }
 
 #[test]
+fn asking_for_a_required_pack_already_held_does_not_extend_the_grace() {
+    for settings in ["", "PackWaitSeconds = 0"] {
+        let (dir, sha) = trails_zone(false, settings, ", example.voice-menu 1.0.0");
+        let mut h = H::new(&dir);
+        let anchor = h.login("anchor-pilot");
+        h.go(anchor, None);
+        let p = h.login("eager-pilot");
+        h.frame(
+            p,
+            caps(vec![PackEntry {
+                id: "example.trails".into(),
+                version: [1, 0, 0],
+                sha256: sha,
+            }]),
+        );
+        h.go(p, Some("needpack"));
+        for _ in 0..5 {
+            h.tick(48);
+            h.frame(p, Frame::control(Message::PackWant { sha256: sha }));
+        }
+        assert_eq!(h.arena_name(p), None);
+        h.tick(70);
+        assert_eq!(h.arena_name(p).as_deref(), Some("0"), "{settings}");
+    }
+}
+
+#[test]
 fn a_required_request_gets_the_full_download_wait() {
     let (dir, sha) = trails_zone(
         false,

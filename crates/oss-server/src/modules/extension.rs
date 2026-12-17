@@ -43,9 +43,10 @@
 //! client that never sent `CAPS` (Continuum, or any classic client), that
 //! can't get a required pack, or that misses the entry deadline is refused.
 //! `Extensions:PackAskSeconds` (default 3, minimum 1) allows time for the
-//! first required request. A shorter nonzero `Extensions:PackWaitSeconds`
-//! caps this grace. Each new required pack request starts the full download
-//! wait (default 30 seconds, unlimited at 0). A refused player is told why
+//! first request for a missing required pack. Asking for a pack already
+//! held doesn't count. A shorter nonzero `Extensions:PackWaitSeconds` caps
+//! this grace. Each new request for a missing required pack restarts the
+//! download wait (default 30 seconds, unlimited at 0). A refused player is told why
 //! and sent to the first running arena that requires no packs. If
 //! there is none, the refusal is logged and the player stays where they were
 //! sent. Arenas with an empty `Required` list admit everyone, and a client
@@ -1286,9 +1287,9 @@ fn on_pack_want(zone: &mut Zone, player: PlayerId, sha256: [u8; 32]) {
         );
         return;
     };
-    // only a pack not sent before restarts the entry wait, so a client
-    // repeating PACK_WANT can't hold its place forever
+    // Only the first request for a missing required pack restarts the wait.
     if s.sent.insert(sha256)
+        && !s.held.contains(&sha256)
         && let Some(w) = hold
     {
         w.asked = Some(now);
