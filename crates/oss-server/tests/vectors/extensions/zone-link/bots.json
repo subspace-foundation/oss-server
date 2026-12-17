@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "zone-link",
-  "spec_version": "0.21.0",
+  "spec_version": "0.23.0",
   "description": "The bot ops (list_bots, set_bots) in the answer harness: who may, the bots' limits, names, regions and match sizes over the link, placement, all or nothing, and the changed event.",
   "cases": [
     {
@@ -58784,6 +58784,8 @@
               "update_feature",
               "remove_feature",
               "feature_log",
+              "list_zone_packs",
+              "configure_zone_pack",
               "request_arena",
               "arena_status",
               "list_my_arenas",

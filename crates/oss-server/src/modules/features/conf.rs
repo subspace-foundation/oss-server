@@ -177,6 +177,236 @@ pub fn pack_ids(list: &str) -> Vec<String> {
         .collect()
 }
 
+/// The section a zone pack's look values are kept in (zone-link 0.23.0,
+/// Zone packs): `Look:<pack_id>`.
+pub fn look_section(pack_id: &str) -> String {
+    format!("Look:{pack_id}")
+}
+
+/// One logical line of a file's own text, as the config parser reads it:
+/// where it is (a `\` at the end joins the next line), and the full
+/// `Section:Key` it sets, if it sets one, or the section it opens.
+struct Logical {
+    at: std::ops::Range<usize>,
+    kind: LineKind,
+}
+
+enum LineKind {
+    /// A comment or a blank line.
+    Blank,
+    /// A directive, or a line that sets nothing.
+    Other,
+    Section(String),
+    Set {
+        key: String,
+        value: String,
+    },
+}
+
+/// The logical lines of `text`, read as the parser does: directives are
+/// [`LineKind::Other`], comments and blank lines [`LineKind::Blank`]; a key with a `:` is a
+/// full key, any other is in the section above it. Unlike the parser, keys
+/// and sections are not cut short, so a long pack id still matches.
+fn logical_lines(text: &[u8]) -> Vec<Logical> {
+    let mut out = Vec::new();
+    let mut section: Option<String> = None;
+    let mut i = 0;
+    while i < text.len() {
+        let start = i;
+        let mut line = Vec::new();
+        loop {
+            let end = text[i..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(text.len(), |n| i + n);
+            let mut chunk = &text[i..end];
+            if let Some(n) = chunk.iter().position(|&b| b == b'\r' || b == 0) {
+                chunk = &chunk[..n];
+            }
+            line.extend_from_slice(chunk);
+            i = if end < text.len() { end + 1 } else { end };
+            if line.last() == Some(&b'\\') && i < text.len() {
+                line.pop();
+            } else {
+                break;
+            }
+        }
+        // UTF-8 when it is (the zone writes values so), else Latin-1
+        let trimmed = String::from_utf8(line.clone()).unwrap_or_else(|_| latin1(&line));
+        let t = trimmed.trim_matches(|c: char| c.is_ascii_whitespace());
+        let kind = if line.first() == Some(&b'#') {
+            LineKind::Other
+        } else if t.is_empty() || t.starts_with([';', '/']) {
+            LineKind::Blank
+        } else if let Some(rest) = t.strip_prefix('[') {
+            let name = rest
+                .trim_start_matches(|c: char| c == '[' || c.is_ascii_whitespace())
+                .trim_end_matches(|c: char| c == ']' || c.is_ascii_whitespace())
+                .to_string();
+            section = Some(name.clone());
+            LineKind::Section(name)
+        } else {
+            let (spot, rest) = unescape_until_eq(t);
+            match rest.strip_prefix('=') {
+                Some(v) if !spot.is_empty() => {
+                    let spot = spot.trim_end_matches(|c: char| c.is_ascii_whitespace());
+                    let value =
+                        unescape_until_eq(v.trim_start_matches(|c: char| c.is_ascii_whitespace()))
+                            .0;
+                    let value = value.to_string();
+                    let key = if spot.contains(':') {
+                        Some(spot.to_string())
+                    } else {
+                        section.as_ref().map(|s| format!("{s}:{spot}"))
+                    };
+                    match key {
+                        Some(key) => LineKind::Set { key, value },
+                        None => LineKind::Other,
+                    }
+                }
+                _ => LineKind::Other,
+            }
+        };
+        out.push(Logical { at: start..i, kind });
+    }
+    out
+}
+
+/// The text up to the first unescaped `=` (all of it when there is none),
+/// backslashes dropped before the character they escape, and the rest from
+/// that `=` on.
+fn unescape_until_eq(s: &str) -> (String, &str) {
+    let mut out = String::new();
+    let mut chars = s.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' => {
+                if let Some((_, n)) = chars.next() {
+                    out.push(n);
+                }
+            }
+            '=' => return (out, &s[i..]),
+            c => out.push(c),
+        }
+    }
+    (out, "")
+}
+
+/// The full key's part after `<section>:`, compared without regard to ASCII
+/// case, as the parser compares keys.
+fn in_section<'a>(key: &'a str, section: &str) -> Option<&'a str> {
+    let n = section.len();
+    (key.len() > n
+        && key.as_bytes()[n] == b':'
+        && key.is_char_boundary(n)
+        && key[..n].eq_ignore_ascii_case(section))
+    .then(|| &key[n + 1..])
+}
+
+/// The values `pack_id`'s look section sets in a file's own text (without
+/// the store's block), as `(key, value)` in byte order of the keys: each
+/// key once without regard to case, the last line for it winning with its
+/// spelling, as the parser keeps it.
+pub fn look_values(text: &[u8], pack_id: &str) -> Vec<(String, String)> {
+    let section = look_section(pack_id);
+    let mut by: std::collections::BTreeMap<String, (String, String)> = Default::default();
+    for l in logical_lines(text) {
+        if let LineKind::Set { key, value } = l.kind
+            && let Some(k) = in_section(&key, &section)
+            && !k.is_empty()
+        {
+            by.insert(k.to_ascii_lowercase(), (k.to_string(), value));
+        }
+    }
+    let mut out: Vec<(String, String)> = by.into_values().collect();
+    out.sort();
+    out
+}
+
+/// Whether a look value written as [`set_look_values`] writes it reads back
+/// as it was given: a value ending in `\\` would join the next line, and
+/// spaces at either end are not kept, so such a value can't be kept.
+pub fn look_value_keeps(key: &str, value: &str) -> bool {
+    // with a line after it, which a trailing `\\` would take
+    let kv = (key.to_string(), value.to_string());
+    let mut text = set_look_values(b"", "x", std::slice::from_ref(&kv));
+    text.extend_from_slice(b"Look:x:\x01 = 1\n");
+    let back = look_values(&text, "x");
+    back.len() == 2 && back.contains(&kv)
+}
+
+/// The pack ids whose look sections a file's own text sets a value in.
+pub fn look_packs(text: &[u8]) -> Vec<String> {
+    let mut out: Vec<String> = logical_lines(text)
+        .into_iter()
+        .filter_map(|l| match l.kind {
+            LineKind::Set { key, .. } => key
+                .get(..5)
+                .filter(|p| p.eq_ignore_ascii_case("look:"))
+                .and_then(|_| key[5..].rsplit_once(':'))
+                .map(|(id, _)| id.to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// A file's own text (without the store's block) with `pack_id`'s look
+/// values set to `values`: every line that sets a key of its section goes,
+/// and so does a `[Look:<pack_id>]` line left with nothing under it; then,
+/// when there are values, the section is written again at the end, a line
+/// each, in UTF-8. The rest of the file stays byte for byte.
+pub fn set_look_values(text: &[u8], pack_id: &str, values: &[(String, String)]) -> Vec<u8> {
+    let section = look_section(pack_id);
+    let lines = logical_lines(text);
+    let mut drop = vec![false; lines.len()];
+    for (n, l) in lines.iter().enumerate() {
+        if let LineKind::Set { key, .. } = &l.kind
+            && in_section(key, &section).is_some()
+        {
+            drop[n] = true;
+        }
+    }
+    // a header of the section with nothing left under it
+    for n in 0..lines.len() {
+        let LineKind::Section(s) = &lines[n].kind else {
+            continue;
+        };
+        if !s.eq_ignore_ascii_case(&section) {
+            continue;
+        }
+        let empty = lines[n + 1..]
+            .iter()
+            .enumerate()
+            .take_while(|(_, l)| !matches!(l.kind, LineKind::Section(_)))
+            .all(|(k, l)| drop[n + 1 + k] || matches!(l.kind, LineKind::Blank));
+        if empty {
+            drop[n] = true;
+        }
+    }
+    let mut out = Vec::with_capacity(text.len());
+    for (n, l) in lines.iter().enumerate() {
+        if !drop[n] {
+            out.extend_from_slice(&text[l.at.clone()]);
+        }
+    }
+    if !values.is_empty() {
+        if !out.is_empty() && !out.ends_with(b"\n") {
+            out.push(b'\n');
+        }
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('=', "\\=");
+        let mut add = format!("[{section}]\n");
+        for (k, v) in values {
+            add.push_str(&format!("{} = {}\n", esc(k), esc(v)));
+        }
+        // UTF-8, so a text value keeps every character (Latin-1 can't)
+        out.extend_from_slice(add.as_bytes());
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,6 +449,84 @@ mod tests {
         assert_eq!(f.get("b", "K"), Some("x=y\\z"));
         let base = ConfigFile::from_text(&latin1(&strip(&text)));
         assert_eq!(base.get("b", "K"), Some("1"));
+    }
+
+    fn v(k: &str, x: &str) -> (String, String) {
+        (k.into(), x.into())
+    }
+
+    #[test]
+    fn look_values_read_both_forms_last_spelling_wins() {
+        let text = b"[Lua]\nModules = a\n[Look:x.hud]\nlook.Credits = left\n; look.gone = 1\nLook:x.hud:look.accent = #fff\n[other]\nlook.notices = 1\nLOOK:X.HUD:look.credits = radar\n";
+        assert_eq!(
+            look_values(text, "x.hud"),
+            [v("look.accent", "#fff"), v("look.credits", "radar")]
+        );
+        assert_eq!(look_packs(text), ["x.hud"]);
+        assert!(look_values(text, "y").is_empty());
+    }
+
+    #[test]
+    fn a_value_keeps_characters_latin_1_lacks() {
+        let text = set_look_values(b"", "x", &[v("look.t", "\u{2605} GO")]);
+        assert_eq!(look_values(&text, "x"), [v("look.t", "\u{2605} GO")]);
+        // an operator's Latin-1 line still reads
+        assert_eq!(
+            look_values(b"[Look:x]\nlook.t = caf\xe9\n", "x"),
+            [v("look.t", "caf\u{e9}")]
+        );
+    }
+
+    #[test]
+    fn a_long_pack_id_is_not_cut_short() {
+        let id = "a".repeat(64);
+        let text = set_look_values(b"", &id, &[v("look.k", "1")]);
+        assert_eq!(look_values(&text, &id), [v("look.k", "1")]);
+    }
+
+    #[test]
+    fn setting_look_values_keeps_the_rest_byte_for_byte() {
+        let base = b"; top\r\n[Look:x]\nlook.a = 1\n[Lua]\nModules = m\n[Look:y]\nlook.b = 2\nLook:x:look.c = 3 \\\n4\n";
+        let set = set_look_values(base, "x", &[v("look.a", "5"), v("look.d", "x=y")]);
+        assert_eq!(
+            latin1(&set),
+            "; top\r\n[Lua]\nModules = m\n[Look:y]\nlook.b = 2\n[Look:x]\nlook.a = 5\nlook.d = x\\=y\n"
+        );
+        assert_eq!(
+            look_values(&set, "x"),
+            [v("look.a", "5"), v("look.d", "x=y")]
+        );
+        assert_eq!(look_values(&set, "y"), [v("look.b", "2")]);
+        // the parser reads it the same
+        let f = ConfigFile::from_text(&latin1(&set));
+        assert_eq!(f.get("Look:x", "look.d"), Some("x=y"));
+        assert_eq!(f.get("Lua", "Modules"), Some("m"));
+        // none left: the section goes, and the file is as it was without it
+        let none = set_look_values(&set, "x", &[]);
+        assert_eq!(
+            latin1(&none),
+            "; top\r\n[Lua]\nModules = m\n[Look:y]\nlook.b = 2\n"
+        );
+        // a header with only comments left under it goes; one with an
+        // include stays, so the included lines keep their section
+        let gone = set_look_values(b"[Look:x]\nlook.a = 1\n; note\n", "x", &[]);
+        assert_eq!(latin1(&gone), "; note\n");
+        let kept = set_look_values(b"[Look:x]\nlook.a = 1\n#include y\n", "x", &[]);
+        assert_eq!(latin1(&kept), "[Look:x]\n#include y\n");
+    }
+
+    #[test]
+    fn a_value_that_would_not_read_back_is_found() {
+        assert!(look_value_keeps("look.t", "a\\b = c"));
+        assert!(!look_value_keeps("look.t", "a\\"));
+        assert!(!look_value_keeps("look.t", " GO"));
+        assert!(!look_value_keeps("look.t", "GO "));
+        // and a value ending in a backslash would take the next line
+        let text = set_look_values(b"", "x", &[v("look.a", "a\\"), v("look.b", "1")]);
+        assert_ne!(
+            look_values(&text, "x"),
+            [v("look.a", "a\\"), v("look.b", "1")]
+        );
     }
 
     #[test]
