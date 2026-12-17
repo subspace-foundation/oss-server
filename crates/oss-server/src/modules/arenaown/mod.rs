@@ -75,6 +75,9 @@ struct Saved {
     /// Since zone-link 0.16.0, the arenas' controls.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     controls: BTreeMap<String, crate::modules::zonelink::controls::Controls>,
+    /// Since zone-link 0.21.0, the players' own limits.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    limits: BTreeMap<String, u32>,
 }
 
 /// What the zone has seen of players, kept apart from the records: when
@@ -193,6 +196,7 @@ impl ArenaOwn {
             records: self.book.records.values().cloned().collect(),
             log: self.book.log.clone(),
             controls: self.book.controls.clone(),
+            limits: self.book.limits.clone(),
         };
         let written = serde_json::to_vec(&saved)
             .map_err(std::io::Error::other)
@@ -813,6 +817,7 @@ pub fn answer(
         );
     };
     let mut book = std::mem::take(&mut state.book);
+    let limits_before = book.limits.clone();
     let (policy, _) = policy(zone);
     let a = arenas::answer(
         &mut book,
@@ -826,8 +831,10 @@ pub fn answer(
         args,
     );
     if let Some(s) = zone.res.get_mut::<ArenaOwn>() {
+        // a player's own limit (0.21.0) changes no record and logs nothing
+        let limits_changed = book.limits != limits_before;
         s.book = book;
-        if !a.events.is_empty() {
+        if !a.events.is_empty() || limits_changed {
             s.save_book();
         }
     }
@@ -1281,6 +1288,7 @@ impl Module for ArenaOwnModule {
                     .collect(),
                 log: saved.log,
                 controls: saved.controls,
+                limits: saved.limits,
             },
             seen,
             file,

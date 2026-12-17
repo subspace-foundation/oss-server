@@ -61,8 +61,8 @@ RestartsPerHour = 4
 | Key | Meaning |
 |---|---|
 | `Mode` | `auto`: a request that passes every check is approved at once. `approve`: every request waits for staff. Any other value is `approve`, with a warning. |
-| `PerPlayer` | How many arenas one player may own, archived and suspended ones included (declined requests don't count). |
-| `PerDay` | How many requests the whole zone accepts in any 24 hours. |
+| `PerPlayer` | How many arenas one player may own, archived and suspended ones included (declined requests don't count). Staff may give one player a [limit of their own](#limits-staff-and-players-own-limits) instead. |
+| `PerDay` | How many requests from players the whole zone accepts in any 24 hours. |
 | `Templates` | Template folders in `arena-templates/`, comma-separated; the first is used when a request names none. |
 | `ArchiveAfterDays` | An active arena that nobody has entered for this many days, and that is empty, is archived. `0` never archives. |
 | `Reserved` | Names nobody may request, comma-separated, besides `admin`, `help`, `mod`, `pub`, `public`, `staff`, `sysop` and `zone`. |
@@ -77,6 +77,32 @@ Numbers are 0 to 65535, and `CoModsMax` and the control keys as the table says. 
 and the zone logs a warning under `arenaown` when it starts. The policy is
 read again for each request, so a changed `global.conf` applies once the zone
 reloads it.
+
+## Limits: staff, and players' own limits
+
+Since zone-link 0.21.0 the limits are for players, not staff. Staff are
+the players whose global group has `zonelink_arenas` (in the default
+`groupdef.conf`, sysops):
+
+- a staff request is not checked against `PerPlayer` or `PerDay`, and
+  doesn't count towards `PerDay`. Whether a past request's player is staff
+  is looked up each time, from the groups as they are then: a request made
+  while someone was staff counts towards `PerDay` again once they no
+  longer are (for what is left of its 24 hours);
+- staff make an arena for themselves or for any player the zone knows with
+  `create_arena` (from a linked site), past every limit and whatever
+  `Mode` says: it is `active` at once, made from its template, and logged as
+  a request in mode `auto`;
+- staff give one player a limit of their own with `set_arena_limit`
+  (0 to 65535, or `null` to go back to `PerPlayer`) and list them with
+  `list_arena_limits`. A player's own limit replaces `PerPlayer` for them,
+  higher or lower, and isn't applied while they are staff.
+
+The players' own limits are kept with the records in `data/arenas.json`
+(member `limits`), so they last across restarts. Lowering a limit, or
+`PerPlayer`, takes no arena away: a player who owns more keeps them all and
+can't ask for another until they own fewer. `list_my_arenas` tells each
+player their limit (`per_player`, `null` for staff).
 
 ## Names
 
@@ -102,8 +128,8 @@ arena) or like another record that wasn't declined.
 
 Staff may suspend an active or archived arena, archive an active one, revive
 a suspended or archived one, and transfer one that is active, suspended or
-archived to a player the zone knows (one who has logged in) and who owns
-fewer than `PerPlayer` arenas. The owner of an archived arena may revive it
+archived to a player the zone knows (one who has logged in); since
+zone-link 0.21.0 the new owner's limit is not checked. The owner of an archived arena may revive it
 themselves; a suspended arena only staff can revive.
 
 ## Giving an arena from the configuration an owner

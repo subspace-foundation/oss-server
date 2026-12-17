@@ -1,6 +1,6 @@
 {
   "spec": "zone-link",
-  "spec_version": "0.14.0",
+  "spec_version": "0.21.0",
   "description": "Owner settings for editors (0.14.0): bool and choice types, the operator's label, help and group, and set_arena_settings' dry run.",
   "cases": [
     {
@@ -13059,6 +13059,9 @@
               "revive_arena",
               "transfer_arena",
               "adopt_arena",
+              "create_arena",
+              "set_arena_limit",
+              "list_arena_limits",
               "add_arena_comod",
               "remove_arena_comod",
               "set_arena_settings",

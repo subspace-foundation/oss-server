@@ -1,6 +1,6 @@
 {
   "spec": "zone-link",
-  "spec_version": "0.20.1",
+  "spec_version": "0.21.0",
   "description": "adopt_arena: staff give an arena that exists and has no record an owner; its checks in order, its one transferred event, and list_my_arenas after it.",
   "cases": [
     {
@@ -6085,7 +6085,8 @@
                     "pitch": "base",
                     "reason": null
                   }
-                ]
+                ],
+                "per_player": 1
               }
             }
           ],

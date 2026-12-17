@@ -1,6 +1,7 @@
 //! Arena ownership (zone-link 0.3.0 and 0.3.1, scope `arenas`): the policy,
 //! requestable names, records, the public arena log, the arena ops (since
-//! 0.10.0 with co-moderators, since 0.20.0 `adopt_arena`) and catching a site up after `ready`. Pure: the zone's side of it comes
+//! 0.10.0 with co-moderators, since 0.20.0 `adopt_arena`, since 0.21.0
+//! `create_arena` and the players' own limits) and catching a site up after `ready`. Pure: the zone's side of it comes
 //! through [`ArenaWorld`], so the conformance vectors drive the same code
 //! with a model zone. `modules::arenaown` keeps the records and log and
 //! carries out what they mean in the zone.
@@ -22,6 +23,9 @@ pub const STAFF_OPS: &[&str] = &[
     "revive_arena",
     "transfer_arena",
     "adopt_arena",
+    "create_arena",
+    "set_arena_limit",
+    "list_arena_limits",
 ];
 
 /// The arena ops, in the order of the spec's headings.
@@ -37,6 +41,9 @@ pub const OPS: &[&str] = &[
     "revive_arena",
     "transfer_arena",
     "adopt_arena",
+    "create_arena",
+    "set_arena_limit",
+    "list_arena_limits",
     "add_arena_comod",
     "remove_arena_comod",
 ];
@@ -61,6 +68,8 @@ pub const MAX_LOG_PAGE: usize = 200;
 pub const MAX_CATCH_UP: usize = 2000;
 /// A `PerDay` window, in seconds.
 const DAY: u64 = 86_400;
+/// The highest limit of a player's own (`set_arena_limit`, 0.21.0).
+pub const MAX_PER_PLAYER: u64 = 65_535;
 
 // ---- names -----------------------------------------------------------------
 
@@ -502,9 +511,38 @@ pub struct Book {
     /// those of a new arena.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub controls: BTreeMap<String, super::controls::Controls>,
+    /// Since 0.21.0, the players' own limits (`set_arena_limit`), by name
+    /// in lower case; each replaces `PerPlayer` for that player.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub limits: BTreeMap<String, u32>,
 }
 
 impl Book {
+    /// `player`'s (lower case) limit (0.21.0): `None` for staff, who have
+    /// none; otherwise their own limit, or else `PerPlayer`.
+    pub fn limit(&self, world: &mut dyn ArenaWorld, policy: &Policy, player: &str) -> Option<u32> {
+        if world.has_global_cap(player, CAP_ARENAS) {
+            return None;
+        }
+        Some(
+            self.limits
+                .get(player)
+                .copied()
+                .unwrap_or(policy.per_player),
+        )
+    }
+
+    /// The players' own limits as `list_arena_limits` gives them: sorted
+    /// by name.
+    pub fn limits_list(&self) -> Value {
+        let list: Vec<Value> = self
+            .limits
+            .iter()
+            .map(|(p, n)| json!({ "player": p, "per_player": n }))
+            .collect();
+        Value::Array(list)
+    }
+
     /// The `arena_event` frame for `e`, with its arena's record as it is now.
     pub fn frame(&self, e: &Event) -> Frame {
         Frame::ArenaEvent {
@@ -691,6 +729,14 @@ fn takes(op: &str) -> &'static [(&'static str, bool)] {
         "decline_arena" | "suspend_arena" => &[("name", true), ("reason", true)],
         "transfer_arena" => &[("name", true), ("to", true)],
         "adopt_arena" => &[("name", true), ("to", true), ("pitch", false)],
+        "create_arena" => &[
+            ("name", true),
+            ("to", false),
+            ("pitch", false),
+            ("template", false),
+        ],
+        "set_arena_limit" => &[("player", true), ("per_player", true)],
+        "list_arena_limits" => &[],
         "add_arena_comod" | "remove_arena_comod" => &[("name", true), ("player", true)],
         _ => &[],
     }
@@ -705,6 +751,8 @@ struct Args {
     player: Option<String>,
     after: u64,
     with_changes: bool,
+    /// `set_arena_limit`'s `per_player`: `None` for `null`.
+    per_player: Option<u32>,
 }
 
 fn parse_args(op: &str, policy: &Policy, args: &Map<String, Value>) -> Option<Args> {
@@ -739,7 +787,9 @@ fn parse_args(op: &str, policy: &Policy, args: &Map<String, Value>) -> Option<Ar
     let to = name_arg("to")?;
     let player = name_arg("player")?;
     let template = match s("template") {
-        None if op == "request_arena" => Some(policy.templates.first()?.clone()),
+        None if matches!(op, "request_arena" | "create_arena") => {
+            Some(policy.templates.first()?.clone())
+        }
         None => None,
         Some(v) => {
             let v = v?;
@@ -755,6 +805,10 @@ fn parse_args(op: &str, policy: &Policy, args: &Map<String, Value>) -> Option<Ar
         None => false,
         Some(v) => v.as_bool()?,
     };
+    let per_player = match args.get("per_player") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(u32::try_from(v.as_u64().filter(|n| *n <= MAX_PER_PLAYER)?).ok()?),
+    };
     Some(Args {
         name,
         pitch,
@@ -764,6 +818,7 @@ fn parse_args(op: &str, policy: &Policy, args: &Map<String, Value>) -> Option<Ar
         player,
         after,
         with_changes,
+        per_player,
     })
 }
 
@@ -840,7 +895,10 @@ pub fn answer(
         if !world.arenas().contains(&name) {
             return fail("not_found", "No arena of that name exists.");
         }
-    } else if op != "request_arena" && a.name.is_some() && !book.records.contains_key(&name) {
+    } else if !matches!(op, "request_arena" | "create_arena")
+        && a.name.is_some()
+        && !book.records.contains_key(&name)
+    {
         return fail("not_found", "No arena of that name has a record.");
     }
     let is_staff = matches!(
@@ -851,6 +909,9 @@ pub fn answer(
             | "archive_arena"
             | "transfer_arena"
             | "adopt_arena"
+            | "create_arena"
+            | "set_arena_limit"
+            | "list_arena_limits"
     );
     if is_staff && !world.has_global_cap(&player, CAP_ARENAS) {
         return fail("forbidden", "Only the zone's staff may do that.");
@@ -901,16 +962,25 @@ pub fn answer(
                     events: Vec::new(),
                 }
             };
-            if book.owned(&player) >= policy.per_player as usize {
-                return limit("per_player");
-            }
-            let today = book
-                .log
-                .iter()
-                .filter(|e| e.kind == Kind::Requested && e.at > now.saturating_sub(DAY))
-                .count();
-            if today >= policy.per_day as usize {
-                return limit("per_day");
+            // 3. the limits, which bind players and not staff (0.21.0); a
+            // staff request doesn't count towards PerDay, staff as they
+            // are now
+            if let Some(most) = book.limit(world, policy, &player) {
+                if book.owned(&player) >= most as usize {
+                    return limit("per_player");
+                }
+                let today = book
+                    .log
+                    .iter()
+                    .filter(|e| e.kind == Kind::Requested && e.at > now.saturating_sub(DAY))
+                    .filter(|e| {
+                        e.by.as_deref()
+                            .is_none_or(|by| !world.has_global_cap(by, CAP_ARENAS))
+                    })
+                    .count();
+                if today >= policy.per_day as usize {
+                    return limit("per_day");
+                }
             }
             let r = Record {
                 name: name.clone(),
@@ -951,10 +1021,12 @@ pub fn answer(
                 .values()
                 .filter(|r| r.is_comod(&player))
                 .collect();
+            // 0.21.0: the player's limit, null for staff
+            let per_player = book.limit(world, policy, &player);
             if helping.is_empty() {
-                json!({ "arenas": mine })
+                json!({ "arenas": mine, "per_player": per_player })
             } else {
-                json!({ "arenas": mine, "helping": helping })
+                json!({ "arenas": mine, "helping": helping, "per_player": per_player })
             }
         }
         "arena_log" => {
@@ -1185,6 +1257,58 @@ pub fn answer(
             hand_over(book, now, &name, &to, &player);
             record(book, &name)
         }
+        "create_arena" => {
+            // 1. and 2. the name, as for request_arena
+            if !is_requestable(&name) || reserved(policy, &name) {
+                return fail("name_refused", "That name can't be used here.");
+            }
+            let arenas = world.arenas();
+            if book.taken(&name, &arenas, None) {
+                return fail("name_taken", "That name, or one too like it, is taken.");
+            }
+            // 3. a player the zone knows (the staff player by default)
+            let to =
+                a.to.as_deref()
+                    .map_or_else(|| player.clone(), |t| t.trim().to_ascii_lowercase());
+            if !world.knows(&to) {
+                return fail("unknown_player", "This zone knows no player of that name.");
+            }
+            // no limit and no Mode: active at once, logged as an auto request
+            let active = Record {
+                name: name.clone(),
+                owner: to,
+                state: State::Active,
+                template: a.template.clone().unwrap_or_default(),
+                pitch: a.pitch.clone().unwrap_or_else(|| name.clone()),
+                reason: None,
+                comods: None,
+            };
+            if let Err(e) = world.create(&active) {
+                return fail("internal", &format!("The arena couldn't be made: {e}"));
+            }
+            book.records.insert(name.clone(), active);
+            book.append(now, &name, Kind::Requested, Some(&player), None);
+            book.append(now, &name, Kind::Approved, Some(&player), None);
+            book.append(now, &name, Kind::Created, None, None);
+            record(book, &name)
+        }
+        "set_arena_limit" => {
+            let who = a
+                .player
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            if !world.knows(&who) {
+                return fail("unknown_player", "This zone knows no player of that name.");
+            }
+            match a.per_player {
+                Some(n) => book.limits.insert(who.clone(), n),
+                None => book.limits.remove(&who),
+            };
+            json!({ "player": who, "per_player": a.per_player })
+        }
+        "list_arena_limits" => json!({ "limits": book.limits_list() }),
         _ => {
             // transfer_arena
             let to =
@@ -1196,11 +1320,9 @@ pub fn answer(
             if r.state == State::Requested || r.state == State::Declined || r.owner == to {
                 return fail("wrong_state", "That arena can't be transferred to them.");
             }
+            // 0.21.0: no limit, as staff move the arena on purpose
             if !world.knows(&to) {
                 return fail("unknown_player", "This zone knows no player of that name.");
-            }
-            if book.owned(&to) >= policy.per_player as usize {
-                return limit_fail(id, "They own as many arenas as they may.", "per_player");
             }
             hand_over(book, now, &name, &to, &player);
             record(book, &name)
