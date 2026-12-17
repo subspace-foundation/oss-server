@@ -22,7 +22,7 @@ class DatagramTests(unittest.TestCase):
         self.assertEqual(gateway.QUIC_PACKET, 1200)
 
         # Stop startup before loading certificates or serving.
-        args = Mock(zone="zone:5400", origin="https://example.org", self_signed=None)
+        args = Mock(zone="zone:5400", origin=["https://example.org"], self_signed=None)
         with patch.object(gateway, "resolve_zone"), patch.object(
             gateway, "QuicConfiguration", side_effect=SystemExit
         ) as configure:
