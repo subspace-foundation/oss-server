@@ -243,10 +243,22 @@ fn expire(zone: &mut Zone, a: ArenaId) {
         }
         keep
     });
-    if walls && let Some(m) = arena_map_mut(zone, a) {
-        for b in gone {
-            m.do_brick(false, b.x1.into(), b.y1.into(), b.x2.into(), b.y2.into());
+    if walls && !gone.is_empty() {
+        let live = d.live.clone();
+        if let Some(m) = arena_map_mut(zone, a) {
+            unwall(m, &gone, &live);
         }
+    }
+}
+
+/// Takes bricks `gone` out of the map's walls, keeping those `live`: two
+/// bricks may share tiles.
+fn unwall(m: &mut ArenaMap, gone: &[Brick], live: &[Brick]) {
+    for b in gone {
+        m.do_brick(false, b.x1.into(), b.y1.into(), b.x2.into(), b.y2.into());
+    }
+    for b in live {
+        m.do_brick(true, b.x1.into(), b.y1.into(), b.x2.into(), b.y2.into());
     }
 }
 
@@ -327,13 +339,7 @@ pub fn lift_bricks(zone: &mut Zone, a: ArenaId, bricks: &[Brick]) {
     }
     let (live, walls) = (d.live.clone(), d.as_walls);
     if walls && let Some(m) = arena_map_mut(zone, a) {
-        for b in &gone {
-            m.do_brick(false, b.x1.into(), b.y1.into(), b.x2.into(), b.y2.into());
-        }
-        // a lifted brick may have shared tiles with one still live
-        for b in &live {
-            m.do_brick(true, b.x1.into(), b.y1.into(), b.x2.into(), b.y2.into());
-        }
+        unwall(m, &gone, &live);
     }
     let mut flags = SendFlags::RELIABLE;
     flags.urgent = true;

@@ -60,14 +60,19 @@ on_enter = [
 const GROUPS: &str = "[default]\ncmd_npc = 1\n\
 [smod]\ncmd_npc = 1\nmanagenpcs\n";
 
-/// The lock's bricks: the gate, 6 tiles wide and 2 high, a brick a row;
-/// the post, 1 wide and 4 high, a brick a column, on the tiles of phase
-/// two's wall.
-const LOCK: [(i16, i16, i16, i16); 3] = [
-    (540, 500, 545, 500),
-    (540, 501, 545, 501),
+/// The lock's bricks: the gate, 6 tiles wide and 2 high, a brick a row,
+/// split around the map's wall in its third column; the post, 1 wide and 4
+/// high, a brick a column, on the tiles of phase two's wall.
+const LOCK: [(i16, i16, i16, i16); 5] = [
+    (540, 500, 541, 500),
+    (543, 500, 545, 500),
+    (540, 501, 541, 501),
+    (543, 501, 545, 501),
     (550, 500, 550, 503),
 ];
+
+/// The map's wall tiles inside the gate.
+const GATE_WALL: [(u16, u16); 2] = [(542, 500), (542, 501)];
 
 /// Phase two's wall: the column from (8800, 8000) to (8800, 8063), the
 /// post's tiles.
@@ -89,9 +94,13 @@ impl Drop for TempDir {
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
-/// A level whose regions are `(name, x0..x1, y0..y1)` squares of tiles.
-fn level_with(regions: &[(&str, std::ops::Range<u32>, std::ops::Range<u32>)]) -> Vec<u8> {
-    use oss_formats::{Chunk, Level, Metadata, Region, RegionBitmap};
+/// A level whose regions are `(name, x0..x1, y0..y1)` squares of tiles,
+/// with wall tiles (tile 1) at `walls`.
+fn level_with(
+    regions: &[(&str, std::ops::Range<u32>, std::ops::Range<u32>)],
+    walls: &[(u16, u16)],
+) -> Vec<u8> {
+    use oss_formats::{Chunk, Level, Metadata, Region, RegionBitmap, TileEntry};
     let chunks = regions
         .iter()
         .map(|(name, xs, ys)| {
@@ -109,6 +118,10 @@ fn level_with(regions: &[(&str, std::ops::Range<u32>, std::ops::Range<u32>)]) ->
             reserved: 0,
             chunks,
         }),
+        tiles: walls
+            .iter()
+            .map(|&(x, y)| TileEntry { x, y, tile: 1 })
+            .collect(),
         ..Level::default()
     }
     .to_bytes()
@@ -150,11 +163,14 @@ fn zone(brick: &str) -> TempDir {
         ("arenas/(default)/arena.conf".into(), arena.into_bytes()),
         (
             "maps/npc-test.lvl".into(),
-            level_with(&[
-                ("yard", 500..520, 500..520),
-                ("gate", 540..546, 500..502),
-                ("post", 550..551, 500..504),
-            ]),
+            level_with(
+                &[
+                    ("yard", 500..520, 500..520),
+                    ("gate", 540..546, 500..502),
+                    ("post", 550..551, 500..504),
+                ],
+                &GATE_WALL,
+            ),
         ),
         (
             "packs/test.npcs/server/npcs/keeper.npc.toml".into(),
@@ -343,6 +359,20 @@ impl H {
     }
 }
 
+/// The server map's tile at (`x`, `y`).
+fn tile(h: &H, x: i32, y: i32) -> u8 {
+    oss_server::modules::mapdata::arena_map(&h.zone, h.arena())
+        .expect("a map")
+        .tile(x, y)
+}
+
+/// The server map's security checksum for an invented key.
+fn checksum(h: &H) -> u32 {
+    oss_server::modules::mapdata::arena_map(&h.zone, h.arena())
+        .expect("a map")
+        .checksum(0x5eed_1234)
+}
+
 /// True if the server's map has tile (`x`, `y`) solid: a brick counts as a
 /// wall (`Brick:CountBricksAsWalls`, on by default).
 fn solid(h: &H, x: i32, y: i32) -> bool {
@@ -408,7 +438,7 @@ fn an_engage_locks_the_gates_on_the_keeper_s_frequency() {
     assert!(
         status
             .iter()
-            .any(|l| l.ends_with("encounter engaged, bricks 3")),
+            .any(|l| l.ends_with("encounter engaged, bricks 5")),
         "{status:?}"
     );
     // nothing more while the brick time lasts
@@ -419,7 +449,11 @@ fn an_engage_locks_the_gates_on_the_keeper_s_frequency() {
 #[test]
 fn a_wipe_lifts_the_lock_and_another_engage_locks_it_again() {
     let mut h = H::new("");
-    let (pilot, _) = engaged(&mut h);
+    let pilot = h.join("pilot");
+    let before = checksum(&h);
+    h.hold(pilot, IN, 20);
+    // the map's wall inside the gate is left as it is
+    assert_eq!(tile(&h, 542, 500), 1);
     // out of the yard for reset_after (1 s): the encounter resets
     let sent = h.hold(pilot, OUT, 150);
     let packets = bricks(&sent);
@@ -429,6 +463,8 @@ fn a_wipe_lifts_the_lock_and_another_engage_locks_it_again() {
         "one clear, nothing live to resend"
     );
     assert!(!solid(&h, 540, 500) && !solid(&h, 550, 501));
+    assert_eq!((tile(&h, 542, 500), tile(&h, 542, 501)), (1, 1));
+    assert_eq!(checksum(&h), before, "the map is as it was");
     let staffer = h.join("staffer");
     let (n, hp, phase) = h.keeper().expect("the keeper");
     assert_eq!((hp, phase), (1000, 0));
@@ -450,9 +486,17 @@ fn the_lock_is_dropped_again_before_the_brick_time_runs_out() {
     let sent = h.hold(pilot, IN, 150);
     assert_eq!(dropped(&sent), lock(), "dropped again");
     assert_eq!(clears(&sent), 0);
-    // a wipe lifts both drops
+    // the first drop runs out; a player entering expires it before the next
+    // drop, and the second drop's walls stay
+    h.hold(pilot, IN, 50);
+    h.join("late");
+    assert!(solid(&h, 540, 500) && solid(&h, 545, 501) && solid(&h, 550, 502));
+    // a wipe lifts every drop: the last packet is a clear with nothing
+    // live to resend, and none of the lock's tiles is solid
     let sent = h.hold(pilot, OUT, 150);
-    assert_eq!(bricks(&sent), vec![Vec::new()]);
+    assert_eq!(bricks(&sent).last(), Some(&Vec::new()));
+    assert_eq!(clears(&sent), 1);
+    assert!(!solid(&h, 540, 500) && !solid(&h, 545, 501) && !solid(&h, 550, 502));
 }
 
 #[test]

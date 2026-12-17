@@ -2,8 +2,9 @@
 //! NPCs' skills, as bricks in the arena (the `bricks` module).
 //!
 //! - **Locks.** When an encounter engages, each area of its `lock` becomes
-//!   bricks over the area's tiles (`World::area_tiles`), one brick a row,
-//!   or one a column when the area is taller than it is wide. They stay
+//!   bricks over the area's tiles (`World::area_tiles`): rows of the same
+//!   tiles are merged, and each block is one brick a row, or one a column
+//!   when it is taller than it is wide. They stay
 //!   while the encounter is engaged: a client drops a brick after
 //!   `Brick:BrickTime`, so they are dropped again before that.
 //! - **Steps.** A `bricks` step makes bricks along its path, from point to
@@ -14,6 +15,10 @@
 //!   is dropped; a step's also when its `ms` have passed. A client cannot
 //!   remove one brick, so a lift sends the arena a clear and then the
 //!   bricks still live (`bricks::lift_bricks`).
+//! - **Not on the map's tiles.** A brick is split around any tile of the
+//!   map that is not empty (a wall, a door, a safe zone and so on), so
+//!   that lifting it gives the map back as it was. Players' own bricks
+//!   don't count: they may share tiles.
 //! - **Whose bricks.** They are on the NPC's own frequency (`stats.freq`),
 //!   so players on that frequency pass them, as with any team's bricks.
 //! - **How many.** At most [`MAX_BRICKS`] bricks each lock or step; the
@@ -30,6 +35,7 @@ use crate::arena::ArenaId;
 use crate::zone::Zone;
 
 use super::super::bricks;
+use super::super::mapdata::{self, ArenaMap, TILE_BRICK};
 use super::world::ArenaNpcs;
 
 /// The most bricks one lock or one `bricks` step makes.
@@ -83,11 +89,12 @@ impl ArenaBricks {
         }
     }
 
-    /// The segments NPC `n` has up, for `?npc status` and tests.
+    /// The bricks NPC `n` has up, for `?npc status`: none without the
+    /// `bricks` module.
     pub fn count(&self, n: usize) -> usize {
         self.sets
             .iter()
-            .filter(|s| s.npc == n)
+            .filter(|s| s.npc == n && !s.dropped.is_empty())
             .map(|s| s.segs.len())
             .sum()
     }
@@ -102,7 +109,7 @@ pub fn on_event(zone: &mut Zone, st: &mut ArenaNpcs, n: usize, ev: &Event) {
                 let mut segs = Vec::new();
                 for area in ev.get("lock").as_list().into_iter().flatten() {
                     let rects = st.world.area_tiles(n, area).unwrap_or_default();
-                    segs.extend(rects.into_iter().flat_map(rect_segments));
+                    segs.extend(merge_rows(rects).into_iter().flat_map(rect_segments));
                 }
                 add(zone, st, n, Kind::Lock, segs, None);
             }
@@ -181,9 +188,13 @@ fn add(
     st: &mut ArenaNpcs,
     n: usize,
     kind: Kind,
-    mut segs: Vec<(i32, i32, i32, i32)>,
+    segs: Vec<(i32, i32, i32, i32)>,
     until: Option<i64>,
 ) {
+    let mut segs = match mapdata::arena_map(zone, st.bricks.arena) {
+        Some(m) => segs.into_iter().flat_map(|s| split_open(m, s)).collect(),
+        None => segs,
+    };
     if segs.len() > MAX_BRICKS {
         tracing::warn!(target: "npc", npc = n, bricks = segs.len(), "more bricks than MAX_BRICKS; the rest are left out");
         segs.truncate(MAX_BRICKS);
@@ -235,20 +246,62 @@ fn drop_set(zone: &mut Zone, arena: ArenaId, s: &mut Set, t: i64) {
     }
 }
 
-/// A tile rectangle `(tx, ty, tw, th)` as bricks: one a row, or one a
-/// column when it is taller than wide.
-fn rect_segments((tx, ty, tw, th): (i64, i64, i64, i64)) -> Vec<(i32, i32, i32, i32)> {
-    let clip = |v: i64| v.clamp(0, MAP_TILES - 1) as i32;
-    if tw <= 0 || th <= 0 {
-        return Vec::new();
+/// Tile rectangles with the rows of the same columns merged: `area_tiles`
+/// gives an area other than a map region one rectangle a run of tiles in a
+/// row.
+fn merge_rows(rects: Vec<(i64, i64, i64, i64)>) -> Vec<(i64, i64, i64, i64)> {
+    let mut out: Vec<(i64, i64, i64, i64)> = Vec::new();
+    for (tx, ty, tw, th) in rects {
+        match out
+            .iter_mut()
+            .find(|r| r.0 == tx && r.2 == tw && r.1.saturating_add(r.3) == ty)
+        {
+            Some(r) => r.3 = r.3.saturating_add(th),
+            None => out.push((tx, ty, tw, th)),
+        }
     }
-    let (x1, x2) = (clip(tx), clip(tx + tw - 1));
-    let (y1, y2) = (clip(ty), clip(ty + th - 1));
+    out
+}
+
+/// A tile rectangle `(tx, ty, tw, th)` as bricks, within the map: one a
+/// row, or one a column when it is taller than wide.
+fn rect_segments((tx, ty, tw, th): (i64, i64, i64, i64)) -> Vec<(i32, i32, i32, i32)> {
+    let span = |at: i64, len: i64| {
+        let (lo, hi) = (at.max(0), at.saturating_add(len).min(MAP_TILES) - 1);
+        (lo <= hi).then_some((lo as i32, hi as i32))
+    };
+    let (Some((x1, x2)), Some((y1, y2))) = (span(tx, tw), span(ty, th)) else {
+        return Vec::new();
+    };
     if tw >= th {
         (y1..=y2).map(|y| (x1, y, x2, y)).collect()
     } else {
         (x1..=x2).map(|x| (x, y1, x, y2)).collect()
     }
+}
+
+/// The parts of brick `seg` over empty tiles of the map (or players'
+/// bricks).
+fn split_open(m: &ArenaMap, (x1, y1, x2, y2): (i32, i32, i32, i32)) -> Vec<(i32, i32, i32, i32)> {
+    let open = |x: i32, y: i32| matches!(m.tile(x, y), 0 | TILE_BRICK);
+    let tiles: Vec<(i32, i32)> = if y1 == y2 {
+        (x1.min(x2)..=x1.max(x2)).map(|x| (x, y1)).collect()
+    } else {
+        (y1.min(y2)..=y1.max(y2)).map(|y| (x1, y)).collect()
+    };
+    let mut out = Vec::new();
+    let mut run: Option<((i32, i32), (i32, i32))> = None;
+    for (x, y) in tiles {
+        if open(x, y) {
+            run = Some(run.map_or(((x, y), (x, y)), |(a, _)| (a, (x, y))));
+        } else if let Some((a, b)) = run.take() {
+            out.push((a.0, a.1, b.0, b.1));
+        }
+    }
+    if let Some((a, b)) = run {
+        out.push((a.0, a.1, b.0, b.1));
+    }
+    out
 }
 
 /// A path in pixels as bricks: each leg from point to point as the tiles
@@ -337,6 +390,41 @@ mod tests {
         assert_eq!(rect_segments((10, 20, 1, 3)), vec![(10, 20, 10, 22)]);
         assert_eq!(rect_segments((1020, 5, 10, 1)), vec![(1020, 5, 1023, 5)]);
         assert!(rect_segments((0, 0, 0, 3)).is_empty());
+        // wholly off the map: nothing, not a brick on its edge
+        assert!(rect_segments((-5, 7, 2, 1)).is_empty());
+        assert!(rect_segments((1024, 7, 2, 1)).is_empty());
+        assert!(rect_segments((i64::MAX, 7, 2, 1)).is_empty());
+    }
+
+    #[test]
+    fn runs_of_the_same_columns_merge_into_a_column() {
+        // a place 1 wide and 3 high comes as three runs
+        let rects = vec![
+            (10, 20, 1, 1),
+            (10, 21, 1, 1),
+            (10, 22, 1, 1),
+            (12, 21, 2, 1),
+        ];
+        assert_eq!(merge_rows(rects), vec![(10, 20, 1, 3), (12, 21, 2, 1)]);
+        assert_eq!(rect_segments((10, 20, 1, 3)), vec![(10, 20, 10, 22)]);
+    }
+
+    #[test]
+    fn a_brick_is_split_around_the_map_s_tiles() {
+        let mut b = Vec::new();
+        for (x, y, tile) in [(12u32, 5u32, 1u32), (13, 5, 171), (7, 9, 1), (14, 5, 250)] {
+            b.extend_from_slice(&(x | (y << 12) | (tile << 24)).to_le_bytes());
+        }
+        let m = ArenaMap::from_bytes(&b);
+        assert_eq!(
+            split_open(&m, (10, 5, 16, 5)),
+            vec![(10, 5, 11, 5), (14, 5, 16, 5)]
+        );
+        assert_eq!(
+            split_open(&m, (7, 8, 7, 10)),
+            vec![(7, 8, 7, 8), (7, 10, 7, 10)]
+        );
+        assert!(split_open(&m, (12, 5, 13, 5)).is_empty());
     }
 
     #[test]
