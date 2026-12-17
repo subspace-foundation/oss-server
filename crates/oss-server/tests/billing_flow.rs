@@ -922,7 +922,8 @@ fn a_23_character_name_sends_and_receives_remote_private_messages() {
 /// character, and nothing else past the first character: `%` and `,` are
 /// allowed, because the original clients show no rule against them. An
 /// account that already has a refused name still logs in, through a zone
-/// too, because the zone sends the biller the name as typed.
+/// too, because the zone sends the biller the name as typed; the zone then
+/// shows the biller's answer cleaned like a login name (#355).
 #[test]
 fn the_biller_refuses_a_new_name_with_a_colon_or_a_control_character() {
     use oss_biller::{Biller, BillerConfig, BillerHandle, Registration, Store};
@@ -969,11 +970,14 @@ fn the_biller_refuses_a_new_name_with_a_colon_or_a_control_character() {
             "{name:?} is refused"
         );
     }
-    for (name, pw) in [("Ab:cd", "xpw"), ("Ef\u{1}gh", "ypw")] {
+    // Since #355 the zone cleans the biller's name answer exactly like a
+    // typed login name, so the account still logs in but plays under the
+    // cleaned name: a name a typed login can't hold never reaches the zone.
+    for (name, pw, shown) in [("Ab:cd", "xpw", "Abcd"), ("Ef\u{1}gh", "ypw", "Efgh")] {
         assert_eq!(
             code_for(name, pw, false),
-            (Some(0), Some(name.to_owned())),
-            "the existing account {name:?} logs in"
+            (Some(0), Some(shown.to_owned())),
+            "the existing account {name:?} logs in, shown as {shown:?}"
         );
     }
     biller.stop();
