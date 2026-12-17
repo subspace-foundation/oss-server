@@ -952,6 +952,20 @@ fn a_matched_round_runs_to_match_end() {
     let st = h.status(eye);
     assert!(st.contains("waiting for a match"), "{st}");
     h.assert_running(a);
+    // a classic player saw the beacon's flag in the attackers' colour while
+    // the match was played, and saw it taken off the map when it ended
+    let flags = h.take(b).flags;
+    assert!(
+        flags
+            .iter()
+            .any(|&(id, _, _, freq)| id == 0 && freq == attack),
+        "{flags:?}"
+    );
+    assert_eq!(
+        flags.last(),
+        Some(&(0, 0xFFFF, 0xFFFF, 0xFFFF)),
+        "removed at the match's end: {flags:?}"
+    );
 }
 
 /// The queue's time limit, shorter than Escort's own clock, ends the round:
@@ -1231,4 +1245,29 @@ fn cart_as_flag_off_puts_no_flag() {
     assert!(v.progress() > 0, "the beacon moved");
     assert!(h.take(def).flags.is_empty());
     h.assert_running(att);
+}
+
+/// When the sides swap for the next round, the flag goes back to the start
+/// of the route in the new attackers' colour.
+#[test]
+fn the_flag_takes_the_new_attackers_colour_when_sides_swap() {
+    let dir = zone("");
+    let mut h = H::new(&dir);
+    let eye = h.join("eye-tester", true, None);
+    let att = h.join("alpha-tester", false, Some(0));
+    let def = h.join("beta-tester", false, Some(1));
+    h.command(att, "?escortrestart");
+    let mut v = View::default();
+    play_until(&mut h, eye, &mut v, &[att], 60_000, |v| {
+        v.said("Team 0 wins round 1")
+    });
+    let flags = h.take(def).flags;
+    assert!(flags.iter().all(|&(_, _, _, freq)| freq == 0), "{flags:?}");
+    // the pause between rounds, then round 2 with team 1 escorting
+    play_until(&mut h, eye, &mut v, &[], 5_000, |v| {
+        v.said("Round 2: Team 1 escorts")
+    });
+    h.tick(20);
+    let flags = h.take(def).flags;
+    assert_eq!(flags.last(), Some(&(0, 404, 512, 1)), "{flags:?}");
 }

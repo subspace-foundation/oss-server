@@ -138,7 +138,11 @@ each number plays is the client's). Classic clients see the beacon as a flag
 in the attackers' colour (`CartAsFlag`, on by default): the module takes one
 of the arena's flags and moves it to the beacon about once a second, and no
 one can pick it up. If another module runs the arena's flags, there is no
-flag, and the module says so in its log.
+flag, and the module says so in its log. Whichever module takes the arena's
+flags first keeps them, and an arena's modules start in the order of their
+names, not the order `[Lua] Modules` lists them in. So in an arena that also
+runs a Lua flag game, set `CartAsFlag = 0`: then the flag game has the flags
+whatever its name.
 
 ## Setting it up
 

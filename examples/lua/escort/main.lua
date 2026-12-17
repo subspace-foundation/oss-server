@@ -211,7 +211,7 @@ local function show_flag(now, force)
     return
   end
   if G.phase == 'waiting' then
-    if flag_at.x and flags.remove(FLAG) then
+    if flag_at.tx and flags.remove(FLAG) then
       flag_at = {}
     end
     return
