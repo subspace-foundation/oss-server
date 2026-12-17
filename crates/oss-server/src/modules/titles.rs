@@ -74,15 +74,22 @@ fn choose(zone: &mut Zone, inv: &Invocation<'_>) {
         list(zone, inv);
         return;
     }
-    if text.eq_ignore_ascii_case("off") {
-        display(zone, p, None);
-        message(zone, p, "Title cleared.");
-        return;
-    }
-    let Some(id) =
-        packrewards::find(zone, KIND, text).filter(|i| grants::held(zone, p, KIND).contains(i))
-    else {
-        message(zone, p, "No such title. ?titles lists yours.");
+    let held = grants::held(zone, p, KIND);
+    let id = held
+        .iter()
+        .copied()
+        .find(|&id| {
+            packrewards::describe(zone, KIND, id)
+                .is_some_and(|name| name.eq_ignore_ascii_case(text))
+        })
+        .or_else(|| packrewards::find(zone, KIND, text).filter(|i| held.contains(i)));
+    let Some(id) = id else {
+        if text.eq_ignore_ascii_case("off") {
+            display(zone, p, None);
+            message(zone, p, "Title cleared.");
+        } else {
+            message(zone, p, "No such title. ?titles lists yours.");
+        }
         return;
     };
     display(zone, p, Some(id));

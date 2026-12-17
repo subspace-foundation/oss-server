@@ -176,3 +176,155 @@ fn pack_rewards() {
     // file of the dropped zone open for a moment
     let _ = fs::remove_dir_all(path);
 }
+
+fn setup(label: &str, config: &str) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "oss-rewards-{label}-{}-{}",
+        std::process::id(),
+        items::unix_now_ms()
+    ));
+    fs::create_dir_all(path.join("conf")).unwrap();
+    fs::write(path.join("conf/passwd.conf"), "[General]").unwrap();
+    fs::write(path.join("conf/global.conf"), config).unwrap();
+    path
+}
+
+#[test]
+fn held_title_names() {
+    let path = setup("titles", "");
+    let (mut z, p) = start(&path);
+    register_pack_rewards(
+        &mut z,
+        "later",
+        "[[titles]]\nid='win'\nname='Champion'\n[[titles]]\nid='clear'\nname='off'",
+    )
+    .unwrap();
+    for (local, params) in [("win", "Champion"), ("clear", "off")] {
+        let n = id(&z, "later", "title", local).unwrap().into();
+        grants::grant(&mut z, "title", "Pilot", n, "test", "won").unwrap();
+        let command = z.commands.lookup("title", None).pop().unwrap();
+        (command.handler)(
+            &mut z,
+            &Invocation {
+                name: "title",
+                params,
+                sender: p,
+                arena: None,
+                target: Target::None,
+            },
+        );
+        assert_eq!(titles::selected(&z, p), Some(n));
+    }
+    drop(z);
+    let _ = fs::remove_dir_all(path);
+}
+
+#[test]
+fn missing_skin_and_reserved_ids() {
+    let path = setup("skins", "");
+    let (mut z, p) = start(&path);
+    register_pack_rewards(&mut z, "extra", FILE).unwrap();
+    let skin = id(&z, "extra", "skin", "win").unwrap();
+    let item = id(&z, "extra", "item", "win").unwrap();
+    grants::grant(&mut z, "skin", "Pilot", skin.into(), "test", "won").unwrap();
+    skins::wear(&mut z, p, skin, None).unwrap();
+    unregister_pack_rewards(&mut z, "extra").unwrap();
+    let worn = |z: &Zone, p| z.players.get(p).unwrap().ext.get::<WornSkins>().unwrap().0[0].clone();
+    assert_eq!(worn(&z, p), None);
+    register_pack_rewards(&mut z, "extra", FILE).unwrap();
+    assert_eq!(worn(&z, p), Some(("extra".into(), 1)));
+    drop(z);
+    fs::write(path.join("conf/global.conf"),format!("[Skins]\nPack=local\nSkin{skin}=all, Local\n[Items]\nCategory1=Local\n[Item{item}]\nCategory=1\nName=Local\n")).unwrap();
+    let (mut z, p) = start(&path);
+    assert!(skins::catalog(&z).unwrap().skin(skin).is_none());
+    assert!(skins::wear(&mut z, p, skin, None).is_err());
+    assert!(items::catalog(&z).unwrap().item(item).is_none());
+    assert_eq!(worn(&z, p), None);
+    register_pack_rewards(&mut z, "extra", FILE).unwrap();
+    assert_eq!(worn(&z, p), Some(("extra".into(), 1)));
+    drop(z);
+    let _ = fs::remove_dir_all(path);
+}
+
+#[test]
+fn stable_item_keys_and_local_refusals() {
+    let path = setup(
+        "keys",
+        "[Items]\nCategory1=Local\n[Item1]\nCategory=1\nName=Local\nKey=a_b_taken\n",
+    );
+    let (mut z, _) = start(&path);
+    let file = format!(
+        "{FILE}[[items]]\nid='taken'\nname='Taken'\n[[items]]\nid='{}'\nname='Long'\n",
+        "x".repeat(40)
+    );
+    let mut previous = None;
+    for order in [["a.b", "a_b"], ["a_b", "a.b"]] {
+        for pack in order {
+            register_pack_rewards(&mut z, pack, &file).unwrap();
+        }
+        assert_eq!(id(&z, "a.b", "item", "taken"), None);
+        assert!(id(&z, "a.b", "title", "win").is_some());
+        let key = |pack, local| {
+            let n = id(&z, pack, "item", local).unwrap();
+            items::catalog(&z)
+                .unwrap()
+                .item(n)
+                .unwrap()
+                .key
+                .clone()
+                .unwrap()
+        };
+        let keys = [
+            key("a.b", "win"),
+            key("a_b", "win"),
+            key("a.b", &"x".repeat(40)),
+        ];
+        assert_ne!(keys[0], keys[1]);
+        assert!(keys.iter().all(|k| k.len() <= 32));
+        if let Some(old) = previous {
+            assert_eq!(keys, old);
+        }
+        previous = Some(keys);
+        for pack in order {
+            unregister_pack_rewards(&mut z, pack).unwrap();
+        }
+    }
+    drop(z);
+    let _ = fs::remove_dir_all(path);
+}
+
+#[test]
+fn reward_limits() {
+    use oss_proto::ext::shop::{MAX_ITEMS, MAX_PROPS};
+    let path = setup("limits", "[Items]\nPackStatItems=yes\n");
+    let (mut z, _) = start(&path);
+    assert!(register_pack_rewards(&mut z, "big", &" ".repeat(256 * 1024 + 1)).is_err());
+    let rows = |count| {
+        (0..count)
+            .map(|i| format!("[[items]]\nid='i{i}'\nname='Item'\n"))
+            .collect::<String>()
+    };
+    assert!(register_pack_rewards(&mut z, "many", &rows(1025)).is_err());
+    for field in [
+        format!("description='{}'", "x".repeat(256)),
+        format!("props='{}'", "energy:1 ".repeat(usize::from(MAX_PROPS) + 1)),
+    ] {
+        assert!(
+            register_pack_rewards(&mut z, "bad", &format!("{FILE}{field}"))
+                .unwrap_err()
+                .contains("invalid pack item")
+        );
+    }
+    for i in 0..usize::from(MAX_ITEMS).div_ceil(1024) {
+        register_pack_rewards(&mut z, &format!("batch{i}"), &rows(1024)).unwrap();
+    }
+    assert_eq!(
+        items::catalog(&z).unwrap().items.len(),
+        usize::from(MAX_ITEMS)
+    );
+    register_pack_rewards(&mut z, "full", FILE).unwrap();
+    assert!(id(&z, "full", "title", "win").is_some());
+    assert_eq!(id(&z, "full", "item", "win"), None);
+    drop(z);
+    let _ = fs::remove_dir_all(path);
+}

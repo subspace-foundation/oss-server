@@ -264,6 +264,7 @@ pub enum SkinError {
 
 /// The loaded catalogue (a zone resource).
 struct Skins {
+    reserved: std::collections::HashSet<u16>,
     sheets: std::collections::BTreeMap<u16, (String, u16)>,
     catalog: Catalog,
 }
@@ -279,13 +280,20 @@ pub(super) fn update_pack(zone: &mut Zone, pack: &str, looks: Vec<(Skin, u16)>) 
         .retain(|s| !state.sheets.get(&s.id).is_some_and(|(p, _)| p == pack));
     state.sheets.retain(|_, (p, _)| p != pack);
     for (skin, sheet) in looks {
+        state.reserved.insert(skin.id);
         state.sheets.insert(skin.id, (pack.into(), sheet));
         state.catalog.skins.push(skin);
     }
     state.catalog.skins.sort_by_key(|s| s.id);
-    if old > state.sheets.len() {
+    if old != state.sheets.len() {
         for p in zone.players.ids() {
-            recheck(zone, p)
+            if zone
+                .players
+                .get(p)
+                .is_some_and(|p| p.ext.get::<WornSkins>().is_some())
+            {
+                on_connect(zone, p);
+            }
         }
     }
 }
@@ -411,8 +419,17 @@ fn prune(zone: &mut Zone, player: PlayerId, mut worn: [Option<u16>; 8]) -> [Opti
                     .and_then(|c| c.skin(id))
                     .is_some_and(|s| s.ships & (1 << ship) != 0)
         });
-        if slot.is_some() && !ok {
+        if let Some(id) = *slot
+            && !ok
+        {
             *slot = None;
+            if zone
+                .res
+                .get::<Skins>()
+                .is_some_and(|s| s.reserved.contains(&id) && !s.sheets.contains_key(&id))
+            {
+                continue;
+            }
             let _ = persist::with_db(zone, |db| write_worn(db, &name, ship as u8, None));
         }
     }
@@ -659,12 +676,21 @@ impl Module for SkinsModule {
             Some(Err(e)) => return Err(failed(&format!("creating the tables: {e}"))),
             None => return Err(failed("load persist first")),
         }
-        let (catalog, warnings) = catalog_from_config(zone.cfg.global());
+        let (mut catalog, warnings) = catalog_from_config(zone.cfg.global());
+        let reserved = super::packrewards::reserved_ids(zone, KIND).map_err(|e| failed(&e))?;
+        catalog.skins.retain(|skin| {
+            if reserved.contains(&skin.id) {
+                tracing::warn!(target: "skins", "Skin{} ignored: id reserved for a pack skin", skin.id);
+                return false;
+            }
+            true
+        });
         for w in &warnings {
             tracing::warn!(target: "skins", "settings: {w}");
         }
         tracing::info!(target: "skins", skins = catalog.skins.len(), pack = %catalog.pack, "skins loaded");
         zone.res.insert(Skins {
+            reserved,
             catalog,
             sheets: Default::default(),
         });
