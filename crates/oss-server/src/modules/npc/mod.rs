@@ -136,8 +136,24 @@ pub fn with<R>(zone: &Zone, f: impl FnOnce(&mut Npcs) -> R) -> Option<R> {
 
 /// Takes the zone's worlds out of the table, for work that changes the zone
 /// too; give them back with [`put`]. Meanwhile the table holds a stand-in
-/// that collects worlds built and dropped.
+/// that collects worlds dropped and players who left.
+///
+/// Nothing builds a world or reads the zone's places while the worlds are
+/// taken, so the stand-in's empty counts are never used. A world is built
+/// only by [`ensure_world`], from `sync` (when the module loads, and on an
+/// arena's `Create` and `ConfChanged`) and from `?npc spawn`, which builds
+/// before it takes the worlds. The arena manager fires those actions from
+/// its own timer and from config changes made by commands, timers and the
+/// HTTP API, never from inside another event's handler. A step makes and
+/// ends fake players, sends packets and messages, drops bricks, pays
+/// wallets and draws HUDs, and the only command it runs is a dialogue's
+/// `?shop`: none of that changes arenas or config, or runs `?npc`.
+/// [`ensure_world`] and this function check it in debug builds.
 pub fn take(zone: &Zone) -> Option<Npcs> {
+    debug_assert!(
+        !with(zone, |n| n.taken).unwrap_or(false),
+        "npc: the worlds were taken while already taken"
+    );
     let k = key(zone)?;
     let stand_in = Npcs {
         taken: true,
@@ -146,8 +162,8 @@ pub fn take(zone: &Zone) -> Option<Npcs> {
     Some(WORLDS.with(|w| std::mem::replace(w.borrow_mut().entry(k).or_default(), stand_in)))
 }
 
-/// Gives back worlds from [`take`]: worlds built meanwhile are kept, and
-/// worlds dropped meanwhile are dropped now, ending their fake players.
+/// Gives back worlds from [`take`]: worlds dropped meanwhile are dropped
+/// now, ending their fake players, and players who left are forgotten.
 pub fn put(zone: &mut Zone, mut npcs: Npcs) {
     let Some(k) = key(zone) else {
         return;
@@ -291,7 +307,15 @@ pub(super) fn queue_host(
 
 /// Builds `arena`'s world, logging why not. Spawns its `SpawnN` NPCs when
 /// `with_spawns`; a line the zone has no room for waits in the queue.
+///
+/// Never called while the worlds are taken ([`take`] says why): the room
+/// for its spawn lines counts the zone's worlds and queue, which the
+/// stand-in doesn't hold.
 pub fn ensure_world(zone: &mut Zone, arena: ArenaId, with_spawns: bool) -> Result<(), BuildError> {
+    debug_assert!(
+        !with(zone, |n| n.taken).unwrap_or(false),
+        "npc: a world was built while the worlds were taken"
+    );
     if has_world(zone, arena) {
         return Ok(());
     }
