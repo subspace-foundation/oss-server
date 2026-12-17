@@ -128,7 +128,9 @@ on = [ { from = "i", when = "aggro", to = "home" } ]
 "#;
 
 /// A lancer: in each phase it marks a long lane at its target from its
-/// running skill and a long circle from a background skill; it hard
+/// running skill and a long circle from a background skill, and leaving
+/// phase one marks a long ring from its sequence, as does destroying its
+/// plate a line; it hard
 /// enrages 3 seconds after its aggro, and turns for home, a `return` state,
 /// below a fifth of its health.
 const LANCER: &str = r#"format = 1
@@ -149,11 +151,18 @@ states = [
 on = [ { from = "i", when = "hp < 0.2", to = "home" } ]
 [enrage]
 hard_at = 3
+[[part]]
+id = "plate"
+offset = [0, 40]
+radius = 8
+hp = 100
+on_destroy = [ { do = "telegraph", shape = "line", size = 300, ms = 5000 } ]
 [[phase]]
 id = "one"
 until_hp = 0.5
 skills = ["lance"]
 background = ["glow"]
+on_exit = [ { do = "telegraph", shape = "ring", size = 300, ms = 5000 } ]
 [[phase]]
 id = "two"
 skills = ["lance"]
@@ -1058,14 +1067,25 @@ fn a_phase_change_or_hard_enrage_cancels_only_the_running_skill_s() {
 fn a_return_state_or_an_encounter_reset_cancels_them_all() {
     let mut h = H::new("Spawn1 = lancer 8192 8192\n");
     let (ann, lane, glow) = marked(&mut h);
-    // below a fifth: phase two stops the lane, the return stops the glow
-    h.hit(0, ann, None, 850);
+    // into phase two: the lane goes, and leaving phase one marks the ring
+    h.hit(0, ann, None, 600);
     h.run(&[(ann, BY_LANCER)], 5);
-    let mut got = cancels(&mut h, ann);
-    got.sort_unstable();
-    let mut want = vec![lane, glow];
-    want.sort_unstable();
-    assert_eq!(got, want, "return");
+    let s = h.seen(ann);
+    let ring = s
+        .telegraphs
+        .iter()
+        .find_map(|(id, t)| t.filter(|t| t.shape == Shape::Ring).map(|_| *id))
+        .expect("the ring");
+    assert!(s.telegraphs.contains(&(lane, None)), "{:?}", s.telegraphs);
+    // below a fifth: the return stops the glow, a skill, and keeps the
+    // ring, its sequence
+    h.hit(0, ann, None, 250);
+    h.run(&[(ann, BY_LANCER)], 5);
+    assert_eq!(
+        cancels(&mut h, ann),
+        vec![glow],
+        "return; the ring is {ring}"
+    );
 
     let mut h = H::new("Spawn1 = warlancer 8192 8192\n");
     let (ann, lane, glow) = marked(&mut h);
@@ -1078,4 +1098,63 @@ fn a_return_state_or_an_encounter_reset_cancels_them_all() {
     let mut want = vec![lane, glow];
     want.sort_unstable();
     assert_eq!(got, want, "encounter reset");
+}
+
+#[test]
+fn one_npc_s_cancels_leave_another_s_telegraphs() {
+    // two lancers, both within aggro range of Ann
+    let mut h = H::new("Spawn1 = lancer 8192 8192\nSpawn2 = lancer 8192 8592\n");
+    let ann = h.join("Ann", true, BY_LANCER);
+    h.run(&[(ann, BY_LANCER)], 30);
+    let s = h.seen(ann);
+    let of = |unit| {
+        let mut ids: Vec<u8> = s
+            .telegraphs
+            .iter()
+            .filter(|(_, t)| t.is_some_and(|t| t.unit == Some(unit)))
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    let (first, second) = (of(0), of(1));
+    assert_eq!((first.len(), second.len()), (2, 2), "{:?}", s.telegraphs);
+    h.hit(0, ann, None, 5000);
+    h.run(&[(ann, BY_LANCER)], 5);
+    let mut got = cancels(&mut h, ann);
+    got.sort_unstable();
+    assert_eq!(got, first, "only the dead lancer's");
+}
+
+#[test]
+fn a_new_sequence_cancels_the_last_s_telegraphs_only() {
+    let mut h = H::new("Spawn1 = lancer 8192 8192\n");
+    let (ann, _lane, _glow) = marked(&mut h);
+    // into phase two: the lane goes, leaving phase one marks the ring
+    h.hit(0, ann, None, 600);
+    h.run(&[(ann, BY_LANCER)], 5);
+    let s = h.seen(ann);
+    let ring = s
+        .telegraphs
+        .iter()
+        .find_map(|(id, t)| t.filter(|t| t.shape == Shape::Ring).map(|_| *id))
+        .expect("the ring");
+    // the plate's on_destroy replaces that sequence
+    h.hit(0, ann, Some("plate"), 200);
+    h.run(&[(ann, BY_LANCER)], 5);
+    let s = h.seen(ann);
+    assert!(
+        s.telegraphs
+            .iter()
+            .any(|(_, t)| t.is_some_and(|t| t.shape == Shape::Line)),
+        "the plate's line: {:?}",
+        s.telegraphs
+    );
+    let got: Vec<u8> = s
+        .telegraphs
+        .iter()
+        .filter(|(_, t)| t.is_none())
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(got, vec![ring]);
 }
