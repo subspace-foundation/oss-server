@@ -247,6 +247,7 @@ pub fn params(pairs: &[(String, String)]) -> BTreeMap<String, Value> {
 /// since the last step are removed.
 fn feed_players(zone: &Zone, arena: ArenaId, st: &mut ArenaNpcs) {
     let mut now = BTreeSet::new();
+    let prog = dialogue::progression(zone);
     for p in zone.players.in_arena(arena) {
         if p.kind == ClientKind::Fake {
             continue;
@@ -261,7 +262,7 @@ fn feed_players(zone: &Zone, arena: ArenaId, st: &mut ArenaNpcs) {
                 y: i64::from(p.pos.y),
                 ship: i64::from(p.ship.0.min(7)) + 1,
                 freq: i64::from(p.freq),
-                level: dialogue::level(zone, p.id),
+                level: dialogue::level_with(prog.as_deref(), zone, p.id),
                 alive: !p.ship.is_spec() && !super::is_dead(zone, p.id),
                 present: true,
             },

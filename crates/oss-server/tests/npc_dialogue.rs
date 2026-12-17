@@ -196,6 +196,9 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     sha2::Sha256::digest(data).into()
 }
 
+/// The default group exactly as the shipped zone defines it.
+const SHIPPED_DEFAULT_GROUP: &[u8] = include_bytes!("../../../zone/conf/groupdef.dir/default");
+
 /// A zone whose public arena has the NPC pack and the spawn lines `spawns`.
 fn zone(spawns: &str) -> TempDir {
     let nanos = std::time::SystemTime::now()
@@ -219,9 +222,15 @@ fn zone(spawns: &str) -> TempDir {
             "conf/passwd.conf".into(),
             b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n".to_vec(),
         ),
+        // the shipped zone's own default group, so an ordinary player here has exactly
+        // the commands one has in the default zone
         (
             "conf/groupdef.conf".into(),
-            b"[default]\ncmd_talk = 1\ncmd_shop = 1\n".to_vec(),
+            b"[default]\n#include groupdef.dir/default\n".to_vec(),
+        ),
+        (
+            "conf/groupdef.dir/default".into(),
+            SHIPPED_DEFAULT_GROUP.to_vec(),
         ),
         ("conf/staff.conf".into(), Vec::new()),
         ("arenas/(default)/arena.conf".into(), arena.into_bytes()),
@@ -1076,4 +1085,15 @@ fn bye_from_a_window_client_closes_its_window_and_other_text_starts_over() {
     assert!(h.pms_from(c, qm)[0].starts_with("A warden"));
     h.pm(c, qm, "what now");
     assert!(h.pms_from(c, qm)[0].starts_with("Pilot."));
+}
+
+#[test]
+fn an_ordinary_player_in_the_shipped_default_group_may_talk() {
+    // the fixture's groupdef is the shipped zone's default group, unchanged
+    let mut h = H::new("Spawn1 = qm 8192 8192\n");
+    let c = h.join("plain-pilot", false, NEAR_QM);
+    let qm = h.body("Quartermaster Ves");
+    h.chat(c, chat_type::PUBLIC, 0, "?talk");
+    let lines = h.pms_from(c, qm);
+    assert!(lines[0].starts_with("Pilot."), "{lines:?}");
 }

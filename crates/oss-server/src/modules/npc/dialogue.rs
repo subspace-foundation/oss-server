@@ -65,6 +65,7 @@
 //! [`PlayerData`]: oss_npc::engine::PlayerData
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use oss_npc::engine::{Event, PlayerData};
 use oss_npc::{Value, World};
@@ -79,6 +80,7 @@ use crate::registry::{Owner, Scope};
 use crate::time::TICKS_PER_SECOND;
 use crate::zone::Zone;
 
+use super::super::arenaman::{ArenaAction, ArenaActionKind};
 use super::super::chat::{Chat, ChatMessage};
 use super::super::core::{Action, PlayerAction};
 use super::super::items;
@@ -112,7 +114,9 @@ const TALK_HELP: &str = "Module: npc\nTargets: none\nArgs: none\nTalks to the ne
 /// `npc` module. `pack` names the NPC pack a flag belongs to
 /// ([`pack_id`]), so two packs' flags of the same name don't meet.
 pub trait Progression: Send + Sync {
-    /// `player`'s level in their arena, 1 or more.
+    /// `player`'s level in their arena, 1 or more. It is read for every
+    /// player in an arena with NPCs on every tick, so it should be a lookup,
+    /// not a calculation.
     fn level(&self, zone: &Zone, player: PlayerId) -> i64;
     /// Gives `player` `amount` experience (already scaled) for `reason`
     /// (`dialogue`).
@@ -181,11 +185,20 @@ fn pack_key(st: &ArenaNpcs) -> String {
     pack_id(&st.packs)
 }
 
+/// The zone's [`Progression`], if a module provides one: read once for
+/// many [`level_with`] calls.
+pub fn progression(zone: &Zone) -> Option<Arc<dyn Progression>> {
+    zone.iface::<dyn Progression>()
+}
+
+/// `player`'s level, for the world: `prog`'s, else 1.
+pub fn level_with(prog: Option<&dyn Progression>, zone: &Zone, player: PlayerId) -> i64 {
+    prog.map_or(1, |p| p.level(zone, player)).max(1)
+}
+
 /// `player`'s level, for the world: the [`Progression`]'s, else 1.
 pub fn level(zone: &Zone, player: PlayerId) -> i64 {
-    zone.iface::<dyn Progression>()
-        .map_or(1, |p| p.level(zone, player))
-        .max(1)
+    level_with(progression(zone).as_deref(), zone, player)
 }
 
 /// One player's conversation.
@@ -231,6 +244,7 @@ pub fn register(zone: &mut Zone, me: Owner) {
     hud::on_dialog_pick(zone, on_pick);
     zone.on::<ChatMessage>(me, Scope::Global, on_chat);
     zone.on::<PlayerAction>(me, Scope::Global, on_player);
+    zone.on::<ArenaAction>(me, Scope::Global, on_arena);
     zone.add_command(me, "talk", None, Some(TALK_HELP), c_talk);
 }
 
@@ -663,18 +677,29 @@ fn move_items(zone: &mut Zone, p: PlayerId, key: &str, delta: i64) {
 
 /// The player's state for the world's dialogue conditions.
 fn player_data(zone: &Zone, p: PlayerId, pack: &str) -> PlayerData {
-    let given = zone
-        .res
-        .get::<Talks>()
-        .and_then(|t| t.given.get(&(name_of(zone, p), pack.to_owned())))
-        .cloned()
+    let name = name_of(zone, p);
+    let talks = zone.res.get::<Talks>();
+    let quests = talks
+        .and_then(|t| t.given.get(&(name.clone(), pack.to_owned())))
+        .map(|g| g.quests.clone())
+        .unwrap_or_default();
+    // standings are keyed `<pack id>/<faction>`: every pack's, so that a
+    // condition may read another pack's
+    let standing = talks
+        .map(|t| {
+            t.given
+                .iter()
+                .filter(|((n, _), _)| *n == name)
+                .flat_map(|(_, g)| g.standing.iter().map(|(k, v)| (k.clone(), *v)))
+                .collect()
+        })
         .unwrap_or_default();
     PlayerData {
         flags: flags(zone, p, pack),
         items: item_counts(zone, p),
-        standing: given.standing,
+        standing,
         titles: BTreeSet::new(),
-        quests: given.quests,
+        quests,
     }
 }
 
@@ -806,12 +831,18 @@ fn on_chat(zone: &mut Zone, ev: &ChatMessage) {
         }
         (Some(node), t) if t.parse::<i64>().is_ok() => {
             if let Ok(k) = t.parse::<i64>()
-                && (1..=6).contains(&k)
+                && (1..=hud::MAX_OPTIONS as i64).contains(&k)
             {
                 pick(zone, arena, p, n, node, k - 1);
             }
         }
         _ => open(zone, arena, p, n),
+    }
+}
+
+fn on_arena(zone: &mut Zone, ev: &ArenaAction) {
+    if ev.action == ArenaActionKind::Destroy && loaded(zone) {
+        talks(zone).barks.remove(&ev.arena);
     }
 }
 
