@@ -5,14 +5,16 @@
 //! - `?npc spawn <id> [<x> <y>] [key=value ...] [queue]`: at the sender's
 //!   position by default, in pixels; "full" at `MaxPerArena` or
 //!   `MaxPerZone` (a staff spawn may take the boss reserve's places), or
-//!   with `queue`, a place in the zone's spawn queue, to spawn when room
-//!   frees;
+//!   with `queue`, waits for room only while fewer than 64 staff spawns
+//!   are queued in the zone. Otherwise answers "full; queue is full (64 waiting).";
 //! - `?npc reset <n>`: resets its encounter, as on a wipe;
 //! - `?npc kill <n>`: kills it, with no rewards;
 //! - `?npc despawn <n>`: removes it without a death;
 //! - `?npcstatus`: the zone's NPCs against the limits, and its spawn queue.
 //!
 //! An NPC is named by its index, as `?npc list` shows it.
+
+use std::sync::LazyLock;
 
 use oss_npc::engine::{KillMode, SpawnFrom};
 
@@ -22,17 +24,28 @@ use crate::player::PlayerId;
 use crate::registry::Owner;
 use crate::zone::Zone;
 
-use super::limits::Asker;
+use super::limits::{Asker, MAX_STAFF_QUEUED};
 use super::outputs::EmitCounts;
 use super::world::{self, BuildError};
 use super::{CAP_MANAGE, players};
 
-const NPC_HELP: &str = "Module: npc\nTargets: none\nArgs: list | status <n> | spawn <id> [<x> <y>] [key=value ...] [queue] | reset <n> | kill <n> | despawn <n>\nManages the arena's NPCs. Needs the managenpcs capability.\n";
+fn queue_help() -> String {
+    format!(
+        "queue waits for room only while fewer than {MAX_STAFF_QUEUED} staff spawns are queued in the zone. Otherwise it answers 'full; queue is full ({MAX_STAFF_QUEUED} waiting).'."
+    )
+}
+
+static NPC_HELP: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "Module: npc\nTargets: none\nArgs: list | status <n> | spawn <id> [<x> <y>] [key=value ...] [queue] | reset <n> | kill <n> | despawn <n>\nManages the arena's NPCs. Needs the managenpcs capability.\n{}\n",
+        queue_help()
+    )
+});
 const NPCSTATUS_HELP: &str = "Module: npc\nTargets: none\nArgs: none\nShows the zone's NPCs against its limits, and its spawn queue.\n";
 
 /// Registers the commands.
 pub fn register(zone: &mut Zone, me: Owner) {
-    zone.add_command(me, "npc", None, Some(NPC_HELP), c_npc);
+    zone.add_command(me, "npc", None, Some(&NPC_HELP), c_npc);
     zone.add_command(me, "npcstatus", None, Some(NPCSTATUS_HELP), c_npcstatus);
 }
 
@@ -175,7 +188,10 @@ fn spawn(zone: &mut Zone, p: PlayerId, arena: ArenaId, rest: &[&str]) {
         say(
             zone,
             p,
-            "Usage: ?npc spawn <id> [<x> <y>] [key=value ...] [queue]",
+            &format!(
+                "Usage: ?npc spawn <id> [<x> <y>] [key=value ...] [queue]. {}",
+                queue_help()
+            ),
         );
         return;
     };
@@ -221,12 +237,6 @@ fn spawn(zone: &mut Zone, p: PlayerId, arena: ArenaId, rest: &[&str]) {
     // it; the boss reserve's places too, as a staff spawn may take them
     let room = super::places(zone, &npcs, None).staff_room(arena);
     let mut waited = None;
-    let staff_queue_full = npcs
-        .queue
-        .iter()
-        .filter(|e| matches!(e.from, Asker::Host { staff: true, .. }))
-        .count()
-        >= super::limits::MAX_STAFF_QUEUED;
     let answer = match npcs.arenas.get_mut(&arena) {
         None => "No NPC world here.".to_string(),
         Some(st) => match st.defs.get(*id).map(players::NpcDef::fakes) {
@@ -243,7 +253,7 @@ fn spawn(zone: &mut Zone, p: PlayerId, arena: ArenaId, rest: &[&str]) {
                         }
                         None => {
                             let waits = st.world.take_waiting();
-                            if queue && !waits.is_empty() && !staff_queue_full {
+                            if queue && !waits.is_empty() {
                                 waited = Some(waits);
                             }
                             "full".to_string()
@@ -254,20 +264,42 @@ fn spawn(zone: &mut Zone, p: PlayerId, arena: ArenaId, rest: &[&str]) {
         },
     };
     let answer = match waited {
-        Some(waits) => {
-            super::queue_host(
-                &mut npcs,
-                arena,
-                ((*id).to_owned(), at, pairs),
-                true,
-                &waits,
-            );
-            format!("full; queued, {} waiting.", npcs.queue.len())
-        }
+        Some(waits) => queue_staff(&mut npcs, arena, id, at, pairs, &waits),
         None => answer,
     };
     super::put(zone, npcs);
     say(zone, p, &answer);
+}
+
+fn queue_staff(
+    npcs: &mut super::Npcs,
+    arena: ArenaId,
+    id: &str,
+    at: (i64, i64),
+    pairs: Vec<(String, String)>,
+    waits: &[oss_npc::engine::Waiting],
+) -> String {
+    let staff = npcs
+        .queue
+        .iter()
+        .filter(|e| matches!(e.from, Asker::Host { staff: true, .. }))
+        .count();
+    if staff >= MAX_STAFF_QUEUED {
+        return format!("full; queue is full ({MAX_STAFF_QUEUED} waiting).");
+    }
+    super::queue_host(npcs, arena, (id.to_owned(), at, pairs), true, waits);
+    format!("full; queued, {} waiting.", npcs.queue.len())
+}
+
+#[test]
+fn staff_queue_refuses_the_65th_spawn() {
+    let mut npcs = super::Npcs::default();
+    let mut enqueue = || queue_staff(&mut npcs, ArenaId(0), "boss", (0, 0), vec![], &[]);
+    for _ in 0..MAX_STAFF_QUEUED {
+        assert!(enqueue().starts_with("full; queued,"));
+    }
+    assert_eq!(enqueue(), "full; queue is full (64 waiting).");
+    assert_eq!(npcs.queue.len(), MAX_STAFF_QUEUED);
 }
 
 fn c_npcstatus(zone: &mut Zone, inv: &Invocation<'_>) {
