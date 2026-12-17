@@ -156,7 +156,7 @@ impl Catalog {
 
 /// Ships by name, number 1–8 or `all`, space separated, as a mask with bit
 /// `n` for ship `n` (0–7).
-fn parse_ships(s: &str) -> Option<u8> {
+pub(super) fn parse_ships(s: &str) -> Option<u8> {
     let mut mask = 0u8;
     for w in s.split_whitespace() {
         if w.eq_ignore_ascii_case("all") {
@@ -264,10 +264,33 @@ pub enum SkinError {
 
 /// The loaded catalogue (a zone resource).
 struct Skins {
+    sheets: std::collections::BTreeMap<u16, (String, u16)>,
     catalog: Catalog,
 }
 
-fn catalog(zone: &Zone) -> Option<&Catalog> {
+pub(super) fn update_pack(zone: &mut Zone, pack: &str, looks: Vec<(Skin, u16)>) {
+    let Some(state) = zone.res.get_mut::<Skins>() else {
+        return;
+    };
+    let old = state.sheets.len();
+    state
+        .catalog
+        .skins
+        .retain(|s| !state.sheets.get(&s.id).is_some_and(|(p, _)| p == pack));
+    state.sheets.retain(|_, (p, _)| p != pack);
+    for (skin, sheet) in looks {
+        state.sheets.insert(skin.id, (pack.into(), sheet));
+        state.catalog.skins.push(skin);
+    }
+    state.catalog.skins.sort_by_key(|s| s.id);
+    if old > state.sheets.len() {
+        for p in zone.players.ids() {
+            recheck(zone, p)
+        }
+    }
+}
+
+pub fn catalog(zone: &Zone) -> Option<&Catalog> {
     zone.res.get::<Skins>().map(|s| &s.catalog)
 }
 
@@ -328,7 +351,7 @@ fn allowed_for(zone: &Zone, player: PlayerId) -> Vec<u16> {
 
 /// The skin ids `player`'s ships wear, by ship.
 fn worn_ids(zone: &Zone, player: PlayerId) -> [Option<u16>; 8] {
-    let Some(cat) = catalog(zone) else {
+    let Some(state) = zone.res.get::<Skins>() else {
         return [None; 8];
     };
     let Some(w) = zone
@@ -339,20 +362,29 @@ fn worn_ids(zone: &Zone, player: PlayerId) -> [Option<u16>; 8] {
         return [None; 8];
     };
     std::array::from_fn(|ship| {
-        w.0[ship]
-            .as_ref()
-            .filter(|(pack, _)| *pack == cat.pack)
-            .map(|(_, id)| *id)
+        w.0[ship].as_ref().and_then(|pair| {
+            state
+                .sheets
+                .iter()
+                .find_map(|(&id, v)| (v == pair).then_some(id))
+                .or_else(|| (pair.0 == state.catalog.pack).then_some(pair.1))
+        })
     })
 }
 
 /// Sets what `player`'s ships wear (ids, already checked) and has it sent.
 fn set_worn(zone: &mut Zone, player: PlayerId, worn: [Option<u16>; 8]) {
-    let Some(pack) = catalog(zone).map(|c| c.pack.clone()) else {
+    let Some(state) = zone.res.get::<Skins>() else {
         return;
     };
     let skins = WornSkins(std::array::from_fn(|ship| {
-        worn[ship].map(|id| (pack.clone(), id))
+        worn[ship].map(|id| {
+            state
+                .sheets
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| (state.catalog.pack.clone(), id))
+        })
     }));
     if let Some(p) = zone.players.get_mut(player) {
         if p.ext.get::<WornSkins>() == Some(&skins) {
@@ -421,7 +453,10 @@ fn recheck(zone: &mut Zone, player: PlayerId) {
 
 /// The `skin` kind's id for what staff typed: a skin id or name.
 fn find_kind(zone: &Zone, text: &str) -> Option<u32> {
-    catalog(zone)?.find(text).map(|s| u32::from(s.id))
+    catalog(zone)?
+        .find(text)
+        .map(|s| u32::from(s.id))
+        .or_else(|| super::packrewards::find(zone, KIND, text))
 }
 
 /// The `skin` kind's name for a skin id.
@@ -583,7 +618,7 @@ fn c_skin(zone: &mut Zone, inv: &Invocation<'_>) {
             message(zone, me, "Back to the stock ship.");
         }
         _ => {
-            let Some(skin) = cat.find(inv.params) else {
+            let Some(skin) = find_kind(zone, inv.params).and_then(|i| cat.skin(i as u16)) else {
                 message(zone, me, "No such skin. ?skin lists yours.");
                 return;
             };
@@ -629,7 +664,10 @@ impl Module for SkinsModule {
             tracing::warn!(target: "skins", "settings: {w}");
         }
         tracing::info!(target: "skins", skins = catalog.skins.len(), pack = %catalog.pack, "skins loaded");
-        zone.res.insert(Skins { catalog });
+        zone.res.insert(Skins {
+            catalog,
+            sheets: Default::default(),
+        });
         zone.on::<PlayerAction>(me, Scope::Global, |z, ev| match ev.action {
             Action::Connect => on_connect(z, ev.player),
             Action::Disconnect => {
