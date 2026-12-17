@@ -31,15 +31,16 @@
 //!   replaces the oldest still shown to the players it goes to. A
 //!   telegraph warns of an attack still to land from what made it: the
 //!   skill the NPC runs, a background skill (one its phase listed when it
-//!   started, which runs on into later phases), or its sequence (a phase's
-//!   `on_exit` and `on_enter`, a part's `on_destroy`). While it still
-//!   shows, it is cancelled when the engine stops that: everything on
-//!   death, despawn, a dropped world or a reset; its skills, not its
-//!   sequence, on entering a `return` state; the skill it runs on a hard
-//!   enrage, and on entering a phase, with its sequence if the phase starts
-//!   a new one; its sequence when a destroyed part starts a new one. A
-//!   cancel goes only to the players still showing that telegraph, not to
-//!   those whose id now shows another's.
+//!   started, which runs on into later phases; a skill that has run in the
+//!   background counts as one until the NPC resets or dies), or its
+//!   sequence (a phase's `on_exit` and `on_enter`, a part's `on_destroy`).
+//!   While it still shows, it is cancelled when the engine stops that:
+//!   everything on death, despawn, a dropped world or a reset; its skills,
+//!   not its sequence, on entering a `return` state; the skill it runs on a
+//!   hard enrage, and on entering a phase, with its sequence if the phase
+//!   starts a new one; its sequence when a destroyed part starts a new one.
+//!   A cancel goes only to the players still showing that telegraph, not
+//!   to those whose id now shows another's.
 //! - **Banners.** A boss (prominence 4) shows its name as a `boss` banner when
 //!   its encounter engages, and every NPC its phase's `banner` text when it
 //!   enters the phase; `say` to `banner` is an `info` banner. Each shows for
@@ -255,8 +256,11 @@ struct View {
     /// The engine tick it engaged at, for the enrage clock.
     engaged_at: Option<i64>,
     dirty: bool,
-    /// Each skill it last started, as running or in the background: a
-    /// background run goes on after its phase ends.
+    /// Each skill it started, as running or in the background, until it
+    /// resets or dies: a background run goes on after its phase ends,
+    /// beside any run of the same skill a later phase starts, and the
+    /// events cannot tell their telegraphs apart, so a skill once in the
+    /// background stays so.
     runs: BTreeMap<String, By>,
 }
 
@@ -271,6 +275,7 @@ impl View {
         self.enraged = false;
         self.hard = false;
         self.engaged_at = None;
+        self.runs.clear();
         self.dirty = true;
     }
 }
@@ -603,8 +608,10 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
         }
         "skill" => {
             // a skill its phase lists as `background` runs as one until it
-            // ends, in a later phase too (if the phase lists it as both,
-            // its telegraphs are kept rather than wrongly cancelled)
+            // ends, in a later phase too; where a skill's runs cannot be
+            // told apart (its phase lists it as both, a later phase runs
+            // it too, or it is the hard enrage's skill) its telegraphs are
+            // kept rather than wrongly cancelled
             let Some(v) = st.hud.views.get_mut(&n) else {
                 return;
             };
@@ -615,7 +622,7 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
                 .get(&v.id)
                 .and_then(|d| d.background.get(usize::from(v.phase).checked_sub(1)?))
                 .is_some_and(|b| b.contains(skill));
-            let by = if background {
+            let by = if background || v.runs.get(skill) == Some(&By::Background) {
                 By::Background
             } else {
                 By::Running
