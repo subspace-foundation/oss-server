@@ -24,6 +24,8 @@ cmd_shipitems
 cmd_skin
 ; the nameeffects module: list, wear and take off name effects
 cmd_nameeffect
+; the npc module: talk to the nearest NPC that will talk
+cmd_talk
 cmd_cheater
 ; the assistant module: ask the arena settings assistant
 cmd_ai
