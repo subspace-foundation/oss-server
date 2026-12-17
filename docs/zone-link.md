@@ -7,7 +7,8 @@ implements the `zone-link` 0.5.0 spec of
 (`spec/zone-link.md`), with the bot ops of 0.6.0 (`list_bots`, `set_bots`),
 with bots' skill from 0.11.0 and senses from 0.12.0,
 `zone_info`'s `play_url` from 0.7.0, owner pack ids from 0.8.0,
-arena co-moderators from 0.10.0 and arena controls from 0.16.0.
+arena co-moderators from 0.10.0, arena controls from 0.16.0,
+`adopt_arena` from 0.20.1 and arena limits from 0.21.0.
 
 - **The zone dials out.** It opens a WebSocket (`wss://`) to the site and keeps
   it open. The zone opens no port and works behind NAT.
@@ -225,6 +226,13 @@ With `arenas` in `Scopes` and the `arenaown` module loaded, the site can ask
 for arenas on players' behalf, and staff (global `zonelink_arenas`) can
 approve, decline, suspend, archive, revive and transfer them.
 [docs/arenaown.md](arenaown.md) has the policy and what each state means.
+
+Since 0.21.0 the limits bind players, not staff: staff requests skip
+`PerPlayer` and `PerDay`, and staff make an arena for anyone with
+`create_arena`. Staff give one player a limit of their own with
+`set_arena_limit` and list them with `list_arena_limits`;
+`list_my_arenas` tells each player their limit (`per_player`, `null` for
+staff). See [Limits](arenaown.md#limits-staff-and-players-own-limits).
 
 With owner writes turned on (`[Arenas] OwnerWrites`), the owner of an active
 arena may also change its listed settings, its map and its level files

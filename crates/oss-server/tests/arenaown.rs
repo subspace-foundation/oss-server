@@ -601,15 +601,6 @@ fn transfer() {
         )["code"],
         "unknown_player"
     );
-    let e = t.err(
-        "b_op",
-        "transfer_arena",
-        json!({"name": "duel", "to": "Bob"}),
-    );
-    assert_eq!(
-        (e["code"].as_str(), e["limit"].as_str()),
-        (Some("limit_reached"), Some("per_player"))
-    );
     assert_eq!(
         t.err(
             "b_op",
@@ -628,6 +619,13 @@ fn transfer() {
     assert_eq!(events[0].owner, "carol", "the owner after the event");
     assert!(t.may("Carol", "duel", "cmd_owner_thing"));
     assert!(!t.may("Alice", "duel", "cmd_owner_thing"));
+    // zone-link 0.21.0: no limit is checked, so Carol, at PerPlayer 1, may receive another
+    let (res, _) = t.op(
+        "b_op",
+        "transfer_arena",
+        json!({"name": "racing", "to": "Carol"}),
+    );
+    assert_eq!(res["ok"]["arena"]["owner"], "carol", "{res}");
 }
 
 #[test]

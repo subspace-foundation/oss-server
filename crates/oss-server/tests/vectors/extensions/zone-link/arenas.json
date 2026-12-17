@@ -1,6 +1,6 @@
 {
   "spec": "zone-link",
-  "spec_version": "0.5.0",
+  "spec_version": "0.21.0",
   "description": "Arena ownership: requests, names, limits, staff decisions, the public log, the arena_event frame with its record, catching up after ready, and owners' feature rights under OwnerMay listed.",
   "cases": [
     {
@@ -18475,7 +18475,8 @@
                     "pitch": "Moss everywhere.",
                     "reason": "Too close to an existing arena."
                   }
-                ]
+                ],
+                "per_player": 1
               }
             }
           ],
@@ -18818,7 +18819,8 @@
               "type": "res",
               "id": "51",
               "ok": {
-                "arenas": []
+                "arenas": [],
+                "per_player": null
               }
             }
           ],
@@ -34841,8 +34843,8 @@
       ]
     },
     {
-      "id": "transfer-limit",
-      "description": "A player at their limit may not receive another arena.",
+      "id": "transfer-past-limit",
+      "description": "Since 0.21.0 a player at their limit may still receive an arena: transfer_arena checks no limit.",
       "section": "transfer_arena",
       "op": "answer",
       "input": {
@@ -35133,10 +35135,35 @@
             {
               "type": "res",
               "id": "86",
-              "error": {
-                "code": "limit_reached",
-                "message": "",
-                "limit": "per_player"
+              "ok": {
+                "arena": {
+                  "name": "oldyard",
+                  "owner": "nova pilot",
+                  "state": "archived",
+                  "template": "default",
+                  "pitch": "Old base, still standing.",
+                  "reason": null
+                }
+              }
+            },
+            {
+              "type": "arena_event",
+              "event": {
+                "seq": 15,
+                "at": 1765300000,
+                "arena": "oldyard",
+                "kind": "transferred",
+                "owner": "nova pilot",
+                "by": "zone mod",
+                "reason": null
+              },
+              "record": {
+                "name": "oldyard",
+                "owner": "nova pilot",
+                "state": "archived",
+                "template": "default",
+                "pitch": "Old base, still standing.",
+                "reason": null
               }
             }
           ],
@@ -35160,7 +35187,7 @@
               },
               {
                 "name": "oldyard",
-                "owner": "ash vane",
+                "owner": "nova pilot",
                 "state": "archived",
                 "template": "default",
                 "pitch": "Old base, still standing.",
@@ -35183,7 +35210,17 @@
                 "reason": null
               }
             ],
-            "events": []
+            "events": [
+              {
+                "seq": 15,
+                "at": 1765300000,
+                "arena": "oldyard",
+                "kind": "transferred",
+                "owner": "nova pilot",
+                "by": "zone mod",
+                "reason": null
+              }
+            ]
           }
         }
       },
@@ -36210,6 +36247,9 @@
               "revive_arena",
               "transfer_arena",
               "adopt_arena",
+              "create_arena",
+              "set_arena_limit",
+              "list_arena_limits",
               "add_arena_comod",
               "remove_arena_comod",
               "set_arena_settings",
@@ -36594,6 +36634,9 @@
               "revive_arena",
               "transfer_arena",
               "adopt_arena",
+              "create_arena",
+              "set_arena_limit",
+              "list_arena_limits",
               "add_arena_comod",
               "remove_arena_comod",
               "set_arena_settings",
@@ -36972,6 +37015,9 @@
               "revive_arena",
               "transfer_arena",
               "adopt_arena",
+              "create_arena",
+              "set_arena_limit",
+              "list_arena_limits",
               "add_arena_comod",
               "remove_arena_comod",
               "set_arena_settings",
@@ -37351,6 +37397,9 @@
               "revive_arena",
               "transfer_arena",
               "adopt_arena",
+              "create_arena",
+              "set_arena_limit",
+              "list_arena_limits",
               "add_arena_comod",
               "remove_arena_comod",
               "set_arena_settings",
@@ -37722,6 +37771,9 @@
               "revive_arena",
               "transfer_arena",
               "adopt_arena",
+              "create_arena",
+              "set_arena_limit",
+              "list_arena_limits",
               "add_arena_comod",
               "remove_arena_comod",
               "set_arena_settings",
@@ -147348,6 +147400,9 @@
               "revive_arena",
               "transfer_arena",
               "adopt_arena",
+              "create_arena",
+              "set_arena_limit",
+              "list_arena_limits",
               "add_arena_comod",
               "remove_arena_comod",
               "set_arena_settings",
@@ -147730,6 +147785,9 @@
               "revive_arena",
               "transfer_arena",
               "adopt_arena",
+              "create_arena",
+              "set_arena_limit",
+              "list_arena_limits",
               "add_arena_comod",
               "remove_arena_comod",
               "set_arena_settings",

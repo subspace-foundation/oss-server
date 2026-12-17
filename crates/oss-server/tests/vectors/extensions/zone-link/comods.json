@@ -1,6 +1,6 @@
 {
   "spec": "zone-link",
-  "spec_version": "0.12.0",
+  "spec_version": "0.21.0",
   "description": "Co-moderators: naming and removing them, stepping down, their rights and limits, transfers, list_my_arenas, and records with comods in arena_event frames.",
   "cases": [
     {
@@ -20697,7 +20697,8 @@
                       "gale runner"
                     ]
                   }
-                ]
+                ],
+                "per_player": 1
               }
             }
           ],
