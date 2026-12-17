@@ -9,7 +9,7 @@
 //! result.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::arena::{ArenaId, ArenaStatus};
@@ -18,7 +18,7 @@ use crate::lua::host::{self, parse_modules};
 use crate::lua::ledger::Access;
 use crate::lua::settings;
 use crate::modules::pack_archive::{self, hex, sha256};
-use crate::modules::{arenaman, packsettings};
+use crate::modules::{arenaman, extension, look, packsettings};
 use crate::zone::Zone;
 
 use super::bundle::{self, CheckedBundle, Problem, Unmet, ZoneView};
@@ -1537,6 +1537,7 @@ pub fn configure(zone: &mut Zone, who: Who, req: Configure, done: Done<(Vec<Chan
     }
     records.insert(record.id.clone(), record.clone());
     let plan = Plan {
+        edits: Edits::new(),
         records,
         unpack: None,
         archive: None,
@@ -1625,6 +1626,7 @@ pub fn remove(zone: &mut Zone, who: Who, req: Remove, done: Done<bool>) {
     let old = records.clone();
     records.remove(&installed.id);
     let mut plan = Plan {
+        edits: Edits::new(),
         records,
         unpack: None,
         archive: None,
@@ -2283,6 +2285,7 @@ pub fn owner_install(
             r.settings.insert(arena.clone(), req.settings.clone());
             records.insert(r.id.clone(), r.clone());
             let plan = Plan {
+                edits: Edits::new(),
                 records,
                 unpack: None,
                 archive: None,
@@ -2389,6 +2392,7 @@ pub fn owner_set(
     };
     records.insert(record.id.clone(), record.clone());
     let plan = Plan {
+        edits: Edits::new(),
         records,
         unpack: None,
         archive: None,
@@ -2445,6 +2449,7 @@ pub fn owner_remove(zone: &mut Zone, who: Who, req: OwnerRemove, still: StillOpe
         let live: Vec<(String, Option<PathBuf>)> =
             installed.module.iter().map(|m| (m.clone(), None)).collect();
         Plan {
+            edits: Edits::new(),
             old_live: old_live(&p, &old, &live),
             records,
             unpack: None,
@@ -2461,6 +2466,7 @@ pub fn owner_remove(zone: &mut Zone, who: Who, req: OwnerRemove, still: StillOpe
         r.settings.remove(&req.arena);
         records.insert(r.id.clone(), r);
         Plan {
+            edits: Edits::new(),
             records,
             unpack: None,
             archive: None,
@@ -2638,7 +2644,13 @@ struct Plan {
     module: Option<String>,
     /// Folders to delete once the op has succeeded.
     remove_after: Vec<PathBuf>,
+    /// Config files whose own text (without the store's block) the op
+    /// changes, with that new text: a zone pack's look values.
+    edits: Edits,
 }
+
+/// Config files' new own text (without the store's block), by path.
+type Edits = BTreeMap<PathBuf, Vec<u8>>;
 
 /// Where the live copies of `live`'s modules came from under `old`.
 fn old_live(
@@ -2677,6 +2689,7 @@ fn plan_for(
         (p.pack_archive(&m.pack_id, &m.version), pk.archive.clone())
     });
     Plan {
+        edits: Edits::new(),
         old_live: old_live(p, old, &live),
         records,
         unpack: Some((dir, b.files.clone())),
@@ -2694,7 +2707,7 @@ fn plan_for(
 pub fn render_records(zone: &mut Zone) -> std::io::Result<()> {
     let p = paths(zone);
     let records = store::read_records(&p)?;
-    let writes = render(zone, &p, &records)?;
+    let writes = render(zone, &p, &records, &Edits::new())?;
     let stores = store_files(zone, writes.iter().map(|(path, _)| path.clone()));
     for (path, bytes) in writes {
         match bytes {
@@ -2717,17 +2730,23 @@ fn render(
     zone: &Zone,
     p: &Paths,
     records: &Records,
+    edits: &Edits,
 ) -> std::io::Result<Vec<(PathBuf, Option<Vec<u8>>)>> {
     let src = zone.cfg.source();
     let strip = Stripped(src);
     let mut out = Vec::new();
+    let pushed: std::cell::RefCell<BTreeSet<PathBuf>> = Default::default();
     let mut push = |path: PathBuf, lines: Vec<(String, String, String)>| -> std::io::Result<()> {
+        pushed.borrow_mut().insert(path.clone());
         let current = match std::fs::read(&path) {
             Ok(b) => Some(b),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
-        let base = conf::strip(current.as_deref().unwrap_or_default());
+        let base = match edits.get(&path) {
+            Some(b) => b.clone(),
+            None => conf::strip(current.as_deref().unwrap_or_default()),
+        };
         let new = conf::with_block(&base, &lines);
         let new = (!(new.is_empty() && current.as_ref().is_none_or(|c| conf::strip(c).is_empty())))
             .then_some(new);
@@ -2850,7 +2869,13 @@ fn render(
         }
         push(path, lines)?;
     }
-    out.extend(store_writes(zone, p, records)?);
+    // an edited file the loop above did not write: a new arena file
+    for path in edits.keys() {
+        if !pushed.borrow().contains(path) {
+            push(path.clone(), Vec::new())?;
+        }
+    }
+    out.extend(store_writes(zone, p, records, edits)?);
     let new = store::records_bytes(records);
     let current = std::fs::read(p.records()).ok();
     if new != current {
@@ -2860,30 +2885,41 @@ fn render(
 }
 
 /// Each arena's pack choices, as `feature.<key>` keys of its pack's settings
-/// store (zone-link 0.9.0, Pack choices in the store): the store files that
+/// store (zone-link 0.9.0, Pack choices in the store), and the zone packs'
+/// look values (zone-link 0.23.0, Zone packs): the store files that
 /// change, for the arenas of the zone's configuration, the running arenas
 /// and those the features name. A key whose choice is unset is deleted,
-/// and so are the keys of a feature that is gone.
+/// and so are the keys of a feature that is gone. `edits` are config files'
+/// new own text, read in place of the files.
 fn store_writes(
     zone: &Zone,
     p: &Paths,
     records: &Records,
+    edits: &Edits,
 ) -> std::io::Result<Vec<(PathBuf, Option<Vec<u8>>)>> {
     let old = store::read_records(p)?;
+    store_writes_for(zone, p, records, &old, existing_arenas(zone, p), edits)
+}
+
+/// The arenas the zone has: those of its configuration (by folder,
+/// `(default)` left out) and the running ones.
+fn existing_arenas(zone: &Zone, p: &Paths) -> BTreeSet<String> {
     let mut names: BTreeSet<String> = conf_arenas(p)
         .into_iter()
         .filter(|n| n != "(default)")
         .collect();
     names.extend(zone.arenas.iter().map(|a| a.name.clone()));
-    store_writes_for(zone, records, &old, names)
+    names
 }
 
 /// [`store_writes`] for the arenas `names`, and those the features name.
 fn store_writes_for(
     zone: &Zone,
+    p: &Paths,
     records: &Records,
     old: &Records,
     mut names: BTreeSet<String>,
+    edits: &Edits,
 ) -> std::io::Result<Vec<(PathBuf, Option<Vec<u8>>)>> {
     let Some(dir) = packsettings::store_dir(zone) else {
         return Ok(Vec::new());
@@ -2894,9 +2930,25 @@ fn store_writes_for(
             .chain(old.values())
             .filter(|r| !r.pack_choices.is_empty())
     };
-    let packs: BTreeSet<String> = with_choices()
+    let mut packs: BTreeSet<String> = with_choices()
         .filter_map(|r| r.pack.as_ref().map(|pk| pk.id.clone()))
         .collect();
+    // the zone packs, and every pack the zone keeps look values for: a
+    // pack off the list keeps its values, and its keys are deleted
+    let zone_packs = zone_packs(zone);
+    let zone_text = own_text(&look_file(p, "zone"), edits);
+    let mut base_texts: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for n in &names {
+        let base = crate::arena::basename(n);
+        base_texts
+            .entry(base)
+            .or_insert_with(|| own_text(&look_file(p, n), edits));
+    }
+    packs.extend(zone_packs.iter().map(|z| z.pack_id.clone()));
+    packs.extend(conf::look_packs(&zone_text));
+    for t in base_texts.values() {
+        packs.extend(conf::look_packs(t));
+    }
     if packs.is_empty() {
         return Ok(Vec::new());
     }
@@ -2906,6 +2958,24 @@ fn store_writes_for(
         let base = crate::arena::basename(n);
         for pack in &packs {
             want.entry((base.clone(), pack.clone())).or_default();
+        }
+        // a zone pack's values, where no feature with its pack runs
+        for zp in &zone_packs {
+            let featured = records.values().any(|r| {
+                r.pack.as_ref().is_some_and(|pk| pk.id == zp.pack_id)
+                    && (r.scope == "zone" || r.arenas.contains(n))
+            });
+            if featured {
+                continue;
+            }
+            let own = base_texts
+                .get(&base)
+                .map(|t| conf::look_values(t, &zp.pack_id))
+                .unwrap_or_default();
+            let keys = zone_pack_keys(zp, &conf::look_values(&zone_text, &zp.pack_id), &own);
+            want.entry((base.clone(), zp.pack_id.clone()))
+                .or_default()
+                .extend(keys);
         }
         for r in records.values().filter(|r| !r.pack_choices.is_empty()) {
             let Some(pk) = &r.pack else { continue };
@@ -2963,16 +3033,26 @@ pub fn arena_keys(zone: &mut Zone, name: &str) {
 }
 
 fn write_arena_keys(zone: &mut Zone, p: &Paths, name: &str) -> std::io::Result<()> {
+    write_keys(zone, p, name, BTreeSet::from([name.to_string()]))
+}
+
+/// The zone keys of the arenas `names` written into their stores, as an op
+/// would write them, journaled under id `id`.
+fn write_keys(
+    zone: &mut Zone,
+    p: &Paths,
+    id: &str,
+    names: BTreeSet<String>,
+) -> std::io::Result<()> {
     let records = store::read_records(p)?;
-    let names = BTreeSet::from([name.to_string()]);
-    let writes = store_writes_for(zone, &records, &records, names)?;
+    let writes = store_writes_for(zone, p, &records, &records, names, &Edits::new())?;
     if writes.is_empty() {
         return Ok(());
     }
     let stores: Vec<PathBuf> = writes.iter().map(|(path, _)| path.clone()).collect();
     let journal = Journal {
         op: "arena_keys".into(),
-        id: name.to_string(),
+        id: id.to_string(),
         snapshot: snapshot(&writes)?,
         live: Vec::new(),
         added_dirs: Vec::new(),
@@ -3050,7 +3130,7 @@ fn apply(zone: &mut Zone, p: Paths, mut tx: Tx, plan: Plan, finish: Done<()>) {
     const STAGE: Option<&str> = Some("installing");
     stage(zone, "installing");
     let prepared = (|| {
-        let writes = render(zone, &p, &plan.records)?;
+        let writes = render(zone, &p, &plan.records, &plan.edits)?;
         let old = store::read_records(&p)?;
         let mut modules: BTreeSet<String> = plan.live.iter().map(|(m, _)| m.clone()).collect();
         modules.extend(plan.module.clone());
@@ -3073,7 +3153,19 @@ fn apply(zone: &mut Zone, p: Paths, mut tx: Tx, plan: Plan, finish: Done<()>) {
                     from: from.clone(),
                 })
                 .collect(),
-            added_dirs: plan.unpack.iter().map(|(d, _)| d.clone()).collect(),
+            added_dirs: plan
+                .unpack
+                .iter()
+                .map(|(d, _)| d.clone())
+                // a new arena file's folder (a zone pack's look values)
+                .chain(
+                    plan.edits
+                        .keys()
+                        .filter_map(|f| f.parent())
+                        .filter(|d| !d.exists())
+                        .map(Path::to_path_buf),
+                )
+                .collect(),
             added_archive: plan
                 .archive
                 .as_ref()
@@ -3287,9 +3379,10 @@ fn look_writes(
         return Vec::new();
     };
     let all = || records.values().chain(old.values());
-    let packs: BTreeSet<&str> = all()
-        .filter_map(|r| r.pack.as_ref().map(|pk| pk.id.as_str()))
+    let mut packs: BTreeSet<String> = all()
+        .filter_map(|r| r.pack.as_ref().map(|pk| pk.id.clone()))
         .collect();
+    packs.extend(zone_packs(zone).into_iter().map(|z| z.pack_id));
     let mut names: BTreeSet<String> = conf_arenas(p).into_iter().collect();
     names.extend(zone.arenas.iter().map(|a| a.name.clone()));
     names.extend(all().flat_map(|r| r.arenas.iter().cloned()));
@@ -3320,7 +3413,7 @@ fn look_writes(
                 .into_iter()
                 .collect();
             if !changed.is_empty() {
-                out.push((base.clone(), (*pack).to_string(), changed));
+                out.push((base.clone(), pack.clone(), changed));
             }
         }
     }
@@ -3457,12 +3550,436 @@ fn roll_back(zone: &mut Zone, p: &Paths, tx: &Tx, j: &Journal, mut e: OpError, f
     }
 }
 
+// ---- zone packs ----------------------------------------------------------------
+
+/// A pack on the zone's own list (zone-link 0.23.0, Zone packs): the
+/// operator's global `[Packs]`, without the lines the store adds for
+/// features' packs, each entry one the zone serves (its archive passed the
+/// checks).
+pub struct ZonePack {
+    /// Pack id.
+    pub pack_id: String,
+    /// The version the zone serves.
+    pub version: String,
+    /// Its archive's SHA-256, lower-case hex.
+    pub sha256: String,
+    /// The list has it as Required.
+    pub required: bool,
+    /// Its look, empty when it declares none.
+    pub look: look::Look,
+}
+
+/// The zone's own packs, sorted by pack id.
+pub fn zone_packs(zone: &Zone) -> Vec<ZonePack> {
+    let src = zone.cfg.source();
+    let Some(global) = ConfigFile::load(&Stripped(src), None, "global.conf") else {
+        return Vec::new();
+    };
+    let Ok(list) = extension::parse_packs_setting(
+        global.get("Packs", "Required").unwrap_or(""),
+        global.get("Packs", "Optional").unwrap_or(""),
+    ) else {
+        return Vec::new();
+    };
+    let dir = PathBuf::from(
+        zone.cfg
+            .global()
+            .get("Packs", "Directory")
+            .unwrap_or(extension::DEFAULT_PACK_DIR),
+    );
+    let mut out = Vec::new();
+    let entries = list.required.iter().map(|r| (r, true));
+    for (r, required) in entries.chain(list.optional.iter().map(|r| (r, false))) {
+        let Some(zip) = src.read(&dir.join(format!("{}-{}.zip", r.pack_id, r.version))) else {
+            continue;
+        };
+        // only a pack the zone serves: the catalog has it by this hash
+        let sha = sha256(&zip);
+        let Some(zip) = extension::read_pack_archive(zone, &sha) else {
+            continue;
+        };
+        out.push(ZonePack {
+            pack_id: r.pack_id.clone(),
+            version: r.version.clone(),
+            sha256: hex(&sha),
+            required,
+            look: look::of_archive(&zip),
+        });
+    }
+    out.sort_by(|a, b| a.pack_id.cmp(&b.pack_id));
+    out
+}
+
+/// The config file a zone pack's look values for `target` are kept in:
+/// `"zone"`'s in `(default)`'s, an arena's in its base name's folder.
+fn look_file(p: &Paths, target: &str) -> PathBuf {
+    if target == "zone" {
+        arena_conf(p, "(default)")
+    } else {
+        arena_conf(p, &crate::arena::basename(target))
+    }
+}
+
+/// A config file's own text, without the store's block: `edits`' when it
+/// has the file, else the file's; empty when there is none.
+fn own_text(path: &Path, edits: &Edits) -> Vec<u8> {
+    match edits.get(path) {
+        Some(t) => t.clone(),
+        None => std::fs::read(path)
+            .map(|b| conf::strip(&b))
+            .unwrap_or_default(),
+    }
+}
+
+/// The look setting a value's key `look.<key>` names, without regard to
+/// case.
+fn look_setting<'a>(l: &'a look::Look, key: &str) -> Option<&'a look::Setting> {
+    key.get(..5)
+        .filter(|p| p.eq_ignore_ascii_case(packsettings::LOOK_PREFIX))
+        .and_then(|_| l.find(&key[5..]))
+}
+
+/// A value's text form as the pack reads it, in the form a writer writes;
+/// `None` for a value the pack does not read.
+fn look_read(l: &look::Look, key: &str, value: &str) -> Option<String> {
+    let s = look_setting(l, key)?;
+    look::read_value(s, &l.variants_for(s), value).map(|v| look::text_form(&v))
+}
+
+/// The keys a zone pack's values give an arena's store: each look setting
+/// the arena's own values or the zone's set (the arena's on top), keyed
+/// `look.<key>` as the pack spells it.
+fn zone_pack_keys(
+    zp: &ZonePack,
+    zone_values: &[(String, String)],
+    own: &[(String, String)],
+) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for s in &zp.look.settings {
+        let key = s.store_key();
+        let read = |vals: &[(String, String)]| {
+            vals.iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(&key))
+                .and_then(|(k, v)| look_read(&zp.look, k, v))
+        };
+        if let Some(v) = read(own).or_else(|| read(zone_values)) {
+            out.insert(key, v);
+        }
+    }
+    out
+}
+
+/// The targets a zone pack's values may be kept for that exist: `"zone"`,
+/// and each arena folder of the zone's configuration, with their files.
+fn look_targets(p: &Paths) -> Vec<(String, PathBuf)> {
+    std::iter::once(("zone".to_string(), look_file(p, "zone")))
+        .chain(
+            conf_arenas(p)
+                .into_iter()
+                .filter(|n| n != "(default)")
+                .map(|n| {
+                    let f = arena_conf(p, &n);
+                    (n, f)
+                }),
+        )
+        .collect()
+}
+
+/// A zone pack as `list_zone_packs` shows it.
+pub fn zone_pack_entry(zone: &Zone, zp: &ZonePack) -> serde_json::Value {
+    let p = paths(zone);
+    let mut settings = serde_json::Map::new();
+    for (target, file) in look_targets(&p) {
+        let values: serde_json::Map<String, serde_json::Value> =
+            conf::look_values(&own_text(&file, &Edits::new()), &zp.pack_id)
+                .into_iter()
+                .filter(|(k, v)| look_read(&zp.look, k, v).is_some())
+                .map(|(k, v)| (k, v.into()))
+                .collect();
+        if !values.is_empty() {
+            settings.insert(target, values.into());
+        }
+    }
+    let mut entry = serde_json::json!({
+        "pack_id": zp.pack_id,
+        "version": zp.version,
+        "sha256": zp.sha256,
+        "required": zp.required,
+        "settings": settings,
+    });
+    if zp.look.is_declared()
+        && let (Ok(l), Some(e)) = (serde_json::to_value(&zp.look), entry.as_object_mut())
+    {
+        e.insert("look".into(), l);
+    }
+    entry
+}
+
+/// `list_zone_packs`' `packs`.
+pub fn list_zone_packs(zone: &Zone) -> Vec<serde_json::Value> {
+    zone_packs(zone)
+        .iter()
+        .map(|zp| zone_pack_entry(zone, zp))
+        .collect()
+}
+
+/// `configure_zone_pack`'s arguments.
+pub struct ConfigureZonePack {
+    pub pack_id: String,
+    /// `"zone"` or an arena name.
+    pub target: String,
+    /// `None` removes the key.
+    pub settings: BTreeMap<String, Option<String>>,
+    pub preview: bool,
+}
+
+/// `configure_zone_pack` (zone-link 0.23.0): sets a zone pack's look values
+/// for the zone or one arena. The answer is the changes and, unless a
+/// preview, the pack's new entry.
+pub fn configure_zone_pack(
+    zone: &mut Zone,
+    who: Who,
+    req: ConfigureZonePack,
+    done: Done<(Vec<Change>, serde_json::Value)>,
+) {
+    let p = paths(zone);
+    let mut known: Option<(String, String)> = None;
+    let result = (|| {
+        if !req.preview {
+            may_change(zone, &p)?;
+        }
+        let Some(zp) = zone_packs(zone)
+            .into_iter()
+            .find(|z| z.pack_id == req.pack_id)
+        else {
+            return Err(OpError::new(
+                "no_such_pack",
+                None,
+                format!("{} is not on the zone's own pack list.", req.pack_id),
+            ));
+        };
+        known = Some((zp.version.clone(), zp.sha256.clone()));
+        let file = look_file(&p, &req.target);
+        let text = own_text(&file, &Edits::new());
+        let before = conf::look_values(&text, &zp.pack_id);
+        // the kept values the pack reads, with the request's on top
+        let mut after: Vec<(String, String)> = before
+            .iter()
+            .filter(|(k, v)| look_read(&zp.look, k, v).is_some())
+            .cloned()
+            .collect();
+        for (k, v) in &req.settings {
+            let at = after.iter().position(|(o, _)| o.eq_ignore_ascii_case(k));
+            match (at, v) {
+                // the same text under another spelling changes nothing
+                (Some(i), Some(t)) if after[i].1 == *t => {}
+                (Some(i), _) => {
+                    after.remove(i);
+                    if let Some(t) = v {
+                        after.push((k.clone(), t.clone()));
+                    }
+                }
+                (None, Some(t)) => after.push((k.clone(), t.clone())),
+                (None, None) => {}
+            }
+        }
+        after.sort();
+        let mut problems: Vec<SettingProblem> = req
+            .settings
+            .keys()
+            .filter(|k| look_setting(&zp.look, k).is_none())
+            .map(|k| SettingProblem {
+                arena: None,
+                key: k.clone(),
+                problem: "unknown",
+            })
+            .collect();
+        let arena = (req.target != "zone").then(|| req.target.clone());
+        for s in &zp.look.settings {
+            let key = s.store_key();
+            if let Some((k, v)) = after.iter().find(|(k, _)| k.eq_ignore_ascii_case(&key))
+                && look_read(&zp.look, k, v).is_none()
+            {
+                problems.push(SettingProblem {
+                    arena: arena.clone(),
+                    key: k.clone(),
+                    problem: "invalid",
+                });
+            }
+        }
+        if !problems.is_empty() {
+            let mut e = OpError::new(
+                "bad_settings",
+                Some("checking"),
+                "The values do not fit the pack's look settings.",
+            );
+            e.detail.settings = problems;
+            return Err(e);
+        }
+        let lower: BTreeSet<String> = before
+            .iter()
+            .chain(after.iter())
+            .map(|(k, _)| k.to_ascii_lowercase())
+            .collect();
+        let find = |list: &[(String, String)], l: &str| {
+            list.iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(l))
+                .cloned()
+        };
+        let mut changes: Vec<Change> = lower
+            .iter()
+            .filter_map(|l| {
+                let (old, new) = (find(&before, l), find(&after, l));
+                (old.as_ref().map(|o| &o.1) != new.as_ref().map(|n| &n.1)).then(|| Change {
+                    key: new
+                        .as_ref()
+                        .or(old.as_ref())
+                        .map(|e| e.0.clone())
+                        .unwrap_or_default(),
+                    old: old.map(|o| o.1),
+                    new: new.map(|n| n.1),
+                })
+            })
+            .collect();
+        changes.sort_by(|a, b| a.key.cmp(&b.key));
+        // an arena without a file of its own gets one that keeps the
+        // configuration it has
+        let text = if !file.is_file() && req.target != "zone" {
+            new_arena_file(zone, &req.target)
+        } else {
+            text
+        };
+        let edited = conf::set_look_values(&text, &zp.pack_id, &after);
+        Ok((zp, file, edited, changes))
+    })();
+    let (zp, file, edited, changes) = match result {
+        Ok(v) => v,
+        Err(e) if req.preview => return done(zone, Err(e)),
+        Err(e) => {
+            let (v, sha) = known.unzip();
+            return refuse(
+                zone,
+                &p,
+                &who,
+                "configure_zone_pack",
+                &req.pack_id,
+                v.as_deref(),
+                v.as_deref(),
+                sha.as_deref(),
+                e,
+                done,
+            );
+        }
+    };
+    if req.preview {
+        return done(zone, Ok((changes, serde_json::Value::Null)));
+    }
+    let records = match records(&p, Some("installing")) {
+        Ok(r) => r,
+        Err(e) => {
+            return refuse(
+                zone,
+                &p,
+                &who,
+                "configure_zone_pack",
+                &zp.pack_id,
+                Some(&zp.version),
+                Some(&zp.version),
+                Some(&zp.sha256),
+                e,
+                done,
+            );
+        }
+    };
+    let plan = Plan {
+        edits: Edits::from([(file, edited)]),
+        records,
+        unpack: None,
+        archive: None,
+        live: Vec::new(),
+        module: None,
+        remove_after: Vec::new(),
+        old_live: BTreeMap::new(),
+    };
+    let tx = Tx {
+        op: "configure_zone_pack",
+        who,
+        id: zp.pack_id.clone(),
+        from: Some(zp.version.clone()),
+        to: Some(zp.version.clone()),
+        sha256: Some(zp.sha256.clone()),
+        looks: Vec::new(),
+    };
+    let id = zp.pack_id;
+    apply(
+        zone,
+        p,
+        tx,
+        plan,
+        Box::new(move |z, r| {
+            let entry = zone_packs(z)
+                .iter()
+                .find(|zp| zp.pack_id == id)
+                .map_or(serde_json::Value::Null, |zp| zone_pack_entry(z, zp));
+            done(z, r.map(|()| (changes, entry)))
+        }),
+    );
+}
+
+/// The own text of a new file for arena `name`: an include of the file its
+/// configuration is read from now, so it keeps it.
+fn new_arena_file(zone: &Zone, name: &str) -> Vec<u8> {
+    let base = crate::arena::basename(name);
+    let root = paths(zone).root;
+    zone.cfg
+        .source()
+        .find(
+            crate::config::search::CONFIG_SEARCH_PATH,
+            &[('b', base.as_str()), ('n', "arena.conf")],
+        )
+        .and_then(|f| {
+            let rel = f.strip_prefix(&root).unwrap_or(&f).to_path_buf();
+            rel.to_str().map(|r| format!("#include {r}\n").into_bytes())
+        })
+        .unwrap_or_default()
+}
+
+/// At start: tells the operator of each zone pack value the served pack
+/// does not read, then brings the stores of the zone's arenas into line.
+fn start_zone_packs(zone: &mut Zone, p: &Paths) {
+    let packs = zone_packs(zone);
+    for zp in &packs {
+        for (target, file) in look_targets(p) {
+            for (k, v) in conf::look_values(&own_text(&file, &Edits::new()), &zp.pack_id) {
+                if look_read(&zp.look, &k, &v).is_none() {
+                    tracing::warn!(
+                        target: "features",
+                        pack = %zp.pack_id,
+                        version = %zp.version,
+                        target = %target,
+                        key = %k,
+                        "the zone pack does not read this look value; it is kept, and not written to the store"
+                    );
+                }
+            }
+        }
+    }
+    if packs.is_empty() && packsettings::store_dir(zone).is_none() {
+        return;
+    }
+    let names = existing_arenas(zone, p);
+    if let Err(e) = write_keys(zone, p, "start", names) {
+        tracing::error!(target: "features", "can't write the zone keys at start: {e}");
+    }
+}
+
 // ---- start-up ----------------------------------------------------------------
 
 /// At start, before any Lua module loads: a partial journal is deleted; a
 /// whole one is rolled back, unused unpacked folders deleted, and the
 /// result audited as `rolled_back_at_start` (or `rollback_failed`, which
-/// blocks the zone).
+/// blocks the zone). Then, unless blocked, the zone packs' look values are
+/// checked and written to the stores (zone-link 0.23.0, Zone packs).
 pub fn recover(zone: &mut Zone) {
     let p = paths(zone);
     if store::is_blocked(&p) {
@@ -3515,6 +4032,11 @@ pub fn recover(zone: &mut Zone) {
                 }
             }
         }
+    }
+    // the zone packs' look values (zone-link 0.23.0), before any player
+    // enters: unless the zone is blocked now
+    if !store::is_blocked(&p) {
+        start_zone_packs(zone, &p);
     }
 }
 

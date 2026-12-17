@@ -199,6 +199,23 @@ fn folder_exists(h: &H, arena: &str) -> bool {
         .is_some_and(|d| d.root().join("arenas").join(folder(arena)).is_dir())
 }
 
+/// The zone packs' look values for `target` (`"zone"` or an arena), as
+/// `[Look:<pack_id>]` sections. A target that is not one of the case's
+/// arenas has no configuration to keep them in, so it gets none.
+fn look_lines(i: &Value, target: &str) -> String {
+    let mut out = String::new();
+    for (pack, by) in i["zone_pack_settings"].as_object().into_iter().flatten() {
+        let Some(values) = by[target].as_object() else {
+            continue;
+        };
+        out += &format!("[Look:{pack}]\n");
+        for (k, v) in values {
+            out += &format!("{k} = {}\n", v.as_str().expect("value"));
+        }
+    }
+    out
+}
+
 /// The case's zone, laid out on disk.
 fn zone_dir(i: &Value) -> TempDir {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -295,13 +312,28 @@ fn zone_dir(i: &Value) -> TempDir {
         .map(|(s, lines)| format!("[{s}]\n{}\n", lines.join("\n")))
         .collect();
     w("conf/staff.conf", staff.as_bytes());
-    w("arenas/(default)/arena.conf", b"[Lua]\nModules =\n");
+    // the zone packs' archives and look values (zone-link 0.23.0)
+    for (entry, f) in i["zone_pack_files"].as_object().into_iter().flatten() {
+        let (id, version) = entry.split_once(' ').expect("id version");
+        w(
+            &format!("packs/{id}-{version}.zip"),
+            &fixture(f["archive_file"].as_str().expect("archive_file")),
+        );
+    }
+    w(
+        "arenas/(default)/arena.conf",
+        format!("[Lua]\nModules =\n{}", look_lines(i, "zone")).as_bytes(),
+    );
     for a in i["zone"]["arenas"].as_array().expect("arenas") {
         let name = a["name"].as_str().expect("arena name");
         let folder = folder(name);
         w(
             &format!("arenas/{folder}/arena.conf"),
-            format!("[General]\nMap = {name}.lvl\n[Lua]\nModules =\n").as_bytes(),
+            format!(
+                "[General]\nMap = {name}.lvl\n[Lua]\nModules =\n{}",
+                look_lines(i, name)
+            )
+            .as_bytes(),
         );
         w(
             &format!("arenas/{folder}/{name}.lvl"),
@@ -1057,6 +1089,13 @@ fn finish(
             .expect("after")
             .insert("stores".into(), stores);
     }
+    // the zone packs as list_zone_packs shows them (zone-link 0.23.0)
+    if want.get("zone_packs").is_some() {
+        after
+            .as_object_mut()
+            .expect("after")
+            .insert("zone_packs".into(), fops::list_zone_packs(&h.zone).into());
+    }
     if want.get("records").is_some() {
         let book = arenaown::book(&h.zone).expect("arenaown");
         let a = after.as_object_mut().expect("after");
@@ -1134,12 +1173,20 @@ fn stores(zone: &mut oss_server::zone::Zone, i: &Value) -> Value {
                 .flatten()
                 .filter_map(|(_, v)| v["archive_file"].as_str()),
         );
-    let packs: BTreeSet<String> = files
+    let mut packs: BTreeSet<String> = files
         .filter_map(|f| {
             let checked = bundle::check_feature(&fixture(f)).ok()?;
             checked.feature.pack.map(|p| p.id)
         })
         .collect();
+    // the zone packs' (zone-link 0.23.0)
+    packs.extend(
+        i["zone_pack_files"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(e, _)| e.split_once(' ').map(|(id, _)| id.to_owned())),
+    );
     let mut out = Map::new();
     for a in i["zone"]["arenas"].as_array().into_iter().flatten() {
         let name = a["name"].as_str().expect("name");
@@ -1251,6 +1298,38 @@ fn look_vectors() {
     run_all(load("look"), 8);
 }
 
+/// zone-link 0.23.0, Zone packs.
+#[test]
+fn zone_packs_vectors() {
+    run_all(load("zone-packs"), 29);
+}
+
+/// A vector that contradicts its spec, pending a fix upstream: the issue,
+/// and what the spec says the case gives in place of the vector's `want`.
+/// The case must still differ from the vector as vendored (so this entry
+/// goes when the fixed vector is vendored) and give exactly the spec's
+/// answer.
+struct Pending {
+    id: &'static str,
+    issue: &'static str,
+    spec: fn(&mut Value),
+}
+
+const PENDING: &[Pending] = &[Pending {
+    // a preview does not change features, so its error has neither
+    // `stage` nor `rolled_back` (zone-link 0.23.0, Feature operations)
+    id: "zone-packs-preview-bad",
+    issue: "subspace-foundation/subspace-extensions#260",
+    spec: |want| {
+        for f in want["frames"].as_array_mut().into_iter().flatten() {
+            if let Some(e) = f.get_mut("error").and_then(Value::as_object_mut) {
+                e.remove("stage");
+                e.remove("rolled_back");
+            }
+        }
+    },
+}];
+
 fn run_all(cases: Vec<Value>, count: usize) {
     assert_eq!(cases.len(), count);
     let only = std::env::var("ZL_CASE").ok();
@@ -1260,8 +1339,17 @@ fn run_all(cases: Vec<Value>, count: usize) {
         if only.as_ref().is_some_and(|o| *o != id) {
             continue;
         }
-        let want = wanted(c);
+        let mut want = wanted(c);
         let got = std::panic::catch_unwind(|| run(c));
+        if let Some(p) = PENDING.iter().find(|p| p.id == id) {
+            assert!(
+                got.as_ref().is_ok_and(|g| *g != want),
+                "{id} now passes as vendored: {} is fixed, so take it off PENDING",
+                p.issue
+            );
+            eprintln!("expected failure {id}: pending {}", p.issue);
+            (p.spec)(&mut want);
+        }
         match got {
             Ok(g) if g == want => {}
             Ok(g) => {

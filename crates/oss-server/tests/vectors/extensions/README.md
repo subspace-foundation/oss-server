@@ -232,3 +232,18 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `zone-link/look.json` and `look-race-1.1.0.feature.zip` were copied again
   at commit `f65733dafb878c9d5b4fc915c6f2342ac76c6d4d`, whose rebuilt 1.1.0
   bundle narrows `[owner]` to the variants its pack has.
+- `zone-link/zone-packs.json` with `fixtures/zone-link/example.zone-hud-*.zip`
+  and `example.look-hud-1.0.0.zip` (copied at commit
+  `ee62953ccb6bf6d7185447c7421e0e83024e9d23`, zone-link 0.23.0), with
+  `answer.json`, `arenas.json`, `bots.json` and `owner-settings.json` from the
+  same commit, their op lists gaining `list_zone_packs` and
+  `configure_zone_pack` (and still without `set_arena_npc_pack`, which this
+  zone doesn't have yet): the zone's own packs, their look values and the
+  stores they write, through `oss_server::modules::features::ops`.
+  `tests/zonelink_features_vectors.rs` runs them and checks the case count;
+  `tests/zonelink_zone_packs.rs` covers the stores at start, a new arena, a
+  pack off the list and a rollback.
+  `zone-packs-preview-bad` expects `stage` and `rolled_back` on a preview's
+  error, which the spec gives only ops that change features: the runner holds
+  it as an expected failure (`PENDING`), checked against the spec's answer,
+  until subspace-foundation/subspace-extensions#260 is fixed and vendored.
