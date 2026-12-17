@@ -341,12 +341,8 @@ fn png(data: &[u8]) -> Option<Vec<Banner>> {
     let h = header?;
     let width = number(h);
     let depth = h[8] as usize;
-    if !(12..=192).contains(&width)
-        || !width.is_multiple_of(12)
-        || number(&h[4..]) != 8
-        || !matches!(depth, 1 | 2 | 4 | 8)
-        || h[9..12] != [3, 0, 0]
-    {
+    frame_count(width, number(&h[4..]), h[9] == 3).ok()?;
+    if !matches!(depth, 1 | 2 | 4 | 8) || h[9..12] != [3, 0, 0] {
         return None;
     }
     // Each Adam7 pass has its own scanline width and filter history.
@@ -418,6 +414,87 @@ fn definition(value: &toml::Value) -> Option<Definition> {
     .then_some(d)
 }
 
+/// Validate a strip before reading its palette indices.
+pub fn frame_count(width: usize, height: usize, indexed: bool) -> Result<usize, &'static str> {
+    if !indexed {
+        return Err("not_indexed");
+    }
+    if height != 8 || !width.is_multiple_of(12) {
+        return Err("frame_size");
+    }
+    if !(1..=16).contains(&(width / 12)) {
+        return Err("frame_count");
+    }
+    Ok(width / 12)
+}
+
+/// Check manifest fields and uniqueness before looking up a banner image.
+pub fn check_tables(tables: &[toml::Value], cosmetic: bool) -> Vec<Result<(), &'static str>> {
+    let defs: Vec<_> = tables.iter().take(256).map(definition).collect();
+    (0..tables.len())
+        .map(|i| {
+            if !cosmetic {
+                return Err("not_cosmetic");
+            }
+            let d = defs.get(i).and_then(Option::as_ref).ok_or("bad_field")?;
+            if defs.iter().flatten().filter(|x| x.id == d.id).count() > 1 {
+                return Err("duplicate_id");
+            }
+            if defs.iter().flatten().filter(|x| x.key == d.key).count() > 1 {
+                return Err("duplicate_key");
+            }
+            Ok(())
+        })
+        .collect()
+}
+
+/// Check a decoded strip with a supplied game palette for pack authors.
+/// The zone serves indices directly and does not require this palette.
+pub fn check_art(
+    pixels: &[u8],
+    count: usize,
+    hold: u8,
+    palette: &[[u8; 3]],
+) -> Result<Option<&'static str>, &'static str> {
+    if !(1..=16).contains(&count) || pixels.len() != count * 96 || hold < 10 {
+        return Err("malformed");
+    }
+    let mut brightness = vec![0u32; count];
+    let mut visible = vec![0u32; count];
+    let mut yellow = 0;
+    for (i, &pixel) in pixels.iter().enumerate() {
+        if pixel == 0 {
+            continue;
+        }
+        let frame = i / 12 % count;
+        let [r, g, b] = palette
+            .get(pixel as usize)
+            .copied()
+            .unwrap_or_default()
+            .map(u32::from);
+        brightness[frame] += (299 * r + 587 * g + 114 * b) / 1000;
+        visible[frame] += 1;
+        if r >= 200 && g >= 200 && b < 100 {
+            yellow += 1;
+        }
+    }
+    for (level, n) in brightness.iter_mut().zip(&visible) {
+        *level /= (*n).max(1);
+    }
+    // Include the last-to-first transition in every rolling second.
+    let steps = 100_usize.div_ceil(hold as usize);
+    for start in 0..count {
+        if (start..start + steps)
+            .filter(|&i| brightness[i % count].abs_diff(brightness[(i + 1) % count]) >= 128)
+            .count()
+            > 3
+        {
+            return Err("flashing");
+        }
+    }
+    Ok((yellow * 3 > visible.iter().sum::<u32>()).then_some("team_colour"))
+}
+
 fn words(s: &str) -> impl Iterator<Item = &str> {
     s.split(|c: char| c == ',' || c.is_whitespace())
         .filter(|s| !s.is_empty())
@@ -468,17 +545,9 @@ fn catalog(z: &Zone) -> Catalog {
         let Some(tables) = manifest.get("banner").and_then(|v| v.as_array()) else {
             continue;
         };
-        let defs: Vec<_> = tables.iter().take(256).map(definition).collect();
+        let checks = check_tables(tables, checked.manifest.cosmetic);
         for (index, table) in tables.iter().enumerate() {
-            let valid = definition(table).filter(|d| {
-                index < 256
-                    && defs
-                        .iter()
-                        .flatten()
-                        .filter(|x| x.id == d.id || x.key == d.key)
-                        .count()
-                        == 1
-            });
+            let valid = checks[index].ok().and_then(|()| definition(table));
             let Some((def, frames)) = valid.and_then(|d| {
                 let frames = png(&read(&d.frames)?)?;
                 Some((d, frames))
@@ -1146,6 +1215,11 @@ impl Module for BannersModule {
     fn load(&self, z: &mut Zone, me: Owner) -> Result<(), ModuleError> {
         if z.modules.is_loaded("grants") {
             load_sequences(z, me)?;
+        } else if words(z.cfg.global().get("Banners", "Packs").unwrap_or(""))
+            .next()
+            .is_some()
+        {
+            tracing::info!(target: "banners", "Banner sequences need grants. Load grants first.");
         }
         z.add_command(
             me,
@@ -1181,5 +1255,43 @@ impl Module for BannersModule {
             pl.ext.remove::<Viewer>();
             pl.ext.remove::<CapsSeen>();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::png;
+    use std::io::Write;
+
+    fn image(filter: u8) -> Vec<u8> {
+        let mut data = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut chunk = |kind: &[u8], bytes: &[u8]| {
+            data.extend((bytes.len() as u32).to_be_bytes());
+            let start = data.len();
+            data.extend(kind);
+            data.extend(bytes);
+            data.extend(crc32fast::hash(&data[start..]).to_be_bytes());
+        };
+        chunk(b"IHDR", &[0, 0, 0, 12, 0, 0, 0, 8, 8, 3, 0, 0, 0]);
+        chunk(b"PLTE", &[0, 0, 0]);
+        let mut rows = [0; 13 * 8];
+        rows[0] = filter;
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), Default::default());
+        encoder.write_all(&rows).expect("rows");
+        chunk(b"IDAT", &encoder.finish().expect("compressed"));
+        chunk(b"IEND", &[]);
+        data
+    }
+
+    #[test]
+    fn malformed_png() {
+        let mut data = image(0);
+        assert_eq!(png(&data), Some(vec![[0; 96]]));
+        for end in 0..data.len() {
+            assert!(png(&data[..end]).is_none());
+        }
+        data[29] ^= 1; // IHDR CRC
+        assert!(png(&data).is_none());
+        assert!(png(&image(5)).is_none());
     }
 }
