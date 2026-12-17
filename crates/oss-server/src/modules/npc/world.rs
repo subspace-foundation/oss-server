@@ -67,6 +67,11 @@ pub struct ArenaNpcs {
     pub hud: hud::ArenaHud,
     /// The bricks of encounters' locks and of `bricks` steps.
     pub bricks: encounter::ArenaBricks,
+    /// The ids its spawners spawned at its last step, for the spawn queue.
+    pub tried: BTreeSet<String>,
+    /// NPCs the host spawned since its last step, whose fake players come
+    /// at the next.
+    pub pending: usize,
 }
 
 impl ArenaNpcs {
@@ -78,6 +83,12 @@ impl ArenaNpcs {
     /// Living NPCs.
     pub fn alive(&self) -> usize {
         self.fakes.len()
+    }
+
+    /// Living NPCs, and those the host spawned since its last step: what
+    /// counts against the limits.
+    pub fn counted(&self) -> usize {
+        self.fakes.len() + self.pending
     }
 }
 
@@ -406,6 +417,8 @@ pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
         talk: dialogue::talkers(&pack.files),
         hud: hud::ArenaHud::new(arena, hud::defs(&pack.files, &ps)),
         bricks: encounter::ArenaBricks::new(arena),
+        tried: BTreeSet::new(),
+        pending: 0,
         world,
         packs,
         fakes: BTreeMap::new(),
@@ -498,6 +511,8 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
     let t = st.t;
     st.world.step(t);
     st.t += 1;
+    st.tried.clear();
+    st.pending = 0;
     for ev in st.world.take_events() {
         let npc = ev.get("npc").as_int().and_then(|n| usize::try_from(n).ok());
         let at = (
@@ -508,6 +523,12 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
         if let Some(n) = npc {
             hud::on_event(zone, arena, st, n, &ev);
             encounter::on_event(zone, st, n, &ev);
+        }
+        if ev.ev == "spawn" && ev.get("by").as_int().is_none() && ev.get("respawn").is_null() {
+            // neither a summon nor a respawn: a spawner's, in a step
+            if let Some(id) = ev.get("id").as_str() {
+                st.tried.insert(id.to_owned());
+            }
         }
         match (ev.ev, npc) {
             ("spawn", Some(n)) => on_spawn(

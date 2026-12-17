@@ -34,8 +34,17 @@
 //!
 //! Encounters' locks and `bricks` steps are bricks ([`encounter`]).
 //!
-//! Not yet here: the spawner queue. The `rpg` and
-//! `quest` submodules are empty places for later issues.
+//! `MaxPerArena` and `MaxPerZone` bound every spawn, the engine's own
+//! (spawners, encounters' respawns, summons) and the host's (spawn lines,
+//! staff), across the zone's arenas. A spawner's or a respawn's spawn at a
+//! limit waits in the zone's spawn queue, first come first served, as do
+//! spawn lines and a staff spawn asked to wait; each takes the next place
+//! that frees, and `BossReserve` keeps the last places under whichever limit
+//! binds for prominent NPCs, against the engine's spawns and spawn lines
+//! ([`limits::Places`]); staff spawns obey only the limits. A summon at a limit
+//! doesn't happen.
+//!
+//! The `rpg` and `quest` submodules are empty places for later issues.
 //!
 //! The module needs `fake`; it uses `mapdata`'s regions when loaded, and
 //! `shipvisual` for NPC radii when loaded. Players' shots hit NPCs only
@@ -44,6 +53,8 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use oss_npc::engine::SpawnFrom;
 
 use crate::arena::ArenaId;
 use crate::module::{Module, ModuleError};
@@ -98,6 +109,9 @@ pub struct Npcs {
     drops: Vec<ArenaId>,
     /// Players who left while the worlds were taken.
     leaves: Vec<PlayerId>,
+    /// The zone's spawn queue: spawns waiting for room, first come first
+    /// served across its arenas ([`limits::Places`]).
+    pub queue: Vec<limits::Queued>,
 }
 
 thread_local! {
@@ -147,11 +161,13 @@ pub fn put(zone: &mut Zone, mut npcs: Npcs) {
     npcs.arenas.extend(stand_in.arenas);
     npcs.packs.extend(stand_in.packs);
     npcs.keys.extend(stand_in.keys);
+    npcs.queue.extend(stand_in.queue);
     let mut gone = Vec::new();
     for arena in stand_in.drops {
         if let Some(st) = npcs.arenas.remove(&arena) {
             gone.push(st);
         }
+        npcs.queue.retain(|e| e.arena != arena);
     }
     npcs.taken = false;
     WORLDS.with(|w| w.borrow_mut().insert(k, npcs));
@@ -218,8 +234,61 @@ pub fn alive(zone: &Zone, arena: Option<ArenaId>) -> usize {
     .unwrap_or(0)
 }
 
+/// The zone's places for spawns now, with `extra` as one more arena (a
+/// world being built), and the queue's entries given theirs first.
+pub fn places(
+    zone: &Zone,
+    npcs: &Npcs,
+    extra: Option<(ArenaId, &limits::Limits)>,
+) -> limits::Places {
+    let mut places = bare_places(zone, npcs, extra);
+    places.grant(&npcs.queue);
+    places
+}
+
+/// The same, before the queue's entries are given theirs.
+fn bare_places(
+    zone: &Zone,
+    npcs: &Npcs,
+    extra: Option<(ArenaId, &limits::Limits)>,
+) -> limits::Places {
+    let max_zone = limits::max_per_zone(zone.cfg.global());
+    let arenas = npcs
+        .arenas
+        .iter()
+        .map(|(a, st)| {
+            let l = &st.limits;
+            (*a, l.max_per_arena, st.counted() as i64, l.boss_reserve)
+        })
+        .chain(extra.map(|(a, l)| (a, l.max_per_arena, 0, l.boss_reserve)));
+    limits::Places::new(max_zone, arenas)
+}
+
+/// Puts a spawn the host asked `arena`'s world for, which it refused for
+/// room, at the end of the queue: NPC `id` at `at` with `params`, a staff
+/// spawn's when `staff`, its prominence from what the world listed
+/// (`waiting`).
+pub(super) fn queue_host(
+    npcs: &mut Npcs,
+    arena: ArenaId,
+    (id, at, params): (String, (i64, i64), Vec<(String, String)>),
+    staff: bool,
+    waiting: &[oss_npc::engine::Waiting],
+) {
+    let prominence = waiting
+        .iter()
+        .find(|w| w.id == id)
+        .map_or(0, |w| w.prominence);
+    npcs.queue.push(limits::Queued {
+        arena,
+        id,
+        prominence,
+        from: limits::Asker::Host { at, params, staff },
+    });
+}
+
 /// Builds `arena`'s world, logging why not. Spawns its `SpawnN` NPCs when
-/// `with_spawns`.
+/// `with_spawns`; a line the zone has no room for waits in the queue.
 pub fn ensure_world(zone: &mut Zone, arena: ArenaId, with_spawns: bool) -> Result<(), BuildError> {
     if has_world(zone, arena) {
         return Ok(());
@@ -240,23 +309,41 @@ pub fn ensure_world(zone: &mut Zone, arena: ArenaId, with_spawns: bool) -> Resul
             return Err(e);
         }
     };
+    let mut refused = Vec::new();
     if with_spawns {
         let lines = zone
             .arenas
             .get(arena)
             .map(|a| limits::spawn_lines(&a.cfg))
             .unwrap_or_default();
+        let room = with(zone, |n| {
+            places(zone, n, Some((arena, &st.limits))).room(arena, Vec::new())
+        });
+        st.world.set_spawn_room(room);
         for l in lines {
             if st
                 .world
                 .spawn(&l.id, l.at, world::params(&l.params))
-                .is_none()
+                .is_some()
             {
-                tracing::warn!(target: "npc", id = %l.id, "spawn line: unknown, disabled or over the limit");
+                st.pending += 1;
+                continue;
+            }
+            let waits = st.world.take_waiting();
+            if waits.is_empty() {
+                tracing::warn!(target: "npc", id = %l.id, "spawn line: unknown or disabled");
+            } else {
+                tracing::info!(target: "npc", id = %l.id, "spawn line: no room; it waits in the spawn queue");
+                refused.push((l.id.clone(), l.at, l.params.clone(), waits));
             }
         }
     }
-    with(zone, |n| n.arenas.insert(arena, st));
+    with(zone, |n| {
+        n.arenas.insert(arena, st);
+        for (id, at, params, waits) in refused {
+            queue_host(n, arena, (id, at, params), false, &waits);
+        }
+    });
     sync_tap(zone);
     Ok(())
 }
@@ -274,6 +361,7 @@ pub fn drop_world(zone: &mut Zone, arena: ArenaId) {
         }
     })
     .flatten();
+    with(zone, |n| n.queue.retain(|e| e.arena != arena));
     if let Some(mut st) = st {
         world::end_all(zone, &mut st);
     }
@@ -402,11 +490,47 @@ fn tick(zone: &mut Zone) {
         return;
     };
     let total: usize = npcs.arenas.values().map(ArenaNpcs::fake_count).sum();
+    // the queue's places this tick: the engine's own spawns as grants, and
+    // the host's spawns made now
+    let mut places = bare_places(zone, &npcs, None);
+    let granted = places.grant(&npcs.queue);
+    let mut grants: BTreeMap<ArenaId, Vec<SpawnFrom>> = BTreeMap::new();
+    let mut hosts: BTreeMap<ArenaId, Vec<limits::Queued>> = BTreeMap::new();
+    let mut kept = Vec::new();
+    for (e, ok) in std::mem::take(&mut npcs.queue).into_iter().zip(granted) {
+        match (&e.from, ok) {
+            (limits::Asker::Engine(f), true) => {
+                grants.entry(e.arena).or_default().push(*f);
+                kept.push(e);
+            }
+            (limits::Asker::Host { .. }, true) => hosts.entry(e.arena).or_default().push(e),
+            (_, false) => kept.push(e),
+        }
+    }
+    npcs.queue = kept;
     let mut done = Vec::new();
     for (&arena, st) in npcs.arenas.iter_mut() {
         let elsewhere = total - st.fake_count();
+        let mine = grants.remove(&arena).unwrap_or_default();
+        let made = hosts.remove(&arena).unwrap_or_default();
+        let granted = (mine.len() + made.len()) as i64;
+        let mut all = mine;
+        all.extend(made.iter().map(|_| SpawnFrom::Host));
+        st.world.set_spawn_room(Some(places.room(arena, all)));
+        let before = st.counted() as i64;
+        for e in made {
+            if let limits::Asker::Host { at, params, .. } = e.from
+                && st.world.spawn(&e.id, at, world::params(&params)).is_none()
+            {
+                tracing::warn!(target: "npc", id = %e.id, "queued spawn: unknown or disabled");
+            }
+        }
         world::step(zone, arena, st, elsewhere);
-        if st.t % 100 == 0 && world::idle_long_enough(zone, st) {
+        places.stepped(arena, before, st.alive() as i64, granted);
+        let waiting = st.world.take_waiting();
+        requeue(&mut npcs.queue, arena, &waiting, &st.tried);
+        let waits = npcs.queue.iter().any(|e| e.arena == arena);
+        if st.t % 100 == 0 && !waits && world::idle_long_enough(zone, st) {
             done.push(arena);
         }
     }
@@ -417,6 +541,41 @@ fn tick(zone: &mut Zone) {
         }
     }
     put(zone, npcs);
+}
+
+/// Updates the queue for `arena` after its step: a spawner's entry stays
+/// until it spawns and is not refused again (it tries again only at its
+/// respawn period); an encounter respawn's while it is refused (it tries
+/// each tick); the world's new refusals join the end. Summons, which the
+/// engine doesn't try again, don't wait.
+fn requeue(
+    queue: &mut Vec<limits::Queued>,
+    arena: ArenaId,
+    waiting: &[oss_npc::engine::Waiting],
+    tried: &std::collections::BTreeSet<String>,
+) {
+    let listed = |f: SpawnFrom| waiting.iter().any(|w| w.from == f);
+    queue.retain(|e| match e.from {
+        limits::Asker::Engine(f) if e.arena == arena => match f {
+            SpawnFrom::Spawner(_) => listed(f) || !tried.contains(&e.id),
+            _ => listed(f),
+        },
+        _ => true,
+    });
+    for w in waiting {
+        if !matches!(w.from, SpawnFrom::Spawner(_) | SpawnFrom::Respawn(_)) {
+            continue;
+        }
+        let from = limits::Asker::Engine(w.from);
+        if !queue.iter().any(|e| e.arena == arena && e.from == from) {
+            queue.push(limits::Queued {
+                arena,
+                id: w.id.clone(),
+                prominence: w.prominence,
+                from,
+            });
+        }
+    }
 }
 
 /// The `npc` module.
