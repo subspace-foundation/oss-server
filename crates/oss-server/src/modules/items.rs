@@ -106,7 +106,7 @@
 //! data was used.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -183,6 +183,8 @@ struct Shop {
     catalog: Arc<Catalog>,
     /// The encoded `CATALOG`.
     catalog_msg: Arc<[u8]>,
+    reward_category: Option<u8>,
+    hidden: HashSet<u16>,
     start_money: u32,
     burst: u32,
     window: u64,
@@ -664,6 +666,122 @@ pub fn withdrawn_items(zone: &Zone, catalog: &Catalog) -> Vec<(u16, u64)> {
 
 // ---- helpers ------------------------------------------------------------------
 
+pub fn catalog(zone: &Zone) -> Option<&Catalog> {
+    Some(&shop(zone)?.catalog)
+}
+
+pub(super) fn pack_item(
+    zone: &Zone,
+    id: u16,
+    key: &str,
+    row: &super::packrewards::Row,
+) -> Result<Item, String> {
+    let props = parse_props(&row.props).ok_or("invalid props")?;
+    if !props.is_empty() && zone.cfg.global().get_int("Items", "PackStatItems", 0) == 0 {
+        return Err("Items:PackStatItems is off".into());
+    }
+    let key = key.replace(['.', ':'], "_");
+    if key.len() > 32
+        || props.iter().any(|p| effect_settings(&p.key).is_none())
+        || row.max == Some(0)
+    {
+        return Err(format!("invalid pack item {key}"));
+    }
+    Ok(Item {
+        item_id: id,
+        category_id: 0,
+        name: row.name.clone(),
+        description: row.description.clone(),
+        key: Some(key),
+        ships: parse_ships(row.ships.as_deref().unwrap_or("all")).ok_or("invalid ships")?,
+        max_count: row.max.unwrap_or(1),
+        props,
+        buy_price: 0,
+        sell_price: 0,
+        usable: false,
+        consumed: false,
+        cooldown: 0,
+    })
+}
+
+pub(super) fn update_pack(zone: &mut Zone, add: Vec<Item>, remove: &[u16]) -> Result<(), String> {
+    if add.is_empty() && remove.is_empty() {
+        return Ok(());
+    }
+    let shop = zone.res.get_mut::<Shop>().ok_or("load items first")?;
+    let mut cat = (*shop.catalog).clone();
+    let category = shop
+        .reward_category
+        .or_else(|| {
+            (1..=255)
+                .rev()
+                .find(|id| !cat.categories.iter().any(|c| c.category_id == *id))
+        })
+        .ok_or("no free item category")?;
+    cat.items.retain(|i| !remove.contains(&i.item_id));
+    for mut item in add {
+        if cat.items.iter().any(|i| i.key == item.key) {
+            return Err("duplicate item key".into());
+        }
+        item.category_id = category;
+        cat.items.push(item);
+    }
+    let active = cat.items.iter().any(|i| i.category_id == category);
+    if active && shop.reward_category.is_none() {
+        cat.categories.push(Category {
+            category_id: category,
+            name: "Rewards".into(),
+        });
+    }
+    if !active {
+        cat.categories.retain(|c| c.category_id != category)
+    }
+    cat.catalog_id = 0;
+    let encode = |cat: &Catalog| {
+        ShopMessage::Catalog(cat.clone())
+            .encode()
+            .map_err(|e| e.to_string())
+    };
+    cat.catalog_id = encode(&cat)?.iter().fold(0x811c_9dc5u32, |h, b| {
+        (h ^ u32::from(*b)).wrapping_mul(0x0100_0193)
+    });
+    shop.catalog_msg = encode(&cat)?.into();
+    shop.reward_category = active.then_some(category);
+    shop.hidden.extend(remove);
+    shop.hidden.retain(|id| cat.item(*id).is_none());
+    let keys = cat
+        .items
+        .iter()
+        .filter_map(|i| Some((i.key.clone()?, i.item_id)))
+        .collect();
+    let most = cat.items.iter().map(|i| (i.item_id, i.max_count)).collect();
+    shop.catalog = Arc::new(cat);
+    let key = zone.res.get_mut::<AccountsKey>().unwrap();
+    key.keys = keys;
+    key.most = most;
+    ACCOUNTS.with(|a| {
+        if let Some(a) = a.borrow().get(&key.k) {
+            let mut a = a.borrow_mut();
+            a.keys.clone_from(&key.keys);
+            a.most.clone_from(&key.most);
+        }
+    });
+    for p in zone.players.ids() {
+        if zone
+            .players
+            .get(p)
+            .and_then(|p| p.arena)
+            .is_some_and(|a| runs_in(zone, a))
+        {
+            if apply_effects(zone, p) {
+                send_settings(zone, p)
+            }
+            send_all(zone, p);
+        }
+    }
+    Ok(())
+}
+
 fn shop(zone: &Zone) -> Option<&Shop> {
     zone.res.get::<Shop>()
 }
@@ -712,11 +830,22 @@ pub fn money(zone: &Zone, player: PlayerId) -> Option<u32> {
     account(zone, player).map(|w| w.money)
 }
 
-/// What hull `ship` (0-7) of `player` holds, ascending `item_id`.
+// Filter views only. Transactions must carry even hidden stacks forward.
+fn visible(zone: &Zone, stacks: &mut Vec<Stack>) {
+    if let Some(s) = shop(zone)
+        && !s.hidden.is_empty()
+    {
+        stacks.retain(|i| !s.hidden.contains(&i.item_id));
+    }
+}
+
+/// Visible items on hull `ship` (0-7), ascending `item_id`.
 pub fn hull(zone: &Zone, player: PlayerId, ship: u8) -> Vec<Stack> {
-    account(zone, player)
+    let mut stacks = account(zone, player)
         .and_then(|w| w.hulls.get(usize::from(ship)).cloned())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    visible(zone, &mut stacks);
+    stacks
 }
 
 fn shop_player(zone: &Zone, player: PlayerId) -> Option<ShopPlayer> {
@@ -739,6 +868,17 @@ fn holds_pack(zone: &Zone, player: PlayerId) -> Option<String> {
 }
 
 fn send_msg(zone: &mut Zone, player: PlayerId, pack: &str, m: &ShopMessage) {
+    let filtered;
+    let m = if let ShopMessage::Inventory(inv) = m
+        && shop(zone).is_some_and(|s| !s.hidden.is_empty())
+    {
+        let mut inv = inv.clone();
+        visible(zone, &mut inv.items);
+        filtered = ShopMessage::Inventory(inv);
+        &filtered
+    } else {
+        m
+    };
     match m.encode() {
         Ok(b) => {
             extension::send_data(zone, player, pack, &b);
@@ -2273,7 +2413,7 @@ fn c_shipitems(zone: &mut Zone, inv: &Invocation<'_>) {
     let Some(catalog) = shop(zone).map(|s| s.catalog.clone()) else {
         return;
     };
-    let Some(p) = shop_player(zone, me) else {
+    let Some(mut p) = shop_player(zone, me) else {
         message(zone, me, "The shop is not available to you right now.");
         return;
     };
@@ -2281,6 +2421,7 @@ fn c_shipitems(zone: &mut Zone, inv: &Invocation<'_>) {
         message(zone, me, "Spectators have no hull.");
         return;
     }
+    visible(zone, &mut p.items);
     if p.items.is_empty() {
         message(
             zone,
@@ -2358,6 +2499,8 @@ impl Module for ItemsModule {
                 .unwrap_or(DEFAULT_WINDOW),
             catalog: Arc::new(catalog),
             catalog_msg,
+            reward_category: None,
+            hidden: super::packrewards::reserved_items(zone),
         };
         tracing::info!(target: "items", items = shop.catalog.items.len(), catalog_id = shop.catalog.catalog_id, pack = %shop.pack, "catalogue loaded");
         for (item_id, stacks) in withdrawn_items(zone, &shop.catalog) {
