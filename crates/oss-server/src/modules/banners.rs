@@ -6,6 +6,9 @@
 //! no policy is registered, as in ASSS) and sent to the arena as S2C `0x1F`.
 //! Players entering an arena receive the banners of everyone already there.
 //!
+//! Load `grants` before `banners` to enable sequences. Otherwise only classic
+//! banners are available until `banners` is reloaded with `grants` present.
+//!
 //! The classic packet carries frame zero. Clients granted animated banners
 //! also receive options and sequences. A cosmetic pack's `[[banner]]` id is
 //! local to its current version. Grants and saved choices use a persistent
@@ -716,6 +719,14 @@ fn can_change(z: &mut Zone, p: PlayerId) -> bool {
 
 fn command(z: &mut Zone, inv: &Invocation<'_>) {
     let p = inv.sender;
+    if z.res.get::<Catalog>().is_none() {
+        message(
+            z,
+            p,
+            "Banner sequences require grants to load before banners.",
+        );
+        return;
+    }
     let key = inv.params.trim();
     let own = state(z, p).is_some_and(|s| s.own.is_some());
     let choice = if key.is_empty() {
@@ -1033,26 +1044,6 @@ fn on_ext(z: &mut Zone, p: PlayerId, pkt: &[u8]) {
     }
 }
 
-fn bundled_startup(z: &Zone) -> bool {
-    // Default zones may delegate authentication and permissions to a biller.
-    let defaults = super::DEFAULT_MODULES
-        .iter()
-        .copied()
-        .take_while(|&m| m != "banners")
-        .filter(|&m| !matches!(m, "auth_file" | "capman") || z.modules.is_loaded(m));
-    if z.modules.loaded().eq(defaults) {
-        return true;
-    }
-    let Some(names) = crate::module::read_modules_conf(&crate::default_zone::source()) else {
-        return false;
-    };
-    let before = names
-        .iter()
-        .take_while(|s| *s != "banners")
-        .filter_map(|s| z.modules.catalog().canonical(s));
-    z.modules.loaded().eq(before)
-}
-
 fn load_sequences(z: &mut Zone, me: Owner) -> Result<(), ModuleError> {
     let failed = |reason: &str| ModuleError::Failed {
         module: "banners".into(),
@@ -1092,7 +1083,7 @@ fn load_sequences(z: &mut Zone, me: Owner) -> Result<(), ModuleError> {
             changed,
         },
     )
-    .map_err(|_| failed("load grants first"))?;
+    .map_err(|_| failed("could not register banner grant kind"))?;
     z.res.insert(cat);
     z.on::<PlayerAction>(me, Scope::Global, |z, ev| {
         let p = ev.player;
@@ -1142,13 +1133,6 @@ fn load_sequences(z: &mut Zone, me: Owner) -> Result<(), ModuleError> {
         }
         true
     });
-    z.add_command(
-        me,
-        "banner",
-        None,
-        Some("Module: banners\nTargets: none\nArgs: [key | own | off]\nList or choose a banner.\n"),
-        command,
-    );
     for p in z.players.ids() {
         connect(z, p);
     }
@@ -1160,16 +1144,16 @@ pub struct BannersModule;
 
 impl Module for BannersModule {
     fn load(&self, z: &mut Zone, me: Owner) -> Result<(), ModuleError> {
-        // Both bundled lists include classic banners and predate grants.
-        // Keep classic service there, including when grants is appended later.
         if z.modules.is_loaded("grants") {
             load_sequences(z, me)?;
-        } else if !bundled_startup(z) {
-            return Err(ModuleError::Failed {
-                module: "banners".into(),
-                reason: "load grants first".into(),
-            });
         }
+        z.add_command(
+            me,
+            "banner",
+            None,
+            Some("Module: banners\nTargets: none\nArgs: [key | own | off]\nList or choose a banner.\n"),
+            command,
+        );
         z.on_packet(me, c2s::kind::BANNER, on_banner);
         z.on::<PlayerAction>(me, Scope::Global, |z, ev| {
             if ev.action == Action::EnterArena
@@ -1184,16 +1168,9 @@ impl Module for BannersModule {
     }
 
     fn post_load(&self, z: &mut Zone, me: Owner) {
-        if !z.modules.is_loaded("grants") {
-            return;
+        if z.res.get::<Catalog>().is_some() {
+            z.on_packet(me, ext::TYPE, on_ext);
         }
-        if z.res.get::<Catalog>().is_none()
-            && let Err(e) = load_sequences(z, me)
-        {
-            tracing::error!(target: "banners", "loading sequences: {e}");
-            return;
-        }
-        z.on_packet(me, ext::TYPE, on_ext);
     }
 
     fn unload(&self, z: &mut Zone, me: Owner) {

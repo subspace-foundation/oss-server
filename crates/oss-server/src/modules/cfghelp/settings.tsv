@@ -98,7 +98,7 @@ Billing	ServerName	Global	String				The server name to send to the user database
 Billing	ServerNetwork	Global	String				The network name to send to the billing server. A network name should identify a group of servers (e.g., SSCX).
 Billing	StaffChatPrefix	Global	String				Secret prefix to prepend to staff chats
 Billing	StaffChats	Global	String				Comma separated staff zone local list.
-Banners	Animated	Global	Boolean		banners	1	Send animated sequences to clients that support them.
+Banners	Animated	Global	Boolean		banners	1	Send animated sequences to clients that support them. Load grants before banners to enable sequences. Otherwise only classic banners are available.
 Banners	Chat	Global/Arena	Boolean		banners	1	Show banners in chat. Arenas can override the zone default.
 Banners	Free	Global	String		banners		Banners everyone can wear, by pack_id/key or unique key.
 Banners	MaxFrames	Global	Integer	1-16	banners	8	Maximum number of frames in a player's own sequence.

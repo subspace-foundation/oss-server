@@ -73,6 +73,10 @@ struct H {
 
 impl H {
     fn new() -> Self {
+        Self::with_modules(&["grants", "banners", "extension"])
+    }
+
+    fn with_modules(extra: &[&str]) -> Self {
         let mut src = MemSource::new([
             (
                 "conf/global.conf",
@@ -92,7 +96,7 @@ impl H {
         src.insert("packs/example.flags-1.0.0.zip", &ARCHIVE[..]);
         let mut modules = DEFAULT_MODULES.to_vec();
         modules.retain(|m| *m != "banners");
-        modules.extend(["grants", "banners", "extension"]);
+        modules.extend_from_slice(extra);
         let zone = ServerBuilder::with_source(src)
             .modules(modules)
             .build_zone()
@@ -229,13 +233,40 @@ impl H {
 }
 
 #[test]
-fn needs_grants() {
-    let err = ServerBuilder::default_zone()
-        .modules(["persist", "banners"])
-        .build_zone()
-        .err()
-        .expect("dependency");
-    assert!(err.to_string().contains("load grants first"), "{err}");
+fn classic_without_prior_grants() {
+    for extra in [
+        &["banners", "extension"][..],
+        &["banners", "grants", "extension"],
+    ] {
+        let mut h = H::with_modules(extra);
+        let p = h.join("Ace", Client::Granted);
+        let viewer = h.join("Bob", Client::Granted);
+        let mut packet = vec![c2s::kind::BANNER];
+        packet.extend([6; 96]);
+        h.send(p, &packet);
+        let got = h.take(viewer);
+        assert_eq!(got.still, vec![[6; 96]]);
+        assert!(got.seq.is_empty());
+        h.command(p, "?banner");
+        let got = h.take(p);
+        assert!(
+            got.chat.iter().any(|s| s.contains("require grants")),
+            "{got:?}"
+        );
+        assert!(got.seq.is_empty());
+    }
+}
+
+#[test]
+fn sequences_with_prior_grants() {
+    let mut h = H::new();
+    let p = h.join("Ace", Client::Granted);
+    assert!(matches!(h.take(p).seq.as_slice(), [BannerSeq::Options(_)]));
+    let frames = [[1; 96], [2; 96]];
+    for part in banners::split(0, 1, 12, &frames).expect("parts") {
+        h.upload(p, part);
+    }
+    assert!(matches!(h.take(p).seq.as_slice(), [BannerSeq::Part(part)] if part.frames == frames));
 }
 
 #[test]
@@ -408,11 +439,7 @@ fn vectors(encoded: &str) -> Vec<serde_json::Value> {
         .expect("base64");
     let mut file: serde_json::Value =
         serde_json::from_reader(flate2::read::ZlibDecoder::new(&bytes[..])).expect("vectors");
-    file["cases"]
-        .as_array_mut()
-        .expect("cases")
-        .drain(..)
-        .collect()
+    std::mem::take(file["cases"].as_array_mut().expect("cases"))
 }
 
 fn hex(value: &serde_json::Value) -> Vec<u8> {
