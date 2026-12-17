@@ -151,9 +151,10 @@ mod tests {
     #[test]
     fn the_data_parses() {
         let d = data();
-        // ASSS's 500 keys in 47 sections, plus 11 Npc and 9 Banners settings.
-        assert_eq!(d.sections.iter().map(|s| s.keys.len()).sum::<usize>(), 520);
-        assert_eq!(d.sections.len(), 49);
+        // ASSS's 500 keys in 47 sections, the npc module's 11 in `Npc`, pack rewards'
+        // PackStatItems in a new `Items` section (#302), and 9 `Banners` settings (#308).
+        assert_eq!(d.sections.iter().map(|s| s.keys.len()).sum::<usize>(), 521);
+        assert_eq!(d.sections.len(), 50);
         let npc = CfgHelpImpl.find_section("npc").expect("Npc");
         let k = CfgHelpImpl.find_key(npc, "maxperarena").expect("key");
         assert_eq!(

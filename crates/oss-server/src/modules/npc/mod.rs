@@ -29,8 +29,11 @@
 //! Zone limits are `[Npc]` keys too ([`limits`]). Staff with `managenpcs`
 //! use `?npc` and `?npcstatus` ([`commands`]).
 //!
-//! Not yet here: bricks, the HUD and the spawner queue. The `dialogue`,
-//! `rpg` and `quest` submodules are empty places for later issues.
+//! Players talk to NPCs in the HUD's dialogue window, over private messages
+//! or with `?talk` ([`dialogue`]).
+//!
+//! Not yet here: bricks, the HUD and the spawner queue. The `rpg` and
+//! `quest` submodules are empty places for later issues.
 //!
 //! The module needs `fake`; it uses `mapdata`'s regions when loaded, and
 //! `shipvisual` for NPC radii when loaded. Players' shots hit NPCs only
@@ -434,6 +437,7 @@ impl Module for NpcModule {
             true
         });
         commands::register(zone, me);
+        dialogue::register(zone, me);
         Ok(())
     }
 
@@ -446,6 +450,7 @@ impl Module for NpcModule {
         if let Some(k) = key(zone) {
             WORLDS.with(|w| w.borrow_mut().remove(&k));
         }
+        dialogue::unregister(zone);
         zone.res.remove::<NpcKey>();
         zone.res.remove::<ReservedShips>();
         // the zone removes its handlers, the tap with them
