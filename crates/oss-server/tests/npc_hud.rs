@@ -202,6 +202,55 @@ steps = [
 ]
 "#;
 
+/// A pulser of five phases: a pulse in the background of the first only,
+/// whose second circle comes 1.5 seconds in; leaving the second marks a
+/// ring for a second (a sequence, which runs before any skill), entering the fifth a line; a jab, a long lane, runs in the
+/// third and in the background of the fourth; it hard enrages at 3 seconds.
+const PULSER: &str = r#"format = 1
+id = "pulser"
+name = "Pulser"
+attitude = "hostile"
+[stats]
+hp = 1000
+ship = 3
+[behaviour]
+initial = "i"
+aggro_radius = 400
+states = [ { id = "i", kind = "idle" } ]
+[enrage]
+hard_at = 3
+[[phase]]
+id = "one"
+until_hp = 0.8
+background = ["pulse"]
+[[phase]]
+id = "two"
+until_hp = 0.6
+on_exit = [ { do = "telegraph", shape = "ring", size = 300, ms = 1000 } ]
+[[phase]]
+id = "three"
+until_hp = 0.4
+skills = ["jab"]
+[[phase]]
+id = "four"
+until_hp = 0.2
+background = ["jab"]
+[[phase]]
+id = "five"
+on_enter = [ { do = "telegraph", shape = "line", size = 300, ms = 8000 } ]
+[[skill]]
+id = "jab"
+cooldown_ms = 60000
+steps = [ { at_ms = 0, do = "telegraph", shape = "lane", target = "top_threat", size = 600, ms = 8000 } ]
+[[skill]]
+id = "pulse"
+cooldown_ms = 60000
+steps = [
+  { at_ms = 0, do = "telegraph", shape = "circle", size = 150, ms = 5000 },
+  { at_ms = 1500, do = "telegraph", shape = "circle", size = 250, ms = 5000 },
+]
+"#;
+
 /// The lancer with an encounter on the yard, which resets a second after
 /// the last player leaves it.
 fn warlancer() -> String {
@@ -305,6 +354,10 @@ fn zone(spawns: &str) -> TempDir {
         (
             "packs/yard.npcs/server/npcs/spinner.npc.toml".into(),
             SPINNER.as_bytes().to_vec(),
+        ),
+        (
+            "packs/yard.npcs/server/npcs/pulser.npc.toml".into(),
+            PULSER.as_bytes().to_vec(),
         ),
         (
             "packs/yard.npcs/server/npcs/trader.npc.toml".into(),
@@ -1120,7 +1173,7 @@ fn a_return_state_or_an_encounter_reset_cancels_them_all() {
     let (ann, lane, glow) = marked(&mut h);
     h.move_to(ann, FAR.0, FAR.1);
     // out of the yard for its 1 s reset_after, well inside the 5 s marks;
-    // Ann is far, but a cancel goes to every holder
+    // Ann is far, but the marks went to her
     h.run(&[(ann, FAR)], 150);
     let mut got = cancels(&mut h, ann);
     got.sort_unstable();
@@ -1224,4 +1277,94 @@ fn a_cancel_goes_only_to_the_players_still_showing_it() {
     want.sort_unstable();
     assert_eq!(got, want);
     assert_eq!(cancels(&mut h, bob), Vec::<u8>::new());
+}
+
+/// The ids of the telegraphs of `shape` in `s`.
+fn ids_of(s: &Seen, shape: Shape) -> Vec<u8> {
+    s.telegraphs
+        .iter()
+        .filter(|(_, t)| t.is_some_and(|t| t.shape == shape))
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+#[test]
+fn a_background_run_stays_background_after_its_phase() {
+    let mut h = H::new("Spawn1 = pulser 8192 8192\n");
+    let ann = h.join("Ann", true, BY_LANCER);
+    h.run(&[(ann, BY_LANCER)], 30);
+    assert_eq!(
+        ids_of(&h.seen(ann), Shape::Circle).len(),
+        1,
+        "the first pulse"
+    );
+    // into phase two, which has no background: the pulse runs on
+    h.hit(0, ann, None, 300);
+    h.run(&[(ann, BY_LANCER)], 150);
+    let s = h.seen(ann);
+    assert_eq!(
+        ids_of(&s, Shape::Circle).len(),
+        1,
+        "the second pulse: {:?}",
+        s.telegraphs
+    );
+    assert!(
+        s.telegraphs.iter().all(|(_, t)| t.is_some()),
+        "{:?}",
+        s.telegraphs
+    );
+    // the hard enrage stops the running skill, not the pulse
+    h.run(&[(ann, BY_LANCER)], 150);
+    assert_eq!(cancels(&mut h, ann), Vec::<u8>::new());
+}
+
+#[test]
+fn a_phase_with_no_steps_keeps_the_sequence_and_one_with_steps_ends_it() {
+    let mut h = H::new("Spawn1 = pulser 8192 8192\n");
+    let ann = h.join("Ann", true, BY_LANCER);
+    h.run(&[(ann, BY_LANCER)], 30);
+    h.hit(0, ann, None, 300);
+    h.run(&[(ann, BY_LANCER)], 5);
+    // leaving phase two marks the ring
+    h.hit(0, ann, None, 150);
+    h.run(&[(ann, BY_LANCER)], 5);
+    let ring = ids_of(&h.seen(ann), Shape::Ring);
+    assert_eq!(ring.len(), 1);
+    // three to four: neither has steps, so the ring's sequence goes on
+    // (three's jab, running, stops)
+    h.hit(0, ann, None, 200);
+    h.run(&[(ann, BY_LANCER)], 5);
+    let got = cancels(&mut h, ann);
+    assert!(!got.contains(&ring[0]), "{got:?}");
+    // four to five: five's on_enter starts a new sequence
+    h.hit(0, ann, None, 200);
+    h.run(&[(ann, BY_LANCER)], 5);
+    let s = h.seen(ann);
+    assert_eq!(ids_of(&s, Shape::Line).len(), 1);
+    let got: Vec<u8> = s
+        .telegraphs
+        .iter()
+        .filter(|(_, t)| t.is_none())
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(got, ring);
+}
+
+#[test]
+fn a_skill_running_in_its_phase_stops_though_another_phase_runs_it_behind() {
+    let mut h = H::new("Spawn1 = pulser 8192 8192\n");
+    let ann = h.join("Ann", true, BY_LANCER);
+    h.run(&[(ann, BY_LANCER)], 30);
+    // into phase three, which runs the jab
+    h.hit(0, ann, None, 300);
+    h.run(&[(ann, BY_LANCER)], 5);
+    h.hit(0, ann, None, 150);
+    // the ring's second, then the jab
+    h.run(&[(ann, BY_LANCER)], 120);
+    let jab = ids_of(&h.seen(ann), Shape::Lane);
+    assert_eq!(jab.len(), 1);
+    // the hard enrage stops it: phase four lists it as background, but
+    // this run is phase three's
+    h.run(&[(ann, BY_LANCER)], 300);
+    assert_eq!(cancels(&mut h, ann), jab);
 }

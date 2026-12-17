@@ -28,16 +28,18 @@
 //! - **Telegraphs.** Each `telegraph` event goes to the holders near its
 //!   origin as a `HUD_TELEGRAPH`, one per arm (at most [`MAX_ARMS`]), each
 //!   with the arena's next of [`hud::MAX_TELEGRAPHS`] ids, so an attack
-//!   replaces the oldest still shown to the players it goes to. A telegraph warns of an attack that
-//!   what made it will land: the skill the NPC runs, a background skill of
-//!   its phase, or its sequence (a phase's `on_exit` and `on_enter`, a
-//!   part's `on_destroy`). While it still shows, it is cancelled when the
-//!   engine stops that: everything on death, despawn, a dropped world or a
-//!   reset; its skills, not its sequence, on entering a `return` state; the
-//!   skill it runs on a hard enrage, and on entering a phase, with its
-//!   sequence if the phase starts a new one; its sequence when a destroyed
-//!   part starts a new one. A cancel goes only to the players still showing
-//!   that telegraph, not to those whose id now shows another's.
+//!   replaces the oldest still shown to the players it goes to. A
+//!   telegraph warns of an attack still to land from what made it: the
+//!   skill the NPC runs, a background skill (one its phase listed when it
+//!   started, which runs on into later phases), or its sequence (a phase's
+//!   `on_exit` and `on_enter`, a part's `on_destroy`). While it still
+//!   shows, it is cancelled when the engine stops that: everything on
+//!   death, despawn, a dropped world or a reset; its skills, not its
+//!   sequence, on entering a `return` state; the skill it runs on a hard
+//!   enrage, and on entering a phase, with its sequence if the phase starts
+//!   a new one; its sequence when a destroyed part starts a new one. A
+//!   cancel goes only to the players still showing that telegraph, not to
+//!   those whose id now shows another's.
 //! - **Banners.** A boss (prominence 4) shows its name as a `boss` banner when
 //!   its encounter engages, and every NPC its phase's `banner` text when it
 //!   enters the phase; `say` to `banner` is an `info` banner. Each shows for
@@ -253,6 +255,9 @@ struct View {
     /// The engine tick it engaged at, for the enrage clock.
     engaged_at: Option<i64>,
     dirty: bool,
+    /// Each skill it last started, as running or in the background: a
+    /// background run goes on after its phase ends.
+    runs: BTreeMap<String, By>,
 }
 
 impl View {
@@ -596,6 +601,27 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
             }
             cancel(zone, arena, st, n, tick, Stopped::ALL);
         }
+        "skill" => {
+            // a skill its phase lists as `background` runs as one until it
+            // ends, in a later phase too (if the phase lists it as both,
+            // its telegraphs are kept rather than wrongly cancelled)
+            let Some(v) = st.hud.views.get_mut(&n) else {
+                return;
+            };
+            let skill = ev.get("skill").as_str().unwrap_or("");
+            let background = st
+                .hud
+                .defs
+                .get(&v.id)
+                .and_then(|d| d.background.get(usize::from(v.phase).checked_sub(1)?))
+                .is_some_and(|b| b.contains(skill));
+            let by = if background {
+                By::Background
+            } else {
+                By::Running
+            };
+            v.runs.insert(skill.to_owned(), by);
+        }
         "telegraph" => telegraph(zone, arena, st, n, ev),
         "part" if ev.get("state").as_str() == Some("destroyed") => {
             // its `on_destroy` steps replace the sequence
@@ -688,22 +714,12 @@ fn telegraph(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, ev: 
     let rots = rotations(ev.get("rot"));
     let by = match ev.get("skill").as_str() {
         None => By::Sequence,
-        Some(skill) => {
-            // a skill its phase lists as `background` (if it lists it as
-            // both, it is kept rather than wrongly cancelled)
-            let background = st.hud.views.get(&n).is_some_and(|v| {
-                st.hud
-                    .defs
-                    .get(&v.id)
-                    .and_then(|d| d.background.get(usize::from(v.phase).checked_sub(1)?))
-                    .is_some_and(|b| b.contains(skill))
-            });
-            if background {
-                By::Background
-            } else {
-                By::Running
-            }
-        }
+        Some(skill) => st
+            .hud
+            .views
+            .get(&n)
+            .and_then(|v| v.runs.get(skill).copied())
+            .unwrap_or(By::Running),
     };
     for rotation in rots {
         let t = Telegraph {
