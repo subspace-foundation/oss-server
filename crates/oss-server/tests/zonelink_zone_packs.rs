@@ -437,3 +437,82 @@ fn configure_pack(
     }
     panic!("the op never answered");
 }
+
+/// Two packs listed, both served: example.zone-hud and example.look-hud.
+fn two_packs() -> TempDir {
+    let dir = temp_zone();
+    std::fs::write(
+        dir.0.join("conf/global.conf"),
+        "[Packs]\nRequired = example.zone-hud 1.0.0\nOptional = example.look-hud 1.0.0\n",
+    )
+    .expect("global");
+    std::fs::write(
+        dir.0.join("packs/example.look-hud-1.0.0.zip"),
+        std::fs::read(format!("{FIXTURES}/example.look-hud-1.0.0.zip")).expect("archive"),
+    )
+    .expect("archive");
+    dir
+}
+
+#[test]
+fn a_damaged_store_fails_the_op_that_must_write_it_and_no_other() {
+    let dir = two_packs();
+    let mut h = H::new(&dir, &["extension", "packsettings", "features"]);
+    let store_dir = packsettings::store_dir(&h.zone).expect("store dir");
+    let file = packsettings::settings_path(&store_dir, "duel", PACK);
+    std::fs::write(&file, b"\xff not a store").expect("damage");
+    assert!(packsettings::read_file(&file).is_none(), "damaged");
+    // another pack's values go in, the damaged store left as it is
+    configure_pack(
+        &mut h,
+        "example.look-hud",
+        &[("look.capture_text", "GO {team}")],
+    )
+    .expect("another pack");
+    assert_eq!(std::fs::read(&file).expect("store"), b"\xff not a store");
+    // the pack whose store it is can't be configured: it fails before
+    // anything is written, so nothing is rolled back
+    let conf = read(&dir, "arenas/duel/arena.conf");
+    let e = h
+        .configure("duel", &[("look.notices", Some("1"))])
+        .expect_err("its store can't be read");
+    assert_eq!(
+        (e.code, e.stage, e.rolled_back),
+        ("internal", Some("installing"), false),
+        "{e:?}"
+    );
+    assert_eq!(read(&dir, "arenas/duel/arena.conf"), conf);
+}
+
+#[test]
+fn the_targets_listed_are_the_arenas_that_read_each_file() {
+    let dir = temp_zone();
+    for (folder, value) in [("(public)", "1"), ("duel2", "1"), ("0", "1")] {
+        let f = dir.0.join(format!("arenas/{folder}/arena.conf"));
+        std::fs::create_dir_all(f.parent().expect("parent")).expect("mkdir");
+        std::fs::write(f, format!("[Look:{PACK}]\nlook.notices = {value}\n")).expect("conf");
+    }
+    let h = H::new(&dir, &["extension", "packsettings", "features"]);
+    let list = ops::list_zone_packs(&h.zone);
+    let targets: Vec<&String> = list[0]["settings"]
+        .as_object()
+        .expect("settings")
+        .keys()
+        .collect();
+    // the public arenas' folder as 0; duel2's and 0's folders no arena reads
+    assert_eq!(targets, ["0", "duel", "zone"], "{list:?}");
+}
+
+#[test]
+fn a_kept_value_the_request_does_not_touch_is_not_checked_again() {
+    let dir = two_packs();
+    // written by hand, last line with no newline: reads as `GO\`
+    std::fs::write(
+        dir.0.join("arenas/duel/arena.conf"),
+        "[Look:example.look-hud]\nlook.capture_text = GO\\\\",
+    )
+    .expect("conf");
+    let mut h = H::new(&dir, &["extension", "packsettings", "features"]);
+    configure_pack(&mut h, "example.look-hud", &[("look.banner", "neon")])
+        .expect("only banner is asked for");
+}

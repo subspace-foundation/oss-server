@@ -203,8 +203,8 @@ enum LineKind {
     },
 }
 
-/// The logical lines of `text`, read as the parser does: directives,
-/// comments and blank lines are [`LineKind::Other`]; a key with a `:` is a
+/// The logical lines of `text`, read as the parser does: directives are
+/// [`LineKind::Other`], comments and blank lines [`LineKind::Blank`]; a key with a `:` is a
 /// full key, any other is in the section above it. Unlike the parser, keys
 /// and sections are not cut short, so a long pack id still matches.
 fn logical_lines(text: &[u8]) -> Vec<Logical> {

@@ -2933,7 +2933,19 @@ fn store_writes_for(
     let mut packs: BTreeSet<String> = with_choices()
         .filter_map(|r| r.pack.as_ref().map(|pk| pk.id.clone()))
         .collect();
-    let choice_packs = packs.clone();
+    // stores that must be written: the feature pack choices', and those of
+    // a pack whose look values this op changes (configure_zone_pack)
+    let mut must_write = packs.clone();
+    for (path, text) in edits {
+        let before = own_text(path, &Edits::new());
+        let mut in_file = conf::look_packs(text);
+        in_file.extend(conf::look_packs(&before));
+        must_write.extend(
+            in_file
+                .into_iter()
+                .filter(|pk| conf::look_values(text, pk) != conf::look_values(&before, pk)),
+        );
+    }
     // the zone packs, and every pack the zone keeps look values for: a
     // pack off the list keeps its values, and its keys are deleted
     let zone_packs = zone_packs(zone);
@@ -3005,8 +3017,8 @@ fn store_writes_for(
         let path = packsettings::settings_path(&dir, &base, &pack);
         let Some(current) = packsettings::read_file(&path) else {
             // a zone pack's store alone is left as it is, so it fails no
-            // feature op; a feature's pack choices must be written
-            if !choice_packs.contains(&pack) {
+            // other op; one this op must write fails it
+            if !must_write.contains(&pack) {
                 tracing::error!(target: "features", file = %path.display(), "the pack settings file can't be read; its look values are not written");
                 continue;
             }
@@ -3719,8 +3731,12 @@ fn look_targets(p: &Paths) -> Vec<(String, PathBuf)> {
                     let f = arena_conf(p, &n);
                     let target = if n == crate::arena::PUBLIC_BASENAME {
                         "0".to_string()
-                    } else {
+                    } else if crate::arena::basename(&n) == n {
                         crate::modules::zonelink::ops::arena_name(&n)?
+                    } else {
+                        // a folder no arena reads (`duel2`, `0`): duel2
+                        // reads duel's, and arena 0 the public arenas'
+                        return None;
                     };
                     Some((target, f))
                 }),
@@ -3838,11 +3854,15 @@ pub fn configure_zone_pack(
             })
             .collect();
         let arena = (req.target != "zone").then(|| req.target.clone());
+        // a kept value is read as the file gives it; only what is asked for
+        // now must be one the file keeps
+        let asked = |k: &str| req.settings.keys().any(|r| r.eq_ignore_ascii_case(k));
         for s in &zp.look.settings {
             let key = s.store_key();
             // a value the pack reads, and that the config keeps as given
             if let Some((k, v)) = after.iter().find(|(k, _)| k.eq_ignore_ascii_case(&key))
-                && (look_read(&zp.look, k, v).is_none() || !conf::look_value_keeps(k, v))
+                && (look_read(&zp.look, k, v).is_none()
+                    || (asked(k) && !conf::look_value_keeps(k, v)))
             {
                 problems.push(SettingProblem {
                     arena: arena.clone(),
