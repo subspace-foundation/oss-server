@@ -261,7 +261,7 @@ mod tests {
             BTreeMap::from([("OgreHp".to_owned(), "2000".to_owned())])
         );
         // a pack whose id falls back to `npc` has no section: not `[Npc]`
-        for packs in ["packs/Yard Pack", "packs/npc"] {
+        for packs in ["packs/Yard", "packs/npc"] {
             let cfg = format!("[Npc]\nPacks = {packs}\nPositionHz = 10\nTrackPx = 50\n");
             assert!(
                 pack_section(&ConfigFile::from_text(&cfg)).is_empty(),

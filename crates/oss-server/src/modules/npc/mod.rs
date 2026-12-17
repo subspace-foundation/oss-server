@@ -85,6 +85,10 @@ pub struct Npcs {
     pub arenas: BTreeMap<ArenaId, ArenaNpcs>,
     /// The `[Npc] Packs` value each arena had when last read.
     pub packs: BTreeMap<ArenaId, Vec<String>>,
+    /// The [`limits::Limits::engine_key`] each arena had when last read,
+    /// kept when its world failed to build, so that fixing what failed it
+    /// (a pack setting's value, say) builds it.
+    keys: BTreeMap<ArenaId, (i64, i64, i64, i64, u64)>,
     /// True for the stand-in left while the worlds are taken ([`take`]).
     taken: bool,
     /// Arenas whose world was dropped while the worlds were taken; [`put`]
@@ -140,6 +144,7 @@ pub fn put(zone: &mut Zone, mut npcs: Npcs) {
     }
     npcs.arenas.extend(stand_in.arenas);
     npcs.packs.extend(stand_in.packs);
+    npcs.keys.extend(stand_in.keys);
     let mut gone = Vec::new();
     for arena in stand_in.drops {
         if let Some(st) = npcs.arenas.remove(&arena) {
@@ -294,8 +299,8 @@ fn sync(zone: &mut Zone, arena: ArenaId, created: bool) {
     let rebuild = with(zone, |n| {
         let mut rebuild = n.packs.get(&arena) != Some(&packs);
         n.packs.insert(arena, packs.clone());
+        rebuild |= n.keys.insert(arena, lim.engine_key()) != Some(lim.engine_key());
         if let Some(st) = n.arenas.get_mut(&arena) {
-            rebuild |= st.limits.engine_key() != lim.engine_key();
             st.limits = lim;
             // the weapon tap's copy is rebuilt at the next shot, with the
             // arena's new settings
@@ -374,7 +379,10 @@ fn on_arena(zone: &mut Zone, ev: &ArenaAction) {
         ArenaActionKind::ConfChanged => sync(zone, ev.arena, false),
         ArenaActionKind::Destroy => {
             drop_world(zone, ev.arena);
-            with(zone, |n| n.packs.remove(&ev.arena));
+            with(zone, |n| {
+                n.packs.remove(&ev.arena);
+                n.keys.remove(&ev.arena);
+            });
             if let Some(r) = zone.res.get_mut::<ReservedShips>() {
                 r.0.remove(&ev.arena);
             }

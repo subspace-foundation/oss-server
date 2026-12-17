@@ -1701,3 +1701,25 @@ fn a_pack_whose_module_manifest_is_broken_gets_no_world() {
     );
     assert!(h.seen(ann).units.is_empty());
 }
+
+#[test]
+fn fixing_a_value_that_failed_the_pack_builds_the_world() {
+    // a hard enrage of 20 s is valid for its setting, but before the 30 s
+    // soft enrage, so the pack fails its check and the arena has no world
+    let mut h = H::with("Spawn1 = ogre 8192 8192\n", "OgreRage = 20\n");
+    let ann = h.join("Ann", true, BY_LANCER);
+    h.run(&[(ann, BY_LANCER)], 30);
+    assert!(h.seen(ann).units.is_empty());
+    assert!(!npc::has_world(&h.zone, h.arena()));
+    let arena = h.arena();
+    let a = h.zone.arenas.get_mut(arena).expect("arena");
+    let mut cfg = (*a.cfg).clone();
+    cfg.set("yard.npcs", "OgreRage", "120");
+    a.cfg = std::sync::Arc::new(cfg);
+    h.zone.fire(&oss_server::modules::arenaman::ArenaAction {
+        arena,
+        action: oss_server::modules::arenaman::ArenaActionKind::ConfChanged,
+    });
+    h.run(&[(ann, BY_LANCER)], 30);
+    assert_eq!(unit(&h.seen(ann), 0).hp_max, 1000);
+}
