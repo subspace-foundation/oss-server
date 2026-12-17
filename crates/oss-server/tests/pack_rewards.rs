@@ -189,6 +189,51 @@ fn setup(label: &str, config: &str) -> std::path::PathBuf {
     path
 }
 
+fn run_command(z: &mut Zone, sender: PlayerId, name: &str, params: &str) {
+    let command = z.commands.lookup(name, None).pop().unwrap();
+    (command.handler)(
+        z,
+        &Invocation {
+            name,
+            params,
+            sender,
+            arena: None,
+            target: Target::None,
+        },
+    );
+}
+
+#[test]
+fn champion_selects_only_held_pack_title() {
+    let path = setup("champions", "");
+    let (mut z, p) = start(&path);
+    // start installs example.quest first, which also sorts first in the catalog.
+    register_pack_rewards(&mut z, "later", "[[titles]]\nid='win'\nname='Champion'").unwrap();
+    let first = id(&z, PACK, "title", "win").unwrap();
+    let later = id(&z, "later", "title", "win").unwrap();
+    assert_ne!(first, later);
+    grants::grant(&mut z, "title", "Pilot", later.into(), "test", "won").unwrap();
+    run_command(&mut z, p, "title", "Champion");
+    assert_eq!(titles::selected(&z, p), Some(later.into()));
+    drop(z);
+    let _ = fs::remove_dir_all(path);
+}
+
+#[test]
+fn clear_title_named_off() {
+    let path = setup("clear-title", "");
+    let (mut z, p) = start(&path);
+    register_pack_rewards(&mut z, "later", "[[titles]]\nid='clear'\nname='off'").unwrap();
+    let off = id(&z, "later", "title", "clear").unwrap().into();
+    grants::grant(&mut z, "title", "Pilot", off, "test", "won").unwrap();
+    run_command(&mut z, p, "title", "off");
+    assert_eq!(titles::selected(&z, p), Some(off));
+    run_command(&mut z, p, "cleartitle", "");
+    assert_eq!(titles::selected(&z, p), None);
+    drop(z);
+    let _ = fs::remove_dir_all(path);
+}
+
 #[test]
 fn held_title_names() {
     let path = setup("titles", "");

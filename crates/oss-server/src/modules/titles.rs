@@ -67,6 +67,11 @@ fn list(zone: &mut Zone, inv: &Invocation<'_>) {
     }
 }
 
+fn clear(zone: &mut Zone, inv: &Invocation<'_>) {
+    display(zone, inv.sender, None);
+    message(zone, inv.sender, "Title cleared.");
+}
+
 fn choose(zone: &mut Zone, inv: &Invocation<'_>) {
     let p = inv.sender;
     let text = inv.params.trim();
@@ -85,8 +90,7 @@ fn choose(zone: &mut Zone, inv: &Invocation<'_>) {
         .or_else(|| packrewards::find(zone, KIND, text).filter(|i| held.contains(i)));
     let Some(id) = id else {
         if text.eq_ignore_ascii_case("off") {
-            display(zone, p, None);
-            message(zone, p, "Title cleared.");
+            clear(zone, inv);
         } else {
             message(zone, p, "No such title. ?titles lists yours.");
         }
@@ -142,7 +146,14 @@ impl Module for TitlesModule {
             }
         });
         zone.add_command(me, "titles", None, Some("Lists your titles."), list);
-        zone.add_command(me, "title", None, Some("Args: <name or id | off>"), choose);
+        zone.add_command(me, "title", None, Some("Args: <name or id | off>. Use ?cleartitle to clear even if you own a title named off."), choose);
+        zone.add_command(
+            me,
+            "cleartitle",
+            None,
+            Some("Clears your displayed title."),
+            clear,
+        );
         Ok(())
     }
     fn unload(&self, zone: &mut Zone, me: Owner) {
