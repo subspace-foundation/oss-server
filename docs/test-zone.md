@@ -238,8 +238,9 @@ players pick any name and a password, and keep the name with that password.
   without their scripts and has no sound yet, so packs that are only graphics or settings
   (Big Ship, Lighting) work there and scripted ones do not. (The fallback page is the
   classic-protocol client: no packs or extensions.)
-- The gateway carries datagrams of up to 1024 bytes each way, oss-net's
-  `relay::MAX_DATAGRAM`, so both VIE and OpenSec fit.
+- The gateway carries datagrams of up to 1152 bytes each way, so both VIE and OpenSec fit,
+  and packs download in larger slices: the browser client offers the zone that size as
+  `max_datagram`, or its browser's own WebTransport datagram limit if that is smaller.
 
 Every browser player reaches the zone from the gateway's address (`127.0.0.1` here). IP bans
 and per-IP limits therefore treat them all as one player.

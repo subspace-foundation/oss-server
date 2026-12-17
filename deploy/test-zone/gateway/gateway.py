@@ -36,8 +36,9 @@ from aioquic.quic.events import ConnectionTerminated, ProtocolNegotiated, Stream
 # min(this, the browser's own datagrams.maxDatagramSize) as max_datagram (oss-client
 # web/transport.mjs). A QUIC packet of QUIC_PACKET bytes carries a WebTransport datagram
 # of up to 1177 bytes; this leaves 25 bytes of that for the QUIC and HTTP/3 overhead
-# growing (a longer packet number), because aioquic stops at a datagram that doesn't fit
-# a packet and every later one waits behind it for the rest of the session.
+# growing (a longer connection ID or session stream ID), because aioquic stops at a
+# datagram that doesn't fit a packet and every later one waits behind it for the rest of
+# the session.
 MAX_PACKET = 1152
 # The QUIC packet size MAX_PACKET is measured against (aioquic's max_datagram_size).
 QUIC_PACKET = 1200
