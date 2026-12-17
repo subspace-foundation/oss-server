@@ -33,6 +33,7 @@ const DRONE: &str = "format = 1\nid = \"drone\"\nname = \"Drone\"\nattitude = \"
 [behaviour]\ninitial = \"w\"\nstates = [ { id = \"w\", kind = \"wander\", region = \"field\" } ]\n";
 
 const WARDEN: &str = "format = 1\nid = \"warden\"\nname = \"Warden\"\nattitude = \"neutral\"\n\
+classic_hp_bounty = true\n\
 look = { sheet = \"art/warden.png\", sprite = \"warden\", radius = 40 }\n\
 [stats]\nhp = 500\nship = 5\nfreq = 1234\nposition_hz = 20\n\
 [[emitter]]\nid = \"gun\"\nship = 2\nat = [8400, 8400]\n\
@@ -477,6 +478,28 @@ fn positions_go_out_at_position_hz_and_emitters_are_hidden() {
     );
     let body = h.zone.players.get(drone).expect("drone");
     assert_eq!(body.pos.status & (status::STEALTH | status::CLOAK), 0);
+}
+
+#[test]
+fn only_the_body_carries_the_health_bounty() {
+    let mut h = H::new("Packs = packs/test.npcs\nSpawn1 = warden 8300 8300\n");
+    let viewer = h.join("viewer", 0, false);
+    let seen = h.hold(viewer, 8200, 8200, 50);
+    for (name, expected) in [("Warden", 100), ("Warden·gun", 0)] {
+        let pid = h.one(name);
+        let bounties: Vec<_> = seen
+            .iter()
+            .filter(|(d, _)| d[0] == s2c::kind::POSITION)
+            .map(|(d, _)| S2CPosition::decode(d).expect("position"))
+            .filter(|p| u16::from(p.player_id) == pid.0)
+            .map(|p| p.bounty)
+            .collect();
+        assert!(!bounties.is_empty(), "{name}");
+        assert!(
+            bounties.iter().all(|&b| b == expected),
+            "{name}: {bounties:?}"
+        );
+    }
 }
 
 #[test]
@@ -1151,6 +1174,26 @@ fn a_staff_kill_sends_no_kill_packet() {
     let seen = h.hold(staffer, 8300, 8160, 3);
     assert!(kills(&seen).is_empty());
     assert!(h.fakes_named("Hunter").is_empty());
+}
+
+#[test]
+fn a_player_leaving_is_removed_before_the_next_step() {
+    let mut h = H::new("Packs = packs/test.npcs\nSpawn1 = hunter 8000 8160\n");
+    let pilot = h.join("pilot", 0, false);
+    h.hold(pilot, 8300, 8160, 100);
+    assert_eq!(h.npc("hunter").target, Some(i64::from(pilot.0)));
+    h.zone.fire(&core_mod::PlayerAction {
+        player: pilot,
+        action: core_mod::Action::LeaveArena,
+        arena: Some(h.arena()),
+    });
+    npc::with(&h.zone, |n| {
+        assert!(!n.arenas[&h.arena()].players.contains(&i64::from(pilot.0)))
+    })
+    .unwrap();
+    // Reuse the same pid outside aggro range before the next feed.
+    h.hold(pilot, 8900, 8160, 1);
+    assert_eq!(h.npc("hunter").target, None);
 }
 
 #[test]

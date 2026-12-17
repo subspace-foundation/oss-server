@@ -48,6 +48,7 @@ use crate::time::Ticks;
 use crate::zone::Zone;
 
 use super::arenaman::{ArenaAction, ArenaActionKind};
+use super::core::{Action, PlayerAction};
 use super::fake::Fake;
 use super::game::{Kill, ReservedShips, ShipFreqChange};
 
@@ -85,6 +86,8 @@ pub struct Npcs {
     /// Arenas whose world was dropped while the worlds were taken; [`put`]
     /// drops them.
     drops: Vec<ArenaId>,
+    /// Players who left while the worlds were taken.
+    leaves: Vec<PlayerId>,
 }
 
 thread_local! {
@@ -128,6 +131,9 @@ pub fn put(zone: &mut Zone, mut npcs: Npcs) {
     let stand_in = WORLDS
         .with(|w| w.borrow_mut().remove(&k))
         .unwrap_or_default();
+    for player in stand_in.leaves {
+        remove_player(&mut npcs, player);
+    }
     npcs.arenas.extend(stand_in.arenas);
     npcs.packs.extend(stand_in.packs);
     let mut gone = Vec::new();
@@ -329,6 +335,26 @@ fn on_kill(zone: &mut Zone, ev: &Kill) {
     }
 }
 
+fn remove_player(npcs: &mut Npcs, player: PlayerId) {
+    let pid = i64::from(player.0);
+    for st in npcs.arenas.values_mut() {
+        if st.players.remove(&pid) {
+            st.world.remove_player(pid);
+        }
+    }
+}
+
+fn on_player(zone: &mut Zone, ev: &PlayerAction) {
+    if ev.action == Action::LeaveArena {
+        with(zone, |npcs| {
+            remove_player(npcs, ev.player);
+            if npcs.taken {
+                npcs.leaves.push(ev.player);
+            }
+        });
+    }
+}
+
 fn on_ship_change(zone: &mut Zone, ev: &ShipFreqChange) {
     if ev.ship != ev.old_ship
         && let Some(p) = zone.players.get_mut(ev.player)
@@ -400,6 +426,7 @@ impl Module for NpcModule {
             sync(zone, id, true);
         }
         zone.on::<ArenaAction>(me, Scope::Global, on_arena);
+        zone.on::<PlayerAction>(me, Scope::Global, on_player);
         zone.on::<Kill>(me, Scope::Global, on_kill);
         zone.on::<ShipFreqChange>(me, Scope::Global, on_ship_change);
         zone.set_timer(me, 1, 1, |z| {
