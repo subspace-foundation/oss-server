@@ -47,8 +47,10 @@
 //! held doesn't count. A shorter nonzero `Extensions:PackWaitSeconds` caps
 //! this grace. Each new request for a missing required pack restarts the
 //! download wait (default 30 seconds, unlimited at 0). A refused player is told why
-//! and sent to the first running arena that requires no packs. If
-//! there is none, the player stays logged in outside any arena.
+//! and sent to the first running arena they can enter. If there is none,
+//! they are told so and disconnected, as pack-format 0.8.0 says: the protocol
+//! has no message that refuses arena entry, so a client kept connected outside
+//! any arena would wait on its loading screen for an arena that never comes.
 //! Arenas with an empty `Required` list admit everyone, and a client
 //! that never sent `CAPS` is never sent an extension frame.
 //!
@@ -822,7 +824,6 @@ fn on_pre_enter(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
             && standing(zone, player, id) == Standing::Ok
     });
     let Some(other) = elsewhere else {
-        super::arenaman::leave_arena(zone, player);
         super::chat::message(
             zone,
             player,
@@ -830,7 +831,10 @@ fn on_pre_enter(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
                 "Arena {name} requires add-on packs you don't have. There is no other arena to join."
             ),
         );
-        tracing::warn!(target: "extension", pid = player.0, arena = %name, "no arena without required packs to send them to");
+        tracing::warn!(target: "extension", pid = player.0, arena = %name, "no arena without required packs to send them to: disconnecting them");
+        // the message is queued first; kick leaves the arena and the
+        // connection is dropped a few ticks later, once leaving the zone is done
+        super::core::kick(zone, player);
         return;
     };
     if let Some(p) = zone.players.get_mut(player) {

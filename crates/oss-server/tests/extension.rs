@@ -457,7 +457,10 @@ fn a_classic_client_is_sent_elsewhere_from_a_required_pack_arena() {
 }
 
 #[test]
-fn a_classic_client_is_refused_when_every_arena_requires_a_pack() {
+fn a_classic_client_is_told_and_disconnected_when_every_arena_requires_a_pack() {
+    // pack-format 0.8.0: no message refuses arena entry, so a player no
+    // running arena admits is told why and then disconnected, rather than
+    // left on a loading screen outside any arena
     let mut files = base_files();
     files.push((
         "arenas/(public)/arena.conf",
@@ -469,10 +472,6 @@ fn a_classic_client_is_refused_when_every_arena_requires_a_pack() {
     h.go(p, None);
     h.tick(20);
     assert_eq!(h.arena_name(p), None);
-    assert_eq!(
-        h.zone.players.get(p).unwrap().status,
-        oss_server::player::PlayerStatus::LoggedIn
-    );
     let line = b"Arena 0 requires add-on packs you don't have. There is no other arena to join.";
     assert_eq!(
         h.packets(p)
@@ -481,6 +480,10 @@ fn a_classic_client_is_refused_when_every_arena_requires_a_pack() {
             .count(),
         1
     );
+    let dropped = h.lo.take_disconnects();
+    assert_eq!(dropped.len(), 1, "and disconnected");
+    assert_eq!(dropped[0].player, p);
+    assert!(h.zone.players.get(p).is_none(), "and the slot freed");
 }
 
 #[test]
