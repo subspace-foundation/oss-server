@@ -3037,10 +3037,11 @@ fn store_writes_for(
                 tracing::error!(target: "features", file = %path.display(), "the pack settings file can't be read; its look values are not written");
                 continue;
             }
-            return Err(std::io::Error::other(format!(
-                "the pack settings file {} can't be read",
-                path.display()
-            )));
+            // the answer names the arena and the pack, never the path
+            let why =
+                format!("the pack settings file for arena {base} and pack {pack} can't be read");
+            tracing::warn!(target: "features", file = %path.display(), "{why}");
+            return Err(std::io::Error::other(why));
         };
         if let Some(bytes) = packsettings::zone_store_bytes(&current, &keys) {
             out.push((path, Some(bytes)));
