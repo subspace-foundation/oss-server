@@ -1,0 +1,3575 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "zone-link",
+  "spec_version": "0.18.0",
+  "description": "A feature's pack's look: look.<key> settings checked against the pack, written to the store in the writer's form, dropped on update when the new pack does not read them, and set by owners within [owner] and OwnerLookText. Bundles signed with conformance/test-keys/test-fixtures-look.key.",
+  "cases": [
+    {
+      "id": "look-install",
+      "description": "A sysop installs the feature with look values: the record keeps them as given, the store gets the writer's form (colours upper-case), and the entry carries the pack's look.",
+      "section": "look-in-the-store",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/look-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/look-race-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/look-race-1.1.0.feature.zip": {
+            "archive_file": "zone-link/look-race-1.1.0.feature.zip"
+          }
+        },
+        "keys": [
+          "b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be"
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "install_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.look-race",
+            "version": "1.0.0",
+            "url": "https://subspacefoundation.com/features/look-race-1.0.0.feature.zip",
+            "sha256": "1b9d0c6196e572a0a04b1fbe843ff5b1bbee263f235a91c44783b0b362e655b9",
+            "signature": "feature-bundle-signature 1\nkey b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be\nsig 22698216d517b520f02e2f7647dfc0a258c2e30eedd415afcfbf2e33e6a866bbe764ea3a8f9f1c2e2c91db737970ff5495530ab335acbf2526bb3c21a5a45704\n",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "look.team_colors": "#f5d04a;#4aa8f5",
+              "look.banner": "neon",
+              "look.panel_scale": "1.25"
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "fetching"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "checking"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "installing"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "starting"
+            },
+            {
+              "type": "res",
+              "id": "r1",
+              "ok": {
+                "feature": {
+                  "id": "example.look-race",
+                  "version": "1.0.0",
+                  "sha256": "1b9d0c6196e572a0a04b1fbe843ff5b1bbee263f235a91c44783b0b362e655b9",
+                  "name": "Look race",
+                  "module": null,
+                  "pack": {
+                    "id": "example.look-hud",
+                    "version": "1.0.0",
+                    "sha256": "80e283480f33a570ff10baf4c6ea977ba374cb425ba5f658bd88fd91078bbf1a",
+                    "required": false
+                  },
+                  "scope": "arena",
+                  "arenas": [
+                    "duel"
+                  ],
+                  "uses": {
+                    "ledger": null,
+                    "store": "none",
+                    "scope": [
+                      "zone",
+                      "arena"
+                    ]
+                  },
+                  "settings": {
+                    "duel": {
+                      "look.banner": "neon",
+                      "look.panel_scale": "1.25",
+                      "look.team_colors": "#f5d04a;#4aa8f5"
+                    }
+                  },
+                  "status": [
+                    {
+                      "arena": "duel",
+                      "state": "running",
+                      "error": null
+                    }
+                  ],
+                  "look": {
+                    "settings": [
+                      {
+                        "key": "team_colors",
+                        "type": "color",
+                        "name": "Team colours",
+                        "group": null,
+                        "help": null,
+                        "player": true,
+                        "per_team": 2,
+                        "palette": null,
+                        "default": [
+                          "#F5D04A",
+                          "#4AA8F5"
+                        ],
+                        "show_if": null
+                      },
+                      {
+                        "key": "banner",
+                        "type": "variant",
+                        "name": "Banner style",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "from": "banner",
+                        "default": "classic",
+                        "show_if": null
+                      },
+                      {
+                        "key": "capture_text",
+                        "type": "text",
+                        "name": "Capture text",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "max": 32,
+                        "tokens": [
+                          "team"
+                        ],
+                        "default": "{team} CAPTURES!",
+                        "show_if": null
+                      },
+                      {
+                        "key": "mode",
+                        "type": "choice",
+                        "name": "Score display",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "choices": [
+                          {
+                            "id": "bar",
+                            "name": "Bar"
+                          },
+                          {
+                            "id": "digits",
+                            "name": "Digits"
+                          }
+                        ],
+                        "default": "bar",
+                        "show_if": null
+                      },
+                      {
+                        "key": "panel_scale",
+                        "type": "scale",
+                        "name": "Panel size",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "min": 0.5,
+                        "max": 1.5,
+                        "default": 1.0,
+                        "show_if": null
+                      }
+                    ],
+                    "variants": [
+                      {
+                        "set": "banner",
+                        "id": "classic",
+                        "name": "Classic",
+                        "description": null,
+                        "dir": "assets/banners/classic",
+                        "preview": null
+                      },
+                      {
+                        "set": "banner",
+                        "id": "neon",
+                        "name": "Neon",
+                        "description": null,
+                        "dir": "assets/banners/neon",
+                        "preview": null
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ],
+          "after": {
+            "features": [
+              {
+                "id": "example.look-race",
+                "version": "1.0.0",
+                "sha256": "1b9d0c6196e572a0a04b1fbe843ff5b1bbee263f235a91c44783b0b362e655b9",
+                "name": "Look race",
+                "module": null,
+                "pack": {
+                  "id": "example.look-hud",
+                  "version": "1.0.0",
+                  "sha256": "80e283480f33a570ff10baf4c6ea977ba374cb425ba5f658bd88fd91078bbf1a",
+                  "required": false
+                },
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {
+                    "look.banner": "neon",
+                    "look.panel_scale": "1.25",
+                    "look.team_colors": "#f5d04a;#4aa8f5"
+                  }
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ],
+                "look": {
+                  "settings": [
+                    {
+                      "key": "team_colors",
+                      "type": "color",
+                      "name": "Team colours",
+                      "group": null,
+                      "help": null,
+                      "player": true,
+                      "per_team": 2,
+                      "palette": null,
+                      "default": [
+                        "#F5D04A",
+                        "#4AA8F5"
+                      ],
+                      "show_if": null
+                    },
+                    {
+                      "key": "banner",
+                      "type": "variant",
+                      "name": "Banner style",
+                      "group": null,
+                      "help": null,
+                      "player": false,
+                      "per_team": null,
+                      "from": "banner",
+                      "default": "classic",
+                      "show_if": null
+                    },
+                    {
+                      "key": "capture_text",
+                      "type": "text",
+                      "name": "Capture text",
+                      "group": null,
+                      "help": null,
+                      "player": false,
+                      "per_team": null,
+                      "max": 32,
+                      "tokens": [
+                        "team"
+                      ],
+                      "default": "{team} CAPTURES!",
+                      "show_if": null
+                    },
+                    {
+                      "key": "mode",
+                      "type": "choice",
+                      "name": "Score display",
+                      "group": null,
+                      "help": null,
+                      "player": false,
+                      "per_team": null,
+                      "choices": [
+                        {
+                          "id": "bar",
+                          "name": "Bar"
+                        },
+                        {
+                          "id": "digits",
+                          "name": "Digits"
+                        }
+                      ],
+                      "default": "bar",
+                      "show_if": null
+                    },
+                    {
+                      "key": "panel_scale",
+                      "type": "scale",
+                      "name": "Panel size",
+                      "group": null,
+                      "help": null,
+                      "player": false,
+                      "per_team": null,
+                      "min": 0.5,
+                      "max": 1.5,
+                      "default": 1.0,
+                      "show_if": null
+                    }
+                  ],
+                  "variants": [
+                    {
+                      "set": "banner",
+                      "id": "classic",
+                      "name": "Classic",
+                      "description": null,
+                      "dir": "assets/banners/classic",
+                      "preview": null
+                    },
+                    {
+                      "set": "banner",
+                      "id": "neon",
+                      "name": "Neon",
+                      "description": null,
+                      "dir": "assets/banners/neon",
+                      "preview": null
+                    }
+                  ]
+                }
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "install_feature",
+                "id": "example.look-race",
+                "from": null,
+                "to": "1.0.0",
+                "sha256": "1b9d0c6196e572a0a04b1fbe843ff5b1bbee263f235a91c44783b0b362e655b9",
+                "result": "done"
+              }
+            ],
+            "stores": {
+              "duel": {
+                "example.look-hud": {
+                  "look.banner": "neon",
+                  "look.panel_scale": "1.25",
+                  "look.team_colors": "#F5D04A;#4AA8F5"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "look-install-problems",
+      "description": "A look. key the pack does not declare is unknown; a value read_look_value does not read (a space after ;, a variant the set lacks) is invalid, in the order of the pack's [[setting]].",
+      "section": "look-settings",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/look-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/look-race-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/look-race-1.1.0.feature.zip": {
+            "archive_file": "zone-link/look-race-1.1.0.feature.zip"
+          }
+        },
+        "keys": [
+          "b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be"
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "install_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.look-race",
+            "version": "1.0.0",
+            "url": "https://subspacefoundation.com/features/look-race-1.0.0.feature.zip",
+            "sha256": "1b9d0c6196e572a0a04b1fbe843ff5b1bbee263f235a91c44783b0b362e655b9",
+            "signature": "feature-bundle-signature 1\nkey b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be\nsig 22698216d517b520f02e2f7647dfc0a258c2e30eedd415afcfbf2e33e6a866bbe764ea3a8f9f1c2e2c91db737970ff5495530ab335acbf2526bb3c21a5a45704\n",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "settings": {
+              "look.trail": "1",
+              "look.banner": "stencil",
+              "look.team_colors": "#f5d04a; #4aa8f5",
+              "look.capture_text": "{team} WINS"
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "fetching"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "checking"
+            },
+            {
+              "type": "res",
+              "id": "r1",
+              "error": {
+                "code": "bad_settings",
+                "message": "",
+                "stage": "checking",
+                "rolled_back": false,
+                "settings": [
+                  {
+                    "arena": null,
+                    "key": "look.trail",
+                    "problem": "unknown"
+                  },
+                  {
+                    "arena": "duel",
+                    "key": "look.team_colors",
+                    "problem": "invalid"
+                  },
+                  {
+                    "arena": "duel",
+                    "key": "look.banner",
+                    "problem": "invalid"
+                  }
+                ]
+              }
+            }
+          ],
+          "after": {
+            "features": [],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "install_feature",
+                "id": "example.look-race",
+                "from": null,
+                "to": "1.0.0",
+                "sha256": "1b9d0c6196e572a0a04b1fbe843ff5b1bbee263f235a91c44783b0b362e655b9",
+                "result": "bad_settings"
+              }
+            ],
+            "stores": {}
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "look-configure-arena-over-zone",
+      "description": "The zone's banner is neon; duel sets classic, and only duel's store differs.",
+      "section": "look-in-the-store",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/look-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/look-race-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/look-race-1.1.0.feature.zip": {
+            "archive_file": "zone-link/look-race-1.1.0.feature.zip"
+          }
+        },
+        "keys": [
+          "b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be"
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "configure_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.look-race",
+            "target": "duel",
+            "settings": {
+              "look.banner": "classic"
+            }
+          }
+        },
+        "installed": [
+          {
+            "bundle_file": "zone-link/look-race-1.0.0.feature.zip",
+            "scope": "zone",
+            "arenas": [],
+            "pack_required": false,
+            "settings": {
+              "zone": {
+                "look.banner": "neon"
+              }
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "r1",
+              "ok": {
+                "changes": [
+                  {
+                    "key": "look.banner",
+                    "old": null,
+                    "new": "classic"
+                  }
+                ],
+                "feature": {
+                  "id": "example.look-race",
+                  "version": "1.0.0",
+                  "sha256": "1b9d0c6196e572a0a04b1fbe843ff5b1bbee263f235a91c44783b0b362e655b9",
+                  "name": "Look race",
+                  "module": null,
+                  "pack": {
+                    "id": "example.look-hud",
+                    "version": "1.0.0",
+                    "sha256": "80e283480f33a570ff10baf4c6ea977ba374cb425ba5f658bd88fd91078bbf1a",
+                    "required": false
+                  },
+                  "scope": "zone",
+                  "arenas": [],
+                  "uses": {
+                    "ledger": null,
+                    "store": "none",
+                    "scope": [
+                      "zone",
+                      "arena"
+                    ]
+                  },
+                  "settings": {
+                    "zone": {
+                      "look.banner": "neon"
+                    },
+                    "duel": {
+                      "look.banner": "classic"
+                    }
+                  },
+                  "status": [
+                    {
+                      "arena": "0",
+                      "state": "running",
+                      "error": null
+                    },
+                    {
+                      "arena": "duel",
+                      "state": "running",
+                      "error": null
+                    },
+                    {
+                      "arena": "pub",
+                      "state": "stopped",
+                      "error": null
+                    }
+                  ],
+                  "look": {
+                    "settings": [
+                      {
+                        "key": "team_colors",
+                        "type": "color",
+                        "name": "Team colours",
+                        "group": null,
+                        "help": null,
+                        "player": true,
+                        "per_team": 2,
+                        "palette": null,
+                        "default": [
+                          "#F5D04A",
+                          "#4AA8F5"
+                        ],
+                        "show_if": null
+                      },
+                      {
+                        "key": "banner",
+                        "type": "variant",
+                        "name": "Banner style",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "from": "banner",
+                        "default": "classic",
+                        "show_if": null
+                      },
+                      {
+                        "key": "capture_text",
+                        "type": "text",
+                        "name": "Capture text",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "max": 32,
+                        "tokens": [
+                          "team"
+                        ],
+                        "default": "{team} CAPTURES!",
+                        "show_if": null
+                      },
+                      {
+                        "key": "mode",
+                        "type": "choice",
+                        "name": "Score display",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "choices": [
+                          {
+                            "id": "bar",
+                            "name": "Bar"
+                          },
+                          {
+                            "id": "digits",
+                            "name": "Digits"
+                          }
+                        ],
+                        "default": "bar",
+                        "show_if": null
+                      },
+                      {
+                        "key": "panel_scale",
+                        "type": "scale",
+                        "name": "Panel size",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "min": 0.5,
+                        "max": 1.5,
+                        "default": 1.0,
+                        "show_if": null
+                      }
+                    ],
+                    "variants": [
+                      {
+                        "set": "banner",
+                        "id": "classic",
+                        "name": "Classic",
+                        "description": null,
+                        "dir": "assets/banners/classic",
+                        "preview": null
+                      },
+                      {
+                        "set": "banner",
+                        "id": "neon",
+                        "name": "Neon",
+                        "description": null,
+                        "dir": "assets/banners/neon",
+                        "preview": null
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ],
+          "after": {
+            "features": [
+              {
+                "id": "example.look-race",
+                "version": "1.0.0",
+                "sha256": "1b9d0c6196e572a0a04b1fbe843ff5b1bbee263f235a91c44783b0b362e655b9",
+                "name": "Look race",
+                "module": null,
+                "pack": {
+                  "id": "example.look-hud",
+                  "version": "1.0.0",
+                  "sha256": "80e283480f33a570ff10baf4c6ea977ba374cb425ba5f658bd88fd91078bbf1a",
+                  "required": false
+                },
+                "scope": "zone",
+                "arenas": [],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "zone": {
+                    "look.banner": "neon"
+                  },
+                  "duel": {
+                    "look.banner": "classic"
+                  }
+                },
+                "status": [
+                  {
+                    "arena": "0",
+                    "state": "running",
+                    "error": null
+                  },
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  },
+                  {
+                    "arena": "pub",
+                    "state": "stopped",
+                    "error": null
+                  }
+                ],
+                "look": {
+                  "settings": [
+                    {
+                      "key": "team_colors",
+                      "type": "color",
+                      "name": "Team colours",
+                      "group": null,
+                      "help": null,
+                      "player": true,
+                      "per_team": 2,
+                      "palette": null,
+                      "default": [
+                        "#F5D04A",
+                        "#4AA8F5"
+                      ],
+                      "show_if": null
+                    },
+                    {
+                      "key": "banner",
+                      "type": "variant",
+                      "name": "Banner style",
+                      "group": null,
+                      "help": null,
+                      "player": false,
+                      "per_team": null,
+                      "from": "banner",
+                      "default": "classic",
+                      "show_if": null
+                    },
+                    {
+                      "key": "capture_text",
+                      "type": "text",
+                      "name": "Capture text",
+                      "group": null,
+                      "help": null,
+                      "player": false,
+                      "per_team": null,
+                      "max": 32,
+                      "tokens": [
+                        "team"
+                      ],
+                      "default": "{team} CAPTURES!",
+                      "show_if": null
+                    },
+                    {
+                      "key": "mode",
+                      "type": "choice",
+                      "name": "Score display",
+                      "group": null,
+                      "help": null,
+                      "player": false,
+                      "per_team": null,
+                      "choices": [
+                        {
+                          "id": "bar",
+                          "name": "Bar"
+                        },
+                        {
+                          "id": "digits",
+                          "name": "Digits"
+                        }
+                      ],
+                      "default": "bar",
+                      "show_if": null
+                    },
+                    {
+                      "key": "panel_scale",
+                      "type": "scale",
+                      "name": "Panel size",
+                      "group": null,
+                      "help": null,
+                      "player": false,
+                      "per_team": null,
+                      "min": 0.5,
+                      "max": 1.5,
+                      "default": 1.0,
+                      "show_if": null
+                    }
+                  ],
+                  "variants": [
+                    {
+                      "set": "banner",
+                      "id": "classic",
+                      "name": "Classic",
+                      "description": null,
+                      "dir": "assets/banners/classic",
+                      "preview": null
+                    },
+                    {
+                      "set": "banner",
+                      "id": "neon",
+                      "name": "Neon",
+                      "description": null,
+                      "dir": "assets/banners/neon",
+                      "preview": null
+                    }
+                  ]
+                }
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "configure_feature",
+                "id": "example.look-race",
+                "from": "1.0.0",
+                "to": "1.0.0",
+                "sha256": "1b9d0c6196e572a0a04b1fbe843ff5b1bbee263f235a91c44783b0b362e655b9",
+                "result": "done"
+              }
+            ],
+            "stores": {
+              "0": {
+                "example.look-hud": {
+                  "look.banner": "neon"
+                }
+              },
+              "duel": {
+                "example.look-hud": {
+                  "look.banner": "classic"
+                }
+              },
+              "pub": {
+                "example.look-hud": {
+                  "look.banner": "neon"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "look-configure-unset",
+      "description": "Removing a look value deletes its look. key: the pack falls back to its default.",
+      "section": "look-in-the-store",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/look-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/look-race-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/look-race-1.1.0.feature.zip": {
+            "archive_file": "zone-link/look-race-1.1.0.feature.zip"
+          }
+        },
+        "keys": [
+          "b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be"
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "configure_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.look-race",
+            "target": "duel",
+            "settings": {
+              "look.capture_text": null
+            }
+          }
+        },
+        "installed": [
+          {
+            "bundle_file": "zone-link/look-race-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "pack_required": false,
+            "settings": {
+              "duel": {
+                "look.banner": "neon",
+                "look.capture_text": "GOAL"
+              }
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "r1",
+              "ok": {
+                "changes": [
+                  {
+                    "key": "look.capture_text",
+                    "old": "GOAL",
+                    "new": null
+                  }
+                ],
+                "feature": {
+                  "id": "example.look-race",
+                  "version": "1.0.0",
+                  "sha256": "1b9d0c6196e572a0a04b1fbe843ff5b1bbee263f235a91c44783b0b362e655b9",
+                  "name": "Look race",
+                  "module": null,
+                  "pack": {
+                    "id": "example.look-hud",
+                    "version": "1.0.0",
+                    "sha256": "80e283480f33a570ff10baf4c6ea977ba374cb425ba5f658bd88fd91078bbf1a",
+                    "required": false
+                  },
+                  "scope": "arena",
+                  "arenas": [
+                    "duel"
+                  ],
+                  "uses": {
+                    "ledger": null,
+                    "store": "none",
+                    "scope": [
+                      "zone",
+                      "arena"
+                    ]
+                  },
+                  "settings": {
+                    "duel": {
+                      "look.banner": "neon"
+                    }
+                  },
+                  "status": [
+                    {
+                      "arena": "duel",
+                      "state": "running",
+                      "error": null
+                    }
+                  ],
+                  "look": {
+                    "settings": [
+                      {
+                        "key": "team_colors",
+                        "type": "color",
+                        "name": "Team colours",
+                        "group": null,
+                        "help": null,
+                        "player": true,
+                        "per_team": 2,
+                        "palette": null,
+                        "default": [
+                          "#F5D04A",
+                          "#4AA8F5"
+                        ],
+                        "show_if": null
+                      },
+                      {
+                        "key": "banner",
+                        "type": "variant",
+                        "name": "Banner style",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "from": "banner",
+                        "default": "classic",
+                        "show_if": null
+                      },
+                      {
+                        "key": "capture_text",
+                        "type": "text",
+                        "name": "Capture text",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "max": 32,
+                        "tokens": [
+                          "team"
+                        ],
+                        "default": "{team} CAPTURES!",
+                        "show_if": null
+                      },
+                      {
+                        "key": "mode",
+                        "type": "choice",
+                        "name": "Score display",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "choices": [
+                          {
+                            "id": "bar",
+                            "name": "Bar"
+                          },
+                          {
+                            "id": "digits",
+                            "name": "Digits"
+                          }
+                        ],
+                        "default": "bar",
+                        "show_if": null
+                      },
+                      {
+                        "key": "panel_scale",
+                        "type": "scale",
+                        "name": "Panel size",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "min": 0.5,
+                        "max": 1.5,
+                        "default": 1.0,
+                        "show_if": null
+                      }
+                    ],
+                    "variants": [
+                      {
+                        "set": "banner",
+                        "id": "classic",
+                        "name": "Classic",
+                        "description": null,
+                        "dir": "assets/banners/classic",
+                        "preview": null
+                      },
+                      {
+                        "set": "banner",
+                        "id": "neon",
+                        "name": "Neon",
+                        "description": null,
+                        "dir": "assets/banners/neon",
+                        "preview": null
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ],
+          "after": {
+            "features": [
+              {
+                "id": "example.look-race",
+                "version": "1.0.0",
+                "sha256": "1b9d0c6196e572a0a04b1fbe843ff5b1bbee263f235a91c44783b0b362e655b9",
+                "name": "Look race",
+                "module": null,
+                "pack": {
+                  "id": "example.look-hud",
+                  "version": "1.0.0",
+                  "sha256": "80e283480f33a570ff10baf4c6ea977ba374cb425ba5f658bd88fd91078bbf1a",
+                  "required": false
+                },
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {
+                    "look.banner": "neon"
+                  }
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ],
+                "look": {
+                  "settings": [
+                    {
+                      "key": "team_colors",
+                      "type": "color",
+                      "name": "Team colours",
+                      "group": null,
+                      "help": null,
+                      "player": true,
+                      "per_team": 2,
+                      "palette": null,
+                      "default": [
+                        "#F5D04A",
+                        "#4AA8F5"
+                      ],
+                      "show_if": null
+                    },
+                    {
+                      "key": "banner",
+                      "type": "variant",
+                      "name": "Banner style",
+                      "group": null,
+                      "help": null,
+                      "player": false,
+                      "per_team": null,
+                      "from": "banner",
+                      "default": "classic",
+                      "show_if": null
+                    },
+                    {
+                      "key": "capture_text",
+                      "type": "text",
+                      "name": "Capture text",
+                      "group": null,
+                      "help": null,
+                      "player": false,
+                      "per_team": null,
+                      "max": 32,
+                      "tokens": [
+                        "team"
+                      ],
+                      "default": "{team} CAPTURES!",
+                      "show_if": null
+                    },
+                    {
+                      "key": "mode",
+                      "type": "choice",
+                      "name": "Score display",
+                      "group": null,
+                      "help": null,
+                      "player": false,
+                      "per_team": null,
+                      "choices": [
+                        {
+                          "id": "bar",
+                          "name": "Bar"
+                        },
+                        {
+                          "id": "digits",
+                          "name": "Digits"
+                        }
+                      ],
+                      "default": "bar",
+                      "show_if": null
+                    },
+                    {
+                      "key": "panel_scale",
+                      "type": "scale",
+                      "name": "Panel size",
+                      "group": null,
+                      "help": null,
+                      "player": false,
+                      "per_team": null,
+                      "min": 0.5,
+                      "max": 1.5,
+                      "default": 1.0,
+                      "show_if": null
+                    }
+                  ],
+                  "variants": [
+                    {
+                      "set": "banner",
+                      "id": "classic",
+                      "name": "Classic",
+                      "description": null,
+                      "dir": "assets/banners/classic",
+                      "preview": null
+                    },
+                    {
+                      "set": "banner",
+                      "id": "neon",
+                      "name": "Neon",
+                      "description": null,
+                      "dir": "assets/banners/neon",
+                      "preview": null
+                    }
+                  ]
+                }
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "configure_feature",
+                "id": "example.look-race",
+                "from": "1.0.0",
+                "to": "1.0.0",
+                "sha256": "1b9d0c6196e572a0a04b1fbe843ff5b1bbee263f235a91c44783b0b362e655b9",
+                "result": "done"
+              }
+            ],
+            "stores": {
+              "duel": {
+                "example.look-hud": {
+                  "look.banner": "neon"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "look-update-drops",
+      "description": "1.1.0's pack has no neon banner: look.banner is dropped and its key deleted, the team colours stay, and the update succeeds.",
+      "section": "look-in-the-store",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.3.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "goal_a",
+                "goal_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "pub",
+              "live": false,
+              "players": 0,
+              "regions": [
+                "goal_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "features"
+        ],
+        "bindings": {
+          "b_sys": "Zone Sysop",
+          "b_admin": "Zone Admin",
+          "b_owner": "Duel Owner",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "zone admin": {
+            "global": [
+              "zonelink_zone"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1,
+            "voice": 1
+          }
+        },
+        "fetch": {
+          "https://subspacefoundation.com/features/look-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/look-race-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/look-race-1.1.0.feature.zip": {
+            "archive_file": "zone-link/look-race-1.1.0.feature.zip"
+          }
+        },
+        "keys": [
+          "b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be"
+        ],
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "update_feature",
+          "binding": "b_sys",
+          "args": {
+            "id": "example.look-race",
+            "version": "1.1.0",
+            "url": "https://subspacefoundation.com/features/look-race-1.1.0.feature.zip",
+            "sha256": "59aabde0bb905a9db2f01baa39494596e69771db7ccfb41ee91458df31a408f3",
+            "signature": "feature-bundle-signature 1\nkey b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be\nsig 66ec8632d23c9630e6d0f0df4c3065a77287c5fb4a49dbd2adbe36f2b16c37eda747e4d53e4d20bbde021d769171863def65f1644ddb5b62586c96fd2f30fc01\n"
+          }
+        },
+        "installed": [
+          {
+            "bundle_file": "zone-link/look-race-1.0.0.feature.zip",
+            "scope": "arena",
+            "arenas": [
+              "duel"
+            ],
+            "pack_required": false,
+            "settings": {
+              "duel": {
+                "look.banner": "neon",
+                "look.team_colors": "#F5D04A;#4AA8F5"
+              }
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "fetching"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "checking"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "installing"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "starting"
+            },
+            {
+              "type": "res",
+              "id": "r1",
+              "ok": {
+                "feature": {
+                  "id": "example.look-race",
+                  "version": "1.1.0",
+                  "sha256": "59aabde0bb905a9db2f01baa39494596e69771db7ccfb41ee91458df31a408f3",
+                  "name": "Look race",
+                  "module": null,
+                  "pack": {
+                    "id": "example.look-hud",
+                    "version": "1.1.0",
+                    "sha256": "f765b22e1ddba5ff75c1b963693515fe066c8a3ff5a3a57152d298f23250a351",
+                    "required": false
+                  },
+                  "scope": "arena",
+                  "arenas": [
+                    "duel"
+                  ],
+                  "uses": {
+                    "ledger": null,
+                    "store": "none",
+                    "scope": [
+                      "zone",
+                      "arena"
+                    ]
+                  },
+                  "settings": {
+                    "duel": {
+                      "look.team_colors": "#F5D04A;#4AA8F5"
+                    }
+                  },
+                  "status": [
+                    {
+                      "arena": "duel",
+                      "state": "running",
+                      "error": null
+                    }
+                  ],
+                  "look": {
+                    "settings": [
+                      {
+                        "key": "team_colors",
+                        "type": "color",
+                        "name": "Team colours",
+                        "group": null,
+                        "help": null,
+                        "player": true,
+                        "per_team": 2,
+                        "palette": null,
+                        "default": [
+                          "#F5D04A",
+                          "#4AA8F5"
+                        ],
+                        "show_if": null
+                      },
+                      {
+                        "key": "banner",
+                        "type": "variant",
+                        "name": "Banner style",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "from": "banner",
+                        "default": "classic",
+                        "show_if": null
+                      },
+                      {
+                        "key": "capture_text",
+                        "type": "text",
+                        "name": "Capture text",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "max": 32,
+                        "tokens": [
+                          "team"
+                        ],
+                        "default": "{team} CAPTURES!",
+                        "show_if": null
+                      },
+                      {
+                        "key": "mode",
+                        "type": "choice",
+                        "name": "Score display",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "choices": [
+                          {
+                            "id": "bar",
+                            "name": "Bar"
+                          },
+                          {
+                            "id": "digits",
+                            "name": "Digits"
+                          }
+                        ],
+                        "default": "bar",
+                        "show_if": null
+                      },
+                      {
+                        "key": "panel_scale",
+                        "type": "scale",
+                        "name": "Panel size",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "min": 0.5,
+                        "max": 1.5,
+                        "default": 1.0,
+                        "show_if": null
+                      }
+                    ],
+                    "variants": [
+                      {
+                        "set": "banner",
+                        "id": "classic",
+                        "name": "Classic",
+                        "description": null,
+                        "dir": "assets/banners/classic",
+                        "preview": null
+                      }
+                    ]
+                  }
+                },
+                "migrated": {
+                  "duel": {
+                    "renamed": [],
+                    "dropped": [
+                      "look.banner"
+                    ],
+                    "conflicts": []
+                  }
+                }
+              }
+            }
+          ],
+          "after": {
+            "features": [
+              {
+                "id": "example.look-race",
+                "version": "1.1.0",
+                "sha256": "59aabde0bb905a9db2f01baa39494596e69771db7ccfb41ee91458df31a408f3",
+                "name": "Look race",
+                "module": null,
+                "pack": {
+                  "id": "example.look-hud",
+                  "version": "1.1.0",
+                  "sha256": "f765b22e1ddba5ff75c1b963693515fe066c8a3ff5a3a57152d298f23250a351",
+                  "required": false
+                },
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {
+                    "look.team_colors": "#F5D04A;#4AA8F5"
+                  }
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ],
+                "look": {
+                  "settings": [
+                    {
+                      "key": "team_colors",
+                      "type": "color",
+                      "name": "Team colours",
+                      "group": null,
+                      "help": null,
+                      "player": true,
+                      "per_team": 2,
+                      "palette": null,
+                      "default": [
+                        "#F5D04A",
+                        "#4AA8F5"
+                      ],
+                      "show_if": null
+                    },
+                    {
+                      "key": "banner",
+                      "type": "variant",
+                      "name": "Banner style",
+                      "group": null,
+                      "help": null,
+                      "player": false,
+                      "per_team": null,
+                      "from": "banner",
+                      "default": "classic",
+                      "show_if": null
+                    },
+                    {
+                      "key": "capture_text",
+                      "type": "text",
+                      "name": "Capture text",
+                      "group": null,
+                      "help": null,
+                      "player": false,
+                      "per_team": null,
+                      "max": 32,
+                      "tokens": [
+                        "team"
+                      ],
+                      "default": "{team} CAPTURES!",
+                      "show_if": null
+                    },
+                    {
+                      "key": "mode",
+                      "type": "choice",
+                      "name": "Score display",
+                      "group": null,
+                      "help": null,
+                      "player": false,
+                      "per_team": null,
+                      "choices": [
+                        {
+                          "id": "bar",
+                          "name": "Bar"
+                        },
+                        {
+                          "id": "digits",
+                          "name": "Digits"
+                        }
+                      ],
+                      "default": "bar",
+                      "show_if": null
+                    },
+                    {
+                      "key": "panel_scale",
+                      "type": "scale",
+                      "name": "Panel size",
+                      "group": null,
+                      "help": null,
+                      "player": false,
+                      "per_team": null,
+                      "min": 0.5,
+                      "max": 1.5,
+                      "default": 1.0,
+                      "show_if": null
+                    }
+                  ],
+                  "variants": [
+                    {
+                      "set": "banner",
+                      "id": "classic",
+                      "name": "Classic",
+                      "description": null,
+                      "dir": "assets/banners/classic",
+                      "preview": null
+                    }
+                  ]
+                }
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_sys",
+                "name": "zone sysop",
+                "op": "update_feature",
+                "id": "example.look-race",
+                "from": "1.0.0",
+                "to": "1.1.0",
+                "sha256": "59aabde0bb905a9db2f01baa39494596e69771db7ccfb41ee91458df31a408f3",
+                "result": "done"
+              }
+            ],
+            "stores": {
+              "duel": {
+                "example.look-hud": {
+                  "look.team_colors": "#F5D04A;#4AA8F5"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "look-owner-install",
+      "description": "An owner sets look values [owner] names, within its limits; text too, as OwnerLookText is on by default.",
+      "section": "owner-feature-settings",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.5.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "base_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "cove",
+              "live": false,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "base_a",
+                "base_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "race",
+              "live": true,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "arenas"
+        ],
+        "bindings": {
+          "b_owner": "Duel Owner",
+          "b_race": "Race Owner",
+          "b_cove": "Cove Owner",
+          "b_nest": "Nest Owner",
+          "b_mod": "Zone Mod",
+          "b_sys": "Zone Sysop",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone mod": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1
+          }
+        },
+        "keys": [
+          "b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be"
+        ],
+        "fetch": {
+          "https://subspacefoundation.com/features/look-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/look-race-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/look-race-1.1.0.feature.zip": {
+            "archive_file": "zone-link/look-race-1.1.0.feature.zip"
+          }
+        },
+        "owner_may": "listed",
+        "owner_list": [
+          "example.look-race"
+        ],
+        "policy": {},
+        "records": [
+          {
+            "name": "duel",
+            "owner": "duel owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Two ships, one lane.",
+            "reason": null
+          },
+          {
+            "name": "race",
+            "owner": "race owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Laps around the rocks.",
+            "reason": null
+          },
+          {
+            "name": "cove",
+            "owner": "cove owner",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "A quiet bay.",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "name": "nest",
+            "owner": "nest owner",
+            "state": "requested",
+            "template": "default",
+            "pitch": "High ledges.",
+            "reason": null
+          }
+        ],
+        "log": [
+          {
+            "seq": 1,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "requested",
+            "owner": "duel owner",
+            "by": "duel owner",
+            "reason": null
+          },
+          {
+            "seq": 2,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "approved",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 3,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "created",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 4,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "requested",
+            "owner": "race owner",
+            "by": "race owner",
+            "reason": null
+          },
+          {
+            "seq": 5,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "approved",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 6,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "created",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 7,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "requested",
+            "owner": "cove owner",
+            "by": "cove owner",
+            "reason": null
+          },
+          {
+            "seq": 8,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "approved",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 9,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "created",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 10,
+            "at": 1765300000,
+            "arena": "cove",
+            "kind": "suspended",
+            "owner": "cove owner",
+            "by": "zone mod",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "seq": 11,
+            "at": 1765400000,
+            "arena": "nest",
+            "kind": "requested",
+            "owner": "nest owner",
+            "by": "nest owner",
+            "reason": null
+          }
+        ],
+        "now": 1766000000,
+        "arena_changes": true,
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "install_arena_feature",
+          "binding": "b_owner",
+          "args": {
+            "id": "example.look-race",
+            "version": "1.0.0",
+            "url": "https://subspacefoundation.com/features/look-race-1.0.0.feature.zip",
+            "sha256": "1b9d0c6196e572a0a04b1fbe843ff5b1bbee263f235a91c44783b0b362e655b9",
+            "signature": "feature-bundle-signature 1\nkey b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be\nsig 22698216d517b520f02e2f7647dfc0a258c2e30eedd415afcfbf2e33e6a866bbe764ea3a8f9f1c2e2c91db737970ff5495530ab335acbf2526bb3c21a5a45704\n",
+            "name": "duel",
+            "settings": {
+              "look.banner": "neon",
+              "look.capture_text": "{team} SCORES",
+              "look.panel_scale": "1.25"
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "fetching"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "checking"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "installing"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "starting"
+            },
+            {
+              "type": "res",
+              "id": "r1",
+              "ok": {
+                "arena": "duel",
+                "feature": {
+                  "id": "example.look-race",
+                  "version": "1.0.0",
+                  "sha256": "1b9d0c6196e572a0a04b1fbe843ff5b1bbee263f235a91c44783b0b362e655b9",
+                  "name": "Look race",
+                  "module": null,
+                  "pack": {
+                    "id": "example.look-hud",
+                    "version": "1.0.0",
+                    "sha256": "80e283480f33a570ff10baf4c6ea977ba374cb425ba5f658bd88fd91078bbf1a",
+                    "required": false
+                  },
+                  "settings": {
+                    "look.banner": "neon",
+                    "look.capture_text": "{team} SCORES",
+                    "look.panel_scale": "1.25"
+                  },
+                  "state": "running",
+                  "error": null,
+                  "look": {
+                    "settings": [
+                      {
+                        "key": "team_colors",
+                        "type": "color",
+                        "name": "Team colours",
+                        "group": null,
+                        "help": null,
+                        "player": true,
+                        "per_team": 2,
+                        "palette": null,
+                        "default": [
+                          "#F5D04A",
+                          "#4AA8F5"
+                        ],
+                        "show_if": null
+                      },
+                      {
+                        "key": "banner",
+                        "type": "variant",
+                        "name": "Banner style",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "from": "banner",
+                        "default": "classic",
+                        "show_if": null
+                      },
+                      {
+                        "key": "capture_text",
+                        "type": "text",
+                        "name": "Capture text",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "max": 32,
+                        "tokens": [
+                          "team"
+                        ],
+                        "default": "{team} CAPTURES!",
+                        "show_if": null
+                      },
+                      {
+                        "key": "mode",
+                        "type": "choice",
+                        "name": "Score display",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "choices": [
+                          {
+                            "id": "bar",
+                            "name": "Bar"
+                          },
+                          {
+                            "id": "digits",
+                            "name": "Digits"
+                          }
+                        ],
+                        "default": "bar",
+                        "show_if": null
+                      },
+                      {
+                        "key": "panel_scale",
+                        "type": "scale",
+                        "name": "Panel size",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "min": 0.5,
+                        "max": 1.5,
+                        "default": 1.0,
+                        "show_if": null
+                      }
+                    ],
+                    "variants": [
+                      {
+                        "set": "banner",
+                        "id": "classic",
+                        "name": "Classic",
+                        "description": null,
+                        "dir": "assets/banners/classic",
+                        "preview": null
+                      },
+                      {
+                        "set": "banner",
+                        "id": "neon",
+                        "name": "Neon",
+                        "description": null,
+                        "dir": "assets/banners/neon",
+                        "preview": null
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "type": "arena_event",
+              "event": {
+                "seq": 12,
+                "at": 1766000000,
+                "arena": "duel",
+                "kind": "changed",
+                "owner": "duel owner",
+                "by": "duel owner",
+                "reason": null,
+                "change": {
+                  "what": "feature_installed",
+                  "id": "example.look-race",
+                  "version": "1.0.0"
+                }
+              },
+              "record": {
+                "name": "duel",
+                "owner": "duel owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Two ships, one lane.",
+                "reason": null
+              }
+            }
+          ],
+          "after": {
+            "records": [
+              {
+                "name": "cove",
+                "owner": "cove owner",
+                "state": "suspended",
+                "template": "default",
+                "pitch": "A quiet bay.",
+                "reason": "Pitch broke the zone rules."
+              },
+              {
+                "name": "duel",
+                "owner": "duel owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Two ships, one lane.",
+                "reason": null
+              },
+              {
+                "name": "nest",
+                "owner": "nest owner",
+                "state": "requested",
+                "template": "default",
+                "pitch": "High ledges.",
+                "reason": null
+              },
+              {
+                "name": "race",
+                "owner": "race owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Laps around the rocks.",
+                "reason": null
+              }
+            ],
+            "events": [
+              {
+                "seq": 12,
+                "at": 1766000000,
+                "arena": "duel",
+                "kind": "changed",
+                "owner": "duel owner",
+                "by": "duel owner",
+                "reason": null,
+                "change": {
+                  "what": "feature_installed",
+                  "id": "example.look-race",
+                  "version": "1.0.0"
+                }
+              }
+            ],
+            "features": [
+              {
+                "id": "example.look-race",
+                "version": "1.0.0",
+                "sha256": "1b9d0c6196e572a0a04b1fbe843ff5b1bbee263f235a91c44783b0b362e655b9",
+                "name": "Look race",
+                "module": null,
+                "pack": {
+                  "id": "example.look-hud",
+                  "version": "1.0.0",
+                  "sha256": "80e283480f33a570ff10baf4c6ea977ba374cb425ba5f658bd88fd91078bbf1a",
+                  "required": false
+                },
+                "scope": "arena",
+                "arenas": [
+                  "duel"
+                ],
+                "uses": {
+                  "ledger": null,
+                  "store": "none",
+                  "scope": [
+                    "zone",
+                    "arena"
+                  ]
+                },
+                "settings": {
+                  "duel": {
+                    "look.banner": "neon",
+                    "look.capture_text": "{team} SCORES",
+                    "look.panel_scale": "1.25"
+                  }
+                },
+                "status": [
+                  {
+                    "arena": "duel",
+                    "state": "running",
+                    "error": null
+                  }
+                ],
+                "look": {
+                  "settings": [
+                    {
+                      "key": "team_colors",
+                      "type": "color",
+                      "name": "Team colours",
+                      "group": null,
+                      "help": null,
+                      "player": true,
+                      "per_team": 2,
+                      "palette": null,
+                      "default": [
+                        "#F5D04A",
+                        "#4AA8F5"
+                      ],
+                      "show_if": null
+                    },
+                    {
+                      "key": "banner",
+                      "type": "variant",
+                      "name": "Banner style",
+                      "group": null,
+                      "help": null,
+                      "player": false,
+                      "per_team": null,
+                      "from": "banner",
+                      "default": "classic",
+                      "show_if": null
+                    },
+                    {
+                      "key": "capture_text",
+                      "type": "text",
+                      "name": "Capture text",
+                      "group": null,
+                      "help": null,
+                      "player": false,
+                      "per_team": null,
+                      "max": 32,
+                      "tokens": [
+                        "team"
+                      ],
+                      "default": "{team} CAPTURES!",
+                      "show_if": null
+                    },
+                    {
+                      "key": "mode",
+                      "type": "choice",
+                      "name": "Score display",
+                      "group": null,
+                      "help": null,
+                      "player": false,
+                      "per_team": null,
+                      "choices": [
+                        {
+                          "id": "bar",
+                          "name": "Bar"
+                        },
+                        {
+                          "id": "digits",
+                          "name": "Digits"
+                        }
+                      ],
+                      "default": "bar",
+                      "show_if": null
+                    },
+                    {
+                      "key": "panel_scale",
+                      "type": "scale",
+                      "name": "Panel size",
+                      "group": null,
+                      "help": null,
+                      "player": false,
+                      "per_team": null,
+                      "min": 0.5,
+                      "max": 1.5,
+                      "default": 1.0,
+                      "show_if": null
+                    }
+                  ],
+                  "variants": [
+                    {
+                      "set": "banner",
+                      "id": "classic",
+                      "name": "Classic",
+                      "description": null,
+                      "dir": "assets/banners/classic",
+                      "preview": null
+                    },
+                    {
+                      "set": "banner",
+                      "id": "neon",
+                      "name": "Neon",
+                      "description": null,
+                      "dir": "assets/banners/neon",
+                      "preview": null
+                    }
+                  ]
+                }
+              }
+            ],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_owner",
+                "name": "duel owner",
+                "op": "install_arena_feature",
+                "id": "example.look-race",
+                "from": null,
+                "to": "1.0.0",
+                "sha256": "1b9d0c6196e572a0a04b1fbe843ff5b1bbee263f235a91c44783b0b362e655b9",
+                "result": "done"
+              }
+            ],
+            "content": {
+              "arena": "duel",
+              "settings": [],
+              "map": null,
+              "pending_map": null,
+              "files": [],
+              "pack": null,
+              "features": [
+                {
+                  "id": "example.look-race",
+                  "version": "1.0.0",
+                  "sha256": "1b9d0c6196e572a0a04b1fbe843ff5b1bbee263f235a91c44783b0b362e655b9",
+                  "name": "Look race",
+                  "module": null,
+                  "pack": {
+                    "id": "example.look-hud",
+                    "version": "1.0.0",
+                    "sha256": "80e283480f33a570ff10baf4c6ea977ba374cb425ba5f658bd88fd91078bbf1a",
+                    "required": false
+                  },
+                  "settings": {
+                    "look.banner": "neon",
+                    "look.capture_text": "{team} SCORES",
+                    "look.panel_scale": "1.25"
+                  },
+                  "state": "running",
+                  "error": null,
+                  "look": {
+                    "settings": [
+                      {
+                        "key": "team_colors",
+                        "type": "color",
+                        "name": "Team colours",
+                        "group": null,
+                        "help": null,
+                        "player": true,
+                        "per_team": 2,
+                        "palette": null,
+                        "default": [
+                          "#F5D04A",
+                          "#4AA8F5"
+                        ],
+                        "show_if": null
+                      },
+                      {
+                        "key": "banner",
+                        "type": "variant",
+                        "name": "Banner style",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "from": "banner",
+                        "default": "classic",
+                        "show_if": null
+                      },
+                      {
+                        "key": "capture_text",
+                        "type": "text",
+                        "name": "Capture text",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "max": 32,
+                        "tokens": [
+                          "team"
+                        ],
+                        "default": "{team} CAPTURES!",
+                        "show_if": null
+                      },
+                      {
+                        "key": "mode",
+                        "type": "choice",
+                        "name": "Score display",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "choices": [
+                          {
+                            "id": "bar",
+                            "name": "Bar"
+                          },
+                          {
+                            "id": "digits",
+                            "name": "Digits"
+                          }
+                        ],
+                        "default": "bar",
+                        "show_if": null
+                      },
+                      {
+                        "key": "panel_scale",
+                        "type": "scale",
+                        "name": "Panel size",
+                        "group": null,
+                        "help": null,
+                        "player": false,
+                        "per_team": null,
+                        "min": 0.5,
+                        "max": 1.5,
+                        "default": 1.0,
+                        "show_if": null
+                      }
+                    ],
+                    "variants": [
+                      {
+                        "set": "banner",
+                        "id": "classic",
+                        "name": "Classic",
+                        "description": null,
+                        "dir": "assets/banners/classic",
+                        "preview": null
+                      },
+                      {
+                        "set": "banner",
+                        "id": "neon",
+                        "name": "Neon",
+                        "description": null,
+                        "dir": "assets/banners/neon",
+                        "preview": null
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            "stores": {
+              "duel": {
+                "example.look-hud": {
+                  "look.banner": "neon",
+                  "look.capture_text": "{team} SCORES",
+                  "look.panel_scale": "1.25"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "look-owner-not-owner-and-outside",
+      "description": "look.mode is not named by [owner] (not_owner); a panel size above [owner]'s max of 1.25, though within the setting's own 1.5, is invalid.",
+      "section": "owner-feature-settings",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.5.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "base_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "cove",
+              "live": false,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "base_a",
+                "base_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "race",
+              "live": true,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "arenas"
+        ],
+        "bindings": {
+          "b_owner": "Duel Owner",
+          "b_race": "Race Owner",
+          "b_cove": "Cove Owner",
+          "b_nest": "Nest Owner",
+          "b_mod": "Zone Mod",
+          "b_sys": "Zone Sysop",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone mod": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1
+          }
+        },
+        "keys": [
+          "b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be"
+        ],
+        "fetch": {
+          "https://subspacefoundation.com/features/look-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/look-race-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/look-race-1.1.0.feature.zip": {
+            "archive_file": "zone-link/look-race-1.1.0.feature.zip"
+          }
+        },
+        "owner_may": "listed",
+        "owner_list": [
+          "example.look-race"
+        ],
+        "policy": {},
+        "records": [
+          {
+            "name": "duel",
+            "owner": "duel owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Two ships, one lane.",
+            "reason": null
+          },
+          {
+            "name": "race",
+            "owner": "race owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Laps around the rocks.",
+            "reason": null
+          },
+          {
+            "name": "cove",
+            "owner": "cove owner",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "A quiet bay.",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "name": "nest",
+            "owner": "nest owner",
+            "state": "requested",
+            "template": "default",
+            "pitch": "High ledges.",
+            "reason": null
+          }
+        ],
+        "log": [
+          {
+            "seq": 1,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "requested",
+            "owner": "duel owner",
+            "by": "duel owner",
+            "reason": null
+          },
+          {
+            "seq": 2,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "approved",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 3,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "created",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 4,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "requested",
+            "owner": "race owner",
+            "by": "race owner",
+            "reason": null
+          },
+          {
+            "seq": 5,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "approved",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 6,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "created",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 7,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "requested",
+            "owner": "cove owner",
+            "by": "cove owner",
+            "reason": null
+          },
+          {
+            "seq": 8,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "approved",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 9,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "created",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 10,
+            "at": 1765300000,
+            "arena": "cove",
+            "kind": "suspended",
+            "owner": "cove owner",
+            "by": "zone mod",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "seq": 11,
+            "at": 1765400000,
+            "arena": "nest",
+            "kind": "requested",
+            "owner": "nest owner",
+            "by": "nest owner",
+            "reason": null
+          }
+        ],
+        "now": 1766000000,
+        "arena_changes": true,
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "install_arena_feature",
+          "binding": "b_owner",
+          "args": {
+            "id": "example.look-race",
+            "version": "1.0.0",
+            "url": "https://subspacefoundation.com/features/look-race-1.0.0.feature.zip",
+            "sha256": "1b9d0c6196e572a0a04b1fbe843ff5b1bbee263f235a91c44783b0b362e655b9",
+            "signature": "feature-bundle-signature 1\nkey b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be\nsig 22698216d517b520f02e2f7647dfc0a258c2e30eedd415afcfbf2e33e6a866bbe764ea3a8f9f1c2e2c91db737970ff5495530ab335acbf2526bb3c21a5a45704\n",
+            "name": "duel",
+            "settings": {
+              "look.mode": "digits",
+              "look.panel_scale": "1.5",
+              "look.banner": "classic"
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "fetching"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "checking"
+            },
+            {
+              "type": "res",
+              "id": "r1",
+              "error": {
+                "code": "bad_settings",
+                "message": "",
+                "stage": "checking",
+                "rolled_back": false,
+                "settings": [
+                  {
+                    "arena": null,
+                    "key": "look.mode",
+                    "problem": "not_owner"
+                  },
+                  {
+                    "arena": "duel",
+                    "key": "look.panel_scale",
+                    "problem": "invalid"
+                  }
+                ]
+              }
+            }
+          ],
+          "after": {
+            "records": [
+              {
+                "name": "cove",
+                "owner": "cove owner",
+                "state": "suspended",
+                "template": "default",
+                "pitch": "A quiet bay.",
+                "reason": "Pitch broke the zone rules."
+              },
+              {
+                "name": "duel",
+                "owner": "duel owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Two ships, one lane.",
+                "reason": null
+              },
+              {
+                "name": "nest",
+                "owner": "nest owner",
+                "state": "requested",
+                "template": "default",
+                "pitch": "High ledges.",
+                "reason": null
+              },
+              {
+                "name": "race",
+                "owner": "race owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Laps around the rocks.",
+                "reason": null
+              }
+            ],
+            "events": [],
+            "features": [],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_owner",
+                "name": "duel owner",
+                "op": "install_arena_feature",
+                "id": "example.look-race",
+                "from": null,
+                "to": "1.0.0",
+                "sha256": "1b9d0c6196e572a0a04b1fbe843ff5b1bbee263f235a91c44783b0b362e655b9",
+                "result": "bad_settings"
+              }
+            ],
+            "content": {
+              "arena": "duel",
+              "settings": [],
+              "map": null,
+              "pending_map": null,
+              "files": [],
+              "pack": null,
+              "features": []
+            },
+            "stores": {}
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "look-owner-text-off",
+      "description": "With OwnerLookText off, a text look setting [owner] names is not_owner.",
+      "section": "owner-feature-settings",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.5.0"
+          },
+          "players": 4,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "public": true,
+              "regions": [
+                "base_a"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "cove",
+              "live": false,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel",
+              "live": true,
+              "players": 1,
+              "regions": [
+                "base_a",
+                "base_b"
+              ],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "race",
+              "live": true,
+              "players": 0,
+              "regions": [],
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "arenas"
+        ],
+        "bindings": {
+          "b_owner": "Duel Owner",
+          "b_race": "Race Owner",
+          "b_cove": "Cove Owner",
+          "b_nest": "Nest Owner",
+          "b_mod": "Zone Mod",
+          "b_sys": "Zone Sysop",
+          "b_none": "Some Player"
+        },
+        "groups": {
+          "zone mod": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "duel owner": {
+            "global": [],
+            "arenas": {
+              "duel": [
+                "zonelink_arena",
+                "zonelink_features"
+              ]
+            }
+          }
+        },
+        "server": {
+          "server_api": "0.4.2",
+          "capabilities": {
+            "ledger": 1
+          }
+        },
+        "keys": [
+          "b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be"
+        ],
+        "fetch": {
+          "https://subspacefoundation.com/features/look-race-1.0.0.feature.zip": {
+            "archive_file": "zone-link/look-race-1.0.0.feature.zip"
+          },
+          "https://subspacefoundation.com/features/look-race-1.1.0.feature.zip": {
+            "archive_file": "zone-link/look-race-1.1.0.feature.zip"
+          }
+        },
+        "owner_may": "listed",
+        "owner_list": [
+          "example.look-race"
+        ],
+        "policy": {},
+        "records": [
+          {
+            "name": "duel",
+            "owner": "duel owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Two ships, one lane.",
+            "reason": null
+          },
+          {
+            "name": "race",
+            "owner": "race owner",
+            "state": "active",
+            "template": "default",
+            "pitch": "Laps around the rocks.",
+            "reason": null
+          },
+          {
+            "name": "cove",
+            "owner": "cove owner",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "A quiet bay.",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "name": "nest",
+            "owner": "nest owner",
+            "state": "requested",
+            "template": "default",
+            "pitch": "High ledges.",
+            "reason": null
+          }
+        ],
+        "log": [
+          {
+            "seq": 1,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "requested",
+            "owner": "duel owner",
+            "by": "duel owner",
+            "reason": null
+          },
+          {
+            "seq": 2,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "approved",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 3,
+            "at": 1765000000,
+            "arena": "duel",
+            "kind": "created",
+            "owner": "duel owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 4,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "requested",
+            "owner": "race owner",
+            "by": "race owner",
+            "reason": null
+          },
+          {
+            "seq": 5,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "approved",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 6,
+            "at": 1765100000,
+            "arena": "race",
+            "kind": "created",
+            "owner": "race owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 7,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "requested",
+            "owner": "cove owner",
+            "by": "cove owner",
+            "reason": null
+          },
+          {
+            "seq": 8,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "approved",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 9,
+            "at": 1765200000,
+            "arena": "cove",
+            "kind": "created",
+            "owner": "cove owner",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 10,
+            "at": 1765300000,
+            "arena": "cove",
+            "kind": "suspended",
+            "owner": "cove owner",
+            "by": "zone mod",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "seq": 11,
+            "at": 1765400000,
+            "arena": "nest",
+            "kind": "requested",
+            "owner": "nest owner",
+            "by": "nest owner",
+            "reason": null
+          }
+        ],
+        "now": 1766000000,
+        "arena_changes": true,
+        "request": {
+          "type": "req",
+          "id": "r1",
+          "op": "install_arena_feature",
+          "binding": "b_owner",
+          "args": {
+            "id": "example.look-race",
+            "version": "1.0.0",
+            "url": "https://subspacefoundation.com/features/look-race-1.0.0.feature.zip",
+            "sha256": "1b9d0c6196e572a0a04b1fbe843ff5b1bbee263f235a91c44783b0b362e655b9",
+            "signature": "feature-bundle-signature 1\nkey b35975e6bf4132db218df12e1f400b0fc4a522f281876a26b0ace680051da6be\nsig 22698216d517b520f02e2f7647dfc0a258c2e30eedd415afcfbf2e33e6a866bbe764ea3a8f9f1c2e2c91db737970ff5495530ab335acbf2526bb3c21a5a45704\n",
+            "name": "duel",
+            "settings": {
+              "look.capture_text": "GG",
+              "look.banner": "neon"
+            }
+          }
+        },
+        "owner_look_text": "off"
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "fetching"
+            },
+            {
+              "type": "progress",
+              "id": "r1",
+              "stage": "checking"
+            },
+            {
+              "type": "res",
+              "id": "r1",
+              "error": {
+                "code": "bad_settings",
+                "message": "",
+                "stage": "checking",
+                "rolled_back": false,
+                "settings": [
+                  {
+                    "arena": null,
+                    "key": "look.capture_text",
+                    "problem": "not_owner"
+                  }
+                ]
+              }
+            }
+          ],
+          "after": {
+            "records": [
+              {
+                "name": "cove",
+                "owner": "cove owner",
+                "state": "suspended",
+                "template": "default",
+                "pitch": "A quiet bay.",
+                "reason": "Pitch broke the zone rules."
+              },
+              {
+                "name": "duel",
+                "owner": "duel owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Two ships, one lane.",
+                "reason": null
+              },
+              {
+                "name": "nest",
+                "owner": "nest owner",
+                "state": "requested",
+                "template": "default",
+                "pitch": "High ledges.",
+                "reason": null
+              },
+              {
+                "name": "race",
+                "owner": "race owner",
+                "state": "active",
+                "template": "default",
+                "pitch": "Laps around the rocks.",
+                "reason": null
+              }
+            ],
+            "events": [],
+            "features": [],
+            "blocked": false,
+            "audit": [
+              {
+                "binding": "b_owner",
+                "name": "duel owner",
+                "op": "install_arena_feature",
+                "id": "example.look-race",
+                "from": null,
+                "to": "1.0.0",
+                "sha256": "1b9d0c6196e572a0a04b1fbe843ff5b1bbee263f235a91c44783b0b362e655b9",
+                "result": "bad_settings"
+              }
+            ],
+            "content": {
+              "arena": "duel",
+              "settings": [],
+              "map": null,
+              "pending_map": null,
+              "files": [],
+              "pack": null,
+              "features": []
+            },
+            "stores": {}
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}

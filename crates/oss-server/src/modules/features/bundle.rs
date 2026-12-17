@@ -513,6 +513,30 @@ fn is_setting_key(s: &str) -> bool {
     (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+/// The prefix of an `[owner] settings` key that names a look setting of the
+/// bundle's pack (0.8.0), matched without regard to case.
+pub const LOOK_PREFIX: &str = "look.";
+
+/// The look setting key an `[owner] settings` key names, `look.` and the
+/// rest without regard to case, or `None` for any other key.
+pub fn look_key(key: &str) -> Option<&str> {
+    let head = key.get(..LOOK_PREFIX.len())?;
+    head.eq_ignore_ascii_case(LOOK_PREFIX)
+        .then(|| &key[LOOK_PREFIX.len()..])
+}
+
+/// An `[owner] settings` key (0.8.0): a setting key, or `look.` and 1–24 of
+/// letters, digits and `_`.
+fn is_owner_key(s: &str) -> bool {
+    match look_key(s) {
+        Some(k) => {
+            (1..=24).contains(&k.len())
+                && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        }
+        None => is_setting_key(s),
+    }
+}
+
 /// Parses `feature.toml`, stopping at the first problem in the spec's order.
 pub fn parse_feature(text_: &str) -> Result<Feature, Problem> {
     let doc: toml::Table = text_.parse().map_err(|_| {
@@ -710,7 +734,7 @@ fn parse_owner(v: &toml::Value) -> Result<Owner, Problem> {
     let mut seen = BTreeSet::new();
     let mut settings = Vec::new();
     for (key, entry) in entries {
-        if !is_setting_key(key) || !seen.insert(key.to_ascii_lowercase()) {
+        if !is_owner_key(key) || !seen.insert(key.to_ascii_lowercase()) {
             return Err(bad_owner("owner.settings", key));
         }
         let e = entry
@@ -1505,13 +1529,15 @@ pub fn check_files(
         None => None,
         Some(_) => Some(check_module(&feature, &files)?),
     };
-    // 11.6 and 12: the entries that name a pack choice are checked at 13.5
+    // 11.6 and 12: the entries that name a pack choice are checked at
+    // 13.5, and with a pack those that name a look setting at 13.6
     if let Some(o) = &feature.owner {
         let module_only = Owner {
             settings: o
                 .settings
                 .iter()
                 .filter(|(k, _)| feature.pack_choice(k).is_none())
+                .filter(|(k, _)| feature.pack.is_none() || look_key(k).is_none())
                 .cloned()
                 .collect(),
         };

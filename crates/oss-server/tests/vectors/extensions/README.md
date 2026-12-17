@@ -211,3 +211,9 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   without a limit, through `oss_server::modules::zonelink::arenas`.
   `tests/zonelink_vectors.rs` runs them with the arena cases and checks the
   case count; `tests/arenaown_limits.rs` covers the zone keeping the limits.
+- `pack-format/look.json` and `look-values.json` (copied at commit
+  `0c630f38175e448d8e20fefa8f0bb2f481c713f6`, pack-format 0.5.0): a pack's
+  look, `load_look` and `read_look_value`, which
+  `oss_server::modules::look::{load_look, read_value}` implement; they name
+  no fixtures. `tests/look_vectors.rs` runs every case, checks the case
+  counts, and checks the look's serde form against each `load_look` result.

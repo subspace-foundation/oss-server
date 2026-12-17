@@ -1,11 +1,13 @@
-//! The pack-settings 0.2.0 zone-key vectors (`apply_write` with zone keys),
-//! vendored from subspace-extensions, run against
-//! [`packsettings::apply_zone_write`].
+//! The pack-settings zone-key vectors (`apply_write` with zone keys, 0.2.0;
+//! a pack's look as `look.` keys, 0.4.0), vendored from subspace-extensions,
+//! run against [`packsettings::apply_zone_write`], each look setting's room
+//! [`look::Setting::room`].
 
 use oss_proto::ext::settings::{Status, Store};
 use serde_json::{Value, json};
 
 use oss_server::modules::features::bundle::PackChoice;
+use oss_server::modules::look::{self, Kind};
 use oss_server::modules::packsettings;
 
 fn unhex(s: &str) -> Vec<u8> {
@@ -67,8 +69,12 @@ fn run(i: &Value) -> Value {
                     }
                 }
             };
-            (key.to_owned(), choice.room(key))
+            (format!("{}{key}", packsettings::ZONE_PREFIX), choice.room(key))
         })
+        .chain(i["look"].as_array().into_iter().flatten().map(|l| {
+            let s = look_setting(l);
+            (s.store_key(), s.room())
+        }))
         .collect();
     let s = packsettings::apply_zone_write(
         &mut store,
@@ -86,6 +92,41 @@ fn run(i: &Value) -> Value {
     })
 }
 
+/// A look setting as a case gives it: its key, type, and the members its
+/// room depends on (`per_team`, a text's `max`).
+fn look_setting(l: &Value) -> look::Setting {
+    let kind = match l["type"].as_str().expect("type") {
+        "color" => Kind::Color { palette: None },
+        "text" => Kind::Text {
+            max: l["max"].as_u64().unwrap_or(32) as usize,
+            tokens: Vec::new(),
+        },
+        "number" => Kind::Number {
+            min: 0.0,
+            max: 1.0,
+            step: None,
+            unit: None,
+        },
+        "bool" => Kind::Bool,
+        "anchor" => Kind::Anchor,
+        "variant" => Kind::Variant {
+            from: "set".into(),
+        },
+        t => panic!("look type {t}"),
+    };
+    look::Setting {
+        key: l["key"].as_str().expect("key").into(),
+        kind,
+        name: String::new(),
+        group: None,
+        help: None,
+        player: false,
+        per_team: l["per_team"].as_u64().map(|n| n as usize),
+        default: look::Value::Bool(false),
+        show_if: None,
+    }
+}
+
 #[test]
 fn zone_key_vectors() {
     let text = std::fs::read_to_string(concat!(
@@ -95,7 +136,7 @@ fn zone_key_vectors() {
     .expect("zone-keys.json");
     let file: Value = serde_json::from_str(&text).expect("json");
     let cases = file["cases"].as_array().expect("cases");
-    assert_eq!(cases.len(), 20);
+    assert_eq!(cases.len(), 37);
     let mut failed = Vec::new();
     for c in cases {
         assert_eq!(c["op"], "apply_write");

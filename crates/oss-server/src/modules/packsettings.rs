@@ -58,9 +58,11 @@
 //! the features store writes `feature.layout`, a feature's layout choice,
 //! with its own ops ([`zone_store_bytes`], [`reload`]). A player's write
 //! that names one is `denied`, staff included, and a server keeps room for
-//! them: while a pack's feature has pack choices ([`set_choices`]), a write
-//! that would leave less than one key and 46 bytes for each of those not
-//! yet set is `too_large`.
+//! them: while a pack's feature has pack choices ([`set_rooms`]), a write
+//! that would leave less than one key and that choice's room for each of
+//! those not yet set is `too_large`. Since 0.4.0 keys that start with
+//! `look.` are the zone's too, a pack's look, written the same way, and
+//! each look setting of the pack keeps its own room.
 //!
 //! ```ini
 //! [PackSettings]
@@ -106,25 +108,36 @@ pub const MAGIC: &[u8; 8] = b"OSSPSET1";
 
 /// The prefix of the zone's own keys (pack-settings 0.2.0, Zone keys).
 pub const ZONE_PREFIX: &str = "feature.";
+/// The prefix of a pack's look, the zone's keys too since pack-settings
+/// 0.4.0.
+pub const LOOK_PREFIX: &str = "look.";
+
+/// Whether `key` is one of the zone's: it starts with [`ZONE_PREFIX`] or
+/// [`LOOK_PREFIX`]. No player writes one.
+pub fn is_zone_key(key: &str) -> bool {
+    key.starts_with(ZONE_PREFIX) || key.starts_with(LOOK_PREFIX)
+}
 /// The room kept for `feature.layout` while it is not set: the key and an
 /// id of at most 32 bytes. Since pack-settings 0.3.0 each pack choice has
 /// its own room, its key's length and its longest value
 /// (`bundle::PackChoice::room`).
 pub const ZONE_KEY_ROOM: usize = 46;
 
-/// Each pack's pack choice keys with the room each keeps, as the features
-/// store last set them: the zone keys a server keeps room for.
+/// Each pack's zone keys (`feature.<key>` for a pack choice, `look.<key>`
+/// for a look setting) with the room each keeps, as the features store last
+/// set them: the zone keys a server keeps room for.
 #[derive(Debug, Default, Clone)]
-pub struct ZoneChoices(pub HashMap<String, Vec<(String, usize)>>);
+pub struct ZoneRooms(pub HashMap<String, Vec<(String, usize)>>);
 
-/// Sets the pack choices of every pack, replacing the last ones.
-pub fn set_choices(zone: &mut Zone, choices: HashMap<String, Vec<(String, usize)>>) {
-    zone.res.insert(ZoneChoices(choices));
+/// Sets the zone keys of every pack with their rooms, replacing the last
+/// ones.
+pub fn set_rooms(zone: &mut Zone, rooms: HashMap<String, Vec<(String, usize)>>) {
+    zone.res.insert(ZoneRooms(rooms));
 }
 
-fn choices_of(zone: &Zone, pack_id: &str) -> Vec<(String, usize)> {
+fn rooms_of(zone: &Zone, pack_id: &str) -> Vec<(String, usize)> {
     zone.res
-        .get::<ZoneChoices>()
+        .get::<ZoneRooms>()
         .and_then(|c| c.0.get(pack_id).cloned())
         .unwrap_or_default()
 }
@@ -132,8 +145,10 @@ fn choices_of(zone: &Zone, pack_id: &str) -> Vec<(String, usize)> {
 /// Applies a player's completed write as the spec orders its checks
 /// (`apply_write`): `denied`, `stale` for the epoch and `invalid` as
 /// [`Store::apply_write`] checks them, then, since 0.2.0, `denied` for a
-/// zone key in the list, then the base revision and the limits, with the
-/// room kept for `choices`' zone keys: each key not yet set, with its room.
+/// zone key in the list (since 0.4.0 a `look.` key too), then the base
+/// revision and the limits, with the room kept for the zone keys of
+/// `rooms` (the whole key, and its room): each key not yet set, with its
+/// room.
 pub fn apply_zone_write(
     store: &mut Store,
     epoch: u32,
@@ -141,14 +156,14 @@ pub fn apply_zone_write(
     base: u32,
     list: &[u8],
     may_write: bool,
-    choices: &[(String, usize)],
+    rooms: &[(String, usize)],
 ) -> Status {
     let changes = match decode_list(ListKind::Changes, list) {
         Ok(c) if may_write && epoch == current => c,
         // the checks before the zone keys' answer as the store does
         _ => return store.apply_write(epoch, current, base, list, may_write),
     };
-    if changes.keys().any(|k| k.starts_with(ZONE_PREFIX)) {
+    if changes.keys().any(|k| is_zone_key(k)) {
         return Status::Denied;
     }
     let mut after = store.clone();
@@ -156,9 +171,9 @@ pub fn apply_zone_write(
     if status != Status::Ok {
         return status;
     }
-    let unset: Vec<usize> = choices
+    let unset: Vec<usize> = rooms
         .iter()
-        .filter(|(k, _)| !after.entries.contains_key(&format!("{ZONE_PREFIX}{k}")))
+        .filter(|(k, _)| !after.entries.contains_key(k))
         .map(|(_, room)| *room)
         .collect();
     let bytes = size(&after.entries);
@@ -566,7 +581,7 @@ fn on_write(zone: &mut Zone, ev: &PackSettingsWrite) {
     }
     let allowed = may_write(zone, player, arena);
     let now_epoch = epoch(zone, player);
-    let choices = choices_of(zone, &pack_id);
+    let rooms = rooms_of(zone, &pack_id);
     let st = state(zone);
     let dir = st.dir.clone();
     let full = st.stored >= st.max_stores;
@@ -590,7 +605,7 @@ fn on_write(zone: &mut Zone, ev: &PackSettingsWrite) {
         base_rev,
         &list,
         allowed,
-        &choices,
+        &rooms,
     );
     if status == Status::Ok && before.revision == 0 && s.store.revision != 0 && full {
         // A new store past the zone's cap.
@@ -690,8 +705,9 @@ pub fn read_file(path: &Path) -> Option<Store> {
     (!s.broken).then_some(s.store)
 }
 
-/// A store file's bytes after the zone sets its keys under [`ZONE_PREFIX`]
-/// to `keys` (`feature.<key>` → value), keeping every other key: `None`
+/// A store file's bytes after the zone sets its keys ([`is_zone_key`]) to
+/// `keys` (`feature.<key>` or `look.<key>` → value), keeping every other
+/// key: `None`
 /// when that changes nothing, or the result would break a limit (logged).
 /// The revision goes up by one, as for any write that changes the store.
 pub fn zone_store_bytes(
@@ -699,7 +715,7 @@ pub fn zone_store_bytes(
     keys: &std::collections::BTreeMap<String, String>,
 ) -> Option<Vec<u8>> {
     let mut entries = current.entries.clone();
-    entries.retain(|k, _| !k.starts_with(ZONE_PREFIX));
+    entries.retain(|k, _| !is_zone_key(k));
     for (k, v) in keys {
         entries.insert(k.clone(), v.as_bytes().to_vec());
     }

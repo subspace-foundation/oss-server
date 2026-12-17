@@ -3418,7 +3418,7 @@ pub fn unblock(zone: &mut Zone, who: &Who) -> Result<String, OpError> {
 pub(crate) fn sync_grants(zone: &mut Zone, records: &Records) {
     // the zone keys a pack's store keeps room for, each with its own room
     // (pack-settings 0.3.0)
-    packsettings::set_choices(
+    packsettings::set_rooms(
         zone,
         records
             .values()
@@ -3428,7 +3428,9 @@ pub(crate) fn sync_grants(zone: &mut Zone, records: &Records) {
                     let rooms = r
                         .pack_choices
                         .iter()
-                        .map(|(k, c)| (k.clone(), c.kind().room(k)))
+                        .map(|(k, c)| {
+                            (format!("{}{k}", packsettings::ZONE_PREFIX), c.kind().room(k))
+                        })
                         .collect();
                     (pk.id.clone(), rooms)
                 })
