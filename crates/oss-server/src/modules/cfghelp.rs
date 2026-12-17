@@ -9,7 +9,7 @@
 //! module they need. One line per key: section, key, location, type, range,
 //! module, default, help text, tab-separated, sorted as ASSS sorts them.
 //!
-//! The `Npc` rows are this repository's own, for the `npc` module, kept in
+//! The `Npc` and `Banners` rows are this repository's own, kept in
 //! the same form; regenerating the file from ASSS must keep them.
 //!
 //! `?help section:key` (in playercmd) reads it through [`CfgHelp`].
@@ -151,9 +151,9 @@ mod tests {
     #[test]
     fn the_data_parses() {
         let d = data();
-        // ASSS's 500 keys in 47 sections, and the npc module's 11 in `Npc`
-        assert_eq!(d.sections.iter().map(|s| s.keys.len()).sum::<usize>(), 511);
-        assert_eq!(d.sections.len(), 48);
+        // ASSS's 500 keys in 47 sections, plus 11 Npc and 9 Banners settings.
+        assert_eq!(d.sections.iter().map(|s| s.keys.len()).sum::<usize>(), 520);
+        assert_eq!(d.sections.len(), 49);
         let npc = CfgHelpImpl.find_section("npc").expect("Npc");
         let k = CfgHelpImpl.find_key(npc, "maxperarena").expect("key");
         assert_eq!(
