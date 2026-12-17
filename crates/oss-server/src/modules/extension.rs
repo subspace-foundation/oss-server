@@ -41,10 +41,11 @@
 //! Entering an arena whose `Required` list is not empty waits until the
 //! client holds each required pack: listed in its `CAPS`, or sent to it. A
 //! client that never sent `CAPS` (Continuum, or any classic client), that
-//! can't get a required pack, or that has been held for
-//! `Extensions:PackWaitSeconds` (default [`DEFAULT_PACK_WAIT_SECONDS`]) since
-//! entry was held or since it last asked for a pack it hadn't been sent,
-//! whichever is later, is refused the way `arenaperm` refuses: it is told why
+//! can't get a required pack, or that misses the entry deadline is refused.
+//! `Extensions:PackAskSeconds` (default 3, minimum 1) allows time for the
+//! first required request. A shorter nonzero `Extensions:PackWaitSeconds`
+//! caps this grace. Each new required pack request starts the full download
+//! wait (default 30 seconds, unlimited at 0). A refused player is told why
 //! and sent to the first running arena that requires no packs. If
 //! there is none, the refusal is logged and the player stays where they were
 //! sent. Arenas with an empty `Required` list admit everyone, and a client
@@ -312,8 +313,10 @@ struct Catalog {
     /// `Extensions:Compress`: grant `compress` (zstd) when offered.
     compress: bool,
     /// `Extensions:PackWaitSeconds`, in ticks: how long arena entry waits
-    /// for a client that hasn't asked for a required pack; 0 waits forever.
+    /// after a required request; 0 allows unlimited download time.
     pack_wait: u64,
+    /// Grace for the first required request, in ticks.
+    pack_ask: u64,
     /// Packs in the order they joined, with whether any list requires them.
     packs: Vec<(Arc<ZonePack>, bool)>,
     /// Arena-only packs (zone-link 0.5.0): listed by owner arenas only, never
@@ -526,7 +529,7 @@ pub struct PositionsExt {
 }
 
 /// `Extensions:PackWaitSeconds` when it is not set: how long arena entry
-/// waits for a client to ask for a required pack.
+/// waits for a client downloading required packs.
 pub const DEFAULT_PACK_WAIT_SECONDS: i32 = 30;
 
 /// How long entry waits for a pack not yet announced when
@@ -621,6 +624,14 @@ pub fn grant_max_datagram(offered: Option<u16>, ceiling: u16) -> Option<u16> {
     })
 }
 
+#[derive(Debug)]
+struct PackHold {
+    arena: ArenaId,
+    since: Ticks,
+    asked: Option<Ticks>,
+    unavailable: bool,
+}
+
 /// A player's extension session, created by their first valid `CAPS`.
 #[derive(Debug)]
 struct Session {
@@ -630,11 +641,8 @@ struct Session {
     held: HashSet<[u8; 32]>,
     /// Hashes sent to it with `PACK_BLOB`.
     sent: HashSet<[u8; 32]>,
-    /// When it last asked with `PACK_WANT` for a pack it hadn't been sent.
-    asked: Option<Ticks>,
-    /// The arena whose entry is held for its required packs, and since when.
     /// Set by the entry gate, which only sees the zone shared.
-    waiting: Mutex<Option<(ArenaId, Ticks)>>,
+    waiting: Mutex<Option<PackHold>>,
     /// The extension frame limit for datagrams, from the granted
     /// `max_datagram` ([`ext::Grant::max_frame`]).
     max_frame: usize,
@@ -727,10 +735,7 @@ fn standing(zone: &Zone, player: PlayerId, arena: ArenaId) -> Standing {
 struct Gate;
 
 impl ArenaEntryGate for Gate {
-    /// Not ready while required packs are downloading. A player held for
-    /// `pack_wait` since entry was first held or its last `PACK_WANT` for a
-    /// pack not sent before, whichever is later, is let through to [`on_pre_enter`], which refuses
-    /// it: a client that hasn't asked for a pack in all that time won't.
+    /// Release expired or failed holds to `on_pre_enter` for refusal.
     fn ready(&self, zone: &Zone, player: PlayerId, arena: ArenaId) -> bool {
         let st = standing(zone, player, arena);
         if st != Standing::Waiting && st != Standing::Coming {
@@ -744,23 +749,29 @@ impl ArenaEntryGate for Gate {
             return true;
         };
         let now = zone.now();
-        let since = {
-            let mut w = s.waiting.lock().unwrap_or_else(|e| e.into_inner());
-            match *w {
-                Some((a, t)) if a == arena => t,
-                _ => {
-                    *w = Some((arena, now));
-                    now
-                }
-            }
-        };
-        let since = s.asked.map_or(since, |a| a.max(since));
-        let mut wait = zone.res.get::<Catalog>().map_or(0, |c| c.pack_wait);
-        if st == Standing::Coming && wait == 0 {
-            // "forever" is for a client that is downloading; an announcement
-            // that never comes must not hold a player for good
-            wait = coming_wait();
+        let mut waiting = s.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        if waiting.as_ref().is_some_and(|w| w.arena != arena) {
+            *waiting = None;
         }
+        let hold = waiting.get_or_insert(PackHold {
+            arena,
+            since: now,
+            asked: None,
+            unavailable: false,
+        });
+        if hold.unavailable {
+            return true;
+        }
+        let Some(c) = zone.res.get::<Catalog>() else {
+            return true;
+        };
+        let since = hold.asked.unwrap_or(hold.since);
+        let wait = match (st, hold.asked, c.pack_wait) {
+            (Standing::Coming, _, 0) => coming_wait(),
+            (Standing::Waiting, None, 0) => c.pack_ask,
+            (Standing::Waiting, None, limit) => c.pack_ask.min(limit),
+            (_, _, limit) => limit,
+        };
         if wait > 0 && now.since(since) >= wait {
             tracing::info!(target: "extension", pid = player.0, "gave up waiting for required packs");
             return true;
@@ -1024,7 +1035,6 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         offered: packs.into_iter().take(offered).map(|(p, _)| p).collect(),
         held: caps.packs.iter().map(|p| p.sha256).collect(),
         sent: HashSet::new(),
-        asked: None,
         waiting: Mutex::new(None),
         max_frame: grant.max_frame,
         pack_list: grant_pack_list,
@@ -1252,7 +1262,22 @@ fn on_pack_want(zone: &mut Zone, player: PlayerId, sha256: [u8; 32]) {
     else {
         return;
     };
+    // Only progress on this arena's required packs extends its hold.
+    let hold = s
+        .waiting
+        .get_mut()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+        .filter(|w| {
+            zone.arenas
+                .get(w.arena)
+                .and_then(|a| a.ext.get::<ArenaPacks>())
+                .is_some_and(|needs| needs.required.contains(&sha256))
+        });
     let Some(pack) = s.offered.iter().find(|p| p.sha256 == sha256).cloned() else {
+        if let Some(w) = hold {
+            w.unavailable = true;
+        }
         // only hashes offered to this client are served
         send_frame(
             zone,
@@ -1263,8 +1288,10 @@ fn on_pack_want(zone: &mut Zone, player: PlayerId, sha256: [u8; 32]) {
     };
     // only a pack not sent before restarts the entry wait, so a client
     // repeating PACK_WANT can't hold its place forever
-    if s.sent.insert(sha256) {
-        s.asked = Some(now);
+    if s.sent.insert(sha256)
+        && let Some(w) = hold
+    {
+        w.asked = Some(now);
     }
     zone.send_sized(player, pack.blob.clone());
     tracing::debug!(target: "extension", pid = player.0, pack = %pack.pack_id, bytes = pack.blob.len(), "pack sent");
@@ -1677,6 +1704,10 @@ impl Module for ExtensionModule {
                 .clamp(0, i32::from(*ext::MAX_DATAGRAM_RANGE.end()))
                 as u16,
             compress: global.get_int("Extensions", "Compress", 1) != 0,
+            pack_ask: Ticks::from_duration(std::time::Duration::from_secs(
+                global.get_int("Extensions", "PackAskSeconds", 3).max(1) as u64,
+            ))
+            .0,
             pack_wait: Ticks::from_duration(std::time::Duration::from_secs(
                 global
                     .get_int("Extensions", "PackWaitSeconds", DEFAULT_PACK_WAIT_SECONDS)
