@@ -511,7 +511,7 @@ fn enrage_s(d: &HudDef, v: &View, now: i64) -> Option<u16> {
     Some(left.clamp(0, 65534) as u16)
 }
 
-/// Every [`REFRESH_TICKS`], sets the units whose NPCs changed since, and
+/// Every 100 ms (10 ticks), sets the units whose NPCs changed since, and
 /// those whose enrage clock ticked a second; then forgets the units of NPCs
 /// that died.
 pub fn refresh(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs) {
