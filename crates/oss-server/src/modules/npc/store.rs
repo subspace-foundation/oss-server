@@ -7,13 +7,15 @@
 //! - **Scope.** [`ZONE`] for a pack whose progress is the zone's (its
 //!   `feature.toml` sets `progress = "zone"`, or nothing), or
 //!   `arena:<group>` for one that sets `progress = "arena"`, where the
-//!   group is the arena's `General:ScoreGroup`, else its base name, as
-//!   persist groups arena data ([`arena_scope`]). Standing is always the
+//!   group is the arena's `General:ScoreGroup` when it is set and not
+//!   empty, else its base name ([`arena_scope`]). Standing is always the
 //!   zone's, so it is kept in the pack's [`ZONE`] record.
 //! - **Record.** Experience, the pack's player flags and its standings by
 //!   faction, as JSON, at most [`MAX_RECORD`] bytes counting the room its
 //!   experience could take ([`MAX_XP`]), so a change of flags or standing
-//!   that would make it longer is refused, and experience never is.
+//!   that would make it longer is refused, and experience never is. A
+//!   stored record that doesn't read is left as it is: nothing is written
+//!   over it.
 //!
 //! Nothing here resets on its own.
 
@@ -75,8 +77,8 @@ pub fn player_key(name: &str) -> String {
 }
 
 /// The scope of an `arena` pack's progress in `arena`: `arena:` and its
-/// group, `General:ScoreGroup` or else its base name. `None` for an arena
-/// that doesn't exist.
+/// group, `General:ScoreGroup` when it is set and not empty, else its base
+/// name. `None` for an arena that doesn't exist.
 pub fn arena_scope(zone: &Zone, arena: ArenaId) -> Option<String> {
     let a = zone.arenas.get(arena)?;
     let group = a
@@ -100,9 +102,12 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(SCHEMA)
 }
 
-/// Every record of `player` (a [`player_key`]). A record that doesn't read
-/// is left out, with a warning, and is replaced at its next change.
-pub fn load(db: &Connection, player: &str) -> rusqlite::Result<BTreeMap<Key, Record>> {
+/// Every record of `player` (a [`player_key`]), and the keys of those that
+/// don't read, which are warned of: the caller leaves those as they are.
+pub fn load(
+    db: &Connection,
+    player: &str,
+) -> rusqlite::Result<(BTreeMap<Key, Record>, BTreeSet<Key>)> {
     let mut q = db.prepare("SELECT pack, scope, data FROM npc_progress WHERE player = ?1")?;
     let rows = q.query_map(params![player], |r| {
         Ok((
@@ -112,6 +117,7 @@ pub fn load(db: &Connection, player: &str) -> rusqlite::Result<BTreeMap<Key, Rec
         ))
     })?;
     let mut out = BTreeMap::new();
+    let mut bad = BTreeSet::new();
     for row in rows {
         let (pack, scope, data) = row?;
         match serde_json::from_str::<Record>(&data) {
@@ -120,11 +126,12 @@ pub fn load(db: &Connection, player: &str) -> rusqlite::Result<BTreeMap<Key, Rec
                 out.insert(Key { pack, scope }, rec);
             }
             Err(e) => {
-                tracing::warn!(target: "npc", player, pack, scope, "progress record not read: {e}");
+                tracing::warn!(target: "npc", player, pack, scope, "progress record not read, and kept as it is: {e}");
+                bad.insert(Key { pack, scope });
             }
         }
     }
-    Ok(out)
+    Ok((out, bad))
 }
 
 /// Writes `rec` for `player` at `key`, whose JSON is `data` (from
@@ -183,15 +190,16 @@ mod tests {
             let data = r.encode().expect("short");
             save(&db, "lamp-pilot", &k, r, &data).expect("saved");
         }
-        let got = load(&db, "lamp-pilot").expect("loaded");
+        let (got, bad) = load(&db, "lamp-pilot").expect("loaded");
+        assert!(bad.is_empty());
         assert_eq!(got.len(), 2);
         assert_eq!(got[&key("arena:turf")], a);
         assert_eq!(got[&key(ZONE)], b);
-        assert!(load(&db, "other-pilot").expect("loaded").is_empty());
+        assert!(load(&db, "other-pilot").expect("loaded").0.is_empty());
         // an empty record goes away
         let empty = Record::default();
         save(&db, "lamp-pilot", &key(ZONE), &empty, "{}").expect("deleted");
-        assert_eq!(load(&db, "lamp-pilot").expect("loaded").len(), 1);
+        assert_eq!(load(&db, "lamp-pilot").expect("loaded").0.len(), 1);
     }
 
     #[test]
@@ -213,13 +221,15 @@ mod tests {
     }
 
     #[test]
-    fn a_record_that_does_not_read_is_left_out() {
+    fn a_record_that_does_not_read_is_named_and_not_loaded() {
         let db = db();
         db.execute(
             "INSERT INTO npc_progress VALUES ('lamp-pilot', 'lantern-run', 'zone', 'not json')",
             [],
         )
         .expect("inserted");
-        assert!(load(&db, "lamp-pilot").expect("loaded").is_empty());
+        let (got, bad) = load(&db, "lamp-pilot").expect("loaded");
+        assert!(got.is_empty());
+        assert_eq!(bad.into_iter().collect::<Vec<_>>(), vec![key(ZONE)]);
     }
 }

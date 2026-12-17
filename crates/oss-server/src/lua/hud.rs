@@ -1987,7 +1987,7 @@ pub struct NpcHud {
     quests: HashMap<PlayerId, QuestSlot>,
     progress: HashMap<PlayerId, BTreeMap<Vec<u8>, Progress>>,
     /// The tracks each holder has been sent since they last loaded the pack.
-    progress_sent: HashSet<(PlayerId, Vec<u8>)>,
+    progress_sent: HashMap<PlayerId, HashSet<Vec<u8>>>,
     titles: BTreeMap<u16, Vec<u8>>,
     titles_sent: HashSet<PlayerId>,
     held: HashMap<(PlayerId, u16), Held>,
@@ -2143,14 +2143,16 @@ impl NpcHud {
             }
         }
         self.quests.retain(|_, q| q.live || q.pending);
-        self.progress_sent.retain(|(p, _)| holders.contains_key(p));
+        self.progress_sent.retain(|p, _| holders.contains_key(p));
         self.titles_sent.retain(|p| holders.contains_key(p));
         for &p in &players {
             for prog in self.progress.get(&p).into_iter().flat_map(|m| m.values()) {
-                if self.progress_sent.insert((p, prog.track.clone()))
-                    && let Ok(b) = Message::Progress(prog.clone()).encode()
-                {
-                    out.push((p, b));
+                let sent = self.progress_sent.entry(p).or_default();
+                if !sent.contains(&prog.track) {
+                    sent.insert(prog.track.clone());
+                    if let Ok(b) = Message::Progress(prog.clone()).encode() {
+                        out.push((p, b));
+                    }
                 }
             }
             if self.titles_sent.insert(p) {
@@ -2195,11 +2197,20 @@ impl NpcHud {
         // a track sent now is not sent again at the next check; one the
         // player couldn't take is, once they hold the pack
         if delivered {
-            self.progress_sent.insert((p, prog.track.clone()));
-        } else {
-            self.progress_sent.remove(&(p, prog.track.clone()));
+            self.progress_sent_to(p, &prog.track);
+        } else if let Some(sent) = self.progress_sent.get_mut(&p) {
+            sent.remove(&prog.track);
         }
         Ok(b)
+    }
+
+    /// Records that `p` was sent `track`, so the next check doesn't send it
+    /// again.
+    pub fn progress_sent_to(&mut self, p: PlayerId, track: &[u8]) {
+        self.progress_sent
+            .entry(p)
+            .or_default()
+            .insert(track.to_vec());
     }
 
     /// Sets or clears `p`'s quest tracker, sent at the next check: at most
@@ -2329,7 +2340,7 @@ impl NpcHud {
         self.held.retain(|(q, _), _| *q != p);
         self.quests.remove(&p);
         self.progress.remove(&p);
-        self.progress_sent.retain(|(q, _)| *q != p);
+        self.progress_sent.remove(&p);
         self.titles_sent.remove(&p);
         self.titles.remove(&p.0);
         self.hits.remove(&p);
@@ -2551,8 +2562,13 @@ pub fn progress(zone: &mut Zone, player: PlayerId, prog: &Progress) -> Result<bo
         return Ok(false);
     };
     let holds = npc_pack(zone, player).is_some();
-    let b = host(zone, arena).progress(player, prog, holds)?;
-    Ok(holds && send_to(zone, player, &b))
+    // counted as sent only once it is: one that fails goes at the next check
+    let b = host(zone, arena).progress(player, prog, false)?;
+    let sent = holds && send_to(zone, player, &b);
+    if sent {
+        host(zone, arena).progress_sent_to(player, &prog.track);
+    }
+    Ok(sent)
 }
 
 /// Sends `player` what they got from a unit. True if sent.

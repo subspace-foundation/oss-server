@@ -22,10 +22,12 @@ use oss_proto::wire::FixedStr;
 use oss_server::arena::ArenaId;
 use oss_server::lua::hud::{self, Message, Progress, Reason};
 use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::bots::BotMark;
 use oss_server::modules::core as core_mod;
 use oss_server::modules::npc::dialogue::Progression;
-use oss_server::modules::npc::store::MAX_RECORD;
+use oss_server::modules::npc::store::{self, MAX_RECORD, MAX_XP};
 use oss_server::modules::npc::world;
+use oss_server::modules::{arenaman, persist};
 use oss_server::modules::{npc, pack_archive};
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId};
@@ -415,7 +417,7 @@ impl H {
 
     /// Picks option `n` of the NPC named `name` in private messages.
     fn talk(&mut self, p: PlayerId, name: &str, said: &str) -> Vec<String> {
-        let to = self.body(name);
+        let to = self.body_near(p, name);
         let mut buf = Vec::new();
         c2s::C2SChat(ChatBody {
             kind: chat_type::PRIVATE,
@@ -442,6 +444,17 @@ impl H {
             .find(|p| p.kind == ClientKind::Fake && p.name == name)
             .map(|p| p.id)
             .expect("the NPC's body")
+    }
+
+    /// The body of the NPC named `name` in `p`'s arena.
+    fn body_near(&self, p: PlayerId, name: &str) -> PlayerId {
+        let a = self.arena_of(p);
+        self.zone
+            .players
+            .iter()
+            .find(|x| x.kind == ClientKind::Fake && x.name == name && x.arena == Some(a))
+            .map(|x| x.id)
+            .expect("the NPC's body in the arena")
     }
 
     /// What `p` was sent since the last call.
@@ -570,7 +583,9 @@ fn the_kill_falloff_reads_the_stored_level() {
 fn a_classic_player_hears_of_a_level_up_in_a_chat_message() {
     let mut h = H::new(&["rpg1"], None);
     let p = h.join("lamp-pilot", false, "rpg1");
+    let other = h.join("dock-pilot", false, "rpg1");
     h.got(p);
+    h.got(other);
     h.give(p, 99);
     assert!(h.got(p).is_empty(), "no word below the boundary");
     h.give(p, 1);
@@ -581,6 +596,7 @@ fn a_classic_player_hears_of_a_level_up_in_a_chat_message() {
             "You reached level 2 in dock.npcs.".into()
         )]
     );
+    assert!(h.got(other).is_empty(), "to that player alone");
 }
 
 #[test]
@@ -757,4 +773,143 @@ fn the_module_needs_persist() {
         .err()
         .expect("refused");
     assert!(format!("{err}").contains("persist"), "{err}");
+}
+
+#[test]
+fn the_top_level_has_no_next_and_gains_stop_at_the_most_experience() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("lamp-pilot", true, "rpg1");
+    h.got(p);
+    // level 10, the top here, starts at 2489
+    h.give(p, 2489);
+    assert_eq!(
+        h.progress(p),
+        vec![shown(10, 0, 0, 2489, Reason::Dialogue, true)]
+    );
+    h.give(p, MAX_XP as i64);
+    assert_eq!(
+        h.progress(p),
+        vec![shown(
+            10,
+            0,
+            0,
+            (MAX_XP - 2489).min(u64::from(u32::MAX)) as u32,
+            Reason::Dialogue,
+            false
+        )]
+    );
+    // at the most experience nothing is added, and nothing is shown
+    h.give(p, 5);
+    assert_eq!(h.progress(p), vec![]);
+}
+
+#[test]
+fn a_new_curve_is_shown_at_once() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("lamp-pilot", true, "rpg1");
+    h.give(p, 150);
+    h.got(p);
+    let global = h.dir.0.join("conf/global.conf");
+    let text = std::fs::read_to_string(&global).expect("global.conf");
+    std::fs::write(&global, text.replace("XpFirst = 100", "XpFirst = 200")).expect("written");
+    arenaman::reload_config(&mut h.zone);
+    h.tick(1);
+    // 150 is now short of level 2's 200
+    assert_eq!(h.level(p), 1);
+    assert_eq!(
+        h.progress(p),
+        vec![shown(1, 150, 200, 0, Reason::None, false)]
+    );
+}
+
+#[test]
+fn a_bot_earns_nothing() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("lamp-pilot", true, "rpg1");
+    h.zone
+        .players
+        .get_mut(p)
+        .expect("there")
+        .ext
+        .insert(BotMark);
+    h.got(p);
+    h.give(p, 500);
+    assert_eq!(h.level(p), 1);
+    assert_eq!(h.progress(p), vec![]);
+    let rows: i64 = persist::with_db(&h.zone, |db| {
+        db.query_row("SELECT COUNT(*) FROM npc_progress", [], |r| r.get(0))
+    })
+    .expect("persist")
+    .expect("counted");
+    assert_eq!(rows, 0);
+}
+
+#[test]
+fn standing_is_the_zone_s_under_an_arena_pack() {
+    let mut h = H::new(&["turf1", "dock1"], Some("progress = \"arena\"\n"));
+    let p = h.join("lamp-pilot", false, "turf1");
+    h.got(p);
+    h.talk(p, "Envoy", "hi");
+    h.talk(p, "Envoy", "1");
+    h.talk(p, "Envoy", "bye");
+    h.go(p, "dock1");
+    h.got(p);
+    let envoy = h.talk(p, "Envoy", "hi");
+    assert!(
+        envoy.iter().any(|l| l.starts_with("2. Friend")),
+        "{envoy:?}"
+    );
+    assert!(!envoy.iter().any(|l| l.contains("[Friend]")), "{envoy:?}");
+}
+
+#[test]
+fn a_failed_read_is_remembered_and_tried_again_on_entering() {
+    let mut h = H::new(&["rpg1", "dock1"], None);
+    persist::with_db(&h.zone, |db| db.execute_batch("DROP TABLE npc_progress"))
+        .expect("persist")
+        .expect("dropped");
+    let p = h.join("lamp-pilot", true, "rpg1");
+    assert_eq!(h.progress(p), vec![], "nothing known to show");
+    h.give(p, 150);
+    assert_eq!(h.level(p), 1);
+    // the table is back, but the failure stands until they enter again
+    persist::with_db(&h.zone, store::init)
+        .expect("persist")
+        .expect("made");
+    h.give(p, 150);
+    assert_eq!(h.level(p), 1);
+    h.go(p, "dock1");
+    assert_eq!(
+        h.progress(p),
+        vec![shown(1, 0, 100, 0, Reason::None, false)]
+    );
+    h.give(p, 150);
+    assert_eq!(h.level(p), 2);
+}
+
+#[test]
+fn a_stored_record_that_does_not_read_is_left_as_it_is() {
+    let dir = zone(&["rpg1"], None);
+    let mut h = H::open(dir);
+    persist::with_db(&h.zone, |db| {
+        db.execute(
+            "INSERT INTO npc_progress VALUES ('lamp-pilot', 'dock.npcs', 'zone', '{\"xp\": -4}')",
+            [],
+        )
+    })
+    .expect("persist")
+    .expect("inserted");
+    let p = h.join("lamp-pilot", true, "rpg1");
+    h.got(p);
+    h.give(p, 150);
+    let prog = h.prog();
+    prog.set_flag(&mut h.zone, p, "dock.npcs", "lamp", true);
+    assert_eq!(h.level(p), 1);
+    assert!(prog.flags(&h.zone, p, "dock.npcs").is_empty());
+    let data: String = persist::with_db(&h.zone, |db| {
+        db.query_row("SELECT data FROM npc_progress", [], |r| r.get(0))
+    })
+    .expect("persist")
+    .expect("the one row");
+    assert_eq!(data, "{\"xp\": -4}");
 }

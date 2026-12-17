@@ -7,7 +7,8 @@
 //!   [`dialogue::pack_id`]. A player's experience and flags belong to that
 //!   pack, at the scope its `feature.toml` names with the top-level key
 //!   `progress`: `"zone"` (the default: one record in the whole zone) or
-//!   `"arena"` (one per arena group, as persist groups arenas). Any other
+//!   `"arena"` (one per arena group: its `General:ScoreGroup`, else its
+//!   base name). Any other
 //!   value is warned about and read as `"zone"`. Standing is always the
 //!   zone's, kept under `<pack id>/<faction>`.
 //! - **Experience.** The NPC engine's `xp` events (a kill's share, already
@@ -148,14 +149,29 @@ struct Track {
     label: Vec<u8>,
 }
 
+/// A player's records, as read when the layer first needed them.
+#[derive(Default)]
+struct Held {
+    /// Their [`store::player_key`].
+    who: String,
+    recs: BTreeMap<Key, Record>,
+    /// Keys whose stored record didn't read: left as they are, never
+    /// written over.
+    unreadable: BTreeSet<Key>,
+    /// Their records couldn't be read: nothing is known of them and nothing
+    /// is written for them until they next enter an arena, when they are
+    /// read again.
+    failed: bool,
+}
+
 /// The layer's state.
 #[derive(Default)]
 struct Rpg {
     arenas: HashMap<ArenaId, Track>,
     curve: Curve,
-    /// Each player's records, by [`store::player_key`], read on first use
-    /// and kept until they leave the zone.
-    players: Mutex<HashMap<String, BTreeMap<Key, Record>>>,
+    /// Each player's records, read on first use and kept until they leave
+    /// the zone.
+    players: Mutex<HashMap<PlayerId, Held>>,
 }
 
 /// The `rpg` module. It needs `persist`.
@@ -185,12 +201,7 @@ impl Module for RpgModule {
             .provide::<dyn Progression>(me, Scope::Global, Arc::new(Layer));
         zone.on::<ArenaAction>(me, Scope::Global, on_arena);
         zone.on::<PlayerAction>(me, Scope::Global, on_player);
-        zone.on::<GlobalConfChanged>(me, Scope::Global, |zone, _| {
-            let curve = Curve::read(zone.cfg.global());
-            if let Some(r) = zone.res.get_mut::<Rpg>() {
-                r.curve = curve;
-            }
-        });
+        zone.on::<GlobalConfChanged>(me, Scope::Global, on_global);
         Ok(())
     }
 
@@ -258,105 +269,153 @@ fn on_arena(zone: &mut Zone, ev: &ArenaAction) {
     }
 }
 
+/// A new curve: every player in an arena with a pack is shown where it
+/// puts them.
+fn on_global(zone: &mut Zone, _ev: &GlobalConfChanged) {
+    let curve = Curve::read(zone.cfg.global());
+    let Some(r) = zone.res.get_mut::<Rpg>() else {
+        return;
+    };
+    if r.curve == curve {
+        return;
+    }
+    r.curve = curve;
+    let players: Vec<PlayerId> = zone
+        .players
+        .iter()
+        .filter(|p| p.arena.is_some())
+        .map(|p| p.id)
+        .collect();
+    for p in players {
+        refresh(zone, p);
+    }
+}
+
 fn on_player(zone: &mut Zone, ev: &PlayerAction) {
     match ev.action {
         Action::EnterArena => {
-            let Some((who, Some(arena))) = person(zone, ev.player) else {
-                return;
-            };
-            let Some(track) = track_in(zone, arena) else {
-                return;
-            };
-            let Some(xp) = with_records(zone, &who, |r| r.get(&track.key).map_or(0, |r| r.xp))
-            else {
-                return;
-            };
-            send(zone, ev.player, &track, xp, 0, Reason::None, false);
+            // a read that failed is tried again
+            if let Some(r) = zone.res.get::<Rpg>() {
+                let mut held = lock(r);
+                if held.get(&ev.player).is_some_and(|h| h.failed) {
+                    held.remove(&ev.player);
+                }
+            }
+            refresh(zone, ev.player);
         }
         Action::Disconnect => {
-            if let (Some(p), Some(r)) = (zone.players.get(ev.player), zone.res.get::<Rpg>()) {
-                let who = store::player_key(&p.name);
-                lock(r).remove(&who);
+            if let Some(r) = zone.res.get::<Rpg>() {
+                lock(r).remove(&ev.player);
             }
         }
         _ => {}
     }
 }
 
-fn lock(r: &Rpg) -> std::sync::MutexGuard<'_, HashMap<String, BTreeMap<Key, Record>>> {
+/// Shows `p` their experience on the track of their arena, with no gain.
+fn refresh(zone: &mut Zone, p: PlayerId) {
+    let Some(track) = zone
+        .players
+        .get(p)
+        .and_then(|x| x.arena)
+        .and_then(|a| track_in(zone, a))
+    else {
+        return;
+    };
+    let xp = with_held(zone, p, |h| {
+        (!h.failed).then(|| h.recs.get(&track.key).map_or(0, |r| r.xp))
+    });
+    if let Some(Some(xp)) = xp {
+        send(zone, p, &track, xp, 0, Reason::None, false);
+    }
+}
+
+fn lock(r: &Rpg) -> std::sync::MutexGuard<'_, HashMap<PlayerId, Held>> {
     r.players
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// A player who keeps progress: their [`store::player_key`] and arena. Not
-/// a fake player or a bot.
-fn person(zone: &Zone, p: PlayerId) -> Option<(String, Option<ArenaId>)> {
-    let pl = zone.players.get(p)?;
-    if pl.kind == ClientKind::Fake || bots::is_bot(zone, p) {
-        return None;
-    }
-    Some((store::player_key(&pl.name), pl.arena))
 }
 
 fn track_in(zone: &Zone, arena: ArenaId) -> Option<Track> {
     zone.res.get::<Rpg>()?.arenas.get(&arena).cloned()
 }
 
-/// Runs `f` on `who`'s records, reading them first if they aren't held.
-/// `None` without the layer, or if they could not be read.
-fn with_records<R>(
-    zone: &Zone,
-    who: &str,
-    f: impl FnOnce(&mut BTreeMap<Key, Record>) -> R,
-) -> Option<R> {
+/// Runs `f` on `p`'s records, reading them first if they aren't held.
+/// `None` without the layer, or for a fake player or a bot, who keep no
+/// progress. A read that fails is warned of once and remembered
+/// ([`Held::failed`]).
+fn with_held<R>(zone: &Zone, p: PlayerId, f: impl FnOnce(&mut Held) -> R) -> Option<R> {
     let r = zone.res.get::<Rpg>()?;
-    let mut held = lock(r);
-    if !held.contains_key(who) {
-        match persist::with_db(zone, |db| store::load(db, who)) {
-            Some(Ok(recs)) => {
-                held.insert(who.to_owned(), recs);
-            }
-            Some(Err(e)) => {
-                tracing::warn!(target: "npc", player = who, "progress not read: {e}");
-                return None;
-            }
-            None => return None,
-        }
+    let pl = zone.players.get(p)?;
+    if pl.kind == ClientKind::Fake || bots::is_bot(zone, p) {
+        return None;
     }
-    held.get_mut(who).map(f)
+    let mut held = lock(r);
+    let h = held.entry(p).or_insert_with(|| {
+        let who = store::player_key(&pl.name);
+        match persist::with_db(zone, |db| store::load(db, &who)) {
+            Some(Ok((recs, unreadable))) => Held {
+                who,
+                recs,
+                unreadable,
+                failed: false,
+            },
+            Some(Err(e)) => {
+                tracing::warn!(target: "npc", player = who, "progress not read, none kept until they enter an arena again: {e}");
+                Held {
+                    who,
+                    failed: true,
+                    ..Held::default()
+                }
+            }
+            None => Held {
+                who,
+                failed: true,
+                ..Held::default()
+            },
+        }
+    });
+    Some(f(h))
 }
 
-/// Changes `who`'s record at `key` by `f`, stores it and returns it as it
-/// was and is. `None`, changing nothing, when it can't be stored: the
-/// record would be longer than [`store::MAX_RECORD`], or the database
-/// refused.
+/// Changes `p`'s record at `key` by `f`, stores it and returns it as it
+/// was and is. `None`, changing nothing, when it can't be stored: their
+/// records weren't read, the stored record didn't read, it would be longer
+/// than [`store::MAX_RECORD`], or the database refused.
 fn change(
     zone: &Zone,
-    who: &str,
+    p: PlayerId,
     key: &Key,
     f: impl FnOnce(&mut Record),
 ) -> Option<(Record, Record)> {
-    with_records(zone, who, |recs| {
-        let old = recs.get(key).cloned().unwrap_or_default();
+    with_held(zone, p, |h| {
+        if h.failed {
+            tracing::debug!(target: "npc", player = h.who, pack = key.pack, "progress not kept: their records weren't read");
+            return None;
+        }
+        if h.unreadable.contains(key) {
+            tracing::warn!(target: "npc", player = h.who, pack = key.pack, scope = key.scope, "progress not kept: the stored record doesn't read");
+            return None;
+        }
+        let old = h.recs.get(key).cloned().unwrap_or_default();
         let mut new = old.clone();
         f(&mut new);
         if new == old {
             return Some((old, new));
         }
         let Some(data) = new.encode() else {
-            tracing::warn!(target: "npc", player = who, pack = key.pack, scope = key.scope, "progress not kept: the record would pass {} bytes", store::MAX_RECORD);
+            tracing::warn!(target: "npc", player = h.who, pack = key.pack, scope = key.scope, "progress not kept: the record would pass {} bytes", store::MAX_RECORD);
             return None;
         };
-        match persist::with_db(zone, |db| store::save(db, who, key, &new, &data)) {
+        match persist::with_db(zone, |db| store::save(db, &h.who, key, &new, &data)) {
             Some(Ok(())) => {}
             Some(Err(e)) => {
-                tracing::warn!(target: "npc", player = who, pack = key.pack, "progress not stored: {e}");
+                tracing::warn!(target: "npc", player = h.who, pack = key.pack, "progress not stored: {e}");
                 return None;
             }
             None => return None,
         }
-        recs.insert(key.clone(), new.clone());
+        h.recs.insert(key.clone(), new.clone());
         Some((old, new))
     })
     .flatten()
@@ -408,14 +467,21 @@ fn reason_of(reason: &str) -> Reason {
 }
 
 /// The record key of `p`'s progress in `pack`: at the scope of the pack
-/// their arena runs, when it is that pack, else the zone's.
-fn key_for(zone: &Zone, arena: Option<ArenaId>, pack: &str) -> Key {
+/// their arena runs, when it is that pack, else the zone's (warned of when
+/// the arena runs another pack).
+fn key_for(zone: &Zone, p: PlayerId, pack: &str) -> Key {
+    let arena = zone.players.get(p).and_then(|x| x.arena);
     match arena.and_then(|a| track_in(zone, a)) {
         Some(t) if t.key.pack == pack => t.key,
-        _ => Key {
-            pack: pack.to_owned(),
-            scope: ZONE.to_owned(),
-        },
+        other => {
+            if let Some(t) = other {
+                tracing::warn!(target: "npc", pid = p.0, pack, arena_pack = t.key.pack, "progress for a pack the arena doesn't run: kept as the zone's");
+            }
+            Key {
+                pack: pack.to_owned(),
+                scope: ZONE.to_owned(),
+            }
+        }
     }
 }
 
@@ -424,16 +490,21 @@ struct Layer;
 
 impl Progression for Layer {
     fn level(&self, zone: &Zone, player: PlayerId) -> i64 {
-        let Some((who, Some(arena))) = person(zone, player) else {
+        // read on every step for every player: once their records are held,
+        // a lookup with no allocation
+        let Some(r) = zone.res.get::<Rpg>() else {
             return 1;
         };
-        let Some(track) = track_in(zone, arena) else {
+        let Some(track) = zone
+            .players
+            .get(player)
+            .and_then(|p| p.arena)
+            .and_then(|a| r.arenas.get(&a))
+        else {
             return 1;
         };
-        let xp = with_records(zone, &who, |r| r.get(&track.key).map_or(0, |r| r.xp)).unwrap_or(0);
-        zone.res
-            .get::<Rpg>()
-            .map_or(1, |r| i64::from(r.curve.level(xp)))
+        with_held(zone, player, |h| h.recs.get(&track.key).map_or(0, |r| r.xp))
+            .map_or(1, |xp| i64::from(r.curve.level(xp)))
     }
 
     fn give_xp(&self, zone: &mut Zone, player: PlayerId, amount: i64, reason: &str) {
@@ -443,22 +514,29 @@ impl Progression for Layer {
         if gain == 0 {
             return;
         }
-        let Some((who, Some(arena))) = person(zone, player) else {
+        let Some(track) = zone
+            .players
+            .get(player)
+            .and_then(|p| p.arena)
+            .and_then(|a| track_in(zone, a))
+        else {
             return;
         };
-        let Some(track) = track_in(zone, arena) else {
-            return;
-        };
-        let Some((old, new)) = change(zone, &who, &track.key, |r| {
+        let Some((old, new)) = change(zone, player, &track.key, |r| {
             r.xp = r.xp.saturating_add(gain).min(store::MAX_XP);
         }) else {
             return;
         };
+        // what was added, which is less at the most experience
+        let gained = new.xp - old.xp;
+        if gained == 0 {
+            return;
+        }
         let c = curve(zone);
         let (was, now) = (c.level(old.xp), c.level(new.xp));
-        tracing::info!(target: "npc", pid = player.0, pack = track.key.pack, gain, reason, xp = new.xp, level = now, "experience");
+        tracing::info!(target: "npc", pid = player.0, pack = track.key.pack, gained, reason, xp = new.xp, level = now, "experience");
         let up = now > was;
-        let by_hud = send(zone, player, &track, new.xp, gain, reason_of(reason), up);
+        let by_hud = send(zone, player, &track, new.xp, gained, reason_of(reason), up);
         if up && !by_hud {
             chat::message(
                 zone,
@@ -469,21 +547,15 @@ impl Progression for Layer {
     }
 
     fn flags(&self, zone: &Zone, player: PlayerId, pack: &str) -> BTreeSet<String> {
-        let Some((who, arena)) = person(zone, player) else {
-            return BTreeSet::new();
-        };
-        let key = key_for(zone, arena, pack);
-        with_records(zone, &who, |r| r.get(&key).map(|r| r.flags.clone()))
+        let key = key_for(zone, player, pack);
+        with_held(zone, player, |h| h.recs.get(&key).map(|r| r.flags.clone()))
             .flatten()
             .unwrap_or_default()
     }
 
     fn set_flag(&self, zone: &mut Zone, player: PlayerId, pack: &str, flag: &str, on: bool) {
-        let Some((who, arena)) = person(zone, player) else {
-            return;
-        };
-        let key = key_for(zone, arena, pack);
-        change(zone, &who, &key, |r| {
+        let key = key_for(zone, player, pack);
+        change(zone, player, &key, |r| {
             if on {
                 r.flags.insert(flag.to_owned());
             } else {
@@ -493,11 +565,9 @@ impl Progression for Layer {
     }
 
     fn standing(&self, zone: &Zone, player: PlayerId) -> Option<BTreeMap<String, i64>> {
-        let Some((who, _)) = person(zone, player) else {
-            return Some(BTreeMap::new());
-        };
-        let all = with_records(zone, &who, |recs| {
-            recs.iter()
+        let all = with_held(zone, player, |h| {
+            h.recs
+                .iter()
                 .filter(|(k, _)| k.scope == ZONE)
                 .flat_map(|(k, r)| {
                     r.standing
@@ -517,14 +587,11 @@ impl Progression for Layer {
         faction: &str,
         amount: i64,
     ) -> bool {
-        let Some((who, _)) = person(zone, player) else {
-            return true;
-        };
         let key = Key {
             pack: pack.to_owned(),
             scope: ZONE.to_owned(),
         };
-        change(zone, &who, &key, |r| {
+        change(zone, player, &key, |r| {
             let s = r.standing.entry(faction.to_owned()).or_insert(0);
             *s = s.saturating_add(amount).clamp(-1000, 1000);
         });
