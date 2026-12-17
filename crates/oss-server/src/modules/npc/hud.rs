@@ -609,9 +609,9 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
         "skill" => {
             // a skill its phase lists as `background` runs as one until it
             // ends, in a later phase too; where a skill's runs cannot be
-            // told apart (its phase lists it as both, a later phase runs
-            // it too, or it is the hard enrage's skill) its telegraphs are
-            // kept rather than wrongly cancelled
+            // told apart (a phase lists it as both, or it runs in a phase's
+            // background and also as another's skill or the hard enrage's)
+            // its telegraphs are kept rather than wrongly cancelled
             let Some(v) = st.hud.views.get_mut(&n) else {
                 return;
             };

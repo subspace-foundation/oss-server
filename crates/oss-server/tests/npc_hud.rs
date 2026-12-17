@@ -251,8 +251,9 @@ steps = [
 ]
 "#;
 
-/// A sweeper: a sweep, three circles a second apart, runs in the background
-/// of its first phase and as its second's skill, every half second.
+/// A sweeper: a sweep, three circles a second apart over 5 seconds, runs in
+/// the background of its first phase and as its second's skill, which can
+/// start again half a second after the last start, beside the first.
 const SWEEPER: &str = r#"format = 1
 id = "sweeper"
 name = "Sweeper"
