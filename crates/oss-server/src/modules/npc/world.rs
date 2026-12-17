@@ -335,6 +335,26 @@ fn standard(files: &BTreeMap<String, String>) -> Vec<Setting> {
     out
 }
 
+fn spawners_retry(values: &BTreeMap<String, Value>) -> bool {
+    !values.iter().any(|(key, value)| {
+        key.eq_ignore_ascii_case("RespawnScale") && oss_npc::engine::ppm(value) == 0
+    })
+}
+
+#[test]
+fn spawners_retry_uses_engine_ppm() {
+    for (value, retry) in [
+        (Value::Int(0), false),
+        (Value::Float(0.0), false),
+        (Value::Str("0".into()), false),
+        (Value::Float(0.0000001), false),
+        (Value::Float(0.000001), true),
+    ] {
+        let values = BTreeMap::from([("RespawnScale".into(), value)]);
+        assert_eq!(spawners_retry(&values), retry, "{values:?}");
+    }
+}
+
 /// A settings value as the engine takes it.
 fn npc_value(v: &oss_sandbox::Value) -> Value {
     use oss_sandbox::Value as S;
@@ -422,10 +442,7 @@ pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
         bricks: encounter::ArenaBricks::new(arena),
         tried: BTreeSet::new(),
         pending: 0,
-        spawners_retry: !ps.values.iter().any(|(k, v)| {
-            k.eq_ignore_ascii_case("RespawnScale")
-                && matches!(v, Value::Int(0)) | matches!(v, Value::Float(f) if *f == 0.0)
-        }),
+        spawners_retry: spawners_retry(&ps.values),
         world,
         packs,
         fakes: BTreeMap::new(),
