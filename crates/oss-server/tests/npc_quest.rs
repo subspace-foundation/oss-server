@@ -1,0 +1,1470 @@
+//! The quest host (`oss_server::modules::npc::quest`), through a zone: quests
+//! started from dialogue, progress as `HUD_QUEST` and as messages to a
+//! classic client, what lasts by name (and what doesn't: world flags), the
+//! triggers and actions it carries, the order of a death's triggers, and
+//! what an arena with no running quest is fed. Every name, pack and map here
+//! is invented for the test.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use oss_npc::engine::KillMode;
+use oss_npc::quest::Trigger;
+use oss_proto::Packet;
+use oss_proto::c2s::{self, GoArena, Login};
+use oss_proto::common::chat_type;
+use oss_proto::ext::{self, Capabilities, Caps, Frame, Message as ExtMessage, PackEntry, Via};
+use oss_proto::position::C2SPosition;
+use oss_proto::s2c::{self, ChatBody, S2CChat};
+use oss_proto::wire::FixedStr;
+
+use oss_server::arena::ArenaId;
+use oss_server::lua::hud::{self, Message, Quest};
+use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::core as core_mod;
+use oss_server::modules::npc::quest;
+use oss_server::modules::{npc, pack_archive, persist};
+use oss_server::net::Loopback;
+use oss_server::player::{ClientKind, PlayerId};
+use oss_server::runtime::ServerBuilder;
+use oss_server::time::Ticks;
+use oss_server::zone::Zone;
+
+const HUD_PACK: &str = "example.quest-hud";
+
+static HUD_ARCHIVE: LazyLock<Vec<u8>> =
+    LazyLock::new(|| pack_archive::build_archive(HUD_PACK, "1.0.0", "game_hud = \"0.3.0\"", &[]));
+
+/// The zone's default group, as shipped.
+const SHIPPED_DEFAULT_GROUP: &[u8] = include_bytes!("../../../zone/conf/groupdef.dir/default");
+
+const SKIFF: &str = r#"format = 1
+id = "skiff"
+name = "Skiff"
+attitude = "neutral"
+[stats]
+hp = 100
+ship = 3
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+"#;
+
+const BARGE: &str = r#"format = 1
+id = "barge"
+name = "Barge"
+attitude = "neutral"
+[stats]
+hp = 100
+ship = 4
+speed = 200
+[behaviour]
+initial = "p"
+states = [ { id = "p", kind = "patrol", path = "lane", loop = "pingpong" } ]
+"#;
+
+const WARDEN: &str = r#"format = 1
+id = "warden"
+name = "Warden"
+attitude = "friendly"
+[stats]
+hp = 500
+ship = 2
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+[dialogue]
+start = "s"
+[[dialogue.node]]
+id = "s"
+text = "The harbour needs hands."
+options = [
+  { text = "Sweep the skiffs.", do = "start_quest", arg = "skiffs", go = "s" },
+  { text = "Raise the tide.", do = "start_quest", arg = "tide", go = "s" },
+  { text = "Light the lantern.", do = "start_quest", arg = "lantern", go = "s" },
+  { text = "Claim the bounty.", do = "start_quest", arg = "bounty", go = "s" },
+  { text = "Report.", go = "t" },
+  { text = "Try the sweep again.", if = "quest:skiffs = failed", else_text = "(locked)", go = "s" },
+]
+[[dialogue.node]]
+id = "t"
+text = "At ease."
+options = [ { text = "Dismissed.", go = "s" } ]
+"#;
+
+const BOSUN: &str = r#"format = 1
+id = "bosun"
+name = "Bosun"
+attitude = "friendly"
+[stats]
+hp = 500
+ship = 2
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+[dialogue]
+start = "s"
+[[dialogue.node]]
+id = "s"
+text = "Orders?"
+options = [
+  { text = "Duel a foe.", do = "start_quest", arg = "duel", go = "s" },
+  { text = "Drill.", do = "start_quest", arg = "drill", go = "s" },
+  { text = "Take the sloop.", do = "start_quest", arg = "sloop", go = "s" },
+  { text = "Muster the crew.", do = "start_quest", arg = "muster", go = "s" },
+  { text = "Sweep news.", if = "quest:skiffs = active", else_text = "(locked)", go = "s" },
+]
+"#;
+
+const KEEPER: &str = r#"format = 1
+id = "keeper"
+name = "Keeper"
+attitude = "friendly"
+[stats]
+hp = 500
+ship = 2
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+[dialogue]
+start = "s"
+[[dialogue.node]]
+id = "s"
+text = "The lamp is lit."
+options = [ { text = "Watch the ferry.", do = "start_quest", arg = "ferry", go = "s" } ]
+"#;
+
+const HARBOUR_PLACES: &str = r#"[rect]
+tower = { x = 8800, y = 8000, w = 200, h = 200 }
+[point]
+moor = [8300, 8300]
+"#;
+
+const LIGHTHOUSE_PLACES: &str = r#"[rect]
+pier_box = { x = 8560, y = 8560, w = 80, h = 80 }
+[point]
+pier = [8600, 8600]
+[path]
+lane = [[8100, 8600], [8600, 8600]]
+"#;
+
+/// Two kills, then a cooldown of an hour; every skiff's death without a
+/// player's kill counts toward an optional goal of five.
+const SKIFFS: &str = r#"format = 1
+id = "skiffs"
+name = "Skiff Sweep"
+repeat = "always"
+cooldown_s = 3600
+start = { on = "signal", name = "sweep" }
+[[stage]]
+id = "hunt"
+text = "Sink two skiffs."
+goals = [
+  { id = "sink", on = "kill", npc = "skiff", count = 2, text = "Skiffs sunk" },
+  { id = "lost", on = "npc_death", npc = "skiff", count = 5, optional = true, text = "Skiffs lost" },
+]
+"#;
+
+/// Sets a world flag for 30 seconds.
+const TIDE: &str = r#"format = 1
+id = "tide"
+name = "High Tide"
+repeat = "always"
+start = { on = "signal", name = "tide" }
+[[stage]]
+id = "rise"
+on_enter = [ { do = "world_flag", flag = "high_tide", for = 30 }, { do = "complete" } ]
+"#;
+
+/// Starts only while the flag is set.
+const LANTERN: &str = r#"format = 1
+id = "lantern"
+name = "Lantern Watch"
+repeat = "always"
+requires = "world:high_tide"
+start = { on = "signal", name = "lantern" }
+[[stage]]
+id = "lit"
+on_enter = [ { do = "complete" } ]
+"#;
+
+/// Once only.
+const BOUNTY: &str = r#"format = 1
+id = "bounty"
+name = "Skiff Bounty"
+start = { on = "signal", name = "bounty" }
+[[stage]]
+id = "hunt"
+text = "Sink a skiff."
+goals = [ { id = "sink", on = "kill", npc = "skiff", text = "Skiff sunk" } ]
+"#;
+
+/// A foe of its own: kills and deaths of it counted apart.
+const DUEL: &str = r#"format = 1
+id = "duel"
+name = "Harbour Duel"
+repeat = "always"
+start = { on = "signal", name = "duel" }
+[[stage]]
+id = "fight"
+text = "Face the foe."
+on_enter = [ { do = "spawn", npc = "skiff", at = "moor", ref = "foe" } ]
+rules = [ { on = "npc_death", npc = "@foe", do = [ { do = "message", text = "The foe went down." } ] } ]
+goals = [
+  { id = "won", on = "kill", npc = "@foe", count = 2, text = "Foe sunk" },
+  { id = "lost", on = "npc_death", npc = "@foe", count = 2, optional = true, text = "Foe lost" },
+]
+"#;
+
+/// Done by dying.
+const DRILL: &str = r#"format = 1
+id = "drill"
+name = "Fire Drill"
+repeat = "always"
+start = { on = "signal", name = "drill" }
+[[stage]]
+id = "down"
+text = "Go down with the ship."
+goals = [ { id = "down", on = "death", text = "Gone down" } ]
+"#;
+
+/// Starts for a living player entering the tower.
+const PATROL: &str = r#"format = 1
+id = "patrol"
+name = "Tower Watch"
+repeat = "always"
+start = { on = "enter", region = "tower" }
+[[stage]]
+id = "watch"
+text = "Keep watch."
+goals = [ { id = "n", on = "kill", npc = "skiff", count = 99 } ]
+"#;
+
+/// Only in ship 3.
+const SLOOP: &str = r#"format = 1
+id = "sloop"
+name = "Sloop Run"
+repeat = "always"
+requires = "ship = 3"
+start = { on = "signal", name = "sloop" }
+[[stage]]
+id = "go"
+on_enter = [ { do = "complete" } ]
+"#;
+
+/// Starts on a change to ship 4, and spawns three skiffs.
+const RALLY: &str = r#"format = 1
+id = "rally"
+name = "Rally"
+repeat = "always"
+start = { on = "ship_change", ship = 4 }
+[[stage]]
+id = "rally"
+on_enter = [ { do = "spawn_group", npc = "skiff", at = "moor", size = 3 } ]
+goals = [ { id = "n", on = "kill", npc = "skiff", count = 99 } ]
+"#;
+
+/// The host's actions, a `talk` and a `choice`, under a time limit.
+const MUSTER: &str = r#"format = 1
+id = "muster"
+name = "Muster"
+repeat = "always"
+time_limit = 65
+start = { on = "signal", name = "muster" }
+[[stage]]
+id = "gather"
+text = "Muster at the moor."
+on_enter = [
+  { do = "spawn", npc = "skiff", at = "moor", ref = "mate" },
+  { do = "spawn_group", npc = "skiff", at = [8300, 8360], size = 2 },
+  { do = "banner", text = "All hands!" },
+  { do = "message", text = "Crew, assemble." },
+]
+goals = [ { id = "hail", on = "talk", npc = "warden", node = "t", text = "Report to the warden" } ]
+next = "dismiss"
+[[stage]]
+id = "dismiss"
+text = "Dismiss the crew."
+on_enter = [ { do = "bark", npc = "@mate", text = "Aye aye!" }, { do = "despawn", npc = "@mate" } ]
+goals = [ { id = "ok", on = "choice", npc = "warden", node = "t", option = 0, text = "Dismiss them" } ]
+"#;
+
+/// An NPC reaching a named point, then a point given as pixels.
+const FERRY: &str = r#"format = 1
+id = "ferry"
+name = "Ferry Run"
+repeat = "always"
+start = { on = "signal", name = "ferry" }
+[[stage]]
+id = "out"
+text = "Watch the barge reach the pier."
+goals = [ { id = "pier", on = "npc_arrive", npc = "barge", at = "pier", text = "At the pier" } ]
+next = "back"
+[[stage]]
+id = "back"
+text = "Watch it come back."
+goals = [ { id = "home", on = "npc_arrive", npc = "barge", at = [8100, 8600], text = "Back home" } ]
+"#;
+
+/// An event whose area is picked, named `@dock`.
+const WATCH: &str = r#"format = 1
+id = "watch"
+name = "Pier Watch"
+kind = "event"
+start = { on = "schedule", every_s = 60, pick_region = ["pier_box"], ref = "dock" }
+[[stage]]
+id = "wait"
+text = "The barge must reach the pier."
+goals = [ { id = "in", on = "npc_arrive", npc = "barge", at = "@dock", text = "Barge in" } ]
+"#;
+
+const SPAWNS: &str = "Spawn1 = warden 8100 8100\nSpawn2 = bosun 8150 8100\nSpawn3 = skiff 8400 8400\n\
+Spawn4 = skiff 8450 8400\nSpawn5 = skiff 8500 8400\nSpawn6 = skiff 8550 8400\nSpawn7 = skiff 8600 8400\n";
+const NEAR: (i16, i16) = (8120, 8110);
+const TOWER: (i16, i16) = (8900, 8100);
+/// The quest host's wall clock when a test's zone first opens, in seconds
+/// since the epoch: the engines' clock reads it, never the real time.
+const WALL: i64 = 1_900_000_000;
+const COOLING: &str = "Skiff Sweep: not started: it is cooling down.";
+const NO_LANTERN: &str = "Lantern Watch: not started: you don't meet its requirements.";
+
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+fn sha256(data: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    sha2::Sha256::digest(data).into()
+}
+
+/// A zone whose arena `harbour` (and its numbered copies) runs
+/// `packs/harbour.npcs`, `cove` runs it with no spawn lines and no boss
+/// reserve, `reef` with no spawn lines and the default reserve, and
+/// `lighthouse` runs `packs/lighthouse.npcs`. `npc` goes into the global
+/// `[Npc]` section.
+fn zone(npc: &str) -> TempDir {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let n = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+    let dir =
+        std::env::temp_dir().join(format!("oss-npc-quest-{}-{nanos}-{n}", std::process::id()));
+    std::fs::create_dir(&dir).expect("a directory of this name already exists");
+    let owned = TempDir(dir);
+    let global = format!(
+        "[Chat]\nMessageReliable = 1\nFloodLimit = 0\n[Packs]\nOptional = {HUD_PACK} 1.0.0\n[Npc]\n{npc}\n"
+    );
+    let harbour =
+        format!("[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/harbour.npcs\n{SPAWNS}");
+    let cove = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/harbour.npcs\nBossReserve = 0\n";
+    let reef = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/harbour.npcs\n";
+    let lighthouse = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/lighthouse.npcs\n\
+        Spawn1 = keeper 8100 8100\nSpawn2 = barge 8100 8600\n";
+    let h = "packs/harbour.npcs/server";
+    let l = "packs/lighthouse.npcs/server";
+    let files: Vec<(String, Vec<u8>)> = vec![
+        ("conf/global.conf".into(), global.into_bytes()),
+        (
+            "conf/passwd.conf".into(),
+            b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n".to_vec(),
+        ),
+        (
+            "conf/groupdef.conf".into(),
+            b"[default]\n#include groupdef.dir/default\n".to_vec(),
+        ),
+        (
+            "conf/groupdef.dir/default".into(),
+            SHIPPED_DEFAULT_GROUP.to_vec(),
+        ),
+        (
+            "maps/quest.lvl".into(),
+            oss_formats::Level::default().to_bytes(),
+        ),
+        (format!("packs/{HUD_PACK}-1.0.0.zip"), HUD_ARCHIVE.clone()),
+        ("arenas/harbour/arena.conf".into(), harbour.into_bytes()),
+        ("arenas/cove/arena.conf".into(), cove.into()),
+        ("arenas/reef/arena.conf".into(), reef.into()),
+        ("arenas/lighthouse/arena.conf".into(), lighthouse.into()),
+        (format!("{h}/npcs/skiff.npc.toml"), SKIFF.into()),
+        (format!("{h}/npcs/warden.npc.toml"), WARDEN.into()),
+        (format!("{h}/npcs/bosun.npc.toml"), BOSUN.into()),
+        (format!("{h}/places.toml"), HARBOUR_PLACES.into()),
+        (format!("{h}/quests/skiffs.quest.toml"), SKIFFS.into()),
+        (format!("{h}/quests/tide.quest.toml"), TIDE.into()),
+        (format!("{h}/quests/lantern.quest.toml"), LANTERN.into()),
+        (format!("{h}/quests/bounty.quest.toml"), BOUNTY.into()),
+        (format!("{h}/quests/duel.quest.toml"), DUEL.into()),
+        (format!("{h}/quests/drill.quest.toml"), DRILL.into()),
+        (format!("{h}/quests/patrol.quest.toml"), PATROL.into()),
+        (format!("{h}/quests/sloop.quest.toml"), SLOOP.into()),
+        (format!("{h}/quests/rally.quest.toml"), RALLY.into()),
+        (format!("{h}/quests/muster.quest.toml"), MUSTER.into()),
+        (format!("{l}/npcs/keeper.npc.toml"), KEEPER.into()),
+        (format!("{l}/npcs/barge.npc.toml"), BARGE.into()),
+        (format!("{l}/places.toml"), LIGHTHOUSE_PLACES.into()),
+        (format!("{l}/quests/ferry.quest.toml"), FERRY.into()),
+        (format!("{l}/quests/watch.quest.toml"), WATCH.into()),
+    ];
+    for (path, data) in files {
+        let p = owned.0.join(path);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, data).expect("write");
+    }
+    owned
+}
+
+fn modules() -> Vec<&'static str> {
+    let mut m: Vec<&str> = DEFAULT_MODULES.to_vec();
+    m.extend([
+        "extension",
+        "lua",
+        "items",
+        "shipvisual",
+        "fake",
+        "npc",
+        "rpg",
+    ]);
+    m
+}
+
+struct H {
+    zone: Zone,
+    lo: Loopback,
+    t: u64,
+    dir: TempDir,
+    /// The wall clock this zone opened at.
+    wall: i64,
+}
+
+/// What a player was sent that the tests look at.
+#[derive(Debug, Clone, PartialEq)]
+enum Got {
+    Chat(String),
+    Private(String),
+    Quest(Option<Quest>),
+    Banner(Vec<u8>),
+}
+
+impl H {
+    fn new() -> Self {
+        Self::open(zone(""))
+    }
+
+    fn open(dir: TempDir) -> Self {
+        Self::open_at(dir, WALL)
+    }
+
+    /// Opens the zone in `dir` with the host's wall clock at `wall`.
+    fn open_at(dir: TempDir, wall: i64) -> Self {
+        let mut zone = ServerBuilder::new(&dir.0)
+            .modules(modules())
+            .build_zone()
+            .expect("zone");
+        zone.res.insert(quest::WallClock(wall));
+        let mut h = Self {
+            zone,
+            lo: Loopback::default(),
+            t: 0,
+            dir,
+            wall,
+        };
+        h.tick(2);
+        h
+    }
+
+    /// Stops the zone and opens it again, its wall clock as far on as the
+    /// zone ran.
+    fn restart(self) -> Self {
+        let H {
+            zone, dir, wall, t, ..
+        } = self;
+        drop(zone);
+        let ran = i64::try_from(t / 100).expect("seconds");
+        Self::open_at(dir, wall + ran)
+    }
+
+    fn tick(&mut self, n: u64) {
+        for _ in 0..n {
+            self.t += 1;
+            self.zone.set_now(Ticks(self.t));
+            oss_server::timers::run_due(&mut self.zone);
+            self.lo.collect(&mut self.zone);
+        }
+    }
+
+    fn send(&mut self, p: PlayerId, data: &[u8]) {
+        self.zone.handle_packet(p, data);
+        self.lo.collect(&mut self.zone);
+    }
+
+    /// Logs in (with the HUD pack when `window`) and enters `arena`.
+    fn join(&mut self, name: &str, window: bool, arena: &str) -> PlayerId {
+        let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
+        let mut buf = Vec::new();
+        Login {
+            kind: c2s::kind::LOGIN,
+            flags: 0,
+            name: FixedStr::new(name.as_bytes()),
+            password: FixedStr::new(b"x"),
+            machine_id: 1,
+            connect_type: 4,
+            timezone_bias: 0,
+            unknown1: 0,
+            client_version: 134,
+            field444: 444,
+            bound_ip: 0,
+            permission_id: 1,
+            server_ip: 0,
+            bound_port: 0,
+            redirect_id: 0,
+            using_proxy: 0,
+            unused: 0,
+            cont_id: None,
+        }
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(10);
+        if window {
+            let f = Frame::control(ExtMessage::Caps(Caps {
+                ext_protocol: 1,
+                api_version: 1,
+                caps: Capabilities::default(),
+                packs: vec![PackEntry {
+                    id: HUD_PACK.into(),
+                    version: [1, 0, 0],
+                    sha256: sha256(&HUD_ARCHIVE),
+                }],
+            }));
+            self.send(p, &f.encode(Via::DATAGRAM).expect("encode"));
+            self.tick(2);
+        }
+        self.go(p, arena);
+        p
+    }
+
+    /// Sends `p` to `arena` in a ship, near the warden.
+    fn go(&mut self, p: PlayerId, arena: &str) {
+        let mut buf = Vec::new();
+        GoArena {
+            ship: 0,
+            x_res: 1024,
+            y_res: 768,
+            arena_type: -3,
+            arena: FixedStr::new(arena.as_bytes()),
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(20);
+        let a = self.arena_of(p);
+        assert!(npc::has_world(&self.zone, a), "{arena} has a world");
+        self.at(p, NEAR);
+    }
+
+    /// `p` reports a position.
+    fn at(&mut self, p: PlayerId, (x, y): (i16, i16)) {
+        let mut buf = Vec::new();
+        C2SPosition {
+            x,
+            y,
+            time: self.t as u32,
+            energy: 1000,
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(5);
+    }
+
+    /// `p` asks for ship `ship` (0 to 7).
+    fn ship(&mut self, p: PlayerId, ship: u8) {
+        let mut buf = Vec::new();
+        c2s::SetShip { ship }.encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(5);
+    }
+
+    fn arena_of(&self, p: PlayerId) -> ArenaId {
+        self.zone
+            .players
+            .get(p)
+            .and_then(|x| x.arena)
+            .expect("in an arena")
+    }
+
+    fn status(&self, p: PlayerId) -> quest::Status {
+        quest::status(&self.zone, self.arena_of(p)).expect("the arena runs quests")
+    }
+
+    /// The living NPCs of `id` in `p`'s arena, by number.
+    fn npcs(&self, p: PlayerId, id: &str) -> Vec<usize> {
+        let a = self.arena_of(p);
+        npc::with(&self.zone, |n| {
+            n.arenas.get(&a).map(|st| {
+                st.world
+                    .summary()
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|x| x["alive"].as_bool() == Some(true) && x["id"] == id)
+                    .filter_map(|x| x["npc"].as_u64())
+                    .map(|n| n as usize)
+                    .collect()
+            })
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// The NPCs the quests spawned in `p`'s arena, by number.
+    fn spawned(&self, p: PlayerId) -> Vec<usize> {
+        let a = self.arena_of(p);
+        npc::with(&self.zone, |n| {
+            n.arenas
+                .get(&a)
+                .map(|st| st.quest_spawns.keys().copied().collect())
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// NPC `n` of `p`'s arena dies: a deadly hit from player `by`, or with
+    /// no killer.
+    fn sink(&mut self, p: PlayerId, n: usize, by: Option<PlayerId>) {
+        let a = self.arena_of(p);
+        npc::with(&self.zone, |w| {
+            let world = &mut w.arenas.get_mut(&a).expect("a world").world;
+            match by {
+                Some(k) => world.hit(n, i64::from(k.0), None, "bullet", 1000),
+                None => world.kill(n, None, KillMode::NoRewards),
+            }
+        })
+        .expect("loaded");
+        self.tick(5);
+        assert!(!self.npcs(p, "skiff").contains(&n), "skiff #{n} died");
+    }
+
+    /// NPC `n` of `p`'s arena takes `damage` from player `by`.
+    fn hit(&mut self, p: PlayerId, n: usize, by: PlayerId, damage: i64) {
+        let a = self.arena_of(p);
+        npc::with(&self.zone, |w| {
+            let world = &mut w.arenas.get_mut(&a).expect("a world").world;
+            world.hit(n, i64::from(by.0), None, "bullet", damage)
+        })
+        .expect("loaded");
+        self.tick(5);
+    }
+
+    /// `p` is killed by NPC `name`.
+    fn die(&mut self, p: PlayerId, name: &str) {
+        let killer = self.body(p, name);
+        let mut buf = Vec::new();
+        c2s::Death {
+            killer: killer.0 as i16,
+            bounty: 0,
+        }
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(10);
+    }
+
+    /// The zone's spawn queue's length.
+    fn queued(&self) -> usize {
+        npc::with(&self.zone, |n| n.queue.len()).expect("loaded")
+    }
+
+    /// `p` alone kills the first living skiff the quests didn't spawn.
+    fn kill_skiff(&mut self, p: PlayerId) {
+        let spawned = self.spawned(p);
+        let n = self
+            .npcs(p, "skiff")
+            .into_iter()
+            .find(|n| !spawned.contains(n))
+            .expect("a skiff");
+        self.sink(p, n, Some(p));
+    }
+
+    /// The body of NPC `name` in `p`'s arena.
+    fn body(&self, p: PlayerId, name: &str) -> PlayerId {
+        let a = self.arena_of(p);
+        self.zone
+            .players
+            .iter()
+            .find(|x| x.kind == ClientKind::Fake && x.name == name && x.arena == Some(a))
+            .map(|x| x.id)
+            .expect("the NPC's body")
+    }
+
+    /// `p` says `said` to NPC `name` in a private message.
+    fn talk(&mut self, p: PlayerId, name: &str, said: &str) {
+        let to = self.body(p, name);
+        let mut buf = Vec::new();
+        c2s::C2SChat(ChatBody {
+            kind: chat_type::PRIVATE,
+            sound: 0,
+            pid: to.0 as i16,
+            text: said.as_bytes().to_vec(),
+        })
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(25);
+    }
+
+    /// `p` picks NPC `name`'s option `n` (from 1).
+    fn pick(&mut self, p: PlayerId, name: &str, n: usize) {
+        self.talk(p, name, "hi");
+        self.talk(p, name, &n.to_string());
+        self.talk(p, name, "bye");
+    }
+
+    /// `p` types `?quest`.
+    fn quest_cmd(&mut self, p: PlayerId) -> Vec<String> {
+        self.got(p);
+        let mut buf = Vec::new();
+        c2s::C2SChat(ChatBody {
+            kind: chat_type::PUBLIC,
+            sound: 0,
+            pid: -1,
+            text: b"?quest".to_vec(),
+        })
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(2);
+        self.chats(p)
+    }
+
+    /// `pid` is dealt a start of `quest` in `arena`, as dialogue deals one.
+    fn start(&mut self, arena: ArenaId, p: PlayerId, quest: &str) {
+        let pid = i64::from(p.0);
+        let quest = quest.to_owned();
+        quest::fire(&mut self.zone, arena, Trigger::StartQuest { pid, quest });
+        self.tick(2);
+    }
+
+    fn got(&mut self, p: PlayerId) -> Vec<Got> {
+        self.lo
+            .take(p)
+            .into_iter()
+            .filter_map(|(d, _)| match d.first() {
+                Some(&s2c::kind::CHAT) => {
+                    let c = S2CChat::decode(&d).expect("chat").0;
+                    let text = String::from_utf8_lossy(&c.text).into_owned();
+                    Some(if c.kind == chat_type::PRIVATE {
+                        Got::Private(text)
+                    } else {
+                        Got::Chat(text)
+                    })
+                }
+                Some(&ext::TYPE) => match Frame::decode(&d, Via::DATAGRAM).ok()?.message {
+                    ExtMessage::Data(b) => match hud::decode(&b) {
+                        Ok(Message::Quest(q)) => Some(Got::Quest(q)),
+                        Ok(Message::Banner { text, .. }) => Some(Got::Banner(text)),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn chats(&mut self, p: PlayerId) -> Vec<String> {
+        self.got(p)
+            .into_iter()
+            .filter_map(|g| match g {
+                Got::Chat(t) => Some(t),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn privates(&mut self, p: PlayerId) -> Vec<String> {
+        self.got(p)
+            .into_iter()
+            .filter_map(|g| match g {
+                Got::Private(t) => Some(t),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn trackers(&mut self, p: PlayerId) -> Vec<Option<Quest>> {
+        self.got(p)
+            .into_iter()
+            .filter_map(|g| match g {
+                Got::Quest(q) => Some(q),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The quest states stored, as `(player, data)`.
+    fn stored(&self) -> Vec<(String, String)> {
+        persist::with_db(&self.zone, |db| {
+            let mut q = db
+                .prepare("SELECT player, data FROM npc_quest_state ORDER BY player")
+                .expect("the table");
+            q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .expect("read")
+                .map(|r| r.expect("a row"))
+                .collect()
+        })
+        .expect("persist")
+    }
+
+    /// Writes `data` over every stored quest state.
+    fn overwrite(&self, data: &str) {
+        persist::with_db(&self.zone, |db| {
+            db.execute("UPDATE npc_quest_state SET data = ?1", [data])
+                .expect("written")
+        })
+        .expect("persist");
+    }
+}
+
+fn has(lines: &[String], line: &str) -> bool {
+    lines.iter().any(|l| l == line)
+}
+
+fn count(lines: &[String], line: &str) -> usize {
+    lines.iter().filter(|l| *l == line).count()
+}
+
+#[test]
+fn a_quest_starts_from_dialogue_and_question_mark_quest_lists_it() {
+    let mut h = H::new();
+    let p = h.join("deck-hand", false, "harbour");
+    assert_eq!(h.status(p).running, 0);
+    // the shipped default group has ?quest
+    assert_eq!(h.quest_cmd(p), vec!["You have no quest running."]);
+    h.pick(p, "Warden", 1);
+    assert_eq!(h.status(p).running, 1, "the engine runs it");
+    assert_eq!(h.quest_cmd(p), vec!["Skiff Sweep: Sink two skiffs."]);
+}
+
+#[test]
+fn a_kill_goal_shows_on_the_hud_and_in_messages_and_completes() {
+    let mut h = H::new();
+    let w = h.join("lamp-wright", true, "harbour");
+    let c = h.join("net-mender", false, "harbour");
+    h.pick(w, "Warden", 1);
+    h.tick(15);
+    let shown = h.trackers(w);
+    let first = shown.last().cloned().flatten().expect("a tracker");
+    assert_eq!(first.name, b"Skiff Sweep".to_vec());
+    assert_eq!(first.stage, b"Sink two skiffs.".to_vec());
+    assert_eq!(first.goals[0].count, Some((0, 2)));
+    assert_eq!(first.goals[0].text, Some(b"Skiffs sunk".to_vec()));
+    h.kill_skiff(w);
+    h.tick(15);
+    let after = h.trackers(w);
+    let q = after.last().cloned().flatten().expect("an updated tracker");
+    assert_eq!(q.goals[0].count, Some((1, 2)));
+    assert!(!q.goals[0].done);
+    h.kill_skiff(w);
+    h.tick(15);
+    assert_eq!(h.trackers(w).last(), Some(&None), "cleared at the end");
+    assert_eq!(h.status(w).running, 0);
+    // the classic client is told in messages
+    h.got(c);
+    h.pick(c, "Warden", 1);
+    let started = h.chats(c);
+    assert!(has(&started, "Skiff Sweep: started."), "{started:?}");
+    assert!(has(&started, "Skiff Sweep: Sink two skiffs."));
+    h.kill_skiff(c);
+    assert!(has(&h.chats(c), "Skiff Sweep: Skiffs sunk: 1/2."));
+    h.kill_skiff(c);
+    let end = h.chats(c);
+    assert!(has(&end, "Skiff Sweep: Skiffs sunk: done."), "{end:?}");
+    assert!(has(&end, "Skiff Sweep: complete."));
+}
+
+#[test]
+fn a_cooldown_is_kept_by_name_across_arenas_rejoins_and_a_restart() {
+    let mut h = H::new();
+    let p = h.join("rope-coiler", false, "harbour");
+    h.pick(p, "Warden", 1);
+    h.kill_skiff(p);
+    h.kill_skiff(p);
+    assert!(has(&h.chats(p), "Skiff Sweep: complete."));
+    h.pick(p, "Warden", 1);
+    assert!(has(&h.chats(p), COOLING));
+    // another arena of the pack, and back
+    h.go(p, "harbour2");
+    h.got(p);
+    h.pick(p, "Warden", 1);
+    assert!(has(&h.chats(p), COOLING), "in another arena");
+    h.go(p, "harbour");
+    h.got(p);
+    h.pick(p, "Warden", 1);
+    assert!(has(&h.chats(p), COOLING), "back again");
+    assert_eq!(h.status(p).running, 0);
+    let mut h = h.restart();
+    let p = h.join("rope-coiler", false, "harbour");
+    h.got(p);
+    h.pick(p, "Warden", 1);
+    assert!(has(&h.chats(p), COOLING), "after a restart");
+    assert_eq!(h.status(p).running, 0);
+    // someone else may start it
+    let q = h.join("sail-patcher", false, "harbour");
+    h.pick(q, "Warden", 1);
+    assert_eq!(h.status(q).running, 1);
+}
+
+#[test]
+fn a_timed_world_flag_ends_on_time_and_a_restart_starts_with_none() {
+    let mut h = H::new();
+    let p = h.join("tide-reader", false, "harbour");
+    h.pick(p, "Warden", 3);
+    assert!(has(&h.chats(p), NO_LANTERN));
+    h.pick(p, "Warden", 2);
+    h.pick(p, "Warden", 3);
+    assert!(
+        has(&h.chats(p), "Lantern Watch: complete."),
+        "the flag is set"
+    );
+    // 30 seconds after it was set, it is gone
+    h.tick(31 * 100);
+    h.got(p);
+    h.pick(p, "Warden", 3);
+    assert!(has(&h.chats(p), NO_LANTERN), "its time is up");
+    // set again, then a restart well within its 30 seconds
+    h.pick(p, "Warden", 2);
+    let mut h = h.restart();
+    let p = h.join("tide-reader", false, "harbour");
+    h.got(p);
+    h.pick(p, "Warden", 3);
+    assert!(has(&h.chats(p), NO_LANTERN), "a restart starts with none");
+}
+
+#[test]
+fn a_player_kill_of_a_quest_spawn_is_its_kill_counted_once() {
+    let mut h = H::new();
+    let p = h.join("bilge-pump", false, "harbour");
+    h.pick(p, "Bosun", 1);
+    let foe = h.spawned(p);
+    assert_eq!(foe.len(), 1, "the foe is spawned");
+    h.got(p);
+    h.sink(p, foe[0], Some(p));
+    h.tick(10);
+    let said = h.chats(p);
+    assert_eq!(count(&said, "Harbour Duel: Foe sunk: 1/2."), 1, "{said:?}");
+    assert!(!said.iter().any(|l| l.contains("Foe lost")), "{said:?}");
+    assert!(!has(&said, "The foe went down."), "a kill, not npc_death");
+    assert_eq!(h.status(p).running, 1);
+}
+
+#[test]
+fn a_quest_spawn_dying_without_a_player_killer_is_one_npc_death() {
+    let mut h = H::new();
+    let p = h.join("hull-scraper", false, "harbour");
+    h.pick(p, "Bosun", 1);
+    let foe = h.spawned(p);
+    h.got(p);
+    // no player did it
+    h.sink(p, foe[0], None);
+    h.tick(10);
+    let said = h.chats(p);
+    assert_eq!(count(&said, "The foe went down."), 1, "{said:?}");
+    assert_eq!(count(&said, "Harbour Duel: Foe lost: 1/2."), 1, "{said:?}");
+    assert!(!said.iter().any(|l| l.contains("Foe sunk")), "{said:?}");
+}
+
+#[test]
+fn a_death_is_never_reported_twice() {
+    let mut h = H::new();
+    let p = h.join("oar-mender", false, "harbour");
+    h.pick(p, "Warden", 1);
+    h.got(p);
+    h.kill_skiff(p);
+    h.tick(10);
+    let said = h.chats(p);
+    assert!(has(&said, "Skiff Sweep: Skiffs sunk: 1/2."), "{said:?}");
+    assert!(!said.iter().any(|l| l.contains("Skiffs lost")), "{said:?}");
+    let other = h
+        .npcs(p, "skiff")
+        .into_iter()
+        .next()
+        .expect("another skiff");
+    h.sink(p, other, None);
+    h.tick(10);
+    let said = h.chats(p);
+    assert!(has(&said, "Skiff Sweep: Skiffs lost: 1/5."), "{said:?}");
+    assert!(!said.iter().any(|l| l.contains("Skiffs sunk")), "{said:?}");
+}
+
+#[test]
+fn an_arena_with_no_running_quest_is_fed_only_its_players_state() {
+    let mut h = H::new();
+    let p = h.join("dock-sweeper", false, "harbour");
+    let idle = h.status(p);
+    assert!(idle.subscribed.is_empty(), "{idle:?}");
+    // moving and a kill feed no trigger
+    h.at(p, (8200, 8200));
+    h.at(p, NEAR);
+    h.kill_skiff(p);
+    h.tick(50);
+    assert_eq!(h.status(p).fed, idle.fed, "nothing fed");
+    h.pick(p, "Warden", 1);
+    let running = h.status(p);
+    assert_eq!(running.running, 1);
+    assert!(running.subscribed.contains(&"kill"));
+    h.kill_skiff(p);
+    assert!(h.status(p).fed > running.fed, "a kill is fed");
+    h.kill_skiff(p);
+    h.tick(2);
+    let after = h.status(p);
+    assert_eq!(after.running, 0);
+    assert!(after.subscribed.is_empty());
+    h.kill_skiff(p);
+    h.tick(20);
+    assert_eq!(h.status(p).fed, after.fed, "nothing fed again");
+}
+
+#[test]
+fn a_death_and_respawn_reach_the_engine_while_no_quest_runs() {
+    let mut h = H::new();
+    let p = h.join("deck-swab", false, "harbour");
+    h.pick(p, "Bosun", 2);
+    assert_eq!(h.status(p).running, 1, "the drill runs");
+    h.die(p, "Warden");
+    assert!(has(&h.chats(p), "Fire Drill: complete."), "done by dying");
+    assert_eq!(h.status(p).running, 0, "idle while dead");
+    // back in the game, then into the tower
+    h.tick(600);
+    h.at(p, TOWER);
+    h.tick(10);
+    let said = h.chats(p);
+    assert!(has(&said, "Tower Watch: started."), "{said:?}");
+}
+
+#[test]
+fn a_ship_change_while_idle_meets_a_ship_condition() {
+    let mut h = H::new();
+    let p = h.join("sail-mender", false, "harbour");
+    h.pick(p, "Bosun", 3);
+    let said = h.chats(p);
+    assert!(
+        has(
+            &said,
+            "Sloop Run: not started: you don't meet its requirements."
+        ),
+        "{said:?}"
+    );
+    assert_eq!(h.status(p).running, 0);
+    h.ship(p, 2);
+    h.at(p, NEAR);
+    h.got(p);
+    h.pick(p, "Bosun", 3);
+    let said = h.chats(p);
+    assert!(has(&said, "Sloop Run: complete."), "{said:?}");
+}
+
+#[test]
+fn completing_in_the_tick_of_leaving_is_stored_as_done() {
+    let mut h = H::new();
+    let p = h.join("knot-tier", false, "harbour");
+    h.pick(p, "Warden", 4);
+    assert_eq!(h.status(p).running, 1);
+    let a = h.arena_of(p);
+    // the kill that completes it and the leaving reach the host together
+    let n = h.npcs(p, "skiff")[0];
+    npc::with(&h.zone, |w| {
+        w.arenas
+            .get_mut(&a)
+            .expect("a world")
+            .world
+            .hit(n, i64::from(p.0), None, "bullet", 1000)
+    })
+    .expect("loaded");
+    quest::leave(&mut h.zone, a, p);
+    h.tick(1);
+    let stored = h.stored();
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert!(stored[0].1.contains("\"bounty\":\"done\""), "{stored:?}");
+    // its end is on the host's wall clock: the test's, not the real time
+    let row: serde_json::Value = serde_json::from_str(&stored[0].1).expect("json");
+    let end = row["run"]["last_end"]["bounty"].as_i64().expect("an end");
+    let ran = i64::try_from(h.t / 100).expect("seconds");
+    assert!((WALL..=WALL + ran).contains(&end), "{end}");
+    // never again
+    h.go(p, "harbour2");
+    h.got(p);
+    h.pick(p, "Warden", 4);
+    let said = h.chats(p);
+    assert!(
+        has(
+            &said,
+            "Skiff Bounty: not started: it can't be done again yet."
+        ),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn an_arena_change_within_one_tick_takes_the_state_the_old_arena_stored() {
+    let mut h = H::new();
+    let o = h.join("lamp-wright", false, "harbour2");
+    let p = h.join("rope-coiler", false, "harbour");
+    h.pick(p, "Warden", 1);
+    assert_eq!(h.status(p).running, 1);
+    let (from, to) = (h.arena_of(p), h.arena_of(o));
+    // leaving the attempt starts its cooldown; the new arena sees it
+    quest::leave(&mut h.zone, from, p);
+    h.zone.players.get_mut(p).expect("the player").arena = Some(to);
+    quest::enter(&mut h.zone, to, p);
+    h.tick(1);
+    h.got(p);
+    h.start(to, p, "skiffs");
+    let said = h.chats(p);
+    h.zone.players.get_mut(p).expect("the player").arena = Some(from);
+    assert!(has(&said, COOLING), "{said:?}");
+}
+
+#[test]
+fn a_pid_given_back_in_the_tick_it_left_starts_afresh() {
+    let mut h = H::new();
+    let p = h.join("rope-coiler", false, "harbour");
+    h.pick(p, "Warden", 1);
+    let a = h.arena_of(p);
+    // one player leaves and another enters with the same pid, in one tick
+    quest::leave(&mut h.zone, a, p);
+    h.zone.players.get_mut(p).expect("the player").name = "sail-maker".into();
+    quest::enter(&mut h.zone, a, p);
+    h.tick(1);
+    assert_eq!(h.status(p).running, 0, "the attempt ended with the leaver");
+    h.got(p);
+    h.start(a, p, "skiffs");
+    assert!(has(&h.chats(p), "Skiff Sweep: started."), "a fresh player");
+    // the leaver's cooldown is kept under their own name
+    let stored = h.stored();
+    let mine: Vec<_> = stored.iter().filter(|(k, _)| k.contains("rope")).collect();
+    assert_eq!(mine.len(), 1, "{stored:?}");
+    assert!(mine[0].1.contains("skiffs"), "{stored:?}");
+}
+
+#[test]
+fn a_stored_state_that_does_not_read_is_never_written_over() {
+    let mut h = H::new();
+    let p = h.join("deck-hand", false, "harbour");
+    h.pick(p, "Warden", 1);
+    h.kill_skiff(p);
+    h.kill_skiff(p);
+    let mut h = h.restart();
+    assert_eq!(h.stored().len(), 1);
+    h.overwrite("[1]");
+    let p = h.join("deck-hand", false, "harbour");
+    h.got(p);
+    h.pick(p, "Warden", 1);
+    assert!(
+        has(&h.chats(p), "Skiff Sweep: started."),
+        "read as no state"
+    );
+    h.kill_skiff(p);
+    h.kill_skiff(p);
+    assert!(has(&h.chats(p), "Skiff Sweep: complete."));
+    h.go(p, "harbour2");
+    let h = h.restart();
+    let stored = h.stored();
+    assert_eq!(stored[0].1, "[1]", "left as it was");
+}
+
+#[test]
+fn a_running_attempt_reloads_as_failed_after_a_restart() {
+    let mut h = H::new();
+    let p = h.join("net-mender", false, "harbour");
+    h.pick(p, "Warden", 1);
+    h.go(p, "harbour2");
+    assert_eq!(h.stored().len(), 1, "stored on leaving");
+    let mut h = h.restart();
+    // as if the zone had stopped while it ran
+    h.overwrite("{\"run\":{},\"quests\":{\"skiffs\":\"active\"}}");
+    let p = h.join("net-mender", false, "harbour");
+    let failed = BTreeMap::from([("skiffs".to_owned(), "failed".to_owned())]);
+    assert_eq!(quest::states(&h.zone, p), failed);
+    assert_eq!(h.quest_cmd(p), vec!["You have no quest running."]);
+    h.got(p);
+    h.talk(p, "Warden", "hi");
+    let said = h.privates(p);
+    h.talk(p, "Warden", "bye");
+    assert!(has(&said, "6. Try the sweep again."), "enabled: {said:?}");
+}
+
+#[test]
+fn the_host_carries_out_spawns_despawns_barks_messages_and_banners() {
+    let mut h = H::new();
+    let w = h.join("lamp-wright", true, "harbour");
+    let c = h.join("net-mender", false, "harbour");
+    let skiffs = h.npcs(w, "skiff").len();
+    h.got(w);
+    h.pick(c, "Bosun", 4);
+    // a spawn and a group of two
+    assert_eq!(h.spawned(c).len(), 3, "spawn and spawn_group");
+    assert_eq!(h.npcs(c, "skiff").len(), skiffs + 3);
+    let said = h.chats(c);
+    assert!(has(&said, "Muster: Muster at the moor."), "{said:?}");
+    assert!(has(&said, "All hands!"), "the banner, as a message");
+    assert!(has(&said, "Crew, assemble."), "the message");
+    // the participants' banner is for them alone
+    assert!(!h.got(w).contains(&Got::Banner(b"All hands!".to_vec())));
+    // `talk`: reaching the warden's node "t" ends the first stage, whose
+    // second barks and despawns the mate
+    h.talk(c, "Warden", "hi");
+    h.talk(c, "Warden", "5");
+    let said = h.chats(c);
+    assert!(has(&said, "Muster: Dismiss the crew."), "{said:?}");
+    assert!(has(&said, "Skiff: Aye aye!"), "the bark: {said:?}");
+    h.tick(10);
+    assert_eq!(h.npcs(c, "skiff").len(), skiffs + 2, "the mate is gone");
+    // `choice`: option 0 of node "t"
+    h.talk(c, "Warden", "1");
+    h.talk(c, "Warden", "bye");
+    assert!(has(&h.chats(c), "Muster: complete."));
+}
+
+#[test]
+fn a_banner_reaches_a_game_hud() {
+    let mut h = H::new();
+    let w = h.join("lamp-wright", true, "harbour");
+    h.got(w);
+    h.pick(w, "Bosun", 4);
+    let got = h.got(w);
+    assert!(
+        got.contains(&Got::Banner(b"All hands!".to_vec())),
+        "{got:?}"
+    );
+    assert!(!got.contains(&Got::Chat("All hands!".into())));
+}
+
+#[test]
+fn classic_participants_are_told_the_last_seconds_of_a_time_limit() {
+    let mut h = H::new();
+    let c = h.join("net-mender", false, "harbour");
+    h.pick(c, "Bosun", 4);
+    h.got(c);
+    h.tick(66 * 100);
+    let said = h.chats(c);
+    for left in [60, 30, 10] {
+        assert!(
+            has(&said, &format!("Muster: {left} seconds left.")),
+            "{said:?}"
+        );
+    }
+    assert!(
+        said.iter().any(|l| l.starts_with("Muster: failed")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_quest_spawn_group_keeps_within_max_per_zone() {
+    let mut h = H::open(zone("MaxPerZone = 2"));
+    let p = h.join("cove-diver", false, "cove");
+    let a = h.arena_of(p);
+    // the empty world goes, and the quest builds it again
+    h.tick(62 * 100);
+    assert!(!npc::has_world(&h.zone, a), "dropped while empty");
+    h.ship(p, 3);
+    h.tick(10);
+    assert_eq!(h.status(p).running, 1, "the rally starts");
+    assert_eq!(h.npcs(p, "skiff").len(), 2, "two of three: MaxPerZone 2");
+}
+
+#[test]
+fn an_npc_arriving_at_a_point_or_pixels_counts() {
+    let mut h = H::new();
+    let p = h.join("pier-hand", false, "lighthouse");
+    h.got(p);
+    h.pick(p, "Keeper", 1);
+    let mut said = Vec::new();
+    for _ in 0..30 {
+        h.tick(50);
+        said.extend(h.chats(p));
+        if has(&said, "Ferry Run: complete.") {
+            break;
+        }
+    }
+    assert!(has(&said, "Ferry Run: At the pier: done."), "{said:?}");
+    assert!(has(&said, "Ferry Run: Back home: done."), "{said:?}");
+    assert!(has(&said, "Ferry Run: complete."), "{said:?}");
+}
+
+#[test]
+fn an_npc_arriving_at_an_events_picked_area_counts() {
+    let mut h = H::new();
+    let p = h.join("pier-watcher", false, "lighthouse");
+    // near the pier, so a participant
+    h.at(p, (8590, 8500));
+    h.got(p);
+    // the event starts a minute after the engine was built, with the pier's
+    // area picked; the barge on its lane reaches it 230 ticks later
+    h.tick(5971);
+    assert!(h.chats(p).is_empty(), "not yet");
+    h.tick(1);
+    let said = h.chats(p);
+    assert!(has(&said, "Pier Watch: started."), "{said:?}");
+    h.tick(229);
+    assert!(h.chats(p).is_empty(), "not there yet");
+    h.tick(1);
+    let said = h.chats(p);
+    assert!(has(&said, "Pier Watch: Barge in: done."), "{said:?}");
+    assert!(has(&said, "Pier Watch: complete."), "{said:?}");
+}
+
+#[test]
+fn without_an_engine_dialogue_keeps_start_quest_itself() {
+    let mut h = H::new();
+    let p = h.join("deck-hand", false, "harbour");
+    let a = h.arena_of(p);
+    // as for an arena whose quest engine didn't build
+    quest::drop_arena(&mut h.zone, a);
+    assert!(quest::status(&h.zone, a).is_none());
+    h.pick(p, "Warden", 1);
+    // dialogue keeps it by name and pack: another arena's NPCs see it
+    h.go(p, "harbour2");
+    h.got(p);
+    h.talk(p, "Bosun", "hi");
+    let said = h.privates(p);
+    h.talk(p, "Bosun", "bye");
+    assert!(has(&said, "5. Sweep news."), "kept by dialogue: {said:?}");
+}
+
+#[test]
+fn a_death_while_no_quest_runs_reaches_the_engine_and_a_respawn_undoes_it() {
+    let mut h = H::new();
+    let p = h.join("hatch-wright", false, "harbour");
+    assert_eq!(h.status(p).running, 0);
+    h.die(p, "Warden");
+    // dead to the engine: entering the tower starts nothing
+    h.at(p, TOWER);
+    h.tick(10);
+    h.at(p, NEAR);
+    let said = h.chats(p);
+    assert!(!has(&said, "Tower Watch: started."), "{said:?}");
+    assert_eq!(h.status(p).running, 0);
+    // alive again once back in the game
+    h.tick(600);
+    h.got(p);
+    h.at(p, TOWER);
+    h.tick(10);
+    assert!(has(&h.chats(p), "Tower Watch: started."), "alive again");
+}
+
+#[test]
+fn a_pid_given_back_in_the_tick_it_left_gets_nothing_of_the_leavers() {
+    let mut h = H::new();
+    let p = h.join("knot-tier", false, "harbour");
+    h.pick(p, "Warden", 4);
+    let a = h.arena_of(p);
+    // the kill that completes the bounty and the leaving reach the host
+    // together, and another player is given the pid, in the tower
+    let n = h.npcs(p, "skiff")[0];
+    npc::with(&h.zone, |w| {
+        w.arenas
+            .get_mut(&a)
+            .expect("a world")
+            .world
+            .hit(n, i64::from(p.0), None, "bullet", 1000)
+    })
+    .expect("loaded");
+    quest::leave(&mut h.zone, a, p);
+    let other = h.zone.players.get_mut(p).expect("the player");
+    other.name = "sail-maker".into();
+    (other.pos.x, other.pos.y) = TOWER;
+    quest::enter(&mut h.zone, a, p);
+    h.got(p);
+    h.tick(1);
+    let said = h.chats(p);
+    assert!(
+        !said.iter().any(|l| l.starts_with("Skiff Bounty")),
+        "the leaver's: {said:?}"
+    );
+    let stored = h.stored();
+    let mine = stored
+        .iter()
+        .find(|(k, _)| k.contains("knot"))
+        .expect("the leaver's state");
+    assert!(mine.1.contains("\"bounty\":\"done\""), "{stored:?}");
+    // their last step had them where they left, not in the tower
+    assert!(!mine.1.contains("patrol"), "{stored:?}");
+}
+
+#[test]
+fn a_quest_kill_is_the_top_damagers_not_the_last_hits() {
+    for (first, last, counts) in [(true, false, true), (false, true, false)] {
+        let mut h = H::new();
+        let p = h.join("gun-layer", false, "harbour");
+        let o = h.join("powder-boy", false, "harbour");
+        h.pick(p, "Bosun", 1);
+        let foe = h.spawned(p)[0];
+        h.got(p);
+        // the participant `p` and `o`: 70 first, then the last hit of 40
+        let by = |mine: bool| if mine { p } else { o };
+        h.hit(p, foe, by(first), 70);
+        h.hit(p, foe, by(last), 40);
+        h.tick(10);
+        assert!(!h.spawned(p).contains(&foe), "the foe is dead");
+        let said = h.chats(p);
+        assert_eq!(
+            has(&said, "Harbour Duel: Foe sunk: 1/2."),
+            counts,
+            "{said:?}"
+        );
+        assert!(!said.iter().any(|l| l.contains("Foe lost")), "{said:?}");
+    }
+}
+
+#[test]
+fn a_quest_spawn_keeps_the_boss_reserve_and_one_refused_is_never_queued() {
+    let mut h = H::open(zone("MaxPerZone = 5"));
+    // the lighthouse's two NPCs count toward the zone's five
+    h.join("lamp-trimmer", false, "lighthouse");
+    let p = h.join("reef-diver", false, "reef");
+    let a = h.arena_of(p);
+    // the reef's empty world goes, and the quest builds it again
+    h.tick(62 * 100);
+    assert!(!npc::has_world(&h.zone, a), "dropped while empty");
+    h.ship(p, 3);
+    h.tick(10);
+    assert_eq!(h.status(p).running, 1, "the rally starts");
+    // three places are left in the zone, and the reef's boss reserve (2,
+    // the default) takes two: one of the rally's three
+    assert_eq!(h.spawned(p).len(), 1, "one of three");
+    assert_eq!(h.queued(), 0, "the refused aren't queued");
+    // room again, once the one spawned is gone: the refused never come
+    let one = h.spawned(p)[0];
+    h.sink(p, one, None);
+    h.tick(30 * 100);
+    assert_eq!(h.queued(), 0);
+    assert!(npc::has_world(&h.zone, a));
+    assert!(h.npcs(p, "skiff").is_empty(), "none came later");
+}
+
+#[test]
+fn an_engine_dropped_and_built_while_the_engines_are_out_waits_for_them() {
+    let mut h = H::new();
+    let p = h.join("line-handler", false, "harbour");
+    h.pick(p, "Warden", 1);
+    let a = h.arena_of(p);
+    assert_eq!(h.status(p).running, 1);
+    // as a handler running during the quest tick would
+    let out = quest::take_engines(&mut h.zone).expect("loaded");
+    quest::drop_arena(&mut h.zone, a);
+    quest::build(&mut h.zone, a);
+    quest::put_engines(&mut h.zone, out);
+    // dropped, its attempt ended and stored, then built afresh
+    assert_eq!(h.status(p).running, 0, "the old engine is gone");
+    let stored = h.stored();
+    assert!(stored[0].1.contains("\"skiffs\":\"failed\""), "{stored:?}");
+    h.tick(2);
+    let failed = BTreeMap::from([("skiffs".to_owned(), "failed".to_owned())]);
+    assert_eq!(quest::states(&h.zone, p), failed, "in the new engine");
+}

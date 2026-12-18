@@ -18,6 +18,10 @@
 //!   over it.
 //!
 //! Nothing here resets on its own.
+//!
+//! The quest host ([`super::quest`]) keeps one more table here,
+//! `npc_quest_state`: each player's repeat state and quest states in a pack
+//! (one JSON object, by [`player_key`] and pack id).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -198,6 +202,63 @@ pub fn save(
     Ok(())
 }
 
+const QUEST_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS npc_quest_state (
+    player TEXT NOT NULL,
+    pack TEXT NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (player, pack)
+)";
+
+/// Makes the quest host's table, if it isn't there.
+pub fn quest_init(db: &Connection) -> rusqlite::Result<()> {
+    db.execute_batch(QUEST_SCHEMA)
+}
+
+/// What is stored of `player` (a [`player_key`]) in `pack` for the quest
+/// host: `Ok(None)` for nothing, `Err` for a database error or a stored
+/// value that isn't a JSON object, which the caller leaves as it is.
+pub fn load_quest_state(
+    db: &Connection,
+    player: &str,
+    pack: &str,
+) -> Result<Option<serde_json::Value>, String> {
+    let row: Option<Value> = db
+        .query_row(
+            "SELECT data FROM npc_quest_state WHERE player = ?1 AND pack = ?2",
+            params![player, pack],
+            |r| r.get(0),
+        )
+        .map(Some)
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            e => Err(e.to_string()),
+        })?;
+    match row {
+        None => Ok(None),
+        Some(Value::Text(t)) => match serde_json::from_str::<serde_json::Value>(&t) {
+            Ok(v) if v.is_object() => Ok(Some(v)),
+            Ok(_) => Err("not a JSON object".into()),
+            Err(e) => Err(e.to_string()),
+        },
+        Some(other) => Err(format!("its data is {:?}, not text", other.data_type())),
+    }
+}
+
+/// Writes `data` as what is stored of `player` in `pack`.
+pub fn save_quest_state(
+    db: &Connection,
+    player: &str,
+    pack: &str,
+    data: &str,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO npc_quest_state (player, pack, data) VALUES (?1, ?2, ?3)
+         ON CONFLICT (player, pack) DO UPDATE SET data = excluded.data",
+        params![player, pack, data],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,5 +377,17 @@ mod tests {
             bad.into_iter().collect::<Vec<_>>(),
             vec![key("arena:dock"), key(ZONE)]
         );
+    }
+
+    #[test]
+    fn quest_state_round_trips() {
+        let db = db();
+        quest_init(&db).expect("the quest table");
+        assert_eq!(load_quest_state(&db, "lamp-pilot", "dock.npcs"), Ok(None));
+        save_quest_state(&db, "lamp-pilot", "dock.npcs", "{\"quests\":{}}").expect("saved");
+        let got = load_quest_state(&db, "lamp-pilot", "dock.npcs").expect("read");
+        assert_eq!(got, Some(serde_json::json!({"quests": {}})));
+        save_quest_state(&db, "lamp-pilot", "quay.npcs", "[1]").expect("saved");
+        assert!(load_quest_state(&db, "lamp-pilot", "quay.npcs").is_err());
     }
 }

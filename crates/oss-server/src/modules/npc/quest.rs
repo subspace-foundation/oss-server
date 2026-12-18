@@ -1,2 +1,2089 @@
-//! NPC quest: an empty place for the NPC system's issue 15, registered so that
-//! issue doesn't change shared files.
+//! The quest host: each arena's quests and world events, run by an
+//! `oss_npc` quest engine (the npc page's "Running quests").
+//!
+//! - **One engine an arena.** An arena whose pack has quest files gets an
+//!   engine when its world is built, from the same pack files, map regions,
+//!   seed and pack settings ([`world::inputs`]). It lives while the world
+//!   is not rebuilt: the world may be dropped when idle and built again
+//!   meanwhile, and a quest that spawns an NPC builds it. When the arena's
+//!   packs, its engine limits or its values for the pack's settings change,
+//!   the world is rebuilt and the engine with it, and when the arena goes
+//!   the engine goes: its running attempts end, stored as failed for their
+//!   players, and its world flags are gone. An engine that
+//!   doesn't build is warned of, and dialogue's `start_quest` then keeps
+//!   its own session state ([`takes_start`]). A build or drop asked for
+//!   while the engines step waits for the end of their tick.
+//! - **Players.** A player entering the arena is added with the ledger the
+//!   zone keeps for them (level, experience, flags and standing, through
+//!   [`Progression`](super::dialogue::Progression) and the dialogue's
+//!   session), which is sent again when it changes: at once after a
+//!   dialogue action, else within a second. Fake players and the zone's bots
+//!   take no part. A player leaving is removed after the tick's step, once
+//!   its events are carried out, so what they did in that tick counts and
+//!   is stored; that last step has their position and life as they left.
+//!   Players entering are added after every arena has stepped, so one
+//!   changing arenas in a tick is given what their old arena stored. A pid
+//!   is a member's while the zone's player of it has their name: nothing
+//!   of theirs goes to another player given it back in the same tick.
+//! - **What lasts.** Each player's repeat state (cooldowns, daily repeats,
+//!   daily experience) and quest states are kept by name, not pid, in the
+//!   zone's database ([`store`], table `npc_quest_state`), written when an
+//!   attempt of theirs ends and when they leave, and given back when they
+//!   enter any arena running the pack. A stored state that doesn't read is
+//!   warned of and never written over. An attempt running at a restart is
+//!   lost, and its state is read back as `failed`. World flags, running
+//!   attempts and their timers belong to the arena's engine and end with it.
+//! - **Clock.** The engine's clock is set to Unix seconds before its first
+//!   step and every second after: the zone's time since the module first
+//!   asked, from the real time then, or the real time if that is later.
+//! - **Subscriptions.** A player's own state reaches the engine always: their
+//!   position, `death`, `respawn`, `ship_change`, entering and leaving, which
+//!   it keeps for conditions and for `enter` and `leave`. The other triggers
+//!   are fed only while one of the arena's quests or events runs, or those
+//!   its quests start on; an arena whose quests start only from a schedule,
+//!   a signal, a world flag or a dialogue's `start_quest` is fed none of
+//!   them while none runs ([`status`]). Its engine still steps each tick,
+//!   for its schedules, timers and world flags.
+//! - **Triggers.** From the zone: `enter_arena`, `leave_arena` (the player's
+//!   removal), `death`, `ship_change` and `respawn` (a player killed is back
+//!   when the NPCs see them again). From the world: `npc_hp` (health as a
+//!   fraction, when it changes, of the NPCs the quests track; 0 at a death),
+//!   then a death as [`npc_died`] says, `npc_move`, `npc_state`, `npc_phase`
+//!   and `npc_arrive` (an NPC coming into an area, or within [`ARRIVE_PX`]
+//!   of a point, that a quest's `npc_arrive` names). From dialogue: `talk`,
+//!   `choice` and `start_quest`.
+//! - **Actions.** `spawn` and `spawn_group` spawn into the arena's world at
+//!   the place or pixels given, within the zone's NPC limits as the
+//!   engine's own spawns are (one with no room is refused, logged);
+//!   `despawn` and `bark` act on the quest's NPC, or on the living NPCs of
+//!   the id. `message` goes to the participants or the arena as an arena
+//!   message, `banner` to the HUD (and as a message to players without a
+//!   game HUD). `npc_state`, `npc_path`, `npc_attitude`, `sound` and `music`
+//!   have no host call yet, and the actions on balls, flags, prizes, bricks,
+//!   objects and warps, and the ledger changes the engine reports, are not
+//!   applied: each is logged at debug.
+//! - **Progress.** A player's tracker is their latest running quest, sent
+//!   as `HUD_QUEST` to players with a game HUD; others get its starts,
+//!   stages, goals, ends and the last minute of a time limit as messages.
+//!   `?quest` lists the player's running quests and their stages.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use oss_npc::engine::Region;
+use oss_npc::quest::{Action as Do, Engine, Event as QuestEvent, Npc, Spot, Trigger};
+use oss_proto::common::chat_type;
+use serde_json::{Value as J, json};
+
+use crate::arena::ArenaId;
+use crate::commands::Invocation;
+use crate::lua::hud::{self, Goal, Quest, QuestTimer, Style};
+use crate::player::{ClientKind, PlayerId};
+use crate::registry::Owner;
+use crate::zone::Zone;
+
+use super::super::chat::{self, Chat};
+use super::super::{bots, extension, persist};
+use super::dialogue;
+use super::store;
+use super::world::{self, ArenaNpcs};
+
+/// How near a point an NPC comes to arrive there, in pixels. The spec
+/// doesn't fix it; this is the host's choice.
+pub const ARRIVE_PX: i64 = 32;
+
+/// How long a quest's banner shows, in milliseconds.
+const BANNER_MS: u16 = 3000;
+
+/// The seconds left of a time limit that classic participants are told.
+const COUNTDOWN: [i64; 3] = [60, 30, 10];
+
+/// The triggers of a player's own state, always fed: the engine keeps
+/// whether they are alive and present and their ship from them.
+const STATE_KINDS: [&str; 5] = [
+    "death",
+    "enter_arena",
+    "leave_arena",
+    "respawn",
+    "ship_change",
+];
+
+/// The other triggers a host feeds, only while they are wanted.
+pub const PURE_KINDS: [&str; 9] = [
+    "choice",
+    "kill",
+    "npc_arrive",
+    "npc_death",
+    "npc_hp",
+    "npc_move",
+    "npc_phase",
+    "npc_state",
+    "talk",
+];
+
+const QUEST_HELP: &str = "Module: npc\nTargets: none\nArgs: none\nLists your running quests and what each asks of you now.\n";
+
+/// What an arena's engine is fed: everything while a quest or event runs
+/// in it (`all`), else its players' state and the triggers its quests
+/// start on (`idle`). `hp_ids` are the NPC ids whose health its quests
+/// read.
+#[derive(Debug, Clone, Default)]
+struct Wants {
+    all: bool,
+    idle: BTreeSet<&'static str>,
+    hp_ids: BTreeSet<String>,
+}
+
+impl Wants {
+    fn has(&self, kind: &str) -> bool {
+        self.all || STATE_KINDS.contains(&kind) || self.idle.contains(kind)
+    }
+
+    /// Whether the health of NPC `n` of `st` is tracked.
+    fn tracks(&self, st: &ArenaNpcs, n: usize) -> bool {
+        st.quest_spawns.contains_key(&n)
+            || st
+                .at
+                .get(&n)
+                .is_some_and(|(id, _)| self.hp_ids.contains(id))
+    }
+}
+
+/// Each arena's [`Wants`], where the zone's handlers read them.
+#[derive(Default)]
+struct Feeds(HashMap<ArenaId, Wants>);
+
+/// What happened since the last quest tick.
+enum In {
+    Join(ArenaId, PlayerId),
+    /// `p` left, as they were then.
+    Leave(ArenaId, PlayerId, Option<Last>),
+    Fire(ArenaId, Trigger),
+    /// NPC `n` moved.
+    Move(ArenaId, usize, Npc, i64, i64),
+    /// NPC `n`'s health, as a fraction.
+    Hp(ArenaId, usize, Npc, f64),
+    /// A new NPC at index `n`.
+    Fresh(ArenaId, usize),
+    /// A player's ledger changed.
+    Refresh(PlayerId),
+}
+
+#[derive(Default)]
+struct Inbox(Vec<In>);
+
+/// The zone's clock for the engines: a Unix second and the zone tick then.
+#[derive(Default)]
+struct Clock(Option<(i64, u64)>);
+
+/// The quest table is made.
+struct Tables;
+
+/// Set while the engines are out of the zone's worlds ([`take_engines`]):
+/// a [`build`] or [`drop_arena`] meanwhile waits in `later`, in order,
+/// until they are back, so that no engine is made beside one being
+/// stepped, or put back over one dropped.
+#[derive(Default)]
+struct Stepping {
+    on: bool,
+    later: Vec<(ArenaId, bool)>,
+}
+
+/// Whether the engines are out; if so, `arena`'s build (`true`) or drop
+/// waits until they are back.
+fn deferred(zone: &mut Zone, arena: ArenaId, build: bool) -> bool {
+    let s = zone.res.get_or_default::<Stepping>();
+    if s.on {
+        s.later.push((arena, build));
+        tracing::debug!(target: "npc", arena = arena.0, build, "quest engine change waits for the quest tick's end");
+    }
+    s.on
+}
+
+/// The arenas told of having no engine for dialogue's `start_quest`.
+#[derive(Default)]
+struct NoEngine(BTreeSet<ArenaId>);
+
+/// What the arena's quests are, as the host shows them.
+#[derive(Debug, Default)]
+struct Info {
+    name: String,
+    quiet: bool,
+    time_limit: i64,
+    /// Its start's `region`, its attempts' anchor unless one is picked.
+    region: String,
+    stages: Vec<StageInfo>,
+}
+
+#[derive(Debug, Default)]
+struct StageInfo {
+    id: String,
+    text: String,
+    goals: Vec<GoalInfo>,
+}
+
+#[derive(Debug, Default)]
+struct GoalInfo {
+    id: String,
+    text: String,
+    count: i64,
+    hidden: bool,
+    optional: bool,
+}
+
+/// A place a pack names, as the host reads it.
+#[derive(Debug, Clone)]
+enum Shape {
+    Circle(i64, i64, i64),
+    Rect(i64, i64, i64, i64),
+    Polygon(Vec<(i64, i64)>),
+    Point(i64, i64),
+}
+
+/// The pack's places, over the map's regions.
+#[derive(Debug, Default)]
+struct Places {
+    shapes: BTreeMap<String, Shape>,
+    regions: BTreeMap<String, Region>,
+}
+
+/// A leaving player as they were when they left: their last step is
+/// given these, since their pid may be another player's by then.
+#[derive(Debug, Clone)]
+struct Last {
+    name: String,
+    at: (i64, i64),
+    alive: bool,
+}
+
+/// A player the engine has.
+#[derive(Debug)]
+struct Member {
+    /// Their name: the pid is theirs while the zone's player of it has it.
+    name: String,
+    /// Their [`store::player_key`].
+    key: String,
+    /// As they were when they left, while they wait to be removed.
+    last: Option<Last>,
+    /// Their stored state read: it may be written.
+    readable: bool,
+    /// Their quest states.
+    quests: BTreeMap<String, String>,
+    /// The ledger fields last given the engine.
+    sent: J,
+    /// Dead to the NPCs since a `death` trigger.
+    dead: bool,
+    /// The attempt on their tracker.
+    shown: Option<usize>,
+}
+
+/// A running attempt, as its events tell it.
+#[derive(Debug)]
+struct Run {
+    quest: String,
+    members: BTreeSet<i64>,
+    stage: Option<usize>,
+    goals: BTreeMap<String, (i64, bool)>,
+    /// The zone tick it started.
+    start: u64,
+    told: BTreeSet<i64>,
+    ended: bool,
+    /// The area its `@` areas name, when a `npc_arrive` of its quest does.
+    anchor: Option<String>,
+}
+
+/// One arena's quests.
+pub struct ArenaQuests {
+    engine: Engine,
+    pack: String,
+    info: BTreeMap<String, Info>,
+    wants: Wants,
+    places: Places,
+    /// The places `npc_arrive` triggers name.
+    arrive: BTreeSet<String>,
+    /// The points `npc_arrive` triggers give as pixels.
+    pixels: Vec<(i64, i64)>,
+    /// The quests whose `npc_arrive` names an `@` area.
+    anchored: BTreeSet<String>,
+    players: BTreeMap<i64, Member>,
+    runs: BTreeMap<usize, Run>,
+    /// Triggers for the next step: the players added since.
+    next: Vec<Trigger>,
+    /// Players who left, removed after this tick's step.
+    leaving: Vec<i64>,
+    /// NPCs inside the places `npc_arrive` names (`""` for any point given
+    /// as pixels).
+    inside: BTreeSet<(usize, String)>,
+    /// Each NPC's health as last sent.
+    hp: BTreeMap<usize, f64>,
+    /// [`PURE_KINDS`] triggers given the engine.
+    fed: u64,
+}
+
+/// An arena's quest host as tests and staff see it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    /// Running attempts.
+    pub running: usize,
+    /// The [`PURE_KINDS`] triggers the engine is fed now; its players'
+    /// state always is.
+    pub subscribed: Vec<&'static str>,
+    /// [`PURE_KINDS`] triggers fed so far.
+    pub fed: u64,
+}
+
+/// The ids of the quests among a pack's files.
+pub fn quest_ids(files: &BTreeMap<String, String>) -> BTreeSet<String> {
+    files
+        .keys()
+        .filter_map(|p| {
+            p.strip_prefix("server/quests/")?
+                .strip_suffix(".quest.toml")
+        })
+        .filter(|id| !id.contains('/'))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The arena's quest host, if it has one.
+pub fn status(zone: &Zone, arena: ArenaId) -> Option<Status> {
+    super::with(zone, |n| {
+        n.quests.get(&arena).map(|q| Status {
+            running: running(q),
+            subscribed: PURE_KINDS.into_iter().filter(|k| q.wants.has(k)).collect(),
+            fed: q.fed,
+        })
+    })
+    .flatten()
+}
+
+fn running(q: &ArenaQuests) -> usize {
+    q.runs.values().filter(|r| !r.ended).count()
+}
+
+/// Whether `arena`'s quest engine takes dialogue's `start_quest`: it has
+/// one. An arena whose engine didn't build is warned of, once.
+pub fn takes_start(zone: &mut Zone, arena: ArenaId) -> bool {
+    if zone
+        .res
+        .get::<Feeds>()
+        .is_some_and(|f| f.0.contains_key(&arena))
+    {
+        return true;
+    }
+    if zone.res.get_or_default::<NoEngine>().0.insert(arena) {
+        tracing::warn!(target: "npc", arena = arena.0, "no quest engine: dialogue keeps start_quest's state itself");
+    }
+    false
+}
+
+fn wants(zone: &Zone, arena: ArenaId, kind: &str) -> bool {
+    zone.res
+        .get::<Feeds>()
+        .and_then(|f| f.0.get(&arena))
+        .is_some_and(|w| w.has(kind))
+}
+
+fn push(zone: &mut Zone, e: In) {
+    zone.res.get_or_default::<Inbox>().0.push(e);
+}
+
+fn kind(t: &Trigger) -> &'static str {
+    match t {
+        Trigger::Death { .. } => "death",
+        Trigger::Kill { .. } => "kill",
+        Trigger::ShipChange { .. } => "ship_change",
+        Trigger::Respawn { .. } => "respawn",
+        Trigger::EnterArena { .. } => "enter_arena",
+        Trigger::LeaveArena { .. } => "leave_arena",
+        Trigger::NpcHp { .. } => "npc_hp",
+        Trigger::NpcMove { .. } => "npc_move",
+        Trigger::NpcState { .. } => "npc_state",
+        Trigger::NpcPhase { .. } => "npc_phase",
+        Trigger::NpcArrive { .. } => "npc_arrive",
+        Trigger::NpcDeath { .. } => "npc_death",
+        Trigger::Talk { .. } => "talk",
+        Trigger::Choice { .. } => "choice",
+        Trigger::StartQuest { .. } => "start_quest",
+        _ => "",
+    }
+}
+
+/// Passes `t` to `arena`'s engine at its next step, if it wants it now. A
+/// `start_quest` always goes.
+pub fn fire(zone: &mut Zone, arena: ArenaId, t: Trigger) {
+    let k = kind(&t);
+    if k == "start_quest" || wants(zone, arena, k) {
+        push(zone, In::Fire(arena, t));
+    }
+}
+
+/// `p`'s ledger changed: the engine is given it at its next step.
+pub fn refresh(zone: &mut Zone, p: PlayerId) {
+    push(zone, In::Refresh(p));
+}
+
+/// `p` entered `arena`.
+pub fn enter(zone: &mut Zone, arena: ArenaId, p: PlayerId) {
+    push(zone, In::Join(arena, p));
+}
+
+/// `p` left `arena`: how they were is kept for their last step.
+pub fn leave(zone: &mut Zone, arena: ArenaId, p: PlayerId) {
+    let last = zone.players.get(p).map(|x| Last {
+        name: x.name.clone(),
+        at: (i64::from(x.pos.x), i64::from(x.pos.y)),
+        alive: !x.ship.is_spec() && !super::is_dead(zone, p),
+    });
+    push(zone, In::Leave(arena, p, last));
+}
+
+/// The quest states the host keeps for `p` in their arena.
+pub fn states(zone: &Zone, p: PlayerId) -> BTreeMap<String, String> {
+    let Some(arena) = zone.players.get(p).and_then(|x| x.arena) else {
+        return BTreeMap::new();
+    };
+    super::with(zone, |n| {
+        n.quests
+            .get(&arena)
+            .and_then(|q| q.players.get(&i64::from(p.0)))
+            .filter(|m| owner(zone, i64::from(p.0), &m.name).is_some())
+            .map(|m| m.quests.clone())
+    })
+    .flatten()
+    .unwrap_or_default()
+}
+
+/// NPC `n` as its quest engine names it: by its index there for a quest's
+/// NPC, else by its id.
+pub fn npc_of(st: &ArenaNpcs, n: usize) -> Option<Npc> {
+    match st.quest_spawns.get(&n) {
+        Some(&i) => Some(Npc::Spawn(i)),
+        None => st.at.get(&n).map(|(id, _)| Npc::Id(id.clone())),
+    }
+}
+
+/// An event of NPC `n` from `arena`'s world: what its quests want goes to
+/// them; health changes of the NPCs they track are gathered in `hp`.
+pub fn on_world_event(
+    zone: &mut Zone,
+    arena: ArenaId,
+    st: &ArenaNpcs,
+    n: usize,
+    ev: &oss_npc::engine::Event,
+    hp: &mut BTreeSet<usize>,
+) {
+    let Some(w) = zone.res.get::<Feeds>().and_then(|f| f.0.get(&arena)) else {
+        return;
+    };
+    let e = match ev.ev {
+        "spawn" if w.has("npc_hp") || w.has("npc_arrive") => Some(In::Fresh(arena, n)),
+        // positions only while a quest runs, or for a quest starting on one
+        "pos" | "warp" if w.all || w.idle.contains("npc_arrive") => {
+            match (npc_of(st, n), ev.get("x").as_int(), ev.get("y").as_int()) {
+                (Some(npc), Some(x), Some(y)) => Some(In::Move(arena, n, npc, x, y)),
+                _ => None,
+            }
+        }
+        "hit" | "heal" if w.has("npc_hp") && w.tracks(st, n) => {
+            hp.insert(n);
+            None
+        }
+        "state" if w.has("npc_state") => match (npc_of(st, n), ev.get("to").as_str()) {
+            (Some(npc), Some(state)) => {
+                let state = state.to_owned();
+                Some(In::Fire(arena, Trigger::NpcState { npc, state }))
+            }
+            _ => None,
+        },
+        "phase" if w.has("npc_phase") => match (npc_of(st, n), ev.get("id").as_str()) {
+            (Some(npc), Some(phase)) => {
+                let phase = phase.to_owned();
+                Some(In::Fire(arena, Trigger::NpcPhase { npc, phase }))
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(e) = e {
+        push(zone, e);
+    }
+}
+
+/// NPC `n` of `arena` died, named `who` to the quests, its kill credited to
+/// `to`. Its health is 0 first. Then a player's kill is the NPC's death
+/// (npc 0.12.0); `npc_death` only without a player killer. One death is
+/// never reported as both: until the engine follows npc 0.12.0, a death
+/// rule doesn't fire on a player's kill.
+///
+/// The player a `kill` is credited to is the one who did the NPC the most
+/// damage, the same player its experience goes to (the world's death,
+/// [`outputs::credit`](super::outputs::credit)), not the last hit's: so
+/// kill goals and experience never disagree about who killed it, and a
+/// last hit can't steal a quest goal. The spec leaves the credited player
+/// to the host.
+pub fn npc_died(
+    zone: &mut Zone,
+    arena: ArenaId,
+    st: &mut ArenaNpcs,
+    n: usize,
+    who: Option<Npc>,
+    to: Option<PlayerId>,
+) {
+    st.quest_spawns.remove(&n);
+    let Some(npc) = who else {
+        return;
+    };
+    if wants(zone, arena, "npc_hp") {
+        push(zone, In::Hp(arena, n, npc.clone(), 0.0));
+    }
+    let death = match to {
+        Some(p) => Trigger::Kill {
+            pid: i64::from(p.0),
+            npc,
+        },
+        None => Trigger::NpcDeath { npc },
+    };
+    fire(zone, arena, death);
+}
+
+/// The health of the living NPCs among `changed` (those the quests track
+/// that were hit or healed), after a step.
+pub fn hp_changes(zone: &mut Zone, arena: ArenaId, st: &ArenaNpcs, changed: &BTreeSet<usize>) {
+    if changed.is_empty() {
+        return;
+    }
+    let all = st.world.summary();
+    for x in all.as_array().into_iter().flatten() {
+        let Some(n) = x["npc"].as_u64().and_then(|n| usize::try_from(n).ok()) else {
+            continue;
+        };
+        if !changed.contains(&n) || x["alive"].as_bool() != Some(true) {
+            continue;
+        }
+        let (Some(hp), Some(max)) = (x["hp"].as_i64(), x["hp_max"].as_i64()) else {
+            continue;
+        };
+        if let Some(npc) = npc_of(st, n).filter(|_| max > 0) {
+            push(zone, In::Hp(arena, n, npc, hp as f64 / max as f64));
+        }
+    }
+}
+
+/// The milliseconds left of a `time_limit` of `limit` seconds, `ticks`
+/// zone ticks (1/100 s) into the attempt, for the HUD's quest timer. The
+/// limit comes from a pack, so the arithmetic saturates, and the result
+/// is clamped to the timer's `u32`.
+fn time_left_ms(limit: i64, ticks: u64) -> u32 {
+    let gone = i64::try_from(ticks.saturating_mul(10)).unwrap_or(i64::MAX);
+    let left = limit.saturating_mul(1000).saturating_sub(gone);
+    u32::try_from(left.max(0)).unwrap_or(u32::MAX)
+}
+
+// ---- the clock and the store
+
+/// Stands in for the real clock the engines' Unix seconds are read
+/// against, in seconds since the epoch; absent means the real clock. With
+/// it, the engines' clock is its value when first read plus the zone's
+/// ticks since, whatever the real time does, as chat's
+/// [`WallClock`](super::super::chat::WallClock) is for chat masks.
+#[derive(Debug, Clone, Copy)]
+pub struct WallClock(pub i64);
+
+/// The engines' clock, in Unix seconds.
+fn unix_now(zone: &mut Zone) -> i64 {
+    let real = match zone.res.get::<WallClock>() {
+        Some(w) => w.0,
+        None => std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX)),
+    };
+    let tick = zone.now().0;
+    let c = zone.res.get_or_default::<Clock>();
+    let (base, at) = *c.0.get_or_insert((real, tick));
+    let since = i64::try_from(tick.saturating_sub(at) / 100).unwrap_or(i64::MAX);
+    base.saturating_add(since).max(real)
+}
+
+/// Runs `f` on the zone's database, with the quest table made. `None`
+/// without `persist`, or when the tables can't be made (warned of).
+fn db<R>(zone: &mut Zone, f: impl FnOnce(&rusqlite::Connection) -> R) -> Option<R> {
+    if zone.res.get::<Tables>().is_none() {
+        match persist::with_db(zone, store::quest_init)? {
+            Ok(()) => {
+                zone.res.insert(Tables);
+            }
+            Err(e) => {
+                tracing::warn!(target: "npc", "quest table not made: {e}");
+                return None;
+            }
+        }
+    }
+    persist::with_db(zone, f)
+}
+
+/// Stores `m`'s state: `run` from the engine, and their quest states.
+fn save(zone: &mut Zone, pack: &str, m: &Member, run: Option<J>) {
+    if !m.readable {
+        return;
+    }
+    let data = json!({ "run": run.unwrap_or_else(|| json!({})), "quests": m.quests }).to_string();
+    if let Some(Err(e)) = db(zone, |db| store::save_quest_state(db, &m.key, pack, &data)) {
+        tracing::warn!(target: "npc", player = m.key, pack, "quest state not stored: {e}");
+    }
+}
+
+// ---- reading the pack
+
+fn int(t: &toml::Table, k: &str) -> Option<i64> {
+    t.get(k).and_then(toml::Value::as_integer)
+}
+
+fn text(t: &toml::Table, k: &str) -> String {
+    t.get(k)
+        .and_then(toml::Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn flag(t: &toml::Table, k: &str) -> bool {
+    t.get(k).and_then(toml::Value::as_bool).unwrap_or(false)
+}
+
+fn tables(v: Option<&toml::Value>) -> impl Iterator<Item = &toml::Table> {
+    v.and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_table)
+}
+
+/// What the host reads of a pack's quests.
+#[derive(Debug, Default)]
+struct Read {
+    /// What it shows of each.
+    info: BTreeMap<String, Info>,
+    /// The [`PURE_KINDS`] they start on.
+    idle: BTreeSet<&'static str>,
+    /// The places their `npc_arrive` triggers name.
+    arrive: BTreeSet<String>,
+    /// The points their `npc_arrive` triggers give as pixels.
+    pixels: Vec<(i64, i64)>,
+    /// Those whose `npc_arrive` names an `@` area.
+    anchored: BTreeSet<String>,
+    /// The NPC ids their `npc_hp` triggers name.
+    hp_ids: BTreeSet<String>,
+}
+
+fn read_quests(files: &BTreeMap<String, String>) -> Read {
+    let mut out = Read::default();
+    for id in quest_ids(files) {
+        let Some(t) = files
+            .get(&format!("server/quests/{id}.quest.toml"))
+            .and_then(|s| s.parse::<toml::Table>().ok())
+        else {
+            continue;
+        };
+        let start = t.get("start").and_then(toml::Value::as_table);
+        let on = match start {
+            Some(s) if s.contains_key("talk") => "talk".to_owned(),
+            Some(s) => text(s, "on"),
+            None => String::new(),
+        };
+        if let Some(k) = PURE_KINDS.into_iter().find(|k| *k == on) {
+            out.idle.insert(k);
+        }
+        let mut stages = Vec::new();
+        let mut all: Vec<&toml::Table> = start.into_iter().collect();
+        for st in tables(t.get("stage")) {
+            let goals: Vec<GoalInfo> = tables(st.get("goals"))
+                .map(|g| GoalInfo {
+                    id: text(g, "id"),
+                    text: text(g, "text"),
+                    count: int(g, "count").unwrap_or(1),
+                    hidden: flag(g, "hidden"),
+                    optional: flag(g, "optional"),
+                })
+                .collect();
+            all.extend(tables(st.get("goals")).chain(tables(st.get("rules"))));
+            stages.push(StageInfo {
+                id: text(st, "id"),
+                text: text(st, "text"),
+                goals,
+            });
+        }
+        for trig in all {
+            match text(trig, "on").as_str() {
+                "npc_arrive" => match trig.get("at") {
+                    Some(toml::Value::String(at)) if at.starts_with('@') => {
+                        out.anchored.insert(id.clone());
+                    }
+                    Some(toml::Value::String(at)) => {
+                        out.arrive.insert(at.clone());
+                    }
+                    Some(v) => out.pixels.extend(pair(v)),
+                    None => {}
+                },
+                "npc_hp" => {
+                    let npc = text(trig, "npc");
+                    if !npc.is_empty() && !npc.starts_with('@') {
+                        out.hp_ids.insert(npc);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let name = text(&t, "name");
+        out.info.insert(
+            id.clone(),
+            Info {
+                name: if name.is_empty() { id } else { name },
+                quiet: flag(&t, "quiet"),
+                time_limit: int(&t, "time_limit").unwrap_or(0),
+                region: start.map(|s| text(s, "region")).unwrap_or_default(),
+                stages,
+            },
+        );
+    }
+    out
+}
+
+fn pair(v: &toml::Value) -> Option<(i64, i64)> {
+    let a = v.as_array()?;
+    Some((a.first()?.as_integer()?, a.get(1)?.as_integer()?))
+}
+
+/// The pack's places (`server/places.toml`), over the map's `regions`.
+fn read_places(files: &BTreeMap<String, String>, regions: BTreeMap<String, Region>) -> Places {
+    let mut shapes = BTreeMap::new();
+    let t = files
+        .get("server/places.toml")
+        .and_then(|s| s.parse::<toml::Table>().ok())
+        .unwrap_or_default();
+    let section = |k: &str| t.get(k).and_then(toml::Value::as_table).cloned();
+    for (name, v) in section("circle").unwrap_or_default() {
+        if let Some(c) = v.as_table() {
+            let r = int(c, "r").unwrap_or(0);
+            shapes.insert(
+                name,
+                Shape::Circle(int(c, "x").unwrap_or(0), int(c, "y").unwrap_or(0), r),
+            );
+        }
+    }
+    for (name, v) in section("rect").unwrap_or_default() {
+        if let Some(c) = v.as_table() {
+            let [x, y, w, h] = ["x", "y", "w", "h"].map(|k| int(c, k).unwrap_or(0));
+            shapes.insert(name, Shape::Rect(x, y, w, h));
+        }
+    }
+    for (name, v) in section("polygon").unwrap_or_default() {
+        let pts: Vec<(i64, i64)> = v
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(pair)
+            .collect();
+        shapes.insert(name, Shape::Polygon(pts));
+    }
+    for (name, v) in section("point").unwrap_or_default() {
+        if let Some((x, y)) = pair(&v) {
+            shapes.insert(name, Shape::Point(x, y));
+        }
+    }
+    Places { shapes, regions }
+}
+
+impl Places {
+    /// Where a spawn at `name` goes, as the engine places it.
+    fn point(&self, name: &str) -> Option<(i64, i64)> {
+        match self.shapes.get(name) {
+            Some(Shape::Point(x, y) | Shape::Circle(x, y, _)) => Some((*x, *y)),
+            Some(Shape::Rect(x, y, w, h)) => Some((
+                x.saturating_add(w.div_euclid(2)),
+                y.saturating_add(h.div_euclid(2)),
+            )),
+            Some(Shape::Polygon(pts)) => {
+                let len = i128::try_from(pts.len().max(1)).unwrap_or(1);
+                let mean = |f: fn(&(i64, i64)) -> i64| {
+                    let sum: i128 = pts.iter().map(|p| i128::from(f(p))).sum();
+                    i64::try_from(sum / len).unwrap_or(0)
+                };
+                Some((mean(|p| p.0), mean(|p| p.1)))
+            }
+            None => self.regions.get(name).map(Region::centre),
+        }
+    }
+
+    /// Whether `(x, y)` is in area `name`, or within [`ARRIVE_PX`] of
+    /// point `name`.
+    fn contains(&self, name: &str, (x, y): (i64, i64)) -> bool {
+        let near = |cx: i64, cy: i64, r: i64| {
+            let (dx, dy) = (
+                i128::from(x) - i128::from(cx),
+                i128::from(y) - i128::from(cy),
+            );
+            dx * dx + dy * dy <= i128::from(r) * i128::from(r)
+        };
+        match self.shapes.get(name) {
+            Some(Shape::Point(px, py)) => near(*px, *py, ARRIVE_PX),
+            Some(Shape::Circle(cx, cy, r)) => near(*cx, *cy, *r),
+            Some(Shape::Rect(rx, ry, w, h)) => {
+                let (dx, dy) = (
+                    i128::from(x) - i128::from(*rx),
+                    i128::from(y) - i128::from(*ry),
+                );
+                dx >= 0 && dy >= 0 && dx < i128::from(*w) && dy < i128::from(*h)
+            }
+            Some(Shape::Polygon(pts)) => {
+                let wide = |v: i64| i128::from(v.clamp(-(1 << 61), 1 << 61));
+                let (x, y) = (wide(x), wide(y));
+                let mut inside = false;
+                for (a, b) in pts.iter().zip(pts.iter().cycle().skip(1)) {
+                    let (ax, ay, bx, by) = (wide(a.0), wide(a.1), wide(b.0), wide(b.1));
+                    if (ay > y) != (by > y) {
+                        let cross = (x - ax) * (by - ay) - (y - ay) * (bx - ax);
+                        if (by > ay && cross < 0) || (by < ay && cross > 0) {
+                            inside = !inside;
+                        }
+                    }
+                }
+                inside
+            }
+            None => self.regions.get(name).is_some_and(|r| r.contains(x, y)),
+        }
+    }
+}
+
+// ---- building and dropping
+
+/// Builds `arena`'s quest engine, if its pack has quests and it has none.
+/// The players already there are added at its first step.
+pub fn build(zone: &mut Zone, arena: ArenaId) {
+    if deferred(zone, arena, true) {
+        return;
+    }
+    if super::with(zone, |n| n.quests.contains_key(&arena)).unwrap_or(true) {
+        return;
+    }
+    let Ok(inp) = world::inputs(zone, arena) else {
+        return;
+    };
+    if quest_ids(&inp.pack.files).is_empty() {
+        return;
+    }
+    let Some(arena_name) = zone.arenas.get(arena).map(|a| a.name.clone()) else {
+        return;
+    };
+    let pack = dialogue::pack_id(&inp.packs);
+    let now = unix_now(zone);
+    let regions: serde_json::Map<String, J> = inp
+        .regions
+        .iter()
+        .filter_map(|(k, r)| {
+            let rects: Vec<J> = r
+                .tile_rects()?
+                .iter()
+                .map(|&(x, y, w, h)| json!([x, y, w, h]))
+                .collect();
+            Some((k.clone(), json!({ "tiles": rects })))
+        })
+        .collect();
+    let settings: Vec<J> = inp
+        .ps
+        .decls
+        .iter()
+        .map(|d| {
+            let mut s = json!({ "key": d.key, "type": d.kind });
+            if let Some(m) = d.min {
+                s["min"] = json!(m);
+            }
+            if let Some(m) = d.max {
+                s["max"] = json!(m);
+            }
+            s
+        })
+        .collect();
+    let values: serde_json::Map<String, J> = inp
+        .ps
+        .values
+        .iter()
+        .map(|(k, v)| (k.clone(), v.to_json()))
+        .collect();
+    let reserved: Vec<i64> = (0..8)
+        .filter(|&s| inp.reserved[s])
+        .map(|s| s as i64 + 1)
+        .collect();
+    let input = json!({
+        "files": inp.pack.files,
+        "regions": regions,
+        "settings": settings,
+        "values": values,
+        "reserved_ships": reserved,
+        "seed": inp.seed,
+        "pack_id": pack,
+        "clock": now,
+    });
+    let mut engine = match Engine::new(&input) {
+        Ok(e) => e,
+        Err(problems) => {
+            for p in problems {
+                tracing::warn!(target: "npc", arena = arena_name, "quests not run: {}", p.message);
+            }
+            return;
+        }
+    };
+    engine.set_clock(now);
+    for w in &engine.warnings {
+        tracing::debug!(target: "npc", arena = arena_name, "quest pack: {}", w.message);
+    }
+    let read = read_quests(&inp.pack.files);
+    let wants = Wants {
+        all: false,
+        idle: read.idle,
+        hp_ids: read.hp_ids,
+    };
+    let q = ArenaQuests {
+        engine,
+        info: read.info,
+        wants: wants.clone(),
+        arrive: read.arrive,
+        pixels: read.pixels,
+        anchored: read.anchored,
+        places: read_places(&inp.pack.files, inp.regions),
+        players: BTreeMap::new(),
+        runs: BTreeMap::new(),
+        next: Vec::new(),
+        leaving: Vec::new(),
+        inside: BTreeSet::new(),
+        hp: BTreeMap::new(),
+        fed: 0,
+        pack,
+    };
+    zone.res.get_or_default::<Feeds>().0.insert(arena, wants);
+    super::with(zone, |n| n.quests.insert(arena, q));
+    let here: Vec<PlayerId> = zone.players.in_arena(arena).map(|p| p.id).collect();
+    for p in here {
+        enter(zone, arena, p);
+    }
+}
+
+/// Drops `arena`'s quest engine, keeping its players' state.
+pub fn drop_arena(zone: &mut Zone, arena: ArenaId) {
+    if let Some(f) = zone.res.get_mut::<Feeds>() {
+        f.0.remove(&arena);
+    }
+    if deferred(zone, arena, false) {
+        return;
+    }
+    let Some(mut q) = super::with(zone, |n| n.quests.remove(&arena)).flatten() else {
+        return;
+    };
+    let pids: Vec<i64> = q.players.keys().copied().collect();
+    for pid in pids {
+        remove(zone, &mut q, pid);
+    }
+}
+
+/// Removes `pid` from `q`'s engine and stores their state.
+fn remove(zone: &mut Zone, q: &mut ArenaQuests, pid: i64) {
+    let run = q.engine.remove_player(pid);
+    let Some(mut m) = q.players.remove(&pid) else {
+        return;
+    };
+    for st in m.quests.values_mut() {
+        if st == "active" {
+            *st = "failed".into();
+        }
+    }
+    save(zone, &q.pack.clone(), &m, run);
+    if let Some(p) = owner(zone, pid, &m.name).filter(|_| m.shown.is_some()) {
+        let _ = hud::quest(zone, p, None);
+    }
+}
+
+/// Registers `?quest`.
+pub fn register(zone: &mut Zone, me: Owner) {
+    zone.add_command(me, "quest", None, Some(QUEST_HELP), c_quest);
+}
+
+/// Drops every engine, keeping their players' state, at unload.
+pub fn unregister(zone: &mut Zone) {
+    let arenas: Vec<ArenaId> =
+        super::with(zone, |n| n.quests.keys().copied().collect()).unwrap_or_default();
+    for a in arenas {
+        drop_arena(zone, a);
+    }
+    zone.res.remove::<Feeds>();
+    zone.res.remove::<Inbox>();
+}
+
+// ---- players
+
+fn player(pid: i64) -> Option<PlayerId> {
+    u16::try_from(pid).ok().map(PlayerId)
+}
+
+/// The zone's player of `pid`, if it is still the one named `name`: a pid
+/// given back may be another player's within the tick.
+fn owner(zone: &Zone, pid: i64, name: &str) -> Option<PlayerId> {
+    let p = player(pid)?;
+    zone.players.get(p).filter(|x| x.name == name).map(|x| x.id)
+}
+
+impl ArenaQuests {
+    /// The zone's player of member `pid`, while the pid is still theirs:
+    /// what the host sends goes only to them.
+    fn whose(&self, zone: &Zone, pid: i64) -> Option<PlayerId> {
+        owner(zone, pid, &self.players.get(&pid)?.name)
+    }
+}
+
+/// The ledger fields the zone keeps for `p`.
+fn ledger(zone: &Zone, p: PlayerId, pack: &str) -> J {
+    let prog = dialogue::progression(zone);
+    let level = dialogue::level_with(prog.as_deref(), zone, p);
+    let xp = prog.and_then(|g| g.xp(zone, p)).unwrap_or(0);
+    let (flags, standing) = dialogue::ledger(zone, p, pack);
+    json!({ "level": level, "xp": xp, "flags": flags, "standing": standing })
+}
+
+/// Adds `p` to `q`'s engine, with what is stored of them; their
+/// `enter_arena` goes at the next step.
+fn join(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, p: PlayerId) {
+    let now = unix_now(zone);
+    let pid = i64::from(p.0);
+    if q.players.contains_key(&pid) {
+        return;
+    }
+    let Some(pl) = zone.players.get(p).filter(|x| x.arena == Some(arena)) else {
+        return;
+    };
+    if pl.kind == ClientKind::Fake || bots::is_bot(zone, p) {
+        return;
+    }
+    let (name, ship, freq) = (pl.name.clone(), pl.ship, pl.freq);
+    let key = store::player_key(&name);
+    let pack = q.pack.clone();
+    let (readable, stored) = match db(zone, |db| store::load_quest_state(db, &key, &pack)) {
+        Some(Ok(v)) => (true, v.unwrap_or_default()),
+        Some(Err(e)) => {
+            tracing::warn!(target: "npc", player = key, pack, "quest state not read, and kept as it is: {e}");
+            (false, J::Null)
+        }
+        None => (true, J::Null),
+    };
+    let quests: BTreeMap<String, String> = stored["quests"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| {
+            let s = v.as_str()?;
+            Some((
+                k.clone(),
+                if s == "active" { "failed" } else { s }.to_owned(),
+            ))
+        })
+        .collect();
+    let sent = ledger(zone, p, &pack);
+    let mut data = sent.clone();
+    data["name"] = json!(&name);
+    data["freq"] = json!(freq);
+    data["quests"] = json!(quests);
+    if !ship.is_spec() {
+        data["ship"] = json!(i64::from(ship.0.min(7)) + 1);
+    }
+    q.engine.add_player(pid, &data);
+    if stored["run"].is_object() {
+        // an end later than now (a clock that went back) is now
+        let mut run = stored["run"].clone();
+        if let Some(ends) = run["last_end"].as_object_mut() {
+            for v in ends.values_mut() {
+                if v.as_i64().is_some_and(|t| t > now) {
+                    *v = json!(now);
+                }
+            }
+        }
+        q.engine.set_run_state(pid, &run);
+    }
+    q.players.insert(
+        pid,
+        Member {
+            name,
+            last: None,
+            key,
+            readable,
+            quests,
+            sent,
+            dead: false,
+            shown: None,
+        },
+    );
+    q.next.push(Trigger::EnterArena { pid });
+}
+
+/// Gives the engine what changed of `pid`'s ledger.
+fn update(zone: &Zone, q: &mut ArenaQuests, pid: i64) {
+    let Some(p) = q
+        .whose(zone, pid)
+        .filter(|_| q.players.get(&pid).is_some_and(|m| m.last.is_none()))
+    else {
+        return;
+    };
+    let Some(m) = q.players.get_mut(&pid) else {
+        return;
+    };
+    let now = ledger(zone, p, &q.pack);
+    let mut changed = serde_json::Map::new();
+    for (k, v) in now.as_object().into_iter().flatten() {
+        if m.sent.get(k) != Some(v) {
+            changed.insert(k.clone(), v.clone());
+        }
+    }
+    if !changed.is_empty() {
+        q.engine.set_player_data(pid, &J::Object(changed));
+        m.sent = now;
+    }
+}
+
+// ---- the tick
+
+/// Steps every arena's quests: what happened since the last tick, then
+/// the step, then what the engine asks for; then the players who entered.
+///
+/// The inbox is emptied every tick. What it holds is for an arena's engine:
+/// for an arena with none (none built yet, or none at all) it is dropped,
+/// which loses nothing, since an engine built later is given the players
+/// already in its arena ([`build`]) and the triggers before it don't
+/// concern it; the others are fed only to an arena that has one.
+pub fn tick(zone: &mut Zone) {
+    let inbox = zone
+        .res
+        .get_mut::<Inbox>()
+        .map(|i| std::mem::take(&mut i.0))
+        .unwrap_or_default();
+    let Some(Engines(mut all)) = take_engines(zone) else {
+        return;
+    };
+    if all.is_empty() {
+        put_engines(zone, Engines(all));
+        return;
+    }
+    let now = unix_now(zone);
+    let second = zone.now().0.is_multiple_of(100);
+    let mut fires: BTreeMap<ArenaId, Vec<Trigger>> = BTreeMap::new();
+    let mut fresh: BTreeSet<PlayerId> = BTreeSet::new();
+    let mut joins = Vec::new();
+    for e in inbox {
+        match e {
+            In::Join(a, p) => joins.push((a, p)),
+            In::Leave(a, p, last) => {
+                let pid = i64::from(p.0);
+                if let Some(q) = all.get_mut(&a)
+                    && let Some(m) = q.players.get_mut(&pid)
+                {
+                    m.last = last.filter(|l| l.name == m.name);
+                    q.leaving.push(pid);
+                }
+            }
+            In::Fire(a, t) => {
+                if let Some(q) = all.get_mut(&a) {
+                    if let Trigger::Death { pid } = &t {
+                        match q.players.get_mut(pid) {
+                            Some(m) => m.dead = true,
+                            None => continue,
+                        }
+                    }
+                    fires.entry(a).or_default().push(t);
+                }
+            }
+            In::Move(a, n, npc, x, y) => {
+                if let Some(q) = all.get_mut(&a) {
+                    moved(q, n, npc, (x, y), fires.entry(a).or_default());
+                }
+            }
+            In::Hp(a, n, npc, hp) => {
+                if let Some(q) = all.get_mut(&a)
+                    && q.hp.insert(n, hp) != Some(hp)
+                {
+                    fires.entry(a).or_default().push(Trigger::NpcHp { npc, hp });
+                }
+            }
+            In::Fresh(a, n) => {
+                if let Some(q) = all.get_mut(&a) {
+                    q.hp.remove(&n);
+                    q.inside.retain(|(m, _)| *m != n);
+                }
+            }
+            In::Refresh(p) => {
+                fresh.insert(p);
+            }
+        }
+    }
+    for (&arena, q) in all.iter_mut() {
+        for p in &fresh {
+            update(zone, q, i64::from(p.0));
+        }
+        let fired = fires.remove(&arena).unwrap_or_default();
+        step(zone, arena, q, fired, now, second);
+    }
+    // after every arena's leavers are stored
+    for (a, p) in joins {
+        if let Some(q) = all.get_mut(&a) {
+            join(zone, a, q, p);
+        }
+    }
+    if let Some(f) = zone.res.get_mut::<Feeds>() {
+        for (a, q) in &all {
+            if let Some(w) = f.0.get_mut(a) {
+                w.all = q.wants.all;
+            }
+        }
+    }
+    put_engines(zone, Engines(all));
+}
+
+/// The arenas' engines, out of the zone's worlds ([`take_engines`]).
+pub struct Engines(BTreeMap<ArenaId, ArenaQuests>);
+
+/// Takes the engines out of the zone's worlds, as [`tick`] does to step
+/// them with the zone; give them back with [`put_engines`]. Meanwhile a
+/// [`build`] or [`drop_arena`] waits until they are back. `None` while the
+/// module is not loaded.
+pub fn take_engines(zone: &mut Zone) -> Option<Engines> {
+    let all = super::with(zone, |n| std::mem::take(&mut n.quests))?;
+    let s = zone.res.get_or_default::<Stepping>();
+    debug_assert!(
+        !s.on,
+        "npc: the quest engines were taken while already taken"
+    );
+    s.on = true;
+    Some(Engines(all))
+}
+
+/// Gives back the engines from [`take_engines`], then builds and drops
+/// what was asked for meanwhile, in order.
+pub fn put_engines(zone: &mut Zone, engines: Engines) {
+    let stray =
+        super::with(zone, |n| std::mem::replace(&mut n.quests, engines.0)).unwrap_or_default();
+    // nothing makes an engine while they are out ([`Stepping`])
+    debug_assert!(
+        stray.is_empty(),
+        "npc: a quest engine made while they were out"
+    );
+    if !stray.is_empty() {
+        tracing::warn!(target: "npc", "quest engines made while the engines were out: dropped");
+    }
+    let s = zone.res.get_or_default::<Stepping>();
+    s.on = false;
+    let later = std::mem::take(&mut s.later);
+    for (arena, make) in later {
+        if make {
+            build(zone, arena);
+        } else {
+            drop_arena(zone, arena);
+        }
+    }
+}
+
+/// Whether `(x, y)` is within `r` pixels of `(cx, cy)`.
+fn within((x, y): (i64, i64), (cx, cy): (i64, i64), r: i64) -> bool {
+    let (dx, dy) = (
+        i128::from(x) - i128::from(cx),
+        i128::from(y) - i128::from(cy),
+    );
+    dx * dx + dy * dy <= i128::from(r) * i128::from(r)
+}
+
+/// NPC `n`, `npc` to the quests, moved to `at`: an `npc_move`, and an
+/// `npc_arrive` for each place it came into. The engine reads a `@` area
+/// as its attempt's anchor and a point given as pixels as the empty name,
+/// so those are sent: any point given as pixels is one `""`.
+fn moved(q: &mut ArenaQuests, n: usize, npc: Npc, at: (i64, i64), fires: &mut Vec<Trigger>) {
+    if q.wants.has("npc_arrive") {
+        let anchors = q
+            .runs
+            .values()
+            .filter(|r| !r.ended)
+            .filter_map(|r| r.anchor.as_deref());
+        let named: BTreeSet<&str> = q.arrive.iter().map(String::as_str).chain(anchors).collect();
+        let pixel = q.pixels.iter().any(|&p| within(at, p, ARRIVE_PX));
+        let here = named
+            .into_iter()
+            .map(|name| (name, q.places.contains(name, at)))
+            .chain((!q.pixels.is_empty()).then_some(("", pixel)));
+        for (name, now) in here {
+            let key = (n, name.to_owned());
+            if !now {
+                q.inside.remove(&key);
+            } else if q.inside.insert(key) {
+                let (npc, at) = (npc.clone(), name.to_owned());
+                fires.push(Trigger::NpcArrive { npc, at });
+            }
+        }
+    }
+    if q.wants.has("npc_move") {
+        fires.push(Trigger::NpcMove {
+            npc,
+            x: at.0,
+            y: at.1,
+        });
+    }
+}
+
+fn step(
+    zone: &mut Zone,
+    arena: ArenaId,
+    q: &mut ArenaQuests,
+    fired: Vec<Trigger>,
+    now: i64,
+    second: bool,
+) {
+    if second {
+        q.engine.set_clock(now);
+        let pids: Vec<i64> = q.players.keys().copied().collect();
+        for pid in pids {
+            update(zone, q, pid);
+        }
+        countdown(zone, q);
+    }
+    let mut fired: Vec<Trigger> = std::mem::take(&mut q.next)
+        .into_iter()
+        .chain(fired)
+        .collect();
+    // a player's position and life, always; a leaver's as they left
+    for (&pid, m) in q.players.iter_mut() {
+        let (at, alive) = match &m.last {
+            Some(l) => (l.at, l.alive),
+            None => match owner(zone, pid, &m.name).and_then(|p| zone.players.get(p)) {
+                Some(pl) => (
+                    (i64::from(pl.pos.x), i64::from(pl.pos.y)),
+                    !pl.ship.is_spec() && !super::is_dead(zone, pl.id),
+                ),
+                None => continue,
+            },
+        };
+        q.engine.set_position(pid, at.0, at.1);
+        if m.dead && alive {
+            m.dead = false;
+            fired.push(Trigger::Respawn { pid });
+        }
+    }
+    q.fed += fired
+        .iter()
+        .filter(|t| PURE_KINDS.contains(&kind(t)))
+        .count() as u64;
+    q.engine.step(fired);
+    drain(zone, arena, q);
+    // the leavers, once what they did this tick is carried out and stored
+    let leaving = std::mem::take(&mut q.leaving);
+    if !leaving.is_empty() {
+        for pid in leaving {
+            remove(zone, q, pid);
+        }
+        drain(zone, arena, q);
+    }
+    let ended: Vec<usize> = q
+        .runs
+        .iter()
+        .filter(|(_, r)| r.ended)
+        .map(|(i, _)| *i)
+        .collect();
+    for inst in ended {
+        if let Some(r) = q.runs.remove(&inst) {
+            for pid in r.members {
+                retrack(zone, q, pid, inst);
+            }
+        }
+    }
+    q.wants.all = running(q) > 0;
+}
+
+/// Carries out the events the engine has.
+fn drain(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests) {
+    for ev in q.engine.take_events() {
+        match ev {
+            QuestEvent::Action(a, row) => action(zone, arena, q, a, &row),
+            QuestEvent::Stage(row) => staged(zone, q, &row),
+            QuestEvent::Goal(row) => goal(zone, q, &row),
+            QuestEvent::Change(row) => change(zone, q, &row),
+        }
+    }
+}
+
+// ---- the engine's events
+
+fn pids(row: &J) -> Vec<i64> {
+    row["pids"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(J::as_i64)
+        .collect()
+}
+
+fn inst(row: &J) -> Option<usize> {
+    row["inst"].as_u64().and_then(|i| usize::try_from(i).ok())
+}
+
+fn change(zone: &mut Zone, q: &mut ArenaQuests, row: &J) {
+    let ev = row["ev"].as_str().unwrap_or_default();
+    match ev {
+        "start" => {
+            let (Some(i), Some(quest)) = (inst(row), row["quest"].as_str()) else {
+                return;
+            };
+            let members: BTreeSet<i64> = pids(row).into_iter().collect();
+            for pid in &members {
+                if let Some(m) = q.players.get_mut(pid) {
+                    m.quests.insert(quest.to_owned(), "active".into());
+                }
+            }
+            q.runs.insert(
+                i,
+                Run {
+                    quest: quest.to_owned(),
+                    members: members.clone(),
+                    stage: None,
+                    goals: BTreeMap::new(),
+                    start: zone.now().0,
+                    told: BTreeSet::new(),
+                    ended: false,
+                    anchor: q.anchored.contains(quest).then(|| {
+                        row["region"].as_str().map_or_else(
+                            || {
+                                q.info
+                                    .get(quest)
+                                    .map(|x| x.region.clone())
+                                    .unwrap_or_default()
+                            },
+                            str::to_owned,
+                        )
+                    }),
+                },
+            );
+            let name = q.name(quest);
+            if !q.info.get(quest).is_some_and(|i| i.quiet) {
+                tell(
+                    zone,
+                    q,
+                    members.iter().copied(),
+                    &format!("{name}: started."),
+                );
+            }
+        }
+        "join" => {
+            let (Some(i), Some(pid)) = (inst(row), row["pid"].as_i64()) else {
+                return;
+            };
+            if let Some(r) = q.runs.get_mut(&i) {
+                r.members.insert(pid);
+                let quest = r.quest.clone();
+                if let Some(m) = q.players.get_mut(&pid) {
+                    m.quests.insert(quest, "active".into());
+                }
+                show(zone, q, i);
+            }
+        }
+        "complete" | "fail" | "leave" => {
+            let Some(i) = inst(row) else {
+                return;
+            };
+            let Some(quest) = q.runs.get(&i).map(|r| r.quest.clone()) else {
+                return;
+            };
+            let gone = if ev == "leave" {
+                row["pid"].as_i64().into_iter().collect()
+            } else {
+                pids(row)
+            };
+            let state = if ev == "complete" { "done" } else { "failed" };
+            for pid in &gone {
+                let run = q.engine.run_state(*pid);
+                if let Some(m) = q.players.get_mut(pid) {
+                    m.quests.insert(quest.clone(), state.into());
+                }
+                if let Some(m) = q.players.get(pid) {
+                    save(zone, &q.pack, m, run);
+                }
+            }
+            let name = q.name(&quest);
+            if ev == "leave" {
+                if let Some(r) = q.runs.get_mut(&i) {
+                    r.members.retain(|p| !gone.contains(p));
+                }
+                for pid in gone {
+                    retrack(zone, q, pid, i);
+                }
+                return;
+            }
+            if let Some(r) = q.runs.get_mut(&i) {
+                r.ended = true;
+            }
+            if row["silent"] != true {
+                let line = match (ev, row["text"].as_str().filter(|t| !t.is_empty())) {
+                    ("complete", _) => format!("{name}: complete."),
+                    (_, Some(t)) => format!("{name}: failed. {t}"),
+                    _ => format!("{name}: failed."),
+                };
+                tell(zone, q, gone.iter().copied(), &line);
+            }
+        }
+        "refused" => {
+            let (Some(pid), Some(quest)) = (row["pid"].as_i64(), row["quest"].as_str()) else {
+                return;
+            };
+            let why = match row["why"].as_str().unwrap_or_default() {
+                "active" => "you are already on it",
+                "limit" => "too many are running",
+                "repeat" => "it can't be done again yet",
+                "cooldown" => "it is cooling down",
+                "requires" => "you don't meet its requirements",
+                _ => "it can't start now",
+            };
+            let line = format!("{}: not started: {why}.", q.name(quest));
+            if let Some(p) = q.whose(zone, pid) {
+                chat::message(zone, p, &line);
+            }
+        }
+        // world flags are the engine's own, for the arena's life
+        "world" => {}
+        _ => {
+            tracing::debug!(target: "npc", ev, "quest ledger change not applied yet");
+        }
+    }
+}
+
+fn staged(zone: &mut Zone, q: &mut ArenaQuests, row: &J) {
+    let (Some(i), Some(id)) = (inst(row), row["stage"].as_str()) else {
+        return;
+    };
+    let Some(r) = q.runs.get_mut(&i) else {
+        return;
+    };
+    let stages = q.info.get(&r.quest).map(|x| &x.stages);
+    r.stage = stages.and_then(|s| s.iter().position(|st| st.id == id));
+    r.goals.clear();
+    let text = r
+        .stage
+        .and_then(|k| stages?.get(k))
+        .map(|s| s.text.clone())
+        .unwrap_or_default();
+    let (quest, members) = (r.quest.clone(), r.members.clone());
+    if !text.is_empty() && !q.info.get(&quest).is_some_and(|x| x.quiet) {
+        let name = q.name(&quest);
+        tell(zone, q, members.into_iter(), &format!("{name}: {text}"));
+    }
+    show(zone, q, i);
+}
+
+fn goal(zone: &mut Zone, q: &mut ArenaQuests, row: &J) {
+    let (Some(i), Some(id)) = (inst(row), row["goal"].as_str()) else {
+        return;
+    };
+    let Some(r) = q.runs.get_mut(&i) else {
+        return;
+    };
+    let count = row["count"].as_i64().unwrap_or(0);
+    let met = row["met"] == true;
+    r.goals.insert(id.to_owned(), (count, met));
+    let g = q
+        .info
+        .get(&r.quest)
+        .and_then(|x| x.stages.get(r.stage?))
+        .and_then(|s| s.goals.iter().find(|g| g.id == id));
+    let line = g.filter(|g| met || !g.hidden).map(|g| {
+        let what = if g.text.is_empty() { &g.id } else { &g.text };
+        match (met, g.count > 1) {
+            (true, _) => format!("{what}: done."),
+            (false, true) => format!("{what}: {}/{}.", count.min(g.count), g.count),
+            (false, false) => format!("{what}."),
+        }
+    });
+    let to = match row["pid"].as_i64() {
+        Some(pid) => vec![pid],
+        None => r.members.iter().copied().collect(),
+    };
+    let quest = r.quest.clone();
+    if let Some(line) = line {
+        let name = q.name(&quest);
+        tell(zone, q, to.into_iter(), &format!("{name}: {line}"));
+    }
+    show(zone, q, i);
+}
+
+impl ArenaQuests {
+    /// Quest `id`'s name.
+    fn name(&self, id: &str) -> String {
+        self.info
+            .get(id)
+            .map_or_else(|| id.to_owned(), |i| i.name.clone())
+    }
+
+    /// The tracker of attempt `inst` at zone tick `now`, if it shows.
+    fn tracker(&self, inst: usize, now: u64) -> Option<Quest> {
+        let r = self.runs.get(&inst)?;
+        let info = self.info.get(&r.quest)?;
+        if info.quiet && !r.goals.values().any(|(_, met)| *met) {
+            return None;
+        }
+        let stage = r.stage.and_then(|k| info.stages.get(k));
+        let goals = stage
+            .map(|s| s.goals.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .take(hud::MAX_GOALS)
+            .map(|g| {
+                let (count, done) = r.goals.get(&g.id).copied().unwrap_or((0, false));
+                let of = u16::try_from(g.count.clamp(1, i64::from(u16::MAX))).unwrap_or(1);
+                let what = if g.text.is_empty() { &g.id } else { &g.text };
+                Goal {
+                    text: (done || !g.hidden).then(|| cut(what, hud::MAX_LINE)),
+                    done,
+                    hidden: g.hidden,
+                    optional: g.optional,
+                    count: (g.count > 1).then(|| {
+                        (
+                            u16::try_from(count.clamp(0, i64::from(of))).unwrap_or(0),
+                            of,
+                        )
+                    }),
+                }
+            })
+            .collect();
+        let mut timers = Vec::new();
+        if info.time_limit > 0 {
+            timers.push(QuestTimer {
+                ms: time_left_ms(info.time_limit, now.saturating_sub(r.start)),
+                running: true,
+                up: false,
+                label: b"Time left".to_vec(),
+            });
+        }
+        let mut name = cut(&info.name, hud::MAX_NAME);
+        if name.is_empty() {
+            name = cut(&r.quest, hud::MAX_NAME);
+        }
+        Some(Quest {
+            name,
+            stage: cut(stage.map_or("", |s| s.text.as_str()), hud::MAX_LINE),
+            goals,
+            timers,
+        })
+    }
+}
+
+/// `text` cut to at most `max` bytes, at a character boundary.
+fn cut(text: &str, max: usize) -> Vec<u8> {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.as_bytes()[..end].to_vec()
+}
+
+/// Shows attempt `inst` on the trackers of its participants who show it or
+/// nothing.
+fn show(zone: &mut Zone, q: &mut ArenaQuests, inst: usize) {
+    let members: Vec<i64> = q
+        .runs
+        .get(&inst)
+        .map(|r| r.members.iter().copied().collect())
+        .unwrap_or_default();
+    let tracker = q.tracker(inst, zone.now().0);
+    for pid in members {
+        let to = q.whose(zone, pid);
+        let Some(m) = q.players.get_mut(&pid) else {
+            continue;
+        };
+        if m.shown.is_some_and(|s| s != inst) {
+            continue;
+        }
+        m.shown = Some(inst);
+        if let Some(p) = to.filter(|p| hud::npc_pack(zone, *p).is_some())
+            && let Err(e) = hud::quest(zone, p, tracker.as_ref())
+        {
+            tracing::warn!(target: "npc", pid, "quest tracker not sent: {e:?}");
+        }
+    }
+}
+
+/// `pid` is no longer in attempt `inst`: their tracker shows their latest
+/// other attempt, or is cleared.
+fn retrack(zone: &mut Zone, q: &mut ArenaQuests, pid: i64, inst: usize) {
+    let to = q.whose(zone, pid);
+    let Some(m) = q.players.get_mut(&pid) else {
+        return;
+    };
+    if m.shown != Some(inst) {
+        return;
+    }
+    m.shown = None;
+    let next = q
+        .runs
+        .iter()
+        .rev()
+        .find(|(i, r)| **i != inst && !r.ended && r.members.contains(&pid))
+        .map(|(i, _)| *i);
+    match next {
+        Some(i) => show(zone, q, i),
+        None => {
+            if let Some(p) = to.filter(|p| hud::npc_pack(zone, *p).is_some()) {
+                let _ = hud::quest(zone, p, None);
+            }
+        }
+    }
+}
+
+/// Tells the classic clients among `q`'s members `to` `line`, those whose
+/// pid is still theirs.
+fn tell(zone: &mut Zone, q: &ArenaQuests, to: impl Iterator<Item = i64>, line: &str) {
+    let to: Vec<PlayerId> = to.filter_map(|pid| q.whose(zone, pid)).collect();
+    tell_to(zone, &to, line);
+}
+
+/// Tells the classic clients among `to` `line`.
+fn tell_to(zone: &mut Zone, to: &[PlayerId], line: &str) {
+    for &p in to {
+        if hud::npc_pack(zone, p).is_none() {
+            chat::message(zone, p, line);
+        }
+    }
+}
+
+/// Tells classic participants the last seconds of their time limits.
+fn countdown(zone: &mut Zone, q: &mut ArenaQuests) {
+    let now = zone.now().0;
+    let mut lines = Vec::new();
+    for r in q.runs.values_mut().filter(|r| !r.ended) {
+        let Some(info) = q.info.get(&r.quest).filter(|i| i.time_limit > 0) else {
+            continue;
+        };
+        let gone = i64::try_from(now.saturating_sub(r.start) / 100).unwrap_or(i64::MAX);
+        let left = info.time_limit.saturating_sub(gone);
+        if COUNTDOWN.contains(&left) && r.told.insert(left) {
+            let line = format!("{}: {left} seconds left.", info.name);
+            lines.push((r.members.clone(), line));
+        }
+    }
+    for (to, line) in lines {
+        tell(zone, q, to.into_iter(), &line);
+    }
+}
+
+// ---- actions
+
+fn action(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, a: Do, row: &J) {
+    let i = inst(row);
+    match a {
+        Do::Spawn { npc, at, index } => spawn(zone, arena, q, &npc, &at, &[index]),
+        Do::SpawnGroup { npc, at, index } => spawn(zone, arena, q, &npc, &at, &index),
+        Do::Despawn { npc, index } => {
+            let ns = targets(zone, arena, &npc, index);
+            on_world(zone, arena, |zone, st| {
+                for n in ns {
+                    world::despawn(zone, st, n);
+                }
+            });
+        }
+        Do::Bark { npc, index, text } => {
+            let ns = targets(zone, arena, &npc, index);
+            bark(zone, arena, &ns, &text);
+        }
+        Do::Message { text, to } => {
+            let to = audience(zone, arena, q, i, &to);
+            if let Some(c) = zone.iface::<dyn Chat>() {
+                c.send_any_message(zone, &to, chat_type::ARENA, 0, -1, &text);
+            }
+        }
+        Do::Banner { text, style, to } => banner(zone, arena, q, i, (&text, &style, &to)),
+        Do::WorldFlag { .. }
+        | Do::Stage { .. }
+        | Do::Timer { .. }
+        | Do::Start { .. }
+        | Do::Signal { .. } => {}
+        other => {
+            tracing::debug!(target: "npc", action = ?other, "quest action not carried out by this zone yet");
+        }
+    }
+}
+
+/// Runs `f` on `arena`'s world with the zone, if it has one.
+fn on_world(zone: &mut Zone, arena: ArenaId, f: impl FnOnce(&mut Zone, &mut ArenaNpcs)) {
+    let Some(mut npcs) = super::take(zone) else {
+        return;
+    };
+    if let Some(st) = npcs.arenas.get_mut(&arena) {
+        f(zone, st);
+    }
+    super::put(zone, npcs);
+}
+
+/// The living NPCs an action names: its quest's NPC `index`, else every
+/// living NPC of id `npc` the quests didn't spawn.
+fn targets(zone: &Zone, arena: ArenaId, npc: &str, index: Option<usize>) -> Vec<usize> {
+    super::with(zone, |w| {
+        let st = w.arenas.get(&arena)?;
+        Some(match index {
+            Some(i) => st
+                .quest_spawns
+                .iter()
+                .filter(|(_, q)| **q == i)
+                .map(|(n, _)| *n)
+                .collect(),
+            None => st
+                .at
+                .iter()
+                .filter(|(n, (id, _))| id == npc && !st.quest_spawns.contains_key(n))
+                .map(|(n, _)| *n)
+                .collect(),
+        })
+    })
+    .flatten()
+    .unwrap_or_default()
+}
+
+/// Spawns NPC `npc` at `at` into `arena`'s world, once for each of the
+/// quest's indices `index`.
+fn spawn(zone: &mut Zone, arena: ArenaId, q: &ArenaQuests, npc: &str, at: &Spot, index: &[usize]) {
+    let point = match at {
+        Spot::Pixels(x, y) => Some((*x, *y)),
+        Spot::Place(name) => q.places.point(name),
+    };
+    let Some(point) = point else {
+        tracing::warn!(target: "npc", npc, "quest spawn: no such place");
+        return;
+    };
+    if let Err(e) = super::ensure_world(zone, arena, false) {
+        tracing::warn!(target: "npc", npc, "quest spawn: no world: {e:?}");
+        return;
+    }
+    super::with(zone, |w| {
+        // the room the zone's limits leave, as for the engine's own spawns:
+        // the queue's places and the boss reserve kept
+        let room = super::places(zone, w, None).room(arena, Vec::new());
+        let Some(st) = w.arenas.get_mut(&arena) else {
+            return;
+        };
+        st.world.set_spawn_room(Some(room));
+        for &i in index {
+            match st.world.spawn(npc, point, BTreeMap::new()) {
+                Some(n) => {
+                    st.pending += 1;
+                    st.quest_spawns.insert(n, i);
+                }
+                None => {
+                    st.world.take_waiting();
+                    tracing::warn!(target: "npc", npc, index = i, "quest spawn refused: unknown, disabled or no room");
+                }
+            }
+        }
+    });
+}
+
+/// NPCs `ns` bark `text` to the players near them.
+fn bark(zone: &mut Zone, arena: ArenaId, ns: &[usize], text: &str) {
+    let said: Vec<(String, (i64, i64))> = super::with(zone, |w| {
+        let st = w.arenas.get(&arena)?;
+        Some(
+            ns.iter()
+                .filter_map(|n| {
+                    let (id, at) = st.at.get(n)?;
+                    Some((st.defs.get(id)?.name.clone(), *at))
+                })
+                .collect(),
+        )
+    })
+    .flatten()
+    .unwrap_or_default();
+    for (name, (x, y)) in said {
+        if !dialogue::bark_allowed(zone, arena) {
+            return;
+        }
+        let r = super::outputs::LOCAL_PX;
+        let to: Vec<PlayerId> = zone
+            .players
+            .in_arena(arena)
+            .filter(|p| p.kind != ClientKind::Fake)
+            .filter(|p| {
+                let (dx, dy) = (i64::from(p.pos.x) - x, i64::from(p.pos.y) - y);
+                dx * dx + dy * dy <= r * r
+            })
+            .map(|p| p.id)
+            .collect();
+        if let Some(c) = zone.iface::<dyn Chat>().filter(|_| !to.is_empty()) {
+            c.send_any_message(
+                zone,
+                &to,
+                chat_type::ARENA,
+                0,
+                -1,
+                &format!("{name}: {text}"),
+            );
+        }
+    }
+}
+
+/// The players an action's `to` names: the arena's, or attempt `inst`'s.
+fn audience(
+    zone: &Zone,
+    arena: ArenaId,
+    q: &ArenaQuests,
+    inst: Option<usize>,
+    to: &str,
+) -> Vec<PlayerId> {
+    if to == "arena" {
+        return zone
+            .players
+            .in_arena(arena)
+            .filter(|p| p.kind != ClientKind::Fake)
+            .map(|p| p.id)
+            .collect();
+    }
+    inst.and_then(|i| q.runs.get(&i))
+        .map(|r| {
+            r.members
+                .iter()
+                .filter_map(|&pid| q.whose(zone, pid))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn banner(
+    zone: &mut Zone,
+    arena: ArenaId,
+    q: &ArenaQuests,
+    inst: Option<usize>,
+    (text, style, to): (&str, &str, &str),
+) {
+    let style = match style {
+        "info" => Style::Info,
+        "boss" => Style::Boss,
+        _ => Style::Quest,
+    };
+    let bytes = cut(text, hud::MAX_TEXT);
+    let who = audience(zone, arena, q, inst, to);
+    if to == "arena" {
+        if let Err(e) = hud::banner_to(zone, arena, style, None, BANNER_MS, &bytes) {
+            tracing::debug!(target: "npc", "quest banner not sent: {e:?}");
+        }
+    } else {
+        let msg = hud::Message::Banner {
+            style,
+            freq: None,
+            ms: BANNER_MS,
+            text: bytes,
+        };
+        let Ok(payload) = msg.encode() else {
+            return;
+        };
+        for &p in &who {
+            if let Some(pack) = hud::npc_pack(zone, p) {
+                extension::send_data(zone, p, &pack, &payload);
+            }
+        }
+    }
+    tell_to(zone, &who, text);
+}
+
+// ---- ?quest
+
+fn c_quest(zone: &mut Zone, inv: &Invocation<'_>) {
+    let p = inv.sender;
+    let pid = i64::from(p.0);
+    let Some(arena) = inv.arena else {
+        return;
+    };
+    let lines = super::with(zone, |n| {
+        let q = n
+            .quests
+            .get(&arena)
+            .filter(|q| q.whose(zone, pid).is_some())?;
+        Some(
+            q.runs
+                .values()
+                .filter(|r| !r.ended && r.members.contains(&pid))
+                .map(|r| {
+                    let info = q.info.get(&r.quest);
+                    let stage = r.stage.and_then(|k| info?.stages.get(k));
+                    let what =
+                        stage.map_or("", |s| if s.text.is_empty() { &s.id } else { &s.text });
+                    format!("{}: {what}", q.name(&r.quest))
+                })
+                .collect::<Vec<_>>(),
+        )
+    })
+    .flatten()
+    .unwrap_or_default();
+    if lines.is_empty() {
+        chat::message(zone, p, "You have no quest running.");
+    }
+    for l in lines {
+        chat::message(zone, p, &l);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn places() -> Places {
+        let files = BTreeMap::from([(
+            "server/places.toml".to_owned(),
+            "[circle]\nring = { x = 100, y = 100, r = 10 }\n[rect]\nbox = { x = 0, y = 0, w = 20, h = 10 }\n\
+             [polygon]\ntri = [[0, 0], [40, 0], [0, 40]]\n[point]\npin = [500, 500]\n"
+                .to_owned(),
+        )]);
+        read_places(&files, BTreeMap::new())
+    }
+
+    #[test]
+    fn places_place_and_hold_as_the_engine_does() {
+        let p = places();
+        assert_eq!(p.point("ring"), Some((100, 100)));
+        assert_eq!(p.point("box"), Some((10, 5)));
+        assert_eq!(p.point("tri"), Some((13, 13)));
+        assert_eq!(p.point("pin"), Some((500, 500)));
+        assert_eq!(p.point("nowhere"), None);
+        assert!(p.contains("ring", (108, 104)));
+        assert!(!p.contains("ring", (111, 100)));
+        assert!(p.contains("box", (19, 9)));
+        assert!(!p.contains("box", (20, 9)));
+        assert!(p.contains("tri", (5, 5)));
+        assert!(!p.contains("tri", (35, 35)));
+        assert!(p.contains("pin", (500 + ARRIVE_PX, 500)));
+        assert!(!p.contains("pin", (501 + ARRIVE_PX, 500)));
+    }
+
+    #[test]
+    fn a_time_limit_of_any_size_gives_a_timer_without_overflow() {
+        assert_eq!(time_left_ms(90, 0), 90_000);
+        assert_eq!(time_left_ms(90, 1_000), 80_000);
+        assert_eq!(time_left_ms(90, 9_000), 0);
+        assert_eq!(time_left_ms(90, 20_000), 0);
+        assert_eq!(time_left_ms(i64::MAX, 0), u32::MAX);
+        assert_eq!(time_left_ms(i64::MAX, 360_000), u32::MAX);
+        assert_eq!(time_left_ms(i64::MIN, 5), 0);
+        assert_eq!(time_left_ms(1, u64::MAX), 0);
+    }
+
+    #[test]
+    fn quests_read_their_names_goals_and_starts() {
+        let quest = "format = 1\nid = \"run\"\nname = \"The Run\"\ntime_limit = 90\n\
+            start = { on = \"npc_hp\", npc = \"barge\", below = 0.5, region = \"box\" }\n\
+            [[stage]]\nid = \"a\"\ntext = \"Go.\"\n\
+            goals = [ { id = \"g\", on = \"npc_arrive\", npc = \"barge\", at = \"pin\", count = 3, hidden = true },\n\
+              { id = \"h\", on = \"npc_arrive\", npc = \"barge\", at = [10, 20] },\n\
+              { id = \"i\", on = \"npc_arrive\", npc = \"barge\", at = \"@spot\" } ]\n";
+        let files = BTreeMap::from([("server/quests/run.quest.toml".to_owned(), quest.to_owned())]);
+        let read = read_quests(&files);
+        let i = &read.info["run"];
+        assert_eq!((i.name.as_str(), i.time_limit), ("The Run", 90));
+        assert_eq!(i.region, "box");
+        assert_eq!(i.stages[0].goals[0].count, 3);
+        assert!(i.stages[0].goals[0].hidden);
+        assert_eq!(read.idle, BTreeSet::from(["npc_hp"]));
+        assert_eq!(read.hp_ids, BTreeSet::from(["barge".to_owned()]));
+        assert_eq!(read.arrive, BTreeSet::from(["pin".to_owned()]));
+        assert_eq!(read.pixels, vec![(10, 20)]);
+        assert_eq!(read.anchored, BTreeSet::from(["run".to_owned()]));
+    }
+}

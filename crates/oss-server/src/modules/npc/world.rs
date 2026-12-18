@@ -9,10 +9,12 @@
 //! `say`, `bark` and `encounter` send their messages ([`outputs`]), at most
 //! [`dialogue::BARKS_PER_SECOND`] barks a second; dialogue's events go to
 //! [`dialogue`]. Every event about an NPC also goes to [`hud`], which sets
-//! its HUD unit once the tick's events are done. A world
+//! its HUD unit once the tick's events are done, and those the arena's
+//! quest host wants to [`quest`]. A world
 //! with no NPC for [`TEARDOWN_TICKS`] is dropped.
 //!
 //! [`outputs`]: super::outputs
+//! [`quest`]: super::quest
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -34,6 +36,7 @@ use super::hud;
 use super::limits::{self, Limits, TEARDOWN_TICKS};
 use super::outputs::{self, EmitCounts};
 use super::players::{self, NpcDef, NpcFakes};
+use super::quest;
 use super::rpg;
 
 /// One arena's NPC world.
@@ -76,6 +79,11 @@ pub struct ArenaNpcs {
     /// Whether its spawners try again after a refusal: not when the arena
     /// sets the pack's `RespawnScale` to 0.
     pub spawners_retry: bool,
+    /// The ids of the pack's quests.
+    pub quest_ids: BTreeSet<String>,
+    /// The NPCs the arena's quests spawned: each one's index in the quest
+    /// engine, by NPC index.
+    pub quest_spawns: BTreeMap<usize, usize>,
 }
 
 impl ArenaNpcs {
@@ -156,7 +164,7 @@ fn safe_dir(p: &str) -> bool {
 }
 
 /// The map's regions, exactly as their tiles.
-fn regions(zone: &Zone, arena: ArenaId) -> BTreeMap<String, Region> {
+pub(super) fn regions(zone: &Zone, arena: ArenaId) -> BTreeMap<String, Region> {
     let Some(map) = super::super::mapdata::arena_map(zone, arena) else {
         return BTreeMap::new();
     };
@@ -368,8 +376,27 @@ fn npc_value(v: &oss_sandbox::Value) -> Value {
     }
 }
 
-/// Builds the world for `arena` from its config.
-pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
+/// What a world and the arena's quest engine are built from: the arena's
+/// packs, read and checked against its settings.
+pub struct Inputs {
+    /// The pack directories.
+    pub packs: Vec<String>,
+    /// The pack's files.
+    pub pack: NpcPack,
+    /// The map's regions.
+    pub regions: BTreeMap<String, Region>,
+    /// The pack's settings and the arena's values for them.
+    pub ps: PackSettings,
+    /// The arena's reserved ships, 0–7.
+    pub reserved: [bool; 8],
+    /// The arena's limits.
+    pub lim: Limits,
+    /// The random seed.
+    pub seed: u64,
+}
+
+/// Reads what `arena`'s world is built from.
+pub fn inputs(zone: &Zone, arena: ArenaId) -> Result<Inputs, BuildError> {
     let a = zone.arenas.get(arena).ok_or(BuildError::NoPacks)?;
     let cfg = a.cfg.clone();
     let packs = limits::packs(&cfg);
@@ -394,7 +421,34 @@ pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
     let regions = regions(zone, arena);
     let names: BTreeSet<String> = regions.keys().cloned().collect();
     let ps = pack_settings(&pack.files, &limits::pack_section(&cfg), &names)?;
-    let reserved = limits::reserved_ships(&cfg);
+    Ok(Inputs {
+        packs,
+        pack,
+        regions,
+        ps,
+        reserved: limits::reserved_ships(&cfg),
+        lim: Limits::read(zone.cfg.global(), &cfg),
+        seed: u64::from(arena.0) ^ zone.now().0,
+    })
+}
+
+/// Builds the world for `arena` from its config.
+pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
+    build_from(arena, inputs(zone, arena)?)
+}
+
+/// Builds the world for `arena` from `inputs`.
+pub fn build_from(arena: ArenaId, inputs: Inputs) -> Result<ArenaNpcs, BuildError> {
+    let Inputs {
+        packs,
+        pack,
+        regions,
+        ps,
+        reserved,
+        lim,
+        seed,
+    } = inputs;
+    let names: BTreeSet<String> = regions.keys().cloned().collect();
     let cx = CheckContext {
         settings: ps.decls.clone(),
         regions: Some(names),
@@ -404,8 +458,6 @@ pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
             .collect(),
         ..CheckContext::default()
     };
-    let lim = Limits::read(zone.cfg.global(), &cfg);
-    let seed = u64::from(arena.0) ^ zone.now().0;
     let opts = WorldOptions {
         seed,
         pack_id: dialogue::pack_id(&packs),
@@ -444,6 +496,8 @@ pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
         tried: BTreeSet::new(),
         pending: 0,
         spawners_retry: spawners_retry(&ps.values),
+        quest_ids: quest::quest_ids(&pack.files),
+        quest_spawns: BTreeMap::new(),
         world,
         packs,
         fakes: BTreeMap::new(),
@@ -539,6 +593,7 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
     st.tried.clear();
     st.pending = 0;
     let mut spoils = rpg::Spoils::default();
+    let mut hp_changed = BTreeSet::new();
     for ev in st.world.take_events() {
         let npc = ev.get("npc").as_int().and_then(|n| usize::try_from(n).ok());
         let at = (
@@ -549,6 +604,7 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
         if let Some(n) = npc {
             hud::on_event(zone, arena, st, n, &ev);
             encounter::on_event(zone, st, n, &ev);
+            quest::on_world_event(zone, arena, st, n, &ev, &mut hp_changed);
         }
         if ev.ev == "spawn" && ev.get("by").as_int().is_none() && ev.get("respawn").is_null() {
             // neither a summon nor a respawn: a spawner's, in a step
@@ -568,6 +624,10 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
                 fakes_elsewhere,
             ),
             ("death", Some(n)) => {
+                let who = quest::npc_of(st, n);
+                let killer = ev.get("killer").as_int();
+                let to = outputs::credit(zone, arena, st.damage.get(&n), killer);
+                quest::npc_died(zone, arena, st, n, who, to);
                 let name = st
                     .at
                     .remove(&n)
@@ -577,8 +637,6 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
                 spoils.death(n, &name, tally.as_ref());
                 if let Some(f) = st.fakes.remove(&n) {
                     dialogue::npc_gone(zone, f.body);
-                    let to =
-                        outputs::credit(zone, arena, tally.as_ref(), ev.get("killer").as_int());
                     outputs::kill(zone, &f, to);
                     players::end(zone, &f);
                 }
@@ -626,6 +684,7 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
             _ => {}
         }
     }
+    quest::hp_changes(zone, arena, st, &hp_changed);
     rpg::settle(zone, arena, spoils);
     encounter::tick(zone, st);
     hud::refresh(zone, arena, st);
@@ -684,6 +743,7 @@ pub fn despawn(zone: &mut Zone, st: &mut ArenaNpcs, n: usize) {
     hud::gone(zone, st, n);
     encounter::lift(zone, st, n);
     st.at.remove(&n);
+    st.quest_spawns.remove(&n);
     if let Some(f) = st.fakes.remove(&n) {
         dialogue::npc_gone(zone, f.body);
         players::end(zone, &f);

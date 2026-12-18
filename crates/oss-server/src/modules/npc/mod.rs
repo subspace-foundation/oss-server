@@ -45,8 +45,11 @@
 //! doesn't happen.
 //!
 //! The [`rpg`] submodule is the RPG layer, a module of its own (`rpg`) that
-//! keeps players' progress through [`store`]; `quest` is an empty place for
-//! a later issue.
+//! keeps players' progress through [`store`].
+//!
+//! An arena whose pack has quests runs them in its quest engine, next to
+//! its world, for as long as its packs are the same: the world may be
+//! dropped and built again meanwhile ([`quest`]). Players use `?quest`.
 //!
 //! The module needs `fake`; it uses `mapdata`'s regions when loaded, and
 //! `shipvisual` for NPC radii when loaded. Players' shots hit NPCs only
@@ -115,6 +118,8 @@ pub struct Npcs {
     /// The zone's spawn queue: spawns waiting for room, first come first
     /// served across its arenas ([`limits::Places`]).
     pub queue: Vec<limits::Queued>,
+    /// Each arena's quest engine, while its packs are the same.
+    pub quests: BTreeMap<ArenaId, quest::ArenaQuests>,
 }
 
 thread_local! {
@@ -186,6 +191,7 @@ pub fn put(zone: &mut Zone, mut npcs: Npcs) {
     npcs.packs.extend(stand_in.packs);
     npcs.keys.extend(stand_in.keys);
     npcs.queue.extend(stand_in.queue);
+    npcs.quests.extend(stand_in.quests);
     let mut gone = Vec::new();
     for arena in stand_in.drops {
         if let Some(st) = npcs.arenas.remove(&arena) {
@@ -382,9 +388,10 @@ pub fn ensure_world(zone: &mut Zone, arena: ArenaId, with_spawns: bool) -> Resul
     Ok(())
 }
 
-/// Drops `arena`'s world, ending its fake players. While the worlds are
-/// taken, the drop waits for [`put`].
+/// Drops `arena`'s world, ending its fake players, and its quest engine.
+/// While the worlds are taken, the world's drop waits for [`put`].
 pub fn drop_world(zone: &mut Zone, arena: ArenaId) {
+    quest::drop_arena(zone, arena);
     let st = with(zone, |n| match n.arenas.remove(&arena) {
         Some(st) => Some(st),
         None => {
@@ -448,8 +455,8 @@ fn sync(zone: &mut Zone, arena: ArenaId, created: bool) {
         tracing::info!(target: "npc", arena = arena.0, "NPC world rebuilt: its packs, engine limits or pack settings changed");
     }
     drop_world(zone, arena);
-    if !packs.is_empty() {
-        let _ = ensure_world(zone, arena, true);
+    if !packs.is_empty() && ensure_world(zone, arena, true).is_ok() {
+        quest::build(zone, arena);
     }
 }
 
@@ -468,6 +475,8 @@ pub fn is_dead(zone: &Zone, player: PlayerId) -> bool {
 /// Marks the killed player dead to NPCs: in any arena, so that a world
 /// built meanwhile sees it too.
 fn on_kill(zone: &mut Zone, ev: &Kill) {
+    let pid = i64::from(ev.killed.0);
+    quest::fire(zone, ev.arena, oss_npc::quest::Trigger::Death { pid });
     let delay = zone.arenas.get(ev.arena).map_or(100, |a| {
         u64::try_from(a.cfg.get_int("Kill", "EnterDelay", 100).max(0)).unwrap_or(0)
     });
@@ -487,6 +496,11 @@ fn remove_player(npcs: &mut Npcs, player: PlayerId) {
 }
 
 fn on_player(zone: &mut Zone, ev: &PlayerAction) {
+    match (ev.action, ev.arena) {
+        (Action::EnterArena, Some(a)) => quest::enter(zone, a, ev.player),
+        (Action::LeaveArena, Some(a)) => quest::leave(zone, a, ev.player),
+        _ => {}
+    }
     if ev.action == Action::LeaveArena {
         with(zone, |npcs| {
             remove_player(npcs, ev.player);
@@ -498,10 +512,20 @@ fn on_player(zone: &mut Zone, ev: &PlayerAction) {
 }
 
 fn on_ship_change(zone: &mut Zone, ev: &ShipFreqChange) {
-    if ev.ship != ev.old_ship
-        && let Some(p) = zone.players.get_mut(ev.player)
-    {
+    if ev.ship == ev.old_ship {
+        return;
+    }
+    if let Some(p) = zone.players.get_mut(ev.player) {
         p.ext.remove::<DeadUntil>();
+    }
+    if !ev.ship.is_spec() {
+        let pid = i64::from(ev.player.0);
+        let ship = i64::from(ev.ship.0.min(7)) + 1;
+        quest::fire(
+            zone,
+            ev.arena,
+            oss_npc::quest::Trigger::ShipChange { pid, ship },
+        );
     }
 }
 
@@ -535,8 +559,15 @@ fn reserve_warning(lim: &limits::Limits) -> Option<String> {
     })
 }
 
-/// Steps every arena's world, and drops those empty long enough.
+/// Steps every arena's world, and drops those empty long enough, and then
+/// every arena's quests.
 fn tick(zone: &mut Zone) {
+    step_worlds(zone);
+    quest::tick(zone);
+}
+
+/// Steps every arena's world, and drops those empty long enough.
+fn step_worlds(zone: &mut Zone) {
     if !with(zone, |n| !n.arenas.is_empty()).unwrap_or(false) {
         return;
     }
@@ -694,10 +725,12 @@ impl Module for NpcModule {
         });
         commands::register(zone, me);
         dialogue::register(zone, me);
+        quest::register(zone, me);
         Ok(())
     }
 
     fn unload(&self, zone: &mut Zone, _me: Owner) {
+        quest::unregister(zone);
         if let Some(npcs) = take(zone) {
             for (_, mut st) in npcs.arenas {
                 world::end_all(zone, &mut st);
