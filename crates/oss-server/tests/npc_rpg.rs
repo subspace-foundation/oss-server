@@ -176,6 +176,8 @@ text = "The dock remembers its friends."
 options = [
   { text = "I'll put in a word.", do = "standing", arg = "dock", amount = 20, go = "s" },
   { text = "Friend of the dock.", go = "s", if = "standing:dock >= 20", else_text = "[Friend]" },
+  { text = "I'll run the errand.", do = "start_quest", arg = "errand", go = "s" },
+  { text = "Back from the errand.", go = "s", if = "quest:errand = active", else_text = "[Errand]" },
 ]
 "#;
 
@@ -1494,7 +1496,7 @@ fn an_arena_reset_clears_only_that_arena_group() {
 }
 
 #[test]
-fn a_zone_reset_drops_the_standing_held_for_the_session() {
+fn a_zone_reset_drops_the_standing_and_quests_held_for_the_session() {
     let mut h = H::new(&["rpg1", "dock1"], None);
     let p = h.join("lamp-pilot", false, "rpg1");
     let staff = h.join("harbour-master", false, "rpg1");
@@ -1515,12 +1517,21 @@ fn a_zone_reset_drops_the_standing_held_for_the_session() {
     h.got(p);
     h.talk(p, "Envoy", "hi");
     h.talk(p, "Envoy", "1");
+    h.talk(p, "Envoy", "3");
     h.talk(p, "Envoy", "bye");
-    h.npc_cmd(staff, "resetprogress dock.npcs zone confirm");
+    // held for the session: another arena sees both
     h.go(p, "dock1");
     h.got(p);
     let envoy = h.talk(p, "Envoy", "hi");
+    h.talk(p, "Envoy", "bye");
+    assert!(!envoy.iter().any(|l| l.contains("[Friend]")), "{envoy:?}");
+    assert!(!envoy.iter().any(|l| l.contains("[Errand]")), "{envoy:?}");
+    h.npc_cmd(staff, "resetprogress dock.npcs zone confirm");
+    h.go(p, "rpg1");
+    h.got(p);
+    let envoy = h.talk(p, "Envoy", "hi");
     assert!(envoy.iter().any(|l| l.contains("[Friend]")), "{envoy:?}");
+    assert!(envoy.iter().any(|l| l.contains("[Errand]")), "{envoy:?}");
 }
 
 /// A zone whose arena `bell1` has the bell alone and the pack settings
@@ -1660,4 +1671,58 @@ fn a_reset_confirms_only_with_its_scope_named() {
         );
     }
     assert_eq!(h.records(), 1);
+}
+
+#[test]
+fn an_unknown_pack_is_refused_and_a_removed_one_stays_clearable() {
+    let mut h = H::new(&["rpg1"], None);
+    let staff = h.join("harbour-master", false, "rpg1");
+    let said = h.npc_cmd(staff, "resetprogress nowhere.npcs zone");
+    assert_eq!(said, vec!["No such pack: nowhere.npcs.".to_owned()]);
+    // a pack no arena runs any more, with records left
+    persist::with_db(&h.zone, |db| {
+        db.execute(
+            "INSERT INTO npc_progress (player, pack, scope, data) VALUES ('lamp-pilot', 'gone.npcs', 'zone', '{}')",
+            [],
+        )
+    })
+    .expect("persist")
+    .expect("inserted");
+    let said = h.npc_cmd(staff, "resetprogress gone.npcs");
+    assert_eq!(
+        said,
+        vec!["This arena doesn't run gone.npcs: name zone or arena.".to_owned()]
+    );
+    let said = h.npc_cmd(staff, "resetprogress gone.npcs zone confirm");
+    assert_eq!(
+        said,
+        vec!["Cleared 1 player's progress in gone.npcs zone-wide.".to_owned()]
+    );
+    assert_eq!(h.records(), 0);
+}
+
+#[test]
+fn the_default_scope_needs_the_sender_s_arena_to_run_the_pack() {
+    let mut h = H::new(&["turf1"], Some("progress = \"arena\"\n"));
+    let a = h.join("lamp-pilot", false, "turf1");
+    h.give(a, 150);
+    // an arena running another pack
+    std::fs::create_dir_all(h.dir.0.join("arenas/pier")).expect("mkdir");
+    std::fs::write(
+        h.dir.0.join("arenas/pier/arena.conf"),
+        arena_conf("packs/quay.npcs"),
+    )
+    .expect("write");
+    let staff = h.join("harbour-master", false, "pier1");
+    let said = h.npc_cmd(staff, "resetprogress dock.npcs");
+    assert_eq!(
+        said,
+        vec!["This arena doesn't run dock.npcs: name zone or arena.".to_owned()]
+    );
+    let said = h.npc_cmd(staff, "resetprogress dock.npcs arena confirm");
+    assert_eq!(
+        said,
+        vec!["Cleared 0 players' progress in dock.npcs for arena:pier.".to_owned()]
+    );
+    assert_eq!(h.level(a), 2);
 }

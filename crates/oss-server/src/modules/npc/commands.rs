@@ -13,7 +13,9 @@
 //! - `?npc resetprogress <pack> [zone|arena] [confirm]`: clears every
 //!   player's progress in a pack (the `rpg` module's records): its
 //!   zone-wide records with its standing, or the sender's arena group's.
-//!   Without a scope, the one the pack keeps in the sender's arena. Without
+//!   Without a scope, the one the pack keeps in the sender's arena, which
+//!   must run it; a pack no arena runs and with no records is refused.
+//!   Without
 //!   `confirm` it says what it would clear and changes nothing; `confirm`
 //!   needs the scope named, and then it clears, and the reset is logged
 //!   with who asked;
@@ -33,7 +35,7 @@ use crate::zone::Zone;
 
 use super::limits::{Asker, MAX_STAFF_QUEUED};
 use super::outputs::EmitCounts;
-use super::rpg::{self, ResetScope};
+use super::rpg::{self, Refusal, ResetScope};
 use super::store;
 use super::world::{self, BuildError};
 use super::{CAP_MANAGE, players};
@@ -163,17 +165,23 @@ fn reset_progress(zone: &mut Zone, p: PlayerId, arena: ArenaId, rest: &[&str]) {
             return;
         }
     };
-    if !rpg::loaded(zone) {
-        say(
-            zone,
-            p,
-            "Progress isn't kept here: the rpg module isn't loaded.",
-        );
-        return;
-    }
-    let Some(key) = rpg::reset_key(zone, arena, pack, which) else {
-        say(zone, p, "This arena has no group to reset.");
-        return;
+    let key = match rpg::reset_key(zone, arena, pack, which) {
+        Ok(key) => key,
+        Err(why) => {
+            let text = match why {
+                Refusal::NotLoaded => {
+                    "Progress isn't kept here: the rpg module isn't loaded.".to_owned()
+                }
+                Refusal::NoSuchPack => format!("No such pack: {pack}."),
+                Refusal::NameScope => {
+                    format!("This arena doesn't run {pack}: name zone or arena.")
+                }
+                Refusal::NoGroup => "This arena has no group to reset.".to_owned(),
+                Refusal::Unreadable => "Progress can't be read now.".to_owned(),
+            };
+            say(zone, p, &text);
+            return;
+        }
     };
     let scope = if key.scope == store::ZONE {
         "zone-wide".to_owned()
