@@ -320,6 +320,73 @@ text = "The barge must reach the pier."
 goals = [ { id = "in", on = "npc_arrive", npc = "barge", at = "@dock", text = "Barge in" } ]
 "#;
 
+const BUOY: &str = r#"format = 1
+id = "buoy"
+name = "Buoy"
+attitude = "neutral"
+[stats]
+hp = 100
+ship = 5
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+"#;
+
+const SPAR: &str = r#"format = 1
+id = "spar"
+name = "Spar"
+attitude = "neutral"
+[stats]
+hp = 100
+ship = 6
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+"#;
+
+/// Done by coming near the buoy, which never moves.
+const BEACON: &str = r#"format = 1
+id = "beacon"
+name = "Beacon"
+repeat = "always"
+start = { on = "signal", name = "beacon" }
+[[stage]]
+id = "reach"
+goals = [ { id = "lit", on = "near", npc = "buoy", radius = 100, text = "Reach the buoy" } ]
+"#;
+
+/// Starts for everyone present on any spar's death, and is done at once.
+const WRECK: &str = r#"format = 1
+id = "wreck"
+name = "Wreck Watch"
+repeat = "always"
+auto_join = true
+start = { on = "npc_death", npc = "spar" }
+[[stage]]
+id = "seen"
+on_enter = [ { do = "complete" } ]
+"#;
+
+/// A message and a banner each time a participant enters or leaves the
+/// shallows.
+const CHATTER: &str = r#"format = 1
+id = "chatter"
+name = "Chatter"
+repeat = "always"
+start = { on = "signal", name = "chatter" }
+[[stage]]
+id = "talk"
+rules = [
+  { on = "enter", region = "shallows", do = [ { do = "message", text = "Splash." }, { do = "banner", text = "Ahoy!" } ] },
+  { on = "leave", region = "shallows", do = [ { do = "message", text = "Splash." }, { do = "banner", text = "Ahoy!" } ] },
+]
+goals = [ { id = "never", on = "kill", npc = "buoy", count = 99 } ]
+"#;
+
+const SHOAL_PLACES: &str = r#"[rect]
+shallows = { x = 8000, y = 8000, w = 100, h = 100 }
+"#;
+
 const SPAWNS: &str = "Spawn1 = warden 8100 8100\nSpawn2 = bosun 8150 8100\nSpawn3 = skiff 8400 8400\n\
 Spawn4 = skiff 8450 8400\nSpawn5 = skiff 8500 8400\nSpawn6 = skiff 8550 8400\nSpawn7 = skiff 8600 8400\n";
 const NEAR: (i16, i16) = (8120, 8110);
@@ -348,8 +415,8 @@ fn sha256(data: &[u8]) -> [u8; 32] {
 /// A zone whose arena `harbour` (and its numbered copies) runs
 /// `packs/harbour.npcs`, `cove` runs it with no spawn lines and no boss
 /// reserve, `reef` with no spawn lines and the default reserve, and
-/// `lighthouse` runs `packs/lighthouse.npcs`. `npc` goes into the global
-/// `[Npc]` section.
+/// `lighthouse` runs `packs/lighthouse.npcs`, and `shoal` runs
+/// `packs/shoal.npcs`. `npc` goes into the global `[Npc]` section.
 fn zone(npc: &str) -> TempDir {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -368,8 +435,11 @@ fn zone(npc: &str) -> TempDir {
     let reef = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/harbour.npcs\n";
     let lighthouse = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/lighthouse.npcs\n\
         Spawn1 = keeper 8100 8100\nSpawn2 = barge 8100 8600\n";
+    let shoal = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/shoal.npcs\n\
+        Spawn1 = buoy 8300 8300\nSpawn2 = spar 8600 8300\nSpawn3 = spar 8650 8300\n";
     let h = "packs/harbour.npcs/server";
     let l = "packs/lighthouse.npcs/server";
+    let s = "packs/shoal.npcs/server";
     let files: Vec<(String, Vec<u8>)> = vec![
         ("conf/global.conf".into(), global.into_bytes()),
         (
@@ -393,6 +463,7 @@ fn zone(npc: &str) -> TempDir {
         ("arenas/cove/arena.conf".into(), cove.into()),
         ("arenas/reef/arena.conf".into(), reef.into()),
         ("arenas/lighthouse/arena.conf".into(), lighthouse.into()),
+        ("arenas/shoal/arena.conf".into(), shoal.into()),
         (format!("{h}/npcs/skiff.npc.toml"), SKIFF.into()),
         (format!("{h}/npcs/warden.npc.toml"), WARDEN.into()),
         (format!("{h}/npcs/bosun.npc.toml"), BOSUN.into()),
@@ -412,6 +483,12 @@ fn zone(npc: &str) -> TempDir {
         (format!("{l}/places.toml"), LIGHTHOUSE_PLACES.into()),
         (format!("{l}/quests/ferry.quest.toml"), FERRY.into()),
         (format!("{l}/quests/watch.quest.toml"), WATCH.into()),
+        (format!("{s}/npcs/buoy.npc.toml"), BUOY.into()),
+        (format!("{s}/places.toml"), SHOAL_PLACES.into()),
+        (format!("{s}/npcs/spar.npc.toml"), SPAR.into()),
+        (format!("{s}/quests/beacon.quest.toml"), BEACON.into()),
+        (format!("{s}/quests/wreck.quest.toml"), WRECK.into()),
+        (format!("{s}/quests/chatter.quest.toml"), CHATTER.into()),
     ];
     for (path, data) in files {
         let p = owned.0.join(path);
@@ -946,7 +1023,7 @@ fn a_timed_world_flag_ends_on_time_and_a_restart_starts_with_none() {
 }
 
 #[test]
-fn a_player_kill_of_a_quest_spawn_is_its_kill_counted_once() {
+fn a_player_kill_of_a_quest_spawn_is_its_kill_and_its_death_each_counted_once() {
     let mut h = H::new();
     let p = h.join("bilge-pump", false, "harbour");
     h.pick(p, "Bosun", 1);
@@ -957,8 +1034,10 @@ fn a_player_kill_of_a_quest_spawn_is_its_kill_counted_once() {
     h.tick(10);
     let said = h.chats(p);
     assert_eq!(count(&said, "Harbour Duel: Foe sunk: 1/2."), 1, "{said:?}");
-    assert!(!said.iter().any(|l| l.contains("Foe lost")), "{said:?}");
-    assert!(!has(&said, "The foe went down."), "a kill, not npc_death");
+    // a kill is also the NPC's death (npc 0.12.0): the npc_death rule and
+    // goal see it, once
+    assert_eq!(count(&said, "The foe went down."), 1, "{said:?}");
+    assert_eq!(count(&said, "Harbour Duel: Foe lost: 1/2."), 1, "{said:?}");
     assert_eq!(h.status(p).running, 1);
 }
 
@@ -986,9 +1065,19 @@ fn a_death_is_never_reported_twice() {
     h.got(p);
     h.kill_skiff(p);
     h.tick(10);
+    // the kill, and the death it also is (npc 0.12.0), each once
     let said = h.chats(p);
-    assert!(has(&said, "Skiff Sweep: Skiffs sunk: 1/2."), "{said:?}");
-    assert!(!said.iter().any(|l| l.contains("Skiffs lost")), "{said:?}");
+    assert_eq!(
+        count(&said, "Skiff Sweep: Skiffs sunk: 1/2."),
+        1,
+        "{said:?}"
+    );
+    assert_eq!(
+        count(&said, "Skiff Sweep: Skiffs lost: 1/5."),
+        1,
+        "{said:?}"
+    );
+    assert_eq!(said.len(), 2, "{said:?}");
     let other = h
         .npcs(p, "skiff")
         .into_iter()
@@ -997,8 +1086,11 @@ fn a_death_is_never_reported_twice() {
     h.sink(p, other, None);
     h.tick(10);
     let said = h.chats(p);
-    assert!(has(&said, "Skiff Sweep: Skiffs lost: 1/5."), "{said:?}");
-    assert!(!said.iter().any(|l| l.contains("Skiffs sunk")), "{said:?}");
+    assert_eq!(
+        said,
+        vec!["Skiff Sweep: Skiffs lost: 2/5."],
+        "a death alone"
+    );
 }
 
 #[test]
@@ -1075,6 +1167,13 @@ fn completing_in_the_tick_of_leaving_is_stored_as_done() {
     h.pick(p, "Warden", 4);
     assert_eq!(h.status(p).running, 1);
     let a = h.arena_of(p);
+    // a wall clock of the test's, first read in the tick it ends, a whole
+    // second's
+    const END: i64 = WALL + 5_000;
+    while h.t % 100 != 99 {
+        h.tick(1);
+    }
+    h.zone.res.insert(quest::WallClock(END));
     // the kill that completes it and the leaving reach the host together
     let n = h.npcs(p, "skiff")[0];
     npc::with(&h.zone, |w| {
@@ -1092,9 +1191,7 @@ fn completing_in_the_tick_of_leaving_is_stored_as_done() {
     assert!(stored[0].1.contains("\"bounty\":\"done\""), "{stored:?}");
     // its end is on the host's wall clock: the test's, not the real time
     let row: serde_json::Value = serde_json::from_str(&stored[0].1).expect("json");
-    let end = row["run"]["last_end"]["bounty"].as_i64().expect("an end");
-    let ran = i64::try_from(h.t / 100).expect("seconds");
-    assert!((WALL..=WALL + ran).contains(&end), "{end}");
+    assert_eq!(row["run"]["last_end"]["bounty"], END, "{stored:?}");
     // never again
     h.go(p, "harbour2");
     h.got(p);
@@ -1284,15 +1381,18 @@ fn an_npc_arriving_at_a_point_or_pixels_counts() {
     let p = h.join("pier-hand", false, "lighthouse");
     h.got(p);
     h.pick(p, "Keeper", 1);
-    let mut said = Vec::new();
-    for _ in 0..30 {
-        h.tick(50);
-        said.extend(h.chats(p));
-        if has(&said, "Ferry Run: complete.") {
-            break;
-        }
-    }
+    assert!(has(&h.chats(p), "Ferry Run: started."));
+    // the barge on its lane comes within ARRIVE_PX of the pier 137 ticks
+    // after the pick's last line, and back to its start 250 ticks later
+    h.tick(136);
+    assert!(h.chats(p).is_empty(), "not at the pier yet");
+    h.tick(1);
+    let said = h.chats(p);
     assert!(has(&said, "Ferry Run: At the pier: done."), "{said:?}");
+    h.tick(249);
+    assert!(h.chats(p).is_empty(), "not back yet");
+    h.tick(1);
+    let said = h.chats(p);
     assert!(has(&said, "Ferry Run: Back home: done."), "{said:?}");
     assert!(has(&said, "Ferry Run: complete."), "{said:?}");
 }
@@ -1418,7 +1518,8 @@ fn a_quest_kill_is_the_top_damagers_not_the_last_hits() {
             counts,
             "{said:?}"
         );
-        assert!(!said.iter().any(|l| l.contains("Foe lost")), "{said:?}");
+        // whoever is credited, a kill is also the foe's death (npc 0.12.0)
+        assert_eq!(count(&said, "Harbour Duel: Foe lost: 1/2."), 1, "{said:?}");
     }
 }
 
@@ -1467,4 +1568,160 @@ fn an_engine_dropped_and_built_while_the_engines_are_out_waits_for_them() {
     h.tick(2);
     let failed = BTreeMap::from([("skiffs".to_owned(), "failed".to_owned())]);
     assert_eq!(quest::states(&h.zone, p), failed, "in the new engine");
+}
+
+#[test]
+fn a_kill_is_also_the_death_an_npc_death_start_waits_for_of_every_npc_of_the_id() {
+    let mut h = H::new();
+    let p = h.join("reef-pilot", false, "shoal");
+    assert_eq!(h.status(p).running, 0);
+    assert_eq!(h.status(p).subscribed, vec!["npc_death"]);
+    let spars = h.npcs(p, "spar");
+    assert_eq!(spars.len(), 2);
+    // a player's kill of one: a kill, and the death an idle arena waits for
+    h.got(p);
+    h.sink(p, spars[0], Some(p));
+    let said = h.chats(p);
+    assert_eq!(count(&said, "Wreck Watch: started."), 1, "{said:?}");
+    assert_eq!(count(&said, "Wreck Watch: complete."), 1, "{said:?}");
+    // the other spar, of the same id, killed too: it counts again, though
+    // the engine held the id dead (npc 0.13.0) and neither spar moved
+    h.sink(p, spars[1], Some(p));
+    let said = h.chats(p);
+    assert_eq!(count(&said, "Wreck Watch: started."), 1, "{said:?}");
+    assert_eq!(count(&said, "Wreck Watch: complete."), 1, "{said:?}");
+    assert_eq!(h.status(p).running, 0);
+}
+
+#[test]
+fn a_near_on_an_npc_that_never_moves_has_its_centre_sent_once() {
+    let mut h = H::new();
+    let p = h.join("buoy-tender", false, "shoal");
+    // the buoy's position, from its spawn, and not again while it stays
+    let fed = h.status(p).fed;
+    assert_eq!(fed, 1, "the buoy's place, once");
+    h.tick(300);
+    assert_eq!(h.status(p).fed, fed, "sent once, not every tick");
+    // far from it when the quest starts, then near
+    h.at(p, (8800, 8800));
+    let a = h.arena_of(p);
+    h.got(p);
+    h.start(a, p, "beacon");
+    assert_eq!(h.status(p).running, 1);
+    assert!(h.chats(p).iter().all(|l| !l.contains("done")), "not yet");
+    h.at(p, (8320, 8320));
+    let said = h.chats(p);
+    assert!(has(&said, "Beacon: Reach the buoy: done."), "{said:?}");
+    assert!(has(&said, "Beacon: complete."), "{said:?}");
+}
+
+#[test]
+fn quest_messages_and_banners_keep_to_the_arenas_limit_a_second() {
+    let mut h = H::new();
+    let p = h.join("gull-watcher", false, "shoal");
+    let a = h.arena_of(p);
+    h.start(a, p, "chatter");
+    assert_eq!(h.status(p).running, 1);
+    while h.t % 100 != 99 {
+        h.tick(1);
+    }
+    h.got(p);
+    // in and out of the shallows every tick: a rule fires every tick, with
+    // a message and a banner, for three whole seconds
+    for second in 0..3 {
+        for t in 0..100 {
+            let x = h.zone.players.get_mut(p).expect("the player");
+            (x.pos.x, x.pos.y) = if t % 2 == 0 {
+                (8050, 8050)
+            } else {
+                (8200, 8200)
+            };
+            h.tick(1);
+        }
+        let said = h.chats(p);
+        assert_eq!(
+            said.len(),
+            quest::TEXTS_PER_SECOND as usize,
+            "second {second}: {said:?}"
+        );
+        assert_eq!(said, vec!["Splash.", "Ahoy!", "Splash."], "second {second}");
+    }
+}
+
+#[test]
+fn a_wall_clock_put_in_after_the_real_clock_was_read_is_honoured() {
+    let mut h = H::new();
+    h.zone.res.remove::<quest::WallClock>();
+    // the real clock is read for the engine's build, and for the start
+    let p = h.join("chart-keeper", false, "harbour");
+    h.pick(p, "Warden", 4);
+    assert_eq!(h.status(p).running, 1);
+    // before the real time, so that the real clock's never going back
+    // can't stand in for it; read from the next tick, a whole second
+    const LATE: i64 = 1_600_000_000;
+    while h.t % 100 != 99 {
+        h.tick(1);
+    }
+    h.zone.res.insert(quest::WallClock(LATE));
+    // three whole seconds on, the bounty ends in a whole second's tick
+    h.tick(1 + 3 * 100 - 1);
+    let a = h.arena_of(p);
+    let n = h.npcs(p, "skiff")[0];
+    npc::with(&h.zone, |w| {
+        w.arenas
+            .get_mut(&a)
+            .expect("a world")
+            .world
+            .hit(n, i64::from(p.0), None, "bullet", 1000)
+    })
+    .expect("loaded");
+    quest::leave(&mut h.zone, a, p);
+    h.tick(1);
+    assert_eq!(h.t % 100, 0);
+    let stored = h.stored();
+    let row: serde_json::Value = serde_json::from_str(&stored[0].1).expect("json");
+    assert_eq!(row["run"]["last_end"]["bounty"], LATE + 3, "{stored:?}");
+}
+
+#[test]
+fn engines_taken_within_a_take_wait_for_the_outer_put() {
+    let mut h = H::new();
+    let p = h.join("line-handler", false, "harbour");
+    h.pick(p, "Warden", 1);
+    let a = h.arena_of(p);
+    assert_eq!(h.status(p).running, 1);
+    let outer = quest::take_engines(&mut h.zone).expect("loaded");
+    let inner = quest::take_engines(&mut h.zone).expect("loaded");
+    quest::drop_arena(&mut h.zone, a);
+    // the inner put doesn't end the wait: the outer engines are still out
+    quest::put_engines(&mut h.zone, inner);
+    assert!(h.stored().is_empty(), "nothing dropped yet");
+    quest::put_engines(&mut h.zone, outer);
+    // then the drop: its attempt ended and stored
+    assert!(quest::status(&h.zone, a).is_none(), "dropped");
+    let stored = h.stored();
+    assert!(stored[0].1.contains("\"skiffs\":\"failed\""), "{stored:?}");
+}
+
+#[test]
+fn an_engine_found_where_the_engines_are_put_back_is_dropped_with_its_players_stored() {
+    let mut h = H::new();
+    let p = h.join("line-handler", false, "harbour");
+    h.pick(p, "Warden", 1);
+    let a = h.arena_of(p);
+    assert_eq!(h.status(p).running, 1);
+    // put back out of the order they were taken: the harbour's engine is
+    // in the zone's worlds when the empty inner take is put back over it
+    let outer = quest::take_engines(&mut h.zone).expect("loaded");
+    let inner = quest::take_engines(&mut h.zone).expect("loaded");
+    quest::put_engines(&mut h.zone, outer);
+    quest::put_engines(&mut h.zone, inner);
+    assert!(quest::status(&h.zone, a).is_none(), "dropped");
+    let stored = h.stored();
+    assert!(stored[0].1.contains("\"skiffs\":\"failed\""), "{stored:?}");
+    // and built again as any dropped engine is, from what was stored
+    quest::build(&mut h.zone, a);
+    h.tick(2);
+    let failed = BTreeMap::from([("skiffs".to_owned(), "failed".to_owned())]);
+    assert_eq!(quest::states(&h.zone, p), failed);
 }
