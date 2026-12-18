@@ -843,7 +843,9 @@ fn the_program_gets_only_the_flags_its_help_lists() {
         "asked once"
     );
     assert_eq!(
-        bots::Takes::from_help("  --skill <level>  easy\n  --senses <how>\n  --no-packs  x"),
+        bots::Takes::from_help(
+            "  --skill <level>  easy\n  --senses <how>\n  --no-packs  x\n  --radar-px <pixels>"
+        ),
         bots::Takes::ALL
     );
     let all = bots::launch_args(&launch);
@@ -897,6 +899,61 @@ fn a_program_that_takes_no_packs_keeps_the_extensions() {
     assert!(seen.contains("arg --no-packs\n"), "{seen}");
     assert!(!seen.contains("--no-extensions"), "{seen}");
     assert!(seen.contains("arg --chase\n"), "{seen}");
+}
+
+/// A program whose `--help` doesn't list `--radar-px` gets no `--radar-px`
+/// even with `Bots:Radar` set: an `oss-bot` without the radar setting still
+/// starts, as with `--skill` and `--senses`.
+#[cfg(unix)]
+#[test]
+fn a_program_whose_help_lacks_radar_px_gets_no_radar_flag() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp_zone(true, "Radar = 512");
+    let out = dir.0.join("seen.txt");
+    let script = dir.0.join("fake-bot.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = --help ]; then printf '  --skill <level>  easy\\n  --senses <how>\\n'; exit 0; fi\nfor a in \"$@\"; do printf 'arg %s\\n' \"$a\"; done > '{}.tmp'\nmv '{}.tmp' '{}'\n",
+            out.display(),
+            out.display(),
+            out.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut h = H::new(&dir);
+    // The real launcher, which asks the program itself what it takes.
+    bots::set_launcher(
+        &mut h.zone,
+        Box::new(bots::ProgramLauncher {
+            program: script,
+            takes: None,
+        }),
+    );
+    let staff = h.join("staff-pilot", true);
+    h.add(staff, 1, Behaviour::Chase, 0, "Sparrow");
+    assert_eq!(
+        h.take(staff),
+        vec![
+            result(kind::ADD_REQ, code::DONE),
+            BotsMessage::List {
+                manage: true,
+                max: 8,
+                senses: ArenaSenses::default(),
+                bots: vec![entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow")],
+                matches: vec![],
+            },
+        ]
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !out.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let seen = std::fs::read_to_string(&out).expect("the script ran");
+    assert!(seen.contains("arg --chase\n"), "{seen}");
+    assert!(!seen.contains("--radar-px"), "{seen}");
 }
 
 /// Skill and senses over the zone link (zone-link 0.11.0 and 0.12.0): the
@@ -1617,7 +1674,19 @@ fn the_default_and_map_pass_no_radar_flag() {
         let mut h = H::new(&dir);
         let staff = h.join("staff-pilot", true);
         h.add(staff, 1, Behaviour::Chase, 0, "Sparrow");
-        assert_eq!(h.take(staff), vec![result(kind::ADD_REQ, code::DONE)]);
+        assert_eq!(
+            h.take(staff),
+            vec![
+                result(kind::ADD_REQ, code::DONE),
+                BotsMessage::List {
+                    manage: true,
+                    max: 8,
+                    senses: ArenaSenses::default(),
+                    bots: vec![entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow")],
+                    matches: vec![],
+                },
+            ]
+        );
         let (l, _) = h.started.get(0);
         assert_eq!(l.radar_px, None, "{conf:?}");
         let args = bots::launch_args(&l);
@@ -1639,7 +1708,24 @@ fn a_radar_range_goes_to_each_bot_as_radar_px() {
         h.take(staff),
         vec![
             result(kind::ADD_REQ, code::DONE),
+            BotsMessage::List {
+                manage: true,
+                max: 8,
+                senses: ArenaSenses::default(),
+                bots: vec![entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow")],
+                matches: vec![],
+            },
             result(kind::ADD_REQ, code::DONE),
+            BotsMessage::List {
+                manage: true,
+                max: 8,
+                senses: ArenaSenses::default(),
+                bots: vec![
+                    entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow"),
+                    entry(State::Joining, 2, Behaviour::Roam, 0, "Heron"),
+                ],
+                matches: vec![],
+            },
         ]
     );
     for i in 0..2 {
@@ -1662,7 +1748,19 @@ fn a_radar_range_goes_to_each_bot_as_radar_px() {
     let mut h = H::new(&dir);
     let staff = h.join("staff-pilot", true);
     h.add(staff, 1, Behaviour::Chase, 0, "Sparrow");
-    assert_eq!(h.take(staff), vec![result(kind::ADD_REQ, code::DONE)]);
+    assert_eq!(
+        h.take(staff),
+        vec![
+            result(kind::ADD_REQ, code::DONE),
+            BotsMessage::List {
+                manage: true,
+                max: 8,
+                senses: ArenaSenses::default(),
+                bots: vec![entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow")],
+                matches: vec![],
+            },
+        ]
+    );
     assert_eq!(h.started.get(0).0.radar_px, Some(256));
 
     // The bounds are ranges.
@@ -1671,7 +1769,19 @@ fn a_radar_range_goes_to_each_bot_as_radar_px() {
         let mut h = H::new(&dir);
         let staff = h.join("staff-pilot", true);
         h.add(staff, 1, Behaviour::Chase, 0, "Sparrow");
-        assert_eq!(h.take(staff), vec![result(kind::ADD_REQ, code::DONE)]);
+        assert_eq!(
+            h.take(staff),
+            vec![
+                result(kind::ADD_REQ, code::DONE),
+                BotsMessage::List {
+                    manage: true,
+                    max: 8,
+                    senses: ArenaSenses::default(),
+                    bots: vec![entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow")],
+                    matches: vec![],
+                },
+            ]
+        );
         assert_eq!(h.started.get(0).0.radar_px, Some(px));
     }
 }
@@ -1696,7 +1806,19 @@ fn a_radar_range_that_is_no_range_is_refused() {
         assert!(warned, "{value:?}: {lines:?}");
         let staff = h.join("staff-pilot", true);
         h.add(staff, 1, Behaviour::Chase, 0, "Sparrow");
-        assert_eq!(h.take(staff), vec![result(kind::ADD_REQ, code::DONE)]);
+        assert_eq!(
+            h.take(staff),
+            vec![
+                result(kind::ADD_REQ, code::DONE),
+                BotsMessage::List {
+                    manage: true,
+                    max: 8,
+                    senses: ArenaSenses::default(),
+                    bots: vec![entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow")],
+                    matches: vec![],
+                },
+            ]
+        );
         let (l, _) = h.started.get(0);
         assert_eq!(l.radar_px, None, "{value:?}");
         let args = bots::launch_args(&l);
@@ -1714,7 +1836,19 @@ fn a_radar_range_that_is_no_range_is_refused() {
     let mut h = H::new(&dir);
     let staff = h.join("staff-pilot", true);
     h.add(staff, 1, Behaviour::Chase, 0, "Sparrow");
-    assert_eq!(h.take(staff), vec![result(kind::ADD_REQ, code::DONE)]);
+    assert_eq!(
+        h.take(staff),
+        vec![
+            result(kind::ADD_REQ, code::DONE),
+            BotsMessage::List {
+                manage: true,
+                max: 8,
+                senses: ArenaSenses::default(),
+                bots: vec![entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow")],
+                matches: vec![],
+            },
+        ]
+    );
     assert_eq!(h.started.get(0).0.radar_px, None);
 }
 

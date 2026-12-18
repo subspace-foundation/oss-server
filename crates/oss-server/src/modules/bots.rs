@@ -78,8 +78,9 @@
 //! have, unless `Bots:Radar` (arena or global) gives them a radar range:
 //! `map` is the whole map, and a number from 1 to 16384 is the radius in
 //! pixels they hunt within, passed to each of their programs as
-//! `--radar-px`. A value the module can't read is `map`, with a warning
-//! when it loads.
+//! `--radar-px` when its `--help` lists it, as `--skill` and `--senses`
+//! are. A value the module can't read is `map`, with a warning of a global
+//! one when it loads.
 //!
 //! **Leaving.** `REMOVE_REQ` and `REMOVE_ALL_REQ` stop the program and take
 //! the bot out, waiting or not. A bot also goes when its program ends, when
@@ -238,6 +239,8 @@ pub struct Takes {
     pub senses: bool,
     /// `--no-packs`: the movement extensions without the zone's packs.
     pub no_packs: bool,
+    /// `--radar-px`: the hunting range.
+    pub radar_px: bool,
 }
 
 impl Takes {
@@ -246,6 +249,7 @@ impl Takes {
         skill: true,
         senses: true,
         no_packs: true,
+        radar_px: true,
     };
 
     /// What a program's `--help` says it takes.
@@ -254,6 +258,7 @@ impl Takes {
             skill: help.contains("--skill "),
             senses: help.contains("--senses "),
             no_packs: help.contains("--no-packs "),
+            radar_px: help.contains("--radar-px "),
         }
     }
 }
@@ -288,7 +293,7 @@ pub fn probe(program: &std::path::Path) -> Takes {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                tracing::warn!(target: "bots", program = %program.display(), "the bot program's --help didn't answer: passing it none of --skill, --senses and --no-packs");
+                tracing::warn!(target: "bots", program = %program.display(), "the bot program's --help didn't answer: passing it none of --skill, --senses, --no-packs and --radar-px");
                 return Takes::default();
             }
         }
@@ -298,7 +303,7 @@ pub fn probe(program: &std::path::Path) -> Takes {
         let _ = out.read_to_string(&mut help);
     }
     let takes = Takes::from_help(&help);
-    tracing::info!(target: "bots", program = %program.display(), skill = takes.skill, senses = takes.senses, no_packs = takes.no_packs, "the bot program's flags");
+    tracing::info!(target: "bots", program = %program.display(), skill = takes.skill, senses = takes.senses, no_packs = takes.no_packs, radar_px = takes.radar_px, "the bot program's flags");
     takes
 }
 
@@ -421,7 +426,9 @@ pub fn launch_args_taking(l: &Launch, takes: Takes) -> Vec<String> {
     if takes.senses {
         a.extend(["--senses".into(), l.senses.name().into()]);
     }
-    if let Some(px) = l.radar_px {
+    if takes.radar_px
+        && let Some(px) = l.radar_px
+    {
         a.extend(["--radar-px".into(), px.to_string()]);
     }
     a
