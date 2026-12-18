@@ -46,7 +46,8 @@
 //! - `signal` and `end`: the engine's own;
 //! - `start_quest`: a quest of the arena's quest host ([`super::quest`])
 //!   is started there, which decides whether it starts and keeps its
-//!   state; any other quest's state is kept here, by player name and pack,
+//!   state; any other quest's state, or any quest's when the arena's quest
+//!   engine didn't build, is kept here, by player name and pack,
 //!   so that it holds across talks while the player is in the zone;
 //! - `standing`: the engine updates its copy, and [`Progression`] keeps it;
 //!   a change it can't keep (or with no layer) is kept here for the
@@ -729,7 +730,14 @@ fn action(zone: &mut Zone, st: &ArenaNpcs, n: usize, p: PlayerId, ev: &Event) {
                 .standing
                 .insert(id, target);
         }
-        "start_quest" if st.quest_ids.contains(&arg) => {
+        "start_quest"
+            if st.quest_ids.contains(&arg)
+                && zone
+                    .players
+                    .get(p)
+                    .and_then(|x| x.arena)
+                    .is_some_and(|a| super::quest::takes_start(zone, a)) =>
+        {
             let Some(arena) = zone.players.get(p).and_then(|x| x.arena) else {
                 return;
             };
