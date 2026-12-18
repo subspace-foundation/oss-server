@@ -74,6 +74,14 @@
 //! (zone-link 0.11.0 and 0.12.0); `LIST` shows each bot's own skill, 0 for
 //! the arena's, the senses it has, and the arena's senses in `flags`.
 //!
+//! **The hunting range.** Bots hunt across the whole map, as they always
+//! have, unless `Bots:Radar` (arena or global) gives them a radar range:
+//! `map` is the whole map, and a number from 1 to 16384 is the radius in
+//! pixels they hunt within, passed to each of their programs as
+//! `--radar-px` when its `--help` lists it, as `--skill` and `--senses`
+//! are. A value the module can't read is `map`, with a warning of a global
+//! one when it loads.
+//!
 //! **Leaving.** `REMOVE_REQ` and `REMOVE_ALL_REQ` stop the program and take
 //! the bot out, waiting or not. A bot also goes when its program ends, when
 //! it never logs in, and when its arena has had no pilot for
@@ -113,6 +121,7 @@
 //! MaxSkill = expert
 //! Senses = human          ; human or machine
 //! AllowMachine = on
+//! Radar = map             ; map (whole map), or 1 to 16384 pixels
 //! ```
 
 use std::collections::VecDeque;
@@ -169,6 +178,8 @@ pub const DEFAULT_PASS_SECONDS: i32 = 30;
 pub const DEFAULT_IDLE_LEAVE: i32 = 60;
 /// The longest `Bots:IdleLeave`, in seconds (the spec's 10 minutes).
 pub const MAX_IDLE_LEAVE: i32 = 600;
+/// The radar radius `Bots:Radar` may set, in pixels, at least and at most.
+pub const RADAR_RANGE: (u32, u32) = (1, 16384);
 /// Seconds a leaving bot spectates before it leaves the arena, at least and
 /// at most.
 pub const LEAVE_SECONDS: (u32, u32) = (20, 60);
@@ -214,6 +225,8 @@ pub struct Launch {
     pub skill: Skill,
     /// How it takes in the arena (`--senses`).
     pub senses: Senses,
+    /// How far it hunts (`--radar-px`); `None` is the whole map.
+    pub radar_px: Option<u32>,
 }
 
 /// Which of the newer flags a bot program takes, as its `--help` lists
@@ -226,6 +239,8 @@ pub struct Takes {
     pub senses: bool,
     /// `--no-packs`: the movement extensions without the zone's packs.
     pub no_packs: bool,
+    /// `--radar-px`: the hunting range.
+    pub radar_px: bool,
 }
 
 impl Takes {
@@ -234,6 +249,7 @@ impl Takes {
         skill: true,
         senses: true,
         no_packs: true,
+        radar_px: true,
     };
 
     /// What a program's `--help` says it takes.
@@ -242,6 +258,7 @@ impl Takes {
             skill: help.contains("--skill "),
             senses: help.contains("--senses "),
             no_packs: help.contains("--no-packs "),
+            radar_px: help.contains("--radar-px "),
         }
     }
 }
@@ -276,7 +293,7 @@ pub fn probe(program: &std::path::Path) -> Takes {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                tracing::warn!(target: "bots", program = %program.display(), "the bot program's --help didn't answer: passing it none of --skill, --senses and --no-packs");
+                tracing::warn!(target: "bots", program = %program.display(), "the bot program's --help didn't answer: passing it none of --skill, --senses, --no-packs and --radar-px");
                 return Takes::default();
             }
         }
@@ -286,7 +303,7 @@ pub fn probe(program: &std::path::Path) -> Takes {
         let _ = out.read_to_string(&mut help);
     }
     let takes = Takes::from_help(&help);
-    tracing::info!(target: "bots", program = %program.display(), skill = takes.skill, senses = takes.senses, no_packs = takes.no_packs, "the bot program's flags");
+    tracing::info!(target: "bots", program = %program.display(), skill = takes.skill, senses = takes.senses, no_packs = takes.no_packs, radar_px = takes.radar_px, "the bot program's flags");
     takes
 }
 
@@ -355,7 +372,8 @@ impl Launcher for ProgramLauncher {
 /// `--manoeuvre stationary` (idle), `--fly` (roam), `--chase`, `--patrol
 /// x,y;x,y` or `--guard <region>`. The wire's waypoints are tiles; oss-bot's
 /// `--patrol` takes pixels, so each goes as its tile's centre
-/// (`16 * tile + 8`). Then `--skill <level>` and `--senses <how>`.
+/// (`16 * tile + 8`). Then `--skill <level>`, `--senses <how>` and, when
+/// the arena gives its bots a radar range, `--radar-px <pixels>`.
 ///
 /// A bot runs none of the zone's packs. With `--no-packs` it still takes
 /// the movement extensions, so the zone grants it `position_rate` and it
@@ -407,6 +425,11 @@ pub fn launch_args_taking(l: &Launch, takes: Takes) -> Vec<String> {
     }
     if takes.senses {
         a.extend(["--senses".into(), l.senses.name().into()]);
+    }
+    if takes.radar_px
+        && let Some(px) = l.radar_px
+    {
+        a.extend(["--radar-px".into(), px.to_string()]);
     }
     a
 }
@@ -580,6 +603,31 @@ pub fn arena_senses(zone: &Zone, arena: Option<ArenaId>) -> SensesPolicy {
     SensesPolicy::new(default, machine)
 }
 
+/// `Bots:Radar`'s value: `map` is the whole map (the inner `None`), a
+/// number from 1 to 16384 that radius in pixels (the inner `Some`);
+/// anything else — 0, a negative, over 16384, or not a number — is no
+/// range at all, and the outer `None`.
+fn radar_value(v: &str) -> Option<Option<u32>> {
+    let v = v.trim();
+    if v.eq_ignore_ascii_case("map") {
+        return Some(None);
+    }
+    v.parse()
+        .ok()
+        .filter(|n| (RADAR_RANGE.0..=RADAR_RANGE.1).contains(n))
+        .map(Some)
+}
+
+/// An arena's hunting range: `Bots:Radar`, arena or global (the zone's own
+/// for `None`). The radius in pixels the arena's bots hunt within, or
+/// `None` for the whole map. A value that is no range is the whole map,
+/// with a warning of a global one when the module loads.
+pub fn arena_radar(zone: &Zone, arena: Option<ArenaId>) -> Option<u32> {
+    arena_text(zone, arena, "Radar")
+        .and_then(|v| radar_value(&v))
+        .flatten()
+}
+
 /// Warns of a global skill or senses setting the module doesn't read.
 fn check_settings(zone: &Zone) {
     let g = zone.cfg.global();
@@ -599,6 +647,11 @@ fn check_settings(zone: &Zone) {
         && switch(v).is_none()
     {
         tracing::warn!(target: "bots", "Bots:AllowMachine {v:?} is not on or off: using on");
+    }
+    if let Some(v) = g.get("Bots", "Radar")
+        && radar_value(v).is_none()
+    {
+        tracing::warn!(target: "bots", radar = %v, "Bots:Radar {v} is not map or a number from 1 to 16384: hunting the whole map");
     }
 }
 
@@ -849,6 +902,7 @@ fn start(zone: &mut Zone, i: usize) -> Result<(), String> {
     };
     let skill = arena_skills(zone, Some(arena)).of(asked_skill);
     let senses = arena_senses(zone, Some(arena)).of(asked_senses);
+    let radar = arena_radar(zone, Some(arena));
     let l = {
         let b = &bots(zone).list[i];
         Launch {
@@ -862,6 +916,7 @@ fn start(zone: &mut Zone, i: usize) -> Result<(), String> {
             region: b.region.clone(),
             skill,
             senses,
+            radar_px: radar,
         }
     };
     let process = launch(zone, &l)?;

@@ -749,6 +749,7 @@ fn the_pass_goes_in_the_environment_not_on_the_command_line() {
         region: None,
         skill: Skill::Normal,
         senses: Senses::Human,
+        radar_px: None,
     };
     let args = bots::launch_args(&launch);
     assert!(
@@ -813,6 +814,7 @@ fn the_program_gets_only_the_flags_its_help_lists() {
         region: None,
         skill: Skill::Hard,
         senses: Senses::Machine,
+        radar_px: None,
     };
     let mut launcher = bots::ProgramLauncher {
         program: script,
@@ -841,7 +843,9 @@ fn the_program_gets_only_the_flags_its_help_lists() {
         "asked once"
     );
     assert_eq!(
-        bots::Takes::from_help("  --skill <level>  easy\n  --senses <how>\n  --no-packs  x"),
+        bots::Takes::from_help(
+            "  --skill <level>  easy\n  --senses <how>\n  --no-packs  x\n  --radar-px <pixels>"
+        ),
         bots::Takes::ALL
     );
     let all = bots::launch_args(&launch);
@@ -880,6 +884,7 @@ fn a_program_that_takes_no_packs_keeps_the_extensions() {
         region: None,
         skill: Skill::Normal,
         senses: Senses::Human,
+        radar_px: None,
     };
     let mut launcher = bots::ProgramLauncher {
         program: script,
@@ -894,6 +899,61 @@ fn a_program_that_takes_no_packs_keeps_the_extensions() {
     assert!(seen.contains("arg --no-packs\n"), "{seen}");
     assert!(!seen.contains("--no-extensions"), "{seen}");
     assert!(seen.contains("arg --chase\n"), "{seen}");
+}
+
+/// A program whose `--help` doesn't list `--radar-px` gets no `--radar-px`
+/// even with `Bots:Radar` set: an `oss-bot` without the radar setting still
+/// starts, as with `--skill` and `--senses`.
+#[cfg(unix)]
+#[test]
+fn a_program_whose_help_lacks_radar_px_gets_no_radar_flag() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp_zone(true, "Radar = 512");
+    let out = dir.0.join("seen.txt");
+    let script = dir.0.join("fake-bot.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = --help ]; then printf '  --skill <level>  easy\\n  --senses <how>\\n'; exit 0; fi\nfor a in \"$@\"; do printf 'arg %s\\n' \"$a\"; done > '{}.tmp'\nmv '{}.tmp' '{}'\n",
+            out.display(),
+            out.display(),
+            out.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut h = H::new(&dir);
+    // The real launcher, which asks the program itself what it takes.
+    bots::set_launcher(
+        &mut h.zone,
+        Box::new(bots::ProgramLauncher {
+            program: script,
+            takes: None,
+        }),
+    );
+    let staff = h.join("staff-pilot", true);
+    h.add(staff, 1, Behaviour::Chase, 0, "Sparrow");
+    assert_eq!(
+        h.take(staff),
+        vec![
+            result(kind::ADD_REQ, code::DONE),
+            BotsMessage::List {
+                manage: true,
+                max: 8,
+                senses: ArenaSenses::default(),
+                bots: vec![entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow")],
+                matches: vec![],
+            },
+        ]
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !out.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let seen = std::fs::read_to_string(&out).expect("the script ran");
+    assert!(seen.contains("arg --chase\n"), "{seen}");
+    assert!(!seen.contains("--radar-px"), "{seen}");
 }
 
 /// Skill and senses over the zone link (zone-link 0.11.0 and 0.12.0): the
@@ -1582,6 +1642,7 @@ fn each_behaviour_is_its_flags() {
         region: None,
         skill: Skill::Normal,
         senses: Senses::Human,
+        radar_px: None,
     };
     let tail = |l: &Launch| {
         let a = bots::launch_args_taking(l, bots::Takes::default());
@@ -1602,6 +1663,193 @@ fn each_behaviour_is_its_flags() {
     l.behaviour = Behaviour::Guard;
     l.region = Some("-Base One".into());
     assert_eq!(tail(&l), ["--guard", "-Base One"], "one argument, as given");
+}
+
+/// The hunting range: unset or `map` (of any case) starts the bots without
+/// `--radar-px` — they hunt the whole map, as before.
+#[test]
+fn the_default_and_map_pass_no_radar_flag() {
+    for conf in ["", "Radar = map", "Radar = MAP"] {
+        let dir = temp_zone(true, conf);
+        let mut h = H::new(&dir);
+        let staff = h.join("staff-pilot", true);
+        h.add(staff, 1, Behaviour::Chase, 0, "Sparrow");
+        assert_eq!(
+            h.take(staff),
+            vec![
+                result(kind::ADD_REQ, code::DONE),
+                BotsMessage::List {
+                    manage: true,
+                    max: 8,
+                    senses: ArenaSenses::default(),
+                    bots: vec![entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow")],
+                    matches: vec![],
+                },
+            ]
+        );
+        let (l, _) = h.started.get(0);
+        assert_eq!(l.radar_px, None, "{conf:?}");
+        let args = bots::launch_args(&l);
+        assert!(!args.iter().any(|a| a == "--radar-px"), "{args:?}");
+    }
+}
+
+/// A radar range goes to each bot the module starts as `--radar-px
+/// <pixels>`: the arena's own `Bots:Radar` wins over the global one, as the
+/// other per-arena settings do, and the bounds 1 and 16384 are ranges.
+#[test]
+fn a_radar_range_goes_to_each_bot_as_radar_px() {
+    let dir = temp_zone(true, "Radar = 512");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.add(staff, 1, Behaviour::Chase, 0, "Sparrow");
+    h.add(staff, 2, Behaviour::Roam, 0, "Heron");
+    assert_eq!(
+        h.take(staff),
+        vec![
+            result(kind::ADD_REQ, code::DONE),
+            BotsMessage::List {
+                manage: true,
+                max: 8,
+                senses: ArenaSenses::default(),
+                bots: vec![entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow")],
+                matches: vec![],
+            },
+            result(kind::ADD_REQ, code::DONE),
+            BotsMessage::List {
+                manage: true,
+                max: 8,
+                senses: ArenaSenses::default(),
+                bots: vec![
+                    entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow"),
+                    entry(State::Joining, 2, Behaviour::Roam, 0, "Heron"),
+                ],
+                matches: vec![],
+            },
+        ]
+    );
+    for i in 0..2 {
+        let (l, _) = h.started.get(i);
+        assert_eq!(l.radar_px, Some(512));
+        let args = bots::launch_args(&l);
+        let at = args
+            .iter()
+            .position(|a| a == "--radar-px")
+            .expect("the flag");
+        assert_eq!(args[at + 1..], ["512"], "its value, last of all");
+    }
+
+    // The arena's own [Bots] wins over the global one.
+    std::fs::write(
+        dir.0.join("arenas/(default)/arena.conf"),
+        "[Misc]\nA = 1\n[Bots]\nRadar = 256\n",
+    )
+    .expect("write");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.add(staff, 1, Behaviour::Chase, 0, "Sparrow");
+    assert_eq!(
+        h.take(staff),
+        vec![
+            result(kind::ADD_REQ, code::DONE),
+            BotsMessage::List {
+                manage: true,
+                max: 8,
+                senses: ArenaSenses::default(),
+                bots: vec![entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow")],
+                matches: vec![],
+            },
+        ]
+    );
+    assert_eq!(h.started.get(0).0.radar_px, Some(256));
+
+    // The bounds are ranges.
+    for px in [1_u32, 16_384] {
+        let dir = temp_zone(true, &format!("Radar = {px}"));
+        let mut h = H::new(&dir);
+        let staff = h.join("staff-pilot", true);
+        h.add(staff, 1, Behaviour::Chase, 0, "Sparrow");
+        assert_eq!(
+            h.take(staff),
+            vec![
+                result(kind::ADD_REQ, code::DONE),
+                BotsMessage::List {
+                    manage: true,
+                    max: 8,
+                    senses: ArenaSenses::default(),
+                    bots: vec![entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow")],
+                    matches: vec![],
+                },
+            ]
+        );
+        assert_eq!(h.started.get(0).0.radar_px, Some(px));
+    }
+}
+
+/// `Bots:Radar` that is no range — 0, a negative, over 16384, or not a
+/// number — is refused: the bots hunt the whole map, and the module warns
+/// of a global one when it loads. An arena's own bad value is refused the
+/// same, over a good global one.
+#[test]
+fn a_radar_range_that_is_no_range_is_refused() {
+    use tracing_subscriber::prelude::*;
+
+    for value in ["0", "-1", "16385", "fast", "1.5"] {
+        let dir = temp_zone(true, &format!("Radar = {value}"));
+        let logs = Logs::default();
+        let sub = tracing_subscriber::registry().with(logs.clone());
+        let mut h = tracing::subscriber::with_default(sub, || H::new(&dir));
+        let lines = logs.0.lock().unwrap().clone();
+        let warned = lines
+            .iter()
+            .any(|l| l.0 == "bots" && l.1.contains(&format!("radar={value}")));
+        assert!(warned, "{value:?}: {lines:?}");
+        let staff = h.join("staff-pilot", true);
+        h.add(staff, 1, Behaviour::Chase, 0, "Sparrow");
+        assert_eq!(
+            h.take(staff),
+            vec![
+                result(kind::ADD_REQ, code::DONE),
+                BotsMessage::List {
+                    manage: true,
+                    max: 8,
+                    senses: ArenaSenses::default(),
+                    bots: vec![entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow")],
+                    matches: vec![],
+                },
+            ]
+        );
+        let (l, _) = h.started.get(0);
+        assert_eq!(l.radar_px, None, "{value:?}");
+        let args = bots::launch_args(&l);
+        assert!(!args.iter().any(|a| a == "--radar-px"), "{args:?}");
+    }
+
+    // An arena's own bad value is refused too: the whole map, whatever the
+    // global one says.
+    let dir = temp_zone(true, "Radar = 512");
+    std::fs::write(
+        dir.0.join("arenas/(default)/arena.conf"),
+        "[Misc]\nA = 1\n[Bots]\nRadar = 0\n",
+    )
+    .expect("write");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.add(staff, 1, Behaviour::Chase, 0, "Sparrow");
+    assert_eq!(
+        h.take(staff),
+        vec![
+            result(kind::ADD_REQ, code::DONE),
+            BotsMessage::List {
+                manage: true,
+                max: 8,
+                senses: ArenaSenses::default(),
+                bots: vec![entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow")],
+                matches: vec![],
+            },
+        ]
+    );
+    assert_eq!(h.started.get(0).0.radar_px, None);
 }
 
 // ---- the spec's vectors --------------------------------------------------------
