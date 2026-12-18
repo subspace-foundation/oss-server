@@ -13,12 +13,11 @@
 //! - `?npc resetprogress <pack> [zone|arena] [confirm]`: clears every
 //!   player's progress in a pack (the `rpg` module's records): its
 //!   zone-wide records with its standing, or the sender's arena group's.
-//!   Without a scope, the one the pack keeps in the sender's arena, which
-//!   must run it; a pack no arena runs and with no records is refused.
-//!   Without
-//!   `confirm` it says what it would clear and changes nothing; `confirm`
-//!   needs the scope named, and then it clears, and the reset is logged
-//!   with who asked;
+//!   With no scope named, it is the one the pack keeps in the sender's
+//!   arena, which must run it; a pack no arena runs and with no records is
+//!   refused. Without `confirm` it says what it would clear and changes
+//!   nothing; `confirm` needs the scope named, and then it clears, and the
+//!   reset is logged with who asked;
 //! - `?npcstatus`: the zone's NPCs against the limits, and its spawn queue.
 //!
 //! An NPC is named by its index, as `?npc list` shows it.

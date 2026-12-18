@@ -35,7 +35,9 @@
 //!   attempts and their timers belong to the arena's engine and end with it.
 //! - **Clock.** The engine's clock is set to Unix seconds before its first
 //!   step and every second after: the zone's time since the module first
-//!   asked, from the real time then, or the real time if that is later.
+//!   asked, from the real time then, or the real time if that is later;
+//!   or, while a [`WallClock`] stands in for the real clock, its value
+//!   plus the zone's time since it was first read.
 //! - **Subscriptions.** A player's own state reaches the engine always: their
 //!   position, `death`, `respawn`, `ship_change`, entering and leaving, which
 //!   it keeps for conditions and for `enter` and `leave`. The other triggers
@@ -43,12 +45,17 @@
 //!   its quests start on; an arena whose quests start only from a schedule,
 //!   a signal, a world flag or a dialogue's `start_quest` is fed none of
 //!   them while none runs ([`status`]). Its engine still steps each tick,
-//!   for its schedules, timers and world flags.
+//!   for its schedules, timers and world flags. The exception is where
+//!   the pack NPCs a quest's `near` centres on are: each one's `npc_move`
+//!   goes when it spawns and whenever it moved, so that the engine has
+//!   the centre when a quest starts, also for an NPC that never moves.
 //! - **Triggers.** From the zone: `enter_arena`, `leave_arena` (the player's
 //!   removal), `death`, `ship_change` and `respawn` (a player killed is back
 //!   when the NPCs see them again). From the world: `npc_hp` (health as a
 //!   fraction, when it changes, of the NPCs the quests track; 0 at a death),
-//!   then a death as [`npc_died`] says, `npc_move`, `npc_state`, `npc_phase`
+//!   then a death as [`npc_died`] says (a player's `kill` is also the
+//!   NPC's death, npc 0.12.0, and every NPC of an id that dies counts,
+//!   npc 0.13.0), `npc_move`, `npc_state`, `npc_phase`
 //!   and `npc_arrive` (an NPC coming into an area, or within [`ARRIVE_PX`]
 //!   of a point, that a quest's `npc_arrive` names). From dialogue: `talk`,
 //!   `choice` and `start_quest`.
@@ -58,7 +65,8 @@
 //!   `despawn` and `bark` act on the quest's NPC, or on the living NPCs of
 //!   the id. `message` goes to the participants or the arena as an arena
 //!   message, `banner` to the HUD (and as a message to players without a
-//!   game HUD). `npc_state`, `npc_path`, `npc_attitude`, `sound` and `music`
+//!   game HUD), at most [`TEXTS_PER_SECOND`] of the two in an arena each
+//!   second. `npc_state`, `npc_path`, `npc_attitude`, `sound` and `music`
 //!   have no host call yet, and the actions on balls, flags, prizes, bricks,
 //!   objects and warps, and the ledger changes the engine reports, are not
 //!   applied: each is logged at debug.
@@ -79,6 +87,7 @@ use crate::commands::Invocation;
 use crate::lua::hud::{self, Goal, Quest, QuestTimer, Style};
 use crate::player::{ClientKind, PlayerId};
 use crate::registry::Owner;
+use crate::time::TICKS_PER_SECOND;
 use crate::zone::Zone;
 
 use super::super::chat::{self, Chat};
@@ -93,6 +102,13 @@ pub const ARRIVE_PX: i64 = 32;
 
 /// How long a quest's banner shows, in milliseconds.
 const BANNER_MS: u16 = 3000;
+
+/// The most quest `message` and `banner` actions, together, an arena sends
+/// in one whole second; the rest are dropped. As for barks
+/// ([`dialogue::BARKS_PER_SECOND`]): a rule on a trigger that can come
+/// every tick, such as `enter` and `leave` for a player going back and
+/// forth across a region's edge, can't flood the arena.
+pub const TEXTS_PER_SECOND: u32 = 3;
 
 /// The seconds left of a time limit that classic participants are told.
 const COUNTDOWN: [i64; 3] = [60, 30, 10];
@@ -125,17 +141,30 @@ const QUEST_HELP: &str = "Module: npc\nTargets: none\nArgs: none\nLists your run
 /// What an arena's engine is fed: everything while a quest or event runs
 /// in it (`all`), else its players' state and the triggers its quests
 /// start on (`idle`). `hp_ids` are the NPC ids whose health its quests
-/// read.
+/// read, and `near_ids` those a `near` centres on, whose positions it is
+/// always given.
 #[derive(Debug, Clone, Default)]
 struct Wants {
     all: bool,
     idle: BTreeSet<&'static str>,
     hp_ids: BTreeSet<String>,
+    near_ids: BTreeSet<String>,
 }
 
 impl Wants {
     fn has(&self, kind: &str) -> bool {
         self.all || STATE_KINDS.contains(&kind) || self.idle.contains(kind)
+    }
+
+    /// Whether NPC `n` of `st` is one a `near` centres on: a pack NPC, by
+    /// id. A quest's own spawn is named by `@ref` (npc 0.12.0).
+    fn near(&self, st: &ArenaNpcs, n: usize) -> bool {
+        !self.near_ids.is_empty()
+            && !st.quest_spawns.contains_key(&n)
+            && st
+                .at
+                .get(&n)
+                .is_some_and(|(id, _)| self.near_ids.contains(id))
     }
 
     /// Whether the health of NPC `n` of `st` is tracked.
@@ -162,6 +191,8 @@ enum In {
     Move(ArenaId, usize, Npc, i64, i64),
     /// NPC `n`'s health, as a fraction.
     Hp(ArenaId, usize, Npc, f64),
+    /// NPC `n` died where it was, killed by a player or not.
+    Died(ArenaId, usize, Npc, Option<PlayerId>, Option<(i64, i64)>),
     /// A new NPC at index `n`.
     Fresh(ArenaId, usize),
     /// A player's ledger changed.
@@ -171,20 +202,27 @@ enum In {
 #[derive(Default)]
 struct Inbox(Vec<In>);
 
-/// The zone's clock for the engines: a Unix second and the zone tick then.
+/// The zone's clocks for the engines ([`unix_now`]): the real clock's
+/// first Unix second and the zone tick then, and the [`WallClock`]'s value
+/// and the zone tick it was first read.
 #[derive(Default)]
-struct Clock(Option<(i64, u64)>);
+struct Clock {
+    real: Option<(i64, u64)>,
+    wall: Option<(i64, u64)>,
+}
 
 /// The quest table is made.
 struct Tables;
 
-/// Set while the engines are out of the zone's worlds ([`take_engines`]):
-/// a [`build`] or [`drop_arena`] meanwhile waits in `later`, in order,
-/// until they are back, so that no engine is made beside one being
-/// stepped, or put back over one dropped.
+/// How many takes of the engines out of the zone's worlds
+/// ([`take_engines`]) are not yet put back: while any is, a [`build`] or
+/// [`drop_arena`] waits in `later`, in order, until the last is back, so
+/// that no engine is made beside one being stepped, or put back over one
+/// dropped. A count, not a flag, so that a take within a take can't end
+/// the wait while the outer one is still out.
 #[derive(Default)]
 struct Stepping {
-    on: bool,
+    out: u32,
     later: Vec<(ArenaId, bool)>,
 }
 
@@ -192,11 +230,11 @@ struct Stepping {
 /// waits until they are back.
 fn deferred(zone: &mut Zone, arena: ArenaId, build: bool) -> bool {
     let s = zone.res.get_or_default::<Stepping>();
-    if s.on {
+    if s.out > 0 {
         s.later.push((arena, build));
         tracing::debug!(target: "npc", arena = arena.0, build, "quest engine change waits for the quest tick's end");
     }
-    s.on
+    s.out > 0
 }
 
 /// The arenas told of having no engine for dialogue's `start_quest`.
@@ -315,6 +353,15 @@ pub struct ArenaQuests {
     inside: BTreeSet<(usize, String)>,
     /// Each NPC's health as last sent.
     hp: BTreeMap<usize, f64>,
+    /// The position last sent of each NPC a `near` centres on
+    /// ([`Wants::near`]): one that hasn't moved isn't sent again.
+    placed: BTreeMap<usize, (i64, i64)>,
+    /// The NPC ids the engine holds dead, from a death sent since the last
+    /// move or health above 0 sent for the id (npc 0.13.0).
+    dead_ids: BTreeSet<String>,
+    /// The whole second of the arena's last quest `message` or `banner`,
+    /// and how many it sent in it ([`TEXTS_PER_SECOND`]).
+    texts: (u64, u32),
     /// [`PURE_KINDS`] triggers given the engine.
     fed: u64,
 }
@@ -409,10 +456,14 @@ fn kind(t: &Trigger) -> &'static str {
 }
 
 /// Passes `t` to `arena`'s engine at its next step, if it wants it now. A
-/// `start_quest` always goes.
+/// `start_quest` always goes, and a `kill` while `npc_death` is wanted
+/// too, since a kill is also the NPC's death (npc 0.12.0).
 pub fn fire(zone: &mut Zone, arena: ArenaId, t: Trigger) {
     let k = kind(&t);
-    if k == "start_quest" || wants(zone, arena, k) {
+    if k == "start_quest"
+        || wants(zone, arena, k)
+        || (k == "kill" && wants(zone, arena, "npc_death"))
+    {
         push(zone, In::Fire(arena, t));
     }
 }
@@ -475,12 +526,33 @@ pub fn on_world_event(
     let Some(w) = zone.res.get::<Feeds>().and_then(|f| f.0.get(&arena)) else {
         return;
     };
+    let at = (ev.get("x").as_int(), ev.get("y").as_int());
+    if ev.ev == "spawn" {
+        let fresh = w.has("npc_hp") || w.has("npc_arrive") || !w.near_ids.is_empty();
+        // where a pack NPC a `near` centres on is, from the start: one that
+        // never moves is sent no other position while no quest runs
+        let placed = match (ev.get("id").as_str(), at) {
+            (Some(id), (Some(x), Some(y)))
+                if w.near_ids.contains(id) && !st.quest_spawns.contains_key(&n) =>
+            {
+                Some(In::Move(arena, n, Npc::Id(id.to_owned()), x, y))
+            }
+            _ => None,
+        };
+        if fresh {
+            push(zone, In::Fresh(arena, n));
+        }
+        if let Some(e) = placed {
+            push(zone, e);
+        }
+        return;
+    }
     let e = match ev.ev {
-        "spawn" if w.has("npc_hp") || w.has("npc_arrive") => Some(In::Fresh(arena, n)),
-        // positions only while a quest runs, or for a quest starting on one
-        "pos" | "warp" if w.all || w.idle.contains("npc_arrive") => {
-            match (npc_of(st, n), ev.get("x").as_int(), ev.get("y").as_int()) {
-                (Some(npc), Some(x), Some(y)) => Some(In::Move(arena, n, npc, x, y)),
+        // positions while a quest runs, for a quest starting on one, and of
+        // the NPCs a `near` centres on (sent on to the engine when they move)
+        "pos" | "warp" if w.all || w.idle.contains("npc_arrive") || w.near(st, n) => {
+            match (npc_of(st, n), at) {
+                (Some(npc), (Some(x), Some(y))) => Some(In::Move(arena, n, npc, x, y)),
                 _ => None,
             }
         }
@@ -510,10 +582,16 @@ pub fn on_world_event(
 }
 
 /// NPC `n` of `arena` died, named `who` to the quests, its kill credited to
-/// `to`. Its health is 0 first. Then a player's kill is the NPC's death
-/// (npc 0.12.0); `npc_death` only without a player killer. One death is
-/// never reported as both: until the engine follows npc 0.12.0, a death
-/// rule doesn't fire on a player's kill.
+/// `to`. Its health is 0 first. Then a player's kill is a `kill`, which is
+/// also the NPC's death (npc 0.12.0): `npc_death` triggers match it too, so
+/// it is sent while either is wanted. A death with no player killer is an
+/// `npc_death`. One death is never sent as both.
+///
+/// The engine holds an NPC id dead after a death until a move, or health
+/// above 0, brings it back (npc 0.13.0), while a pack may have several
+/// NPCs of one id. So before the death of an NPC of an id the engine holds
+/// dead, it is sent the NPC's move to where it died: every NPC of the id
+/// that dies counts, once.
 ///
 /// The player a `kill` is credited to is the one who did the NPC the most
 /// damage, the same player its experience goes to (the world's death,
@@ -533,17 +611,14 @@ pub fn npc_died(
     let Some(npc) = who else {
         return;
     };
-    if wants(zone, arena, "npc_hp") {
-        push(zone, In::Hp(arena, n, npc.clone(), 0.0));
+    if zone
+        .res
+        .get::<Feeds>()
+        .is_some_and(|f| f.0.contains_key(&arena))
+    {
+        let at = st.at.get(&n).map(|(_, at)| *at);
+        push(zone, In::Died(arena, n, npc, to, at));
     }
-    let death = match to {
-        Some(p) => Trigger::Kill {
-            pid: i64::from(p.0),
-            npc,
-        },
-        None => Trigger::NpcDeath { npc },
-    };
-    fire(zone, arena, death);
 }
 
 /// The health of the living NPCs among `changed` (those the quests track
@@ -582,26 +657,36 @@ fn time_left_ms(limit: i64, ticks: u64) -> u32 {
 // ---- the clock and the store
 
 /// Stands in for the real clock the engines' Unix seconds are read
-/// against, in seconds since the epoch; absent means the real clock. With
-/// it, the engines' clock is its value when first read plus the zone's
-/// ticks since, whatever the real time does, as chat's
-/// [`WallClock`](super::super::chat::WallClock) is for chat masks.
+/// against, in seconds since the epoch; absent means the real clock. While
+/// it is present, whenever it was put in, the engines' clock is its value
+/// when first read plus the zone's whole seconds since, whatever the real
+/// time does, as chat's [`WallClock`](super::super::chat::WallClock) is for
+/// chat masks. Another value put in is read from afresh.
 #[derive(Debug, Clone, Copy)]
 pub struct WallClock(pub i64);
 
-/// The engines' clock, in Unix seconds.
+/// The engines' clock, in Unix seconds: the [`WallClock`]'s while there is
+/// one, else the real clock's, never going back.
 fn unix_now(zone: &mut Zone) -> i64 {
-    let real = match zone.res.get::<WallClock>() {
-        Some(w) => w.0,
-        None => std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX)),
-    };
     let tick = zone.now().0;
+    let wall = zone.res.get::<WallClock>().map(|w| w.0);
+    let since = |at: u64| i64::try_from(tick.saturating_sub(at) / 100).unwrap_or(i64::MAX);
     let c = zone.res.get_or_default::<Clock>();
-    let (base, at) = *c.0.get_or_insert((real, tick));
-    let since = i64::try_from(tick.saturating_sub(at) / 100).unwrap_or(i64::MAX);
-    base.saturating_add(since).max(real)
+    if let Some(value) = wall {
+        let at = match c.wall {
+            Some((v, at)) if v == value => at,
+            _ => {
+                c.wall = Some((value, tick));
+                tick
+            }
+        };
+        return value.saturating_add(since(at));
+    }
+    let real = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let (base, at) = *c.real.get_or_insert((real, tick));
+    base.saturating_add(since(at)).max(real)
 }
 
 /// Runs `f` on the zone's database, with the quest table made. `None`
@@ -671,6 +756,8 @@ struct Read {
     anchored: BTreeSet<String>,
     /// The NPC ids their `npc_hp` triggers name.
     hp_ids: BTreeSet<String>,
+    /// The NPC ids their `near` triggers centre on.
+    near_ids: BTreeSet<String>,
 }
 
 fn read_quests(files: &BTreeMap<String, String>) -> Read {
@@ -726,6 +813,12 @@ fn read_quests(files: &BTreeMap<String, String>) -> Read {
                     let npc = text(trig, "npc");
                     if !npc.is_empty() && !npc.starts_with('@') {
                         out.hp_ids.insert(npc);
+                    }
+                }
+                "near" => {
+                    let npc = text(trig, "npc");
+                    if !npc.is_empty() && !npc.starts_with('@') {
+                        out.near_ids.insert(npc);
                     }
                 }
                 _ => {}
@@ -939,6 +1032,7 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
         all: false,
         idle: read.idle,
         hp_ids: read.hp_ids,
+        near_ids: read.near_ids,
     };
     let q = ArenaQuests {
         engine,
@@ -954,6 +1048,9 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
         leaving: Vec::new(),
         inside: BTreeSet::new(),
         hp: BTreeMap::new(),
+        placed: BTreeMap::new(),
+        dead_ids: BTreeSet::new(),
+        texts: (0, 0),
         fed: 0,
         pack,
     };
@@ -973,9 +1070,15 @@ pub fn drop_arena(zone: &mut Zone, arena: ArenaId) {
     if deferred(zone, arena, false) {
         return;
     }
-    let Some(mut q) = super::with(zone, |n| n.quests.remove(&arena)).flatten() else {
+    let Some(q) = super::with(zone, |n| n.quests.remove(&arena)).flatten() else {
         return;
     };
+    retire(zone, q);
+}
+
+/// Ends engine `q`, out of the zone's worlds: each of its players is
+/// removed and their state stored.
+fn retire(zone: &mut Zone, mut q: ArenaQuests) {
     let pids: Vec<i64> = q.players.keys().copied().collect();
     for pid in pids {
         remove(zone, &mut q, pid);
@@ -1203,12 +1306,24 @@ pub fn tick(zone: &mut Zone) {
                 if let Some(q) = all.get_mut(&a)
                     && q.hp.insert(n, hp) != Some(hp)
                 {
+                    // health above 0 brings a dead id back (npc 0.13.0)
+                    if let Npc::Id(id) = &npc
+                        && hp > 0.0
+                    {
+                        q.dead_ids.remove(id);
+                    }
                     fires.entry(a).or_default().push(Trigger::NpcHp { npc, hp });
+                }
+            }
+            In::Died(a, n, npc, by, at) => {
+                if let Some(q) = all.get_mut(&a) {
+                    died(q, n, npc, by, at, fires.entry(a).or_default());
                 }
             }
             In::Fresh(a, n) => {
                 if let Some(q) = all.get_mut(&a) {
                     q.hp.remove(&n);
+                    q.placed.remove(&n);
                     q.inside.retain(|(m, _)| *m != n);
                 }
             }
@@ -1241,38 +1356,51 @@ pub fn tick(zone: &mut Zone) {
 }
 
 /// The arenas' engines, out of the zone's worlds ([`take_engines`]).
+#[doc(hidden)]
 pub struct Engines(BTreeMap<ArenaId, ArenaQuests>);
 
 /// Takes the engines out of the zone's worlds, as [`tick`] does to step
 /// them with the zone; give them back with [`put_engines`]. Meanwhile a
-/// [`build`] or [`drop_arena`] waits until they are back. `None` while the
-/// module is not loaded.
+/// [`build`] or [`drop_arena`] waits until they are back. A take while
+/// they are out gets none, and the wait lasts until every take is put
+/// back. `None` while the module is not loaded.
+///
+/// Public for the integration tests only, which stand in for a handler
+/// running during the quest tick; the zone's own tick is the only caller.
+#[doc(hidden)]
 pub fn take_engines(zone: &mut Zone) -> Option<Engines> {
     let all = super::with(zone, |n| std::mem::take(&mut n.quests))?;
     let s = zone.res.get_or_default::<Stepping>();
-    debug_assert!(
-        !s.on,
-        "npc: the quest engines were taken while already taken"
-    );
-    s.on = true;
+    s.out = s.out.saturating_add(1);
     Some(Engines(all))
 }
 
-/// Gives back the engines from [`take_engines`], then builds and drops
-/// what was asked for meanwhile, in order.
+/// Gives back the engines from [`take_engines`]; once every take is back,
+/// builds and drops what was asked for meanwhile, in order.
+///
+/// An engine found in the zone's worlds in their place (puts out of the
+/// order of their takes) is dropped as [`drop_arena`] drops one: its
+/// players are removed and their state stored. As for [`take_engines`],
+/// public for the integration tests only.
+#[doc(hidden)]
 pub fn put_engines(zone: &mut Zone, engines: Engines) {
+    let back: BTreeSet<ArenaId> = engines.0.keys().copied().collect();
     let stray =
         super::with(zone, |n| std::mem::replace(&mut n.quests, engines.0)).unwrap_or_default();
-    // nothing makes an engine while they are out ([`Stepping`])
-    debug_assert!(
-        stray.is_empty(),
-        "npc: a quest engine made while they were out"
-    );
-    if !stray.is_empty() {
-        tracing::warn!(target: "npc", "quest engines made while the engines were out: dropped");
+    for (arena, q) in stray {
+        tracing::warn!(target: "npc", arena = arena.0, "a quest engine in the place of those put back: dropped, its players' state stored");
+        if !back.contains(&arena)
+            && let Some(f) = zone.res.get_mut::<Feeds>()
+        {
+            f.0.remove(&arena);
+        }
+        retire(zone, q);
     }
     let s = zone.res.get_or_default::<Stepping>();
-    s.on = false;
+    s.out = s.out.saturating_sub(1);
+    if s.out > 0 {
+        return;
+    }
     let later = std::mem::take(&mut s.later);
     for (arena, make) in later {
         if make {
@@ -1292,10 +1420,49 @@ fn within((x, y): (i64, i64), (cx, cy): (i64, i64), r: i64) -> bool {
     dx * dx + dy * dy <= i128::from(r) * i128::from(r)
 }
 
+/// NPC `n`, `npc` to the quests, died at `at`, killed by `by` or not
+/// ([`npc_died`]): its health 0 while the quests read health, then its
+/// death while it is wanted, after a move to `at` if the engine holds its
+/// id dead.
+fn died(
+    q: &mut ArenaQuests,
+    n: usize,
+    npc: Npc,
+    by: Option<PlayerId>,
+    at: Option<(i64, i64)>,
+    fires: &mut Vec<Trigger>,
+) {
+    q.placed.remove(&n);
+    if q.wants.has("npc_hp") && q.hp.insert(n, 0.0) != Some(0.0) {
+        let npc = npc.clone();
+        fires.push(Trigger::NpcHp { npc, hp: 0.0 });
+    }
+    // a kill is also the NPC's death (npc 0.12.0)
+    let wanted = q.wants.has("npc_death") || (by.is_some() && q.wants.has("kill"));
+    if !wanted {
+        return;
+    }
+    if let Npc::Id(id) = &npc {
+        if let Some((x, y)) = at.filter(|_| q.dead_ids.contains(id)) {
+            let npc = npc.clone();
+            fires.push(Trigger::NpcMove { npc, x, y });
+        }
+        q.dead_ids.insert(id.clone());
+    }
+    fires.push(match by {
+        Some(p) => Trigger::Kill {
+            pid: i64::from(p.0),
+            npc,
+        },
+        None => Trigger::NpcDeath { npc },
+    });
+}
+
 /// NPC `n`, `npc` to the quests, moved to `at`: an `npc_move`, and an
 /// `npc_arrive` for each place it came into. The engine reads a `@` area
 /// as its attempt's anchor and a point given as pixels as the empty name,
-/// so those are sent: any point given as pixels is one `""`.
+/// so those are sent: any point given as pixels is one `""`. A pack NPC a
+/// `near` centres on is sent its `npc_move` always, but only when it moved.
 fn moved(q: &mut ArenaQuests, n: usize, npc: Npc, at: (i64, i64), fires: &mut Vec<Trigger>) {
     if q.wants.has("npc_arrive") {
         let anchors = q
@@ -1319,7 +1486,15 @@ fn moved(q: &mut ArenaQuests, n: usize, npc: Npc, at: (i64, i64), fires: &mut Ve
             }
         }
     }
-    if q.wants.has("npc_move") {
+    let near = matches!(&npc, Npc::Id(id) if q.wants.near_ids.contains(id));
+    if q.wants.has("npc_move") || (near && q.placed.get(&n) != Some(&at)) {
+        if near {
+            q.placed.insert(n, at);
+        }
+        // a move brings a dead id back (npc 0.13.0)
+        if let Npc::Id(id) = &npc {
+            q.dead_ids.remove(id);
+        }
         fires.push(Trigger::NpcMove {
             npc,
             x: at.0,
@@ -1788,12 +1963,22 @@ fn action(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, a: Do, row: &J) 
             bark(zone, arena, &ns, &text);
         }
         Do::Message { text, to } => {
+            if !text_allowed(zone, q) {
+                tracing::debug!(target: "npc", "quest message dropped: over the arena's limit a second");
+                return;
+            }
             let to = audience(zone, arena, q, i, &to);
             if let Some(c) = zone.iface::<dyn Chat>() {
                 c.send_any_message(zone, &to, chat_type::ARENA, 0, -1, &text);
             }
         }
-        Do::Banner { text, style, to } => banner(zone, arena, q, i, (&text, &style, &to)),
+        Do::Banner { text, style, to } => {
+            if !text_allowed(zone, q) {
+                tracing::debug!(target: "npc", "quest banner dropped: over the arena's limit a second");
+                return;
+            }
+            banner(zone, arena, q, i, (&text, &style, &to));
+        }
         Do::WorldFlag { .. }
         | Do::Stage { .. }
         | Do::Timer { .. }
@@ -1803,6 +1988,21 @@ fn action(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, a: Do, row: &J) 
             tracing::debug!(target: "npc", action = ?other, "quest action not carried out by this zone yet");
         }
     }
+}
+
+/// True if `q`'s arena may send another quest `message` or `banner` now:
+/// at most [`TEXTS_PER_SECOND`] in each whole second, as barks are limited
+/// ([`dialogue::bark_allowed`]). Counts the one sent.
+fn text_allowed(zone: &Zone, q: &mut ArenaQuests) -> bool {
+    let second = zone.now().0 / TICKS_PER_SECOND;
+    if q.texts.0 != second {
+        q.texts = (second, 0);
+    }
+    if q.texts.1 >= TEXTS_PER_SECOND {
+        return false;
+    }
+    q.texts.1 += 1;
+    true
 }
 
 /// Runs `f` on `arena`'s world with the zone, if it has one.
