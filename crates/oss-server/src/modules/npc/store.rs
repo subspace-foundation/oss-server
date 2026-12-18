@@ -18,6 +18,12 @@
 //!   over it.
 //!
 //! Nothing here resets on its own.
+//!
+//! The quest host ([`super::quest`]) keeps two more tables here:
+//! `npc_quest_state`, each player's repeat state and quest states in a pack
+//! (one JSON object, by [`player_key`] and pack id), and `npc_world_flags`,
+//! each arena's world flags by arena name and pack id, with the Unix second
+//! a timed one ends.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -198,6 +204,123 @@ pub fn save(
     Ok(())
 }
 
+const QUEST_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS npc_quest_state (
+    player TEXT NOT NULL,
+    pack TEXT NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (player, pack)
+);
+CREATE TABLE IF NOT EXISTS npc_world_flags (
+    arena TEXT NOT NULL,
+    pack TEXT NOT NULL,
+    flag TEXT NOT NULL,
+    until INTEGER,
+    PRIMARY KEY (arena, pack, flag)
+)";
+
+/// Makes the quest host's tables, if they aren't there.
+pub fn quest_init(db: &Connection) -> rusqlite::Result<()> {
+    db.execute_batch(QUEST_SCHEMA)
+}
+
+/// What is stored of `player` (a [`player_key`]) in `pack` for the quest
+/// host: `Ok(None)` for nothing, `Err` for a database error or a stored
+/// value that isn't a JSON object, which the caller leaves as it is.
+pub fn load_quest_state(
+    db: &Connection,
+    player: &str,
+    pack: &str,
+) -> Result<Option<serde_json::Value>, String> {
+    let row: Option<Value> = db
+        .query_row(
+            "SELECT data FROM npc_quest_state WHERE player = ?1 AND pack = ?2",
+            params![player, pack],
+            |r| r.get(0),
+        )
+        .map(Some)
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            e => Err(e.to_string()),
+        })?;
+    match row {
+        None => Ok(None),
+        Some(Value::Text(t)) => match serde_json::from_str::<serde_json::Value>(&t) {
+            Ok(v) if v.is_object() => Ok(Some(v)),
+            Ok(_) => Err("not a JSON object".into()),
+            Err(e) => Err(e.to_string()),
+        },
+        Some(other) => Err(format!("its data is {:?}, not text", other.data_type())),
+    }
+}
+
+/// Writes `data` as what is stored of `player` in `pack`.
+pub fn save_quest_state(
+    db: &Connection,
+    player: &str,
+    pack: &str,
+    data: &str,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO npc_quest_state (player, pack, data) VALUES (?1, ?2, ?3)
+         ON CONFLICT (player, pack) DO UPDATE SET data = excluded.data",
+        params![player, pack, data],
+    )?;
+    Ok(())
+}
+
+/// The world flags kept for `arena` (its name) and `pack`, with the Unix
+/// second each timed one ends. A row whose columns don't read is left out.
+pub fn load_world_flags(
+    db: &Connection,
+    arena: &str,
+    pack: &str,
+) -> rusqlite::Result<BTreeMap<String, Option<i64>>> {
+    let mut q =
+        db.prepare("SELECT flag, until FROM npc_world_flags WHERE arena = ?1 AND pack = ?2")?;
+    let rows = q.query_map(params![arena, pack], |r| {
+        Ok((r.get::<_, Value>(0)?, r.get::<_, Value>(1)?))
+    })?;
+    let mut out = BTreeMap::new();
+    for row in rows {
+        match row? {
+            (Value::Text(flag), Value::Integer(t)) => {
+                out.insert(flag, Some(t));
+            }
+            (Value::Text(flag), Value::Null) => {
+                out.insert(flag, None);
+            }
+            _ => {
+                tracing::warn!(target: "npc", arena, pack, "a world flag row that doesn't read: left as it is");
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Keeps world flag `flag` of `arena` and `pack`, ending at the Unix second
+/// `until` if it is timed, or forgets it (`set` false).
+pub fn save_world_flag(
+    db: &Connection,
+    (arena, pack): (&str, &str),
+    flag: &str,
+    set: bool,
+    until: Option<i64>,
+) -> rusqlite::Result<()> {
+    if set {
+        db.execute(
+            "INSERT INTO npc_world_flags (arena, pack, flag, until) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (arena, pack, flag) DO UPDATE SET until = excluded.until",
+            params![arena, pack, flag, until],
+        )?;
+    } else {
+        db.execute(
+            "DELETE FROM npc_world_flags WHERE arena = ?1 AND pack = ?2 AND flag = ?3",
+            params![arena, pack, flag],
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,6 +438,34 @@ mod tests {
         assert_eq!(
             bad.into_iter().collect::<Vec<_>>(),
             vec![key("arena:dock"), key(ZONE)]
+        );
+    }
+
+    #[test]
+    fn quest_state_and_world_flags_round_trip() {
+        let db = db();
+        quest_init(&db).expect("the quest tables");
+        assert_eq!(load_quest_state(&db, "lamp-pilot", "dock.npcs"), Ok(None));
+        save_quest_state(&db, "lamp-pilot", "dock.npcs", "{\"quests\":{}}").expect("saved");
+        let got = load_quest_state(&db, "lamp-pilot", "dock.npcs").expect("read");
+        assert_eq!(got, Some(serde_json::json!({"quests": {}})));
+        save_quest_state(&db, "lamp-pilot", "quay.npcs", "[1]").expect("saved");
+        assert!(load_quest_state(&db, "lamp-pilot", "quay.npcs").is_err());
+        let at = ("harbour", "dock.npcs");
+        save_world_flag(&db, at, "storm", true, Some(1_000)).expect("saved");
+        save_world_flag(&db, at, "calm", true, None).expect("saved");
+        save_world_flag(&db, ("harbour2", "dock.npcs"), "storm", true, None).expect("saved");
+        let flags = load_world_flags(&db, "harbour", "dock.npcs").expect("read");
+        assert_eq!(
+            flags,
+            BTreeMap::from([("calm".to_owned(), None), ("storm".to_owned(), Some(1_000))])
+        );
+        save_world_flag(&db, at, "storm", false, None).expect("cleared");
+        assert_eq!(
+            load_world_flags(&db, "harbour", "dock.npcs")
+                .expect("read")
+                .len(),
+            1
         );
     }
 }

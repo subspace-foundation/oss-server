@@ -607,6 +607,15 @@ impl Progression for Layer {
             .map_or(1, |xp| i64::from(r.curve.level(xp)))
     }
 
+    fn xp(&self, zone: &Zone, player: PlayerId) -> Option<u64> {
+        let track = zone
+            .players
+            .get(player)
+            .and_then(|p| p.arena)
+            .and_then(|a| track_in(zone, a))?;
+        with_held(zone, player, |h| h.recs.get(&track.key).map_or(0, |r| r.xp))
+    }
+
     fn give_xp(&self, zone: &mut Zone, player: PlayerId, amount: i64, reason: &str) {
         self.give_xp_kept(zone, player, amount, reason);
     }
