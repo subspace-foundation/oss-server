@@ -103,6 +103,7 @@ jobs:
 
   test:
     needs: changes
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -127,8 +128,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: oss-server
+      # A required check must not pass when the changes job did not run
+      # cleanly: a skipped or failed dependency would otherwise skip this job,
+      # and GitHub counts a skipped required check as passed.
+      - name: The changes job succeeded
+        if: needs.changes.result != 'success'
+        shell: bash
+        run: |
+          echo "::error::the changes job ended ${{ needs.changes.result }}, so this check cannot pass"
+          exit 1
       - name: oss-core pin
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         id: core
         working-directory: .
         shell: bash
@@ -140,46 +150,46 @@ jobs:
           fi
           echo "rev=${rev}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         with:
           repository: ${{ github.repository_owner }}/oss-core
           ref: ${{ steps.core.outputs.rev }}
           path: oss-core
 
       - uses: dtolnay/rust-toolchain@stable
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         with:
           toolchain: ${{ env.RUST_PINNED }}
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         with:
           workspaces: oss-server
       # Plain `cargo fmt`, never `--all`: `--all` takes its package list from
       # `cargo metadata`, which here reaches the ../oss-core checkout above and
       # would redden this repo's CI for a formatting fault in that one.
       - run: cargo fmt --check
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
       - run: cargo clippy --workspace --all-targets -- -D warnings
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
       - run: cargo test --workspace
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
       - name: test-zone kit (open-zone.sh)
-        if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
+        if: needs.changes.outputs.code != 'false' && runner.os == 'Linux'
         run: bash deploy/test-zone/test-open-zone.sh
       - name: test-zone kit (prepare-zone.sh's pack offer)
-        if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
+        if: needs.changes.outputs.code != 'false' && runner.os == 'Linux'
         run: bash deploy/test-zone/test-prepare-zone.sh
       # The browser gateway's datagram limits (1152 bytes each way), offline:
       # aioquic is stubbed, so no install or network is needed.
       - name: test-zone gateway (datagram limits)
-        if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
+        if: needs.changes.outputs.code != 'false' && runner.os == 'Linux'
         working-directory: oss-server/deploy/test-zone/gateway
         run: python3 -m unittest -v test_gateway
       # The zone that ships in the release download (release/make-zone.sh):
       # written, then started and pinged. Its packs come from oss-client.
       - name: release zone kit (make-zone.sh)
-        if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
+        if: needs.changes.outputs.code != 'false' && runner.os == 'Linux'
         shell: bash
         run: |
           git clone --quiet --depth 1 "https://github.com/${GITHUB_REPOSITORY_OWNER}/oss-client" "$RUNNER_TEMP/oss-client"
@@ -190,6 +200,7 @@ jobs:
   # intra-doc links fail here rather than render wrongly there.
   docs:
     needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -198,8 +209,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: oss-server
+      # A required check must not pass when the changes job did not run
+      # cleanly: a skipped or failed dependency would otherwise skip this job,
+      # and GitHub counts a skipped required check as passed.
+      - name: The changes job succeeded
+        if: needs.changes.result != 'success'
+        shell: bash
+        run: |
+          echo "::error::the changes job ended ${{ needs.changes.result }}, so this check cannot pass"
+          exit 1
       - name: oss-core pin
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         id: core
         working-directory: .
         shell: bash
@@ -211,22 +231,22 @@ jobs:
           fi
           echo "rev=${rev}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         with:
           repository: ${{ github.repository_owner }}/oss-core
           ref: ${{ steps.core.outputs.rev }}
           path: oss-core
 
       - uses: dtolnay/rust-toolchain@stable
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         with:
           toolchain: ${{ env.RUST_PINNED }}
       - uses: Swatinem/rust-cache@v2
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         with:
           workspaces: oss-server
       - run: cargo doc --workspace --no-deps --all-features
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -238,6 +258,7 @@ jobs:
   # relay a position. See docs/performance.md.
   soak:
     needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -246,8 +267,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: oss-server
+      # A required check must not pass when the changes job did not run
+      # cleanly: a skipped or failed dependency would otherwise skip this job,
+      # and GitHub counts a skipped required check as passed.
+      - name: The changes job succeeded
+        if: needs.changes.result != 'success'
+        shell: bash
+        run: |
+          echo "::error::the changes job ended ${{ needs.changes.result }}, so this check cannot pass"
+          exit 1
       - name: oss-core pin
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         id: core
         working-directory: .
         shell: bash
@@ -259,20 +289,20 @@ jobs:
           fi
           echo "rev=${rev}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         with:
           repository: ${{ github.repository_owner }}/oss-core
           ref: ${{ steps.core.outputs.rev }}
           path: oss-core
 
       - uses: dtolnay/rust-toolchain@stable
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
       - uses: Swatinem/rust-cache@v2
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         with:
           workspaces: oss-server
       - run: cargo run --release -p oss-server --example soak -- --peers 500 --seconds 30 --max-playing 500 --max-cpu 15 --compare
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
 
   deny:
     runs-on: ubuntu-latest
