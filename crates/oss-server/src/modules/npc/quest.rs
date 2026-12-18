@@ -569,6 +569,16 @@ pub fn hp_changes(zone: &mut Zone, arena: ArenaId, st: &ArenaNpcs, changed: &BTr
     }
 }
 
+/// The milliseconds left of a `time_limit` of `limit` seconds, `ticks`
+/// zone ticks (1/100 s) into the attempt, for the HUD's quest timer. The
+/// limit comes from a pack, so the arithmetic saturates, and the result
+/// is clamped to the timer's `u32`.
+fn time_left_ms(limit: i64, ticks: u64) -> u32 {
+    let gone = i64::try_from(ticks.saturating_mul(10)).unwrap_or(i64::MAX);
+    let left = limit.saturating_mul(1000).saturating_sub(gone);
+    u32::try_from(left.max(0)).unwrap_or(u32::MAX)
+}
+
 // ---- the clock and the store
 
 /// Stands in for the real clock the engines' Unix seconds are read
@@ -1640,10 +1650,8 @@ impl ArenaQuests {
             .collect();
         let mut timers = Vec::new();
         if info.time_limit > 0 {
-            let left = (info.time_limit * 1000)
-                .saturating_sub(i64::try_from(now.saturating_sub(r.start) * 10).unwrap_or(0));
             timers.push(QuestTimer {
-                ms: u32::try_from(left.max(0)).unwrap_or(u32::MAX),
+                ms: time_left_ms(info.time_limit, now.saturating_sub(r.start)),
                 running: true,
                 up: false,
                 label: b"Time left".to_vec(),
@@ -2043,6 +2051,18 @@ mod tests {
         assert!(!p.contains("tri", (35, 35)));
         assert!(p.contains("pin", (500 + ARRIVE_PX, 500)));
         assert!(!p.contains("pin", (501 + ARRIVE_PX, 500)));
+    }
+
+    #[test]
+    fn a_time_limit_of_any_size_gives_a_timer_without_overflow() {
+        assert_eq!(time_left_ms(90, 0), 90_000);
+        assert_eq!(time_left_ms(90, 1_000), 80_000);
+        assert_eq!(time_left_ms(90, 9_000), 0);
+        assert_eq!(time_left_ms(90, 20_000), 0);
+        assert_eq!(time_left_ms(i64::MAX, 0), u32::MAX);
+        assert_eq!(time_left_ms(i64::MAX, 360_000), u32::MAX);
+        assert_eq!(time_left_ms(i64::MIN, 5), 0);
+        assert_eq!(time_left_ms(1, u64::MAX), 0);
     }
 
     #[test]
