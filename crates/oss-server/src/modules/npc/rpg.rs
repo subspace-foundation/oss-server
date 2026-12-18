@@ -672,6 +672,128 @@ impl Progression for Layer {
     }
 }
 
+// ---- resetting a pack's progress
+
+/// Which progress `?npc resetprogress` clears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResetScope {
+    /// The pack's zone-wide records, with its standing.
+    Zone,
+    /// The pack's records for the arena group of the given arena.
+    Arena,
+}
+
+/// Why `?npc resetprogress` can't name the records to clear.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// The `rpg` module isn't loaded.
+    NotLoaded,
+    /// No arena runs the pack and it has no records.
+    NoSuchPack,
+    /// No scope was named, and the arena doesn't run the pack.
+    NameScope,
+    /// An arena scope, for an arena with no name for its group.
+    NoGroup,
+    /// The records can't be read now.
+    Unreadable,
+}
+
+/// The records `?npc resetprogress` clears for `pack` from `arena`: the
+/// zone's, or `arena`'s group's. With no scope named, the one the pack
+/// keeps in `arena`, which must run it. A pack no arena runs is known only
+/// by its records, so a removed pack stays clearable.
+pub fn reset_key(
+    zone: &Zone,
+    arena: ArenaId,
+    pack: &str,
+    which: Option<ResetScope>,
+) -> Result<Key, Refusal> {
+    let r = zone.res.get::<Rpg>().ok_or(Refusal::NotLoaded)?;
+    if !r.arenas.values().any(|t| t.key.pack == pack) {
+        match persist::with_db(zone, |db| store::count_pack(db, pack)) {
+            Some(Ok(0)) => return Err(Refusal::NoSuchPack),
+            Some(Ok(_)) => {}
+            Some(Err(e)) => {
+                tracing::warn!(target: "npc", pack, "progress not counted: {e}");
+                return Err(Refusal::Unreadable);
+            }
+            None => return Err(Refusal::Unreadable),
+        }
+    }
+    let which = match which {
+        Some(w) => w,
+        None => match r.arenas.get(&arena) {
+            Some(t) if t.key.pack == pack && t.per_arena => ResetScope::Arena,
+            Some(t) if t.key.pack == pack => ResetScope::Zone,
+            _ => return Err(Refusal::NameScope),
+        },
+    };
+    let scope = match which {
+        ResetScope::Zone => ZONE.to_owned(),
+        ResetScope::Arena => store::arena_scope(zone, arena).ok_or(Refusal::NoGroup)?,
+    };
+    Ok(Key {
+        pack: pack.to_owned(),
+        scope,
+    })
+}
+
+/// How many players have progress at `key`. `None` without the layer or
+/// its database, or when it can't be read.
+pub fn progress_count(zone: &Zone, key: &Key) -> Option<i64> {
+    zone.res.get::<Rpg>()?;
+    match persist::with_db(zone, |db| store::count(db, key))? {
+        Ok(n) => Some(n),
+        Err(e) => {
+            tracing::warn!(target: "npc", pack = key.pack, scope = key.scope, "progress not counted: {e}");
+            None
+        }
+    }
+}
+
+/// Clears every player's progress at `key`, and returns how many records
+/// went. Players held in memory lose the record too, and those in an arena
+/// whose track it is are shown where they now stand; for the zone's
+/// records, the standing and quests the session held for the pack go as
+/// well.
+/// `None`, clearing nothing, without the layer or its database, or when
+/// the database refuses.
+pub fn reset_progress(zone: &mut Zone, key: &Key) -> Option<usize> {
+    let r = zone.res.get::<Rpg>()?;
+    let cleared = {
+        let mut held = lock(r);
+        let n = match persist::with_db(zone, |db| store::clear(db, key))? {
+            Ok(n) => n,
+            Err(e) => {
+                tracing::warn!(target: "npc", pack = key.pack, scope = key.scope, "progress not reset: {e}");
+                return None;
+            }
+        };
+        for h in held.values_mut() {
+            h.recs.remove(key);
+            h.unreadable.remove(key);
+        }
+        n
+    };
+    if key.scope == ZONE {
+        dialogue::forget_session(zone, &key.pack);
+    }
+    let players: Vec<PlayerId> = zone
+        .players
+        .iter()
+        .filter(|p| {
+            p.arena
+                .and_then(|a| track_in(zone, a))
+                .is_some_and(|t| t.key == *key)
+        })
+        .map(|p| p.id)
+        .collect();
+    for p in players {
+        refresh(zone, p);
+    }
+    Some(cleared)
+}
+
 // ---- a kill's spoils
 
 /// The most `HUD_LOOT` rows.

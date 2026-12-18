@@ -148,6 +148,32 @@ pub fn load(
     Ok((out, bad))
 }
 
+/// How many players have a record at `key`.
+pub fn count(db: &Connection, key: &Key) -> rusqlite::Result<i64> {
+    db.query_row(
+        "SELECT COUNT(*) FROM npc_progress WHERE pack = ?1 AND scope = ?2",
+        params![key.pack, key.scope],
+        |r| r.get(0),
+    )
+}
+
+/// How many records `pack` has, in any scope.
+pub fn count_pack(db: &Connection, pack: &str) -> rusqlite::Result<i64> {
+    db.query_row(
+        "SELECT COUNT(*) FROM npc_progress WHERE pack = ?1",
+        params![pack],
+        |r| r.get(0),
+    )
+}
+
+/// Deletes every player's record at `key`; returns how many there were.
+pub fn clear(db: &Connection, key: &Key) -> rusqlite::Result<usize> {
+    db.execute(
+        "DELETE FROM npc_progress WHERE pack = ?1 AND scope = ?2",
+        params![key.pack, key.scope],
+    )
+}
+
 /// Writes `rec` for `player` at `key`, whose JSON is `data` (from
 /// [`Record::encode`]); an empty record is deleted instead.
 pub fn save(

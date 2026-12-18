@@ -6,7 +6,9 @@
 //! across a restart, a pack's `progress` scope keeps it zone-wide or per
 //! arena group, fake players earn nothing, and a record stops at 4 KiB.
 //! A kill's loot is paid through the zone's ledger and shown as
-//! `HUD_LOOT`, or in a chat line to a classic client.
+//! `HUD_LOOT`, or in a chat line to a classic client. Staff reset a pack's
+//! progress with `?npc resetprogress`, and the standard settings reach the
+//! world.
 //! Every name, pack and map here is invented for the test.
 
 use std::path::PathBuf;
@@ -114,6 +116,25 @@ drops = [
 ]
 "#;
 
+/// Hostile and still: with a target, it rings every second at the normal
+/// rate.
+const BELL: &str = r#"format = 1
+id = "bell"
+name = "Bell"
+attitude = "hostile"
+[stats]
+hp = 100
+ship = 8
+[behaviour]
+initial = "i"
+aggro_radius = 2000
+states = [ { id = "i", kind = "idle" } ]
+[[skill]]
+id = "ring"
+cooldown_ms = 1000
+steps = [ { at_ms = 0, do = "say", text = "Ring!", to = "arena" } ]
+"#;
+
 const KEEPER: &str = r#"format = 1
 id = "keeper"
 name = "Keeper"
@@ -155,6 +176,8 @@ text = "The dock remembers its friends."
 options = [
   { text = "I'll put in a word.", do = "standing", arg = "dock", amount = 20, go = "s" },
   { text = "Friend of the dock.", go = "s", if = "standing:dock >= 20", else_text = "[Friend]" },
+  { text = "I'll run the errand.", do = "start_quest", arg = "errand", go = "s" },
+  { text = "Back from the errand.", go = "s", if = "quest:errand = active", else_text = "[Errand]" },
 ]
 "#;
 
@@ -200,15 +223,24 @@ fn zone(arenas: &[&str], feature: Option<&str>) -> TempDir {
     let arena = arena_conf("packs/dock.npcs").into_bytes();
     let mut files: Vec<(String, Vec<u8>)> = vec![
         ("conf/global.conf".into(), global.into_bytes()),
+        // staff groups need a checked password
         (
             "conf/passwd.conf".into(),
-            b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n".to_vec(),
+            format!(
+                "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n[Users]\nharbour-master = {}\n",
+                oss_server::modules::auth_file::hash_password("harbour-master", "x")
+            )
+            .into_bytes(),
         ),
         (
             "conf/groupdef.conf".into(),
-            b"[default]\ncmd_go = 1\n".to_vec(),
+            b"[default]\ncmd_go = 1\ncmd_npc = 1\n[smod]\ncmd_go = 1\ncmd_npc = 1\nmanagenpcs\n"
+                .to_vec(),
         ),
-        ("conf/staff.conf".into(), Vec::new()),
+        (
+            "conf/staff.conf".into(),
+            b"[(global)]\nharbour-master = smod\n".to_vec(),
+        ),
         (
             "maps/rpg.lvl".into(),
             oss_formats::Level::default().to_bytes(),
@@ -237,6 +269,10 @@ fn zone(arenas: &[&str], feature: Option<&str>) -> TempDir {
         (
             "packs/dock.npcs/server/npcs/hoard.npc.toml".into(),
             HOARD.into(),
+        ),
+        (
+            "packs/dock.npcs/server/npcs/bell.npc.toml".into(),
+            BELL.into(),
         ),
         // a second pack, for an arena that changes to it
         (
@@ -592,6 +628,31 @@ impl H {
                 _ => None,
             })
             .collect()
+    }
+
+    /// `p` types `?npc <args>`; returns what they were told.
+    fn npc_cmd(&mut self, p: PlayerId, args: &str) -> Vec<String> {
+        self.got(p);
+        let mut buf = Vec::new();
+        c2s::C2SChat(ChatBody {
+            kind: chat_type::PUBLIC,
+            sound: 0,
+            pid: -1,
+            text: format!("?npc {args}").into_bytes(),
+        })
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(2);
+        self.chats(p)
+    }
+
+    /// How many records the store holds.
+    fn records(&self) -> i64 {
+        persist::with_db(&self.zone, |db| {
+            db.query_row("SELECT COUNT(*) FROM npc_progress", [], |r| r.get(0))
+        })
+        .expect("persist")
+        .expect("counted")
     }
 
     fn points(&self, p: PlayerId) -> i32 {
@@ -1359,4 +1420,309 @@ fn a_progression_provided_after_the_layer_gets_the_kill_experience() {
     .expect("counted");
     assert_eq!(rows, 0);
     assert_eq!(h.progress(p), vec![]);
+}
+
+#[test]
+fn staff_reset_a_pack_s_progress_after_a_confirm() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("lamp-pilot", true, "rpg1");
+    let staff = h.join("harbour-master", false, "rpg1");
+    h.kill(p, "drone");
+    h.prog().set_flag(&mut h.zone, p, "dock.npcs", "lamp", true);
+    assert_eq!(h.records(), 1);
+    // without confirm, it says what it would clear
+    let said = h.npc_cmd(staff, "resetprogress dock.npcs");
+    assert_eq!(
+        said,
+        vec![
+            "This clears 1 player's progress in dock.npcs zone-wide. \
+             To go ahead: ?npc resetprogress dock.npcs zone confirm"
+                .to_owned()
+        ]
+    );
+    assert_eq!(h.records(), 1);
+    h.got(p);
+    let said = h.npc_cmd(staff, "resetprogress dock.npcs zone confirm");
+    assert_eq!(
+        said,
+        vec!["Cleared 1 player's progress in dock.npcs zone-wide.".to_owned()]
+    );
+    assert_eq!(h.records(), 0);
+    assert!(h.prog().flags(&h.zone, p, "dock.npcs").is_empty());
+    // the player is shown where they now stand
+    assert_eq!(h.progress(p), vec![shown_at(1, 0, 100)]);
+    h.kill(p, "drone");
+    assert_eq!(
+        h.progress(p),
+        vec![shown(1, 60, 100, 60, Reason::Kill, false)]
+    );
+    // and it lasts
+    let mut h = h.restart();
+    let p = h.join("lamp-pilot", true, "rpg1");
+    assert_eq!(h.progress(p), vec![shown_at(1, 60, 100)]);
+}
+
+#[test]
+fn only_staff_may_reset_progress() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("lamp-pilot", true, "rpg1");
+    h.kill(p, "drone");
+    let said = h.npc_cmd(p, "resetprogress dock.npcs zone confirm");
+    assert!(said.iter().any(|l| l.contains("managenpcs")), "{said:?}");
+    assert_eq!(h.records(), 1);
+}
+
+#[test]
+fn an_arena_reset_clears_only_that_arena_group() {
+    let mut h = H::new(&["turf1", "dock1"], Some("progress = \"arena\"\n"));
+    let a = h.join("lamp-pilot", false, "turf1");
+    let b = h.join("dock-pilot", false, "dock1");
+    let staff = h.join("harbour-master", false, "turf1");
+    h.give(a, 150);
+    h.give(b, 150);
+    assert_eq!(h.records(), 2);
+    let said = h.npc_cmd(staff, "resetprogress dock.npcs");
+    assert_eq!(
+        said,
+        vec![
+            "This clears 1 player's progress in dock.npcs for arena:turf. \
+             To go ahead: ?npc resetprogress dock.npcs arena confirm"
+                .to_owned()
+        ]
+    );
+    h.npc_cmd(staff, "resetprogress dock.npcs arena confirm");
+    assert_eq!((h.level(a), h.level(b)), (1, 2));
+    assert_eq!(h.records(), 1);
+}
+
+#[test]
+fn a_zone_reset_drops_the_standing_and_quests_held_for_the_session() {
+    let mut h = H::new(&["rpg1", "dock1"], None);
+    let p = h.join("lamp-pilot", false, "rpg1");
+    let staff = h.join("harbour-master", false, "rpg1");
+    let prog = h.prog();
+    // a full record: the standing is held for the session
+    for i in 0..200 {
+        prog.set_flag(
+            &mut h.zone,
+            p,
+            "dock.npcs",
+            &format!("{i:03}-{}", "f".repeat(60)),
+            true,
+        );
+    }
+    for c in 'a'..='z' {
+        prog.set_flag(&mut h.zone, p, "dock.npcs", &c.to_string(), true);
+    }
+    h.got(p);
+    h.talk(p, "Envoy", "hi");
+    h.talk(p, "Envoy", "1");
+    h.talk(p, "Envoy", "3");
+    h.talk(p, "Envoy", "bye");
+    // held for the session: another arena sees both
+    h.go(p, "dock1");
+    h.got(p);
+    let envoy = h.talk(p, "Envoy", "hi");
+    h.talk(p, "Envoy", "bye");
+    assert!(!envoy.iter().any(|l| l.contains("[Friend]")), "{envoy:?}");
+    assert!(!envoy.iter().any(|l| l.contains("[Errand]")), "{envoy:?}");
+    h.npc_cmd(staff, "resetprogress dock.npcs zone confirm");
+    h.go(p, "rpg1");
+    h.got(p);
+    let envoy = h.talk(p, "Envoy", "hi");
+    assert!(envoy.iter().any(|l| l.contains("[Friend]")), "{envoy:?}");
+    assert!(envoy.iter().any(|l| l.contains("[Errand]")), "{envoy:?}");
+}
+
+/// A zone whose arena `bell1` has the bell alone and the pack settings
+/// `settings`.
+fn bell_zone(settings: &str) -> H {
+    let dir = zone(&[], None);
+    std::fs::create_dir_all(dir.0.join("arenas/bell")).expect("mkdir");
+    std::fs::write(
+        dir.0.join("arenas/bell/arena.conf"),
+        format!(
+            "[General]\nMap = rpg.lvl\n[Modules]\nAttachModules = items\n[Npc]\nPacks = packs/dock.npcs\n\
+             Spawn1 = bell 8140 8130\nSpawn2 = cache 8400 8400\n[dock.npcs]\n{settings}"
+        ),
+    )
+    .expect("write");
+    H::open(dir)
+}
+
+/// The ticks between the bell's rings for `p` over ten seconds, and its
+/// health.
+fn bell(settings: &str) -> (Vec<u64>, i64) {
+    let mut h = bell_zone(settings);
+    let p = h.join("lamp-pilot", false, "bell1");
+    h.tick(200);
+    h.got(p);
+    let mut at = Vec::new();
+    for t in 0..1000 {
+        h.tick(1);
+        at.extend(
+            h.chats(p)
+                .iter()
+                .filter(|l| l.ends_with("Ring!"))
+                .map(|_| t),
+        );
+    }
+    let gaps = at.windows(2).map(|w| w[1] - w[0]).collect();
+    let n = h.npcs(p, "bell")[0];
+    let a = h.arena_of(p);
+    let hp = npc::with(&h.zone, |w| {
+        w.arenas.get(&a).and_then(|st| {
+            st.world
+                .summary()
+                .as_array()
+                .and_then(|s| s.iter().find(|x| x["npc"].as_u64() == Some(n as u64)))
+                .and_then(|x| x["hp_max"].as_i64())
+        })
+    })
+    .flatten()
+    .expect("the bell's health");
+    (gaps, hp)
+}
+
+#[test]
+fn the_standard_settings_change_health_and_rate_as_the_table_says() {
+    // Difficulty: health x0.6, 1, 1.4 or 2, and rate x0.8, 1, 1.15 or 1.3:
+    // the 1-second cooldown divided by the rate, in whole ticks
+    for (settings, hp, gap) in [
+        ("", 100, 100),
+        ("Difficulty = story\n", 60, 125),
+        ("Difficulty = hard\n", 140, 86),
+        ("Difficulty = heroic\n", 200, 76),
+    ] {
+        let (gaps, max) = bell(settings);
+        assert_eq!(max, hp, "{settings}");
+        assert!(gaps.len() >= 7, "{settings}: {gaps:?}");
+        assert!(gaps.iter().all(|g| *g == gap), "{settings}: {gaps:?}");
+    }
+    // HpScale multiplies on top
+    assert_eq!(bell("Difficulty = hard\nHpScale = 2.5\n").1, 350);
+}
+
+#[test]
+fn loot_table_off_gives_no_drops() {
+    let mut h = bell_zone("LootTable = off\n");
+    let p = h.join("lamp-pilot", true, "bell1");
+    let (money, points) = (h.money(p), h.points(p));
+    h.got(p);
+    h.kill(p, "cache");
+    assert_eq!(
+        (h.money(p), h.points(p), h.held(p, "lamp_oil")),
+        (money, points, 0)
+    );
+    // the experience is still given
+    let loot = h.loot(p);
+    assert_eq!(loot.len(), 1, "{loot:?}");
+    assert_eq!(loot[0].rows, vec![row(LootKind::Xp, 10, None)]);
+}
+
+#[test]
+fn personal_rolls_are_the_same_for_the_same_seed() {
+    let rolls = || {
+        let mut h = H::new(&["rpg1"], None);
+        let a = h.join("lamp-pilot", true, "rpg1");
+        let b = h.join("dock-pilot", true, "rpg1");
+        let mut out = Vec::new();
+        for _ in 0..3 {
+            let n = h.npcs(a, "cache")[0];
+            h.got(a);
+            h.got(b);
+            h.hit(a, n, 50);
+            h.hit(b, n, 50);
+            h.tick(3);
+            for p in [a, b] {
+                let loot = h.loot(p);
+                out.push(
+                    loot.iter()
+                        .flat_map(|l| l.rows.iter().filter_map(|r| r.roll))
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+        out
+    };
+    let first = rolls();
+    assert!(first.iter().all(|r| r.len() == 1), "{first:?}");
+    // each player rolls for themselves
+    assert!(first.chunks(2).any(|c| c[0] != c[1]), "{first:?}");
+    assert_eq!(rolls(), first);
+}
+
+#[test]
+fn a_reset_confirms_only_with_its_scope_named() {
+    let mut h = H::new(&["rpg1"], None);
+    let p = h.join("lamp-pilot", true, "rpg1");
+    let staff = h.join("harbour-master", false, "rpg1");
+    h.kill(p, "drone");
+    for args in [
+        "resetprogress dock.npcs confirm",
+        "resetprogress dock.npcs zone confirm now",
+        "resetprogress",
+    ] {
+        let said = h.npc_cmd(staff, args);
+        assert_eq!(
+            said,
+            vec!["Usage: ?npc resetprogress <pack> [zone|arena] [confirm]".to_owned()],
+            "{args}"
+        );
+    }
+    assert_eq!(h.records(), 1);
+}
+
+#[test]
+fn an_unknown_pack_is_refused_and_a_removed_one_stays_clearable() {
+    let mut h = H::new(&["rpg1"], None);
+    let staff = h.join("harbour-master", false, "rpg1");
+    let said = h.npc_cmd(staff, "resetprogress nowhere.npcs zone");
+    assert_eq!(said, vec!["No such pack: nowhere.npcs.".to_owned()]);
+    // a pack no arena runs any more, with records left
+    persist::with_db(&h.zone, |db| {
+        db.execute(
+            "INSERT INTO npc_progress (player, pack, scope, data) VALUES ('lamp-pilot', 'gone.npcs', 'zone', '{}')",
+            [],
+        )
+    })
+    .expect("persist")
+    .expect("inserted");
+    let said = h.npc_cmd(staff, "resetprogress gone.npcs");
+    assert_eq!(
+        said,
+        vec!["This arena doesn't run gone.npcs: name zone or arena.".to_owned()]
+    );
+    let said = h.npc_cmd(staff, "resetprogress gone.npcs zone confirm");
+    assert_eq!(
+        said,
+        vec!["Cleared 1 player's progress in gone.npcs zone-wide.".to_owned()]
+    );
+    assert_eq!(h.records(), 0);
+}
+
+#[test]
+fn the_default_scope_needs_the_sender_s_arena_to_run_the_pack() {
+    let mut h = H::new(&["turf1"], Some("progress = \"arena\"\n"));
+    let a = h.join("lamp-pilot", false, "turf1");
+    h.give(a, 150);
+    // an arena running another pack
+    std::fs::create_dir_all(h.dir.0.join("arenas/pier")).expect("mkdir");
+    std::fs::write(
+        h.dir.0.join("arenas/pier/arena.conf"),
+        arena_conf("packs/quay.npcs"),
+    )
+    .expect("write");
+    let staff = h.join("harbour-master", false, "pier1");
+    let said = h.npc_cmd(staff, "resetprogress dock.npcs");
+    assert_eq!(
+        said,
+        vec!["This arena doesn't run dock.npcs: name zone or arena.".to_owned()]
+    );
+    let said = h.npc_cmd(staff, "resetprogress dock.npcs arena confirm");
+    assert_eq!(
+        said,
+        vec!["Cleared 0 players' progress in dock.npcs for arena:pier.".to_owned()]
+    );
+    assert_eq!(h.level(a), 2);
 }

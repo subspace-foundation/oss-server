@@ -10,6 +10,15 @@
 //! - `?npc reset <n>`: resets its encounter, as on a wipe;
 //! - `?npc kill <n>`: kills it, with no rewards;
 //! - `?npc despawn <n>`: removes it without a death;
+//! - `?npc resetprogress <pack> [zone|arena] [confirm]`: clears every
+//!   player's progress in a pack (the `rpg` module's records): its
+//!   zone-wide records with its standing, or the sender's arena group's.
+//!   Without a scope, the one the pack keeps in the sender's arena, which
+//!   must run it; a pack no arena runs and with no records is refused.
+//!   Without
+//!   `confirm` it says what it would clear and changes nothing; `confirm`
+//!   needs the scope named, and then it clears, and the reset is logged
+//!   with who asked;
 //! - `?npcstatus`: the zone's NPCs against the limits, and its spawn queue.
 //!
 //! An NPC is named by its index, as `?npc list` shows it.
@@ -26,6 +35,8 @@ use crate::zone::Zone;
 
 use super::limits::{Asker, MAX_STAFF_QUEUED};
 use super::outputs::EmitCounts;
+use super::rpg::{self, Refusal, ResetScope};
+use super::store;
 use super::world::{self, BuildError};
 use super::{CAP_MANAGE, players};
 
@@ -37,7 +48,7 @@ fn queue_help() -> String {
 
 static NPC_HELP: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "Module: npc\nTargets: none\nArgs: list | status <n> | spawn <id> [<x> <y>] [key=value ...] [queue] | reset <n> | kill <n> | despawn <n>\nManages the arena's NPCs. Needs the managenpcs capability.\n{}\n",
+        "Module: npc\nTargets: none\nArgs: list | status <n> | spawn <id> [<x> <y>] [key=value ...] [queue] | reset <n> | kill <n> | despawn <n> | resetprogress <pack> [zone|arena] [confirm]\nManages the arena's NPCs. Needs the managenpcs capability.\n{}\nresetprogress clears every player's progress in a pack: without confirm it only says what it would clear; confirm needs zone or arena named.\n",
         queue_help()
     )
 });
@@ -78,6 +89,7 @@ fn c_npc(zone: &mut Zone, inv: &Invocation<'_>) {
     match sub.as_str() {
         "list" => list(zone, p, arena),
         "spawn" => spawn(zone, p, arena, &rest),
+        "resetprogress" => reset_progress(zone, p, arena, &rest),
         "status" | "reset" | "kill" | "despawn" => match index() {
             Some(n) => on_npc(zone, p, arena, &sub, n),
             None => say(zone, p, &format!("Usage: ?npc {sub} <n>")),
@@ -85,7 +97,7 @@ fn c_npc(zone: &mut Zone, inv: &Invocation<'_>) {
         _ => say(
             zone,
             p,
-            "Usage: ?npc list | status | spawn | reset | kill | despawn",
+            "Usage: ?npc list | status | spawn | reset | kill | despawn | resetprogress",
         ),
     }
 }
@@ -124,6 +136,108 @@ fn list(zone: &mut Zone, p: PlayerId, arena: ArenaId) {
     say(zone, p, &format!("NPCs: {} (packs: {packs})", npcs.len()));
     for n in &npcs {
         say(zone, p, &line(n));
+    }
+}
+
+const RESET_USAGE: &str = "Usage: ?npc resetprogress <pack> [zone|arena] [confirm]";
+
+fn reset_progress(zone: &mut Zone, p: PlayerId, arena: ArenaId, rest: &[&str]) {
+    let Some((&pack, mut more)) = rest.split_first() else {
+        say(zone, p, RESET_USAGE);
+        return;
+    };
+    let which = match more.first().map(|w| w.to_ascii_lowercase()).as_deref() {
+        Some("zone") => {
+            more = &more[1..];
+            Some(ResetScope::Zone)
+        }
+        Some("arena") => {
+            more = &more[1..];
+            Some(ResetScope::Arena)
+        }
+        _ => None,
+    };
+    let confirm = match more {
+        [] => false,
+        [w] if w.eq_ignore_ascii_case("confirm") && which.is_some() => true,
+        _ => {
+            say(zone, p, RESET_USAGE);
+            return;
+        }
+    };
+    let key = match rpg::reset_key(zone, arena, pack, which) {
+        Ok(key) => key,
+        Err(why) => {
+            let text = match why {
+                Refusal::NotLoaded => {
+                    "Progress isn't kept here: the rpg module isn't loaded.".to_owned()
+                }
+                Refusal::NoSuchPack => format!("No such pack: {pack}."),
+                Refusal::NameScope => {
+                    format!("This arena doesn't run {pack}: name zone or arena.")
+                }
+                Refusal::NoGroup => "This arena has no group to reset.".to_owned(),
+                Refusal::Unreadable => "Progress can't be read now.".to_owned(),
+            };
+            say(zone, p, &text);
+            return;
+        }
+    };
+    let scope = if key.scope == store::ZONE {
+        "zone-wide".to_owned()
+    } else {
+        format!("for {}", key.scope)
+    };
+    if !confirm {
+        let Some(n) = rpg::progress_count(zone, &key) else {
+            say(zone, p, "Progress can't be read now.");
+            return;
+        };
+        let word = if key.scope == store::ZONE {
+            "zone"
+        } else {
+            "arena"
+        };
+        say(
+            zone,
+            p,
+            &format!(
+                "This clears {} progress in {pack} {scope}. To go ahead: ?npc resetprogress {pack} {word} confirm",
+                whose(n)
+            ),
+        );
+        return;
+    }
+    let Some(n) = rpg::reset_progress(zone, &key) else {
+        say(
+            zone,
+            p,
+            "Progress wasn't reset: the database refused. Nothing changed.",
+        );
+        return;
+    };
+    let by = zone
+        .players
+        .get(p)
+        .map(|x| x.name.clone())
+        .unwrap_or_default();
+    tracing::info!(target: "npc", by, pack = key.pack, scope = key.scope, records = n, "progress reset");
+    say(
+        zone,
+        p,
+        &format!(
+            "Cleared {} progress in {pack} {scope}.",
+            whose(i64::try_from(n).unwrap_or(i64::MAX))
+        ),
+    );
+}
+
+/// "1 player's", "2 players'".
+fn whose(n: i64) -> String {
+    if n == 1 {
+        "1 player's".to_owned()
+    } else {
+        format!("{n} players'")
     }
 }
 
