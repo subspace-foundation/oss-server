@@ -323,6 +323,10 @@ goals = [ { id = "in", on = "npc_arrive", npc = "barge", at = "@dock", text = "B
 const SPAWNS: &str = "Spawn1 = warden 8100 8100\nSpawn2 = bosun 8150 8100\nSpawn3 = skiff 8400 8400\n\
 Spawn4 = skiff 8450 8400\nSpawn5 = skiff 8500 8400\nSpawn6 = skiff 8550 8400\nSpawn7 = skiff 8600 8400\n";
 const NEAR: (i16, i16) = (8120, 8110);
+const TOWER: (i16, i16) = (8900, 8100);
+/// The quest host's wall clock when a test's zone first opens, in seconds
+/// since the epoch: the engines' clock reads it, never the real time.
+const WALL: i64 = 1_900_000_000;
 const COOLING: &str = "Skiff Sweep: not started: it is cooling down.";
 const NO_LANTERN: &str = "Lantern Watch: not started: you don't meet its requirements.";
 
@@ -342,7 +346,8 @@ fn sha256(data: &[u8]) -> [u8; 32] {
 }
 
 /// A zone whose arena `harbour` (and its numbered copies) runs
-/// `packs/harbour.npcs`, `cove` runs it with no spawn lines, and
+/// `packs/harbour.npcs`, `cove` runs it with no spawn lines and no boss
+/// reserve, `reef` with no spawn lines and the default reserve, and
 /// `lighthouse` runs `packs/lighthouse.npcs`. `npc` goes into the global
 /// `[Npc]` section.
 fn zone(npc: &str) -> TempDir {
@@ -360,6 +365,7 @@ fn zone(npc: &str) -> TempDir {
     let harbour =
         format!("[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/harbour.npcs\n{SPAWNS}");
     let cove = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/harbour.npcs\nBossReserve = 0\n";
+    let reef = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/harbour.npcs\n";
     let lighthouse = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/lighthouse.npcs\n\
         Spawn1 = keeper 8100 8100\nSpawn2 = barge 8100 8600\n";
     let h = "packs/harbour.npcs/server";
@@ -385,6 +391,7 @@ fn zone(npc: &str) -> TempDir {
         (format!("packs/{HUD_PACK}-1.0.0.zip"), HUD_ARCHIVE.clone()),
         ("arenas/harbour/arena.conf".into(), harbour.into_bytes()),
         ("arenas/cove/arena.conf".into(), cove.into()),
+        ("arenas/reef/arena.conf".into(), reef.into()),
         ("arenas/lighthouse/arena.conf".into(), lighthouse.into()),
         (format!("{h}/npcs/skiff.npc.toml"), SKIFF.into()),
         (format!("{h}/npcs/warden.npc.toml"), WARDEN.into()),
@@ -433,6 +440,8 @@ struct H {
     lo: Loopback,
     t: u64,
     dir: TempDir,
+    /// The wall clock this zone opened at.
+    wall: i64,
 }
 
 /// What a player was sent that the tests look at.
@@ -450,24 +459,36 @@ impl H {
     }
 
     fn open(dir: TempDir) -> Self {
-        let zone = ServerBuilder::new(&dir.0)
+        Self::open_at(dir, WALL)
+    }
+
+    /// Opens the zone in `dir` with the host's wall clock at `wall`.
+    fn open_at(dir: TempDir, wall: i64) -> Self {
+        let mut zone = ServerBuilder::new(&dir.0)
             .modules(modules())
             .build_zone()
             .expect("zone");
+        zone.res.insert(quest::WallClock(wall));
         let mut h = Self {
             zone,
             lo: Loopback::default(),
             t: 0,
             dir,
+            wall,
         };
         h.tick(2);
         h
     }
 
+    /// Stops the zone and opens it again, its wall clock as far on as the
+    /// zone ran.
     fn restart(self) -> Self {
-        let H { zone, dir, .. } = self;
+        let H {
+            zone, dir, wall, t, ..
+        } = self;
         drop(zone);
-        Self::open(dir)
+        let ran = i64::try_from(t / 100).expect("seconds");
+        Self::open_at(dir, wall + ran)
     }
 
     fn tick(&mut self, n: u64) {
@@ -629,6 +650,35 @@ impl H {
         .expect("loaded");
         self.tick(5);
         assert!(!self.npcs(p, "skiff").contains(&n), "skiff #{n} died");
+    }
+
+    /// NPC `n` of `p`'s arena takes `damage` from player `by`.
+    fn hit(&mut self, p: PlayerId, n: usize, by: PlayerId, damage: i64) {
+        let a = self.arena_of(p);
+        npc::with(&self.zone, |w| {
+            let world = &mut w.arenas.get_mut(&a).expect("a world").world;
+            world.hit(n, i64::from(by.0), None, "bullet", damage)
+        })
+        .expect("loaded");
+        self.tick(5);
+    }
+
+    /// `p` is killed by NPC `name`.
+    fn die(&mut self, p: PlayerId, name: &str) {
+        let killer = self.body(p, name);
+        let mut buf = Vec::new();
+        c2s::Death {
+            killer: killer.0 as i16,
+            bounty: 0,
+        }
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(10);
+    }
+
+    /// The zone's spawn queue's length.
+    fn queued(&self) -> usize {
+        npc::with(&self.zone, |n| n.queue.len()).expect("loaded")
     }
 
     /// `p` alone kills the first living skiff the quests didn't spawn.
@@ -985,20 +1035,12 @@ fn a_death_and_respawn_reach_the_engine_while_no_quest_runs() {
     let p = h.join("deck-swab", false, "harbour");
     h.pick(p, "Bosun", 2);
     assert_eq!(h.status(p).running, 1, "the drill runs");
-    let killer = h.body(p, "Warden");
-    let mut buf = Vec::new();
-    c2s::Death {
-        killer: killer.0 as i16,
-        bounty: 0,
-    }
-    .encode(&mut buf);
-    h.send(p, &buf);
-    h.tick(10);
+    h.die(p, "Warden");
     assert!(has(&h.chats(p), "Fire Drill: complete."), "done by dying");
     assert_eq!(h.status(p).running, 0, "idle while dead");
     // back in the game, then into the tower
     h.tick(600);
-    h.at(p, (8900, 8100));
+    h.at(p, TOWER);
     h.tick(10);
     let said = h.chats(p);
     assert!(has(&said, "Tower Watch: started."), "{said:?}");
@@ -1048,6 +1090,11 @@ fn completing_in_the_tick_of_leaving_is_stored_as_done() {
     let stored = h.stored();
     assert_eq!(stored.len(), 1, "{stored:?}");
     assert!(stored[0].1.contains("\"bounty\":\"done\""), "{stored:?}");
+    // its end is on the host's wall clock: the test's, not the real time
+    let row: serde_json::Value = serde_json::from_str(&stored[0].1).expect("json");
+    let end = row["run"]["last_end"]["bounty"].as_i64().expect("an end");
+    let ran = i64::try_from(h.t / 100).expect("seconds");
+    assert!((WALL..=WALL + ran).contains(&end), "{end}");
     // never again
     h.go(p, "harbour2");
     h.got(p);
@@ -1141,13 +1188,6 @@ fn a_running_attempt_reloads_as_failed_after_a_restart() {
     // as if the zone had stopped while it ran
     h.overwrite("{\"run\":{},\"quests\":{\"skiffs\":\"active\"}}");
     let p = h.join("net-mender", false, "harbour");
-    // the host has them once their arena is loaded
-    for _ in 0..100 {
-        if !quest::states(&h.zone, p).is_empty() {
-            break;
-        }
-        h.tick(1);
-    }
     let failed = BTreeMap::from([("skiffs".to_owned(), "failed".to_owned())]);
     assert_eq!(quest::states(&h.zone, p), failed);
     assert_eq!(h.quest_cmd(p), vec!["You have no quest running."]);
@@ -1261,17 +1301,20 @@ fn an_npc_arriving_at_a_point_or_pixels_counts() {
 fn an_npc_arriving_at_an_events_picked_area_counts() {
     let mut h = H::new();
     let p = h.join("pier-watcher", false, "lighthouse");
-    // near the pier, so a participant; the event starts after a minute
-    let mut said = Vec::new();
-    for _ in 0..90 {
-        h.at(p, (8590, 8500));
-        h.tick(95);
-        said.extend(h.chats(p));
-        if has(&said, "Pier Watch: complete.") {
-            break;
-        }
-    }
+    // near the pier, so a participant
+    h.at(p, (8590, 8500));
+    h.got(p);
+    // the event starts a minute after the engine was built, with the pier's
+    // area picked; the barge on its lane reaches it 230 ticks later
+    h.tick(5971);
+    assert!(h.chats(p).is_empty(), "not yet");
+    h.tick(1);
+    let said = h.chats(p);
     assert!(has(&said, "Pier Watch: started."), "{said:?}");
+    h.tick(229);
+    assert!(h.chats(p).is_empty(), "not there yet");
+    h.tick(1);
+    let said = h.chats(p);
     assert!(has(&said, "Pier Watch: Barge in: done."), "{said:?}");
     assert!(has(&said, "Pier Watch: complete."), "{said:?}");
 }
@@ -1292,4 +1335,136 @@ fn without_an_engine_dialogue_keeps_start_quest_itself() {
     let said = h.privates(p);
     h.talk(p, "Bosun", "bye");
     assert!(has(&said, "5. Sweep news."), "kept by dialogue: {said:?}");
+}
+
+#[test]
+fn a_death_while_no_quest_runs_reaches_the_engine_and_a_respawn_undoes_it() {
+    let mut h = H::new();
+    let p = h.join("hatch-wright", false, "harbour");
+    assert_eq!(h.status(p).running, 0);
+    h.die(p, "Warden");
+    // dead to the engine: entering the tower starts nothing
+    h.at(p, TOWER);
+    h.tick(10);
+    h.at(p, NEAR);
+    let said = h.chats(p);
+    assert!(!has(&said, "Tower Watch: started."), "{said:?}");
+    assert_eq!(h.status(p).running, 0);
+    // alive again once back in the game
+    h.tick(600);
+    h.got(p);
+    h.at(p, TOWER);
+    h.tick(10);
+    assert!(has(&h.chats(p), "Tower Watch: started."), "alive again");
+}
+
+#[test]
+fn a_pid_given_back_in_the_tick_it_left_gets_nothing_of_the_leavers() {
+    let mut h = H::new();
+    let p = h.join("knot-tier", false, "harbour");
+    h.pick(p, "Warden", 4);
+    let a = h.arena_of(p);
+    // the kill that completes the bounty and the leaving reach the host
+    // together, and another player is given the pid, in the tower
+    let n = h.npcs(p, "skiff")[0];
+    npc::with(&h.zone, |w| {
+        w.arenas
+            .get_mut(&a)
+            .expect("a world")
+            .world
+            .hit(n, i64::from(p.0), None, "bullet", 1000)
+    })
+    .expect("loaded");
+    quest::leave(&mut h.zone, a, p);
+    let other = h.zone.players.get_mut(p).expect("the player");
+    other.name = "sail-maker".into();
+    (other.pos.x, other.pos.y) = TOWER;
+    quest::enter(&mut h.zone, a, p);
+    h.got(p);
+    h.tick(1);
+    let said = h.chats(p);
+    assert!(
+        !said.iter().any(|l| l.starts_with("Skiff Bounty")),
+        "the leaver's: {said:?}"
+    );
+    let stored = h.stored();
+    let mine = stored
+        .iter()
+        .find(|(k, _)| k.contains("knot"))
+        .expect("the leaver's state");
+    assert!(mine.1.contains("\"bounty\":\"done\""), "{stored:?}");
+    // their last step had them where they left, not in the tower
+    assert!(!mine.1.contains("patrol"), "{stored:?}");
+}
+
+#[test]
+fn a_quest_kill_is_the_top_damagers_not_the_last_hits() {
+    for (first, last, counts) in [(true, false, true), (false, true, false)] {
+        let mut h = H::new();
+        let p = h.join("gun-layer", false, "harbour");
+        let o = h.join("powder-boy", false, "harbour");
+        h.pick(p, "Bosun", 1);
+        let foe = h.spawned(p)[0];
+        h.got(p);
+        // the participant `p` and `o`: 70 first, then the last hit of 40
+        let by = |mine: bool| if mine { p } else { o };
+        h.hit(p, foe, by(first), 70);
+        h.hit(p, foe, by(last), 40);
+        h.tick(10);
+        assert!(!h.spawned(p).contains(&foe), "the foe is dead");
+        let said = h.chats(p);
+        assert_eq!(
+            has(&said, "Harbour Duel: Foe sunk: 1/2."),
+            counts,
+            "{said:?}"
+        );
+        assert!(!said.iter().any(|l| l.contains("Foe lost")), "{said:?}");
+    }
+}
+
+#[test]
+fn a_quest_spawn_keeps_the_boss_reserve_and_one_refused_is_never_queued() {
+    let mut h = H::open(zone("MaxPerZone = 5"));
+    // the lighthouse's two NPCs count toward the zone's five
+    h.join("lamp-trimmer", false, "lighthouse");
+    let p = h.join("reef-diver", false, "reef");
+    let a = h.arena_of(p);
+    // the reef's empty world goes, and the quest builds it again
+    h.tick(62 * 100);
+    assert!(!npc::has_world(&h.zone, a), "dropped while empty");
+    h.ship(p, 3);
+    h.tick(10);
+    assert_eq!(h.status(p).running, 1, "the rally starts");
+    // three places are left in the zone, and the reef's boss reserve (2,
+    // the default) takes two: one of the rally's three
+    assert_eq!(h.spawned(p).len(), 1, "one of three");
+    assert_eq!(h.queued(), 0, "the refused aren't queued");
+    // room again, once the one spawned is gone: the refused never come
+    let one = h.spawned(p)[0];
+    h.sink(p, one, None);
+    h.tick(30 * 100);
+    assert_eq!(h.queued(), 0);
+    assert!(npc::has_world(&h.zone, a));
+    assert!(h.npcs(p, "skiff").is_empty(), "none came later");
+}
+
+#[test]
+fn an_engine_dropped_and_built_while_the_engines_are_out_waits_for_them() {
+    let mut h = H::new();
+    let p = h.join("line-handler", false, "harbour");
+    h.pick(p, "Warden", 1);
+    let a = h.arena_of(p);
+    assert_eq!(h.status(p).running, 1);
+    // as a handler running during the quest tick would
+    let out = quest::take_engines(&mut h.zone).expect("loaded");
+    quest::drop_arena(&mut h.zone, a);
+    quest::build(&mut h.zone, a);
+    quest::put_engines(&mut h.zone, out);
+    // dropped, its attempt ended and stored, then built afresh
+    assert_eq!(h.status(p).running, 0, "the old engine is gone");
+    let stored = h.stored();
+    assert!(stored[0].1.contains("\"skiffs\":\"failed\""), "{stored:?}");
+    h.tick(2);
+    let failed = BTreeMap::from([("skiffs".to_owned(), "failed".to_owned())]);
+    assert_eq!(quest::states(&h.zone, p), failed, "in the new engine");
 }
