@@ -79,10 +79,10 @@ jobs:
   # Whether this change needs the Rust build and test steps at all:
   # .github/scripts/ci-changes.sh says what counts as documentation and what
   # the change is compared with. When only documentation changed, the Rust
-  # steps of the required jobs (test, docs, soak) are skipped by step-level `if:`, so
-  # those checks still run and report success. Not job-level `paths:`
-  # filters: a required check whose job never starts stays pending and blocks
-  # the merge.
+  # steps of the required jobs (test, docs, soak) are skipped by step-level
+  # `if:`, so those checks still run and report success. Not job-level
+  # `paths:` filters: a required check whose job never starts stays pending
+  # and blocks the merge.
   changes:
     runs-on: ubuntu-latest
     outputs:

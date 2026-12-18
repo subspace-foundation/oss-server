@@ -89,7 +89,9 @@ esac
 [ -n "$base" ] || emit true "event ${EVENT:-unknown} always runs everything"
 git cat-file -e "${base}^{commit}" 2>/dev/null || emit true "base ${base} is not in the checkout"
 
-files="$(git diff --name-only "$base" HEAD)" || emit true "git diff failed"
+# --no-renames: a moved file is listed under its old path too, so moving a
+# file the build reads into docs/ is not mistaken for a docs-only change.
+files="$(git diff --no-renames --name-only "$base" HEAD)" || emit true "git diff failed"
 echo "Changed since ${base}:"
 printf '%s\n' "$files" | sed 's/^/  /'
 if [ "$(printf '%s\n' "$files" | classify)" = false ]; then

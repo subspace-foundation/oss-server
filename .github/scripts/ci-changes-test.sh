@@ -2,7 +2,7 @@
 # Tests ci-changes.sh --classify: which changes count as documentation only.
 set -euo pipefail
 
-script="$(dirname "$0")/ci-changes.sh"
+script="$(cd "$(dirname "$0")" && pwd)/ci-changes.sh"
 fail=0
 
 check() {
@@ -35,6 +35,26 @@ check true release/README.md
 check true crates/oss-server/README.md
 # Nothing at all: run everything.
 check true ""
+
+# End to end, in a throwaway repository: a file the build reads, moved into
+# docs/, is not a docs-only change (git diff must list the old path too).
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+(
+  cd "$tmp"
+  g() { git -c user.name=ci -c user.email=ci@invalid -c init.defaultBranch=main "$@"; }
+  g init -q .
+  mkdir -p crates/a docs
+  printf 'a crate readme the build includes\n%.0s' 1 2 3 4 5 6 7 8 > crates/a/README.md
+  g add . && g commit -qm base
+  g mv crates/a/README.md docs/a.md
+  g commit -qm move
+  out="$(EVENT=merge_group MG_BASE="$(g rev-parse HEAD~1)" bash "$script" | tail -n 1)"
+  if [ "$out" != "code=true" ]; then
+    echo "FAIL: crates/a/README.md moved to docs/a.md gave $out, want code=true"
+    exit 1
+  fi
+) || fail=1
 
 if [ "$fail" -ne 0 ]; then exit 1; fi
 echo "ci-changes.sh: all cases pass"
