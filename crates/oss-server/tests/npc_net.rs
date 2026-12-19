@@ -35,6 +35,14 @@ const RUNNER: &str = "format = 1\nid = \"runner\"\nname = \"Runner\"\nattitude =
 [behaviour]\ninitial = \"p\"\n\
 states = [ { id = \"p\", kind = \"patrol\", path = [[7000, 8160], [12000, 8160]] } ]\n";
 
+/// A drone that keeps its distance from a pilot and faces them: standing
+/// still, it turns at once wherever they go.
+const WATCHER: &str = "format = 1\nid = \"watcher\"\nname = \"Watcher\"\nattitude = \"hostile\"\n\
+flight = \"drone\"\n\
+[stats]\nhp = 100\nship = 3\nspeed = 200\nposition_hz = 1\n\
+[behaviour]\ninitial = \"c\"\naggro_radius = 600\n\
+states = [ { id = \"c\", kind = \"chase\", keep = [100, 500] } ]\n";
+
 struct TempDir(std::path::PathBuf);
 
 impl Drop for TempDir {
@@ -74,7 +82,7 @@ impl H {
              [Warbird]\nBulletSpeed = 2000\n\
              [Npc]\nPacks = packs/net.npcs\n{npc}"
         );
-        let files: [(&str, Vec<u8>); 7] = [
+        let files: [(&str, Vec<u8>); 8] = [
             ("conf/global.conf", b"".to_vec()),
             (
                 "conf/passwd.conf",
@@ -93,6 +101,10 @@ impl H {
             (
                 "packs/net.npcs/server/npcs/runner.npc.toml",
                 RUNNER.as_bytes().to_vec(),
+            ),
+            (
+                "packs/net.npcs/server/npcs/watcher.npc.toml",
+                WATCHER.as_bytes().to_vec(),
             ),
         ];
         for (path, data) in files {
@@ -299,7 +311,9 @@ fn every_position_carries_the_engines_velocity_and_facing() {
     let mut sent_any = 0;
     let mut turned = 0;
     let mut last_rot = None;
-    for _ in 0..600 {
+    // the facing clients have, and the tick it was sent
+    let mut shown: Option<(usize, u64)> = None;
+    for t in 0..600 {
         let sent = h.hold(viewer, (8150, 8300));
         let (_, (vx, vy), rot, _) = h.motion(0).expect("the shuttle");
         for p in positions(&sent, body) {
@@ -307,17 +321,21 @@ fn every_position_carries_the_engines_velocity_and_facing() {
             assert_eq!((i64::from(p.x_speed), i64::from(p.y_speed)), (vx, vy));
             assert_eq!(p.rotation as usize, rot);
             sent_any += 1;
+            shown = Some((rot, t));
         }
-        // a new facing goes out on the tick it is taken
         if last_rot.is_some_and(|r| r != rot) {
             turned += 1;
-            assert_eq!(
-                positions(&sent, body).last().map(|p| p.rotation as usize),
-                Some(rot),
-                "the turn to {rot} is sent at once"
-            );
         }
         last_rot = Some(rot);
+        // a new facing goes out at once, or as soon as TURN_GAP (4) ticks
+        // have passed since the last packet: clients are never further
+        // behind than that
+        if let Some((r, at)) = shown {
+            assert!(
+                r == rot || t < at + 4,
+                "tick {t}: shown {r} since {at}, the engine {rot}"
+            );
+        }
     }
     // it turns from facing down to facing right before it flies (at the
     // arena's rotation, which may take a few rotations a tick)
@@ -386,4 +404,28 @@ fn a_dead_npc_sends_nothing_more() {
         "{} positions after its death",
         after.len()
     );
+}
+
+#[test]
+fn a_jittering_npc_sends_at_most_one_turn_every_turn_gap() {
+    let mut h = H::new("Spawn1 = watcher 8000 8160\n");
+    let pilot = h.join("pilot");
+    let body = h.fake("Watcher");
+    // the pilot jumps from one side of it to the other every tick, so the
+    // engine turns it the other way every tick
+    let sides = [(8300, 8160), (7700, 8160)];
+    for k in 0..100 {
+        h.hold(pilot, sides[k % 2]);
+    }
+    let (mut sent, mut rots) = (0, Vec::new());
+    for k in 0..200 {
+        sent += positions(&h.hold(pilot, sides[k % 2]), body).len();
+        let (_, v, rot, _) = h.motion(0).expect("the watcher");
+        assert_eq!(v, (0, 0), "it stands still");
+        rots.push(rot);
+    }
+    assert!(rots.windows(2).all(|w| w[0] != w[1]), "it turns every tick");
+    // two seconds: one every TURN_GAP (4) ticks at most, not one a tick (it
+    // is every 5 here, as 4 ticks on it faces the way last sent again)
+    assert!((35..=52).contains(&sent), "{sent} positions in 200 ticks");
 }

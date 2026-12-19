@@ -454,12 +454,13 @@ fn positions_go_out_at_position_hz_and_emitters_are_hidden() {
         seen.extend(h.lo.take(viewer));
     }
     // two seconds: the warden (position_hz 20, idle) at the arena's 10 a
-    // second, the drone at its own position_hz of 5, and at once besides
-    // whenever it stops, starts or turns (tests/npc_net.rs)
+    // second, the drone at its own position_hz of 5 (10), and besides at
+    // once on each stop and start and, at most once every 4 ticks, on a new
+    // heading (tests/npc_net.rs): 13 here, wandering between two points
     let w = positions(&seen, h.one("Warden"));
     assert!((18..=21).contains(&w.len()), "{} warden positions", w.len());
     let d = positions(&seen, drone);
-    assert!((9..=30).contains(&d.len()), "{} drone positions", d.len());
+    assert!((9..=16).contains(&d.len()), "{} drone positions", d.len());
     let field = 500 * 16..520 * 16;
     assert!(
         d.iter()

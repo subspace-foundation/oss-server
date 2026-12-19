@@ -442,8 +442,12 @@ pub fn inputs(zone: &Zone, arena: ArenaId) -> Result<Inputs, BuildError> {
 /// ship the arena does not configure still flies.
 pub fn ships(cfg: &crate::config::ConfigFile) -> BTreeMap<i64, ShipFlight> {
     let block = crate::clientset::load(cfg).block;
-    let Ok(cs) = oss_proto::ClientSettings::decode(block.as_bytes()) else {
-        return BTreeMap::new();
+    let cs = match oss_proto::ClientSettings::decode(block.as_bytes()) {
+        Ok(cs) => cs,
+        Err(e) => {
+            tracing::warn!(target: "npc", error = ?e, "the arena's client settings do not decode; NPC ships fly with the engine's defaults");
+            return BTreeMap::new();
+        }
     };
     let d = ShipFlight::default();
     let or = |v: i64, default: i64| if v > 0 { v } else { default };

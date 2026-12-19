@@ -46,8 +46,10 @@ use crate::zone::Zone;
 
 use super::players::NpcDef;
 
-/// The oldest a shot is flown on by, in ticks: a second, as `fire_remote`
-/// allows.
+/// The oldest a shot is flown on by, in ticks: a second. `fire_remote` flies
+/// a weapon on by at most a second itself, and a packet older than that is
+/// a stalled or lying connection rather than latency, so flying its shot
+/// further would only let it hit what nobody saw it aim at.
 pub const MAX_AGE: u32 = 100;
 
 /// An NPC as the tap aims at it.
