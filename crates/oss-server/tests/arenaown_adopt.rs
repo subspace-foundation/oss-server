@@ -297,12 +297,13 @@ impl T {
 #[test]
 fn an_owner_of_one_arena_who_is_staff_in_another_owns_only_the_first_until_given_it() {
     let mut t = T::new();
-    // Alice owns duel and is staff in base: only duel is hers, and base's
-    // owner writes have no record to go through, for her or zone staff
+    // Alice owns duel and is staff in base: only duel is hers. base has no
+    // record, so it is a zone arena (zone-link 0.25.0): an arena group's
+    // rights are not enough for its owner writes, the zone's staff may
     assert_eq!(t.mine("b_alice"), ["duel"]);
-    assert_eq!(t.put_map("b_alice", "base"), "not_found");
-    assert_eq!(t.put_map("b_op", "base"), "not_found");
-    assert_eq!(t.record("base"), None);
+    assert_eq!(t.put_map("b_alice", "base"), "forbidden");
+    assert_eq!(t.put_map("b_op", "base"), "");
+    assert_eq!(t.record("base"), None, "a staff write makes no record");
 
     // staff give base to Alice over the link: no PerPlayer check, though she
     // owns duel already and the default PerPlayer is 1

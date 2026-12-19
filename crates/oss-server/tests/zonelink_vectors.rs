@@ -27,6 +27,7 @@ fn load(name: &str) -> Vec<Value> {
         "arena-controls" => include_str!("vectors/extensions/zone-link/arena-controls.json"),
         "adopt" => include_str!("vectors/extensions/zone-link/adopt.json"),
         "limits" => include_str!("vectors/extensions/zone-link/limits.json"),
+        "zone-arenas" => include_str!("vectors/extensions/zone-link/zone-arenas.json"),
         _ => include_str!("vectors/extensions/zone-link/answer.json"),
     };
     let v: Value = serde_json::from_str(text).expect("json");
@@ -324,6 +325,13 @@ impl ZoneView for Model<'_> {
     }
     fn arena_exists(&mut self, arena: &str) -> bool {
         self.arena(arena).is_some()
+    }
+    fn has_record(&mut self, arena: &str) -> bool {
+        // zone-link 0.25.0: a record that is not declined
+        self.0["records"].as_array().is_some_and(|r| {
+            r.iter()
+                .any(|r| r["name"] == arena && r["state"] != "declined")
+        })
     }
     fn has_cap(&mut self, player: &str, arena: Option<&str>, cap: &str) -> bool {
         let g = &self.0["groups"][player.to_ascii_lowercase()];
@@ -680,6 +688,12 @@ fn arena_vectors() {
     let limits = load("limits");
     assert_eq!(limits.len(), 52);
     cases.extend(limits);
+    // zone-link 0.25.0, zone arenas: the owner writes and arena_content
+    // here, the control ops through the controls harness, and the owner
+    // feature ops (with `installed`) in zonelink_features_vectors
+    let zone_arenas = load("zone-arenas");
+    assert_eq!(zone_arenas.len(), 15);
+    cases.extend(zone_arenas);
     let mut ran = 0;
     let mut failed: Vec<String> = Vec::new();
     let mut check = |c: &Value, got: Result<Value, &str>| {
@@ -721,6 +735,11 @@ fn arena_vectors() {
             }
             _ if writes::OPS.contains(&i["request"]["op"].as_str().unwrap_or_default()) => {
                 check(c, Ok(owner_answer(i)));
+            }
+            // the control ops (zone-link 0.16.0), as arena_control_vectors
+            // runs them: zone-arenas.json has two
+            _ if controls::OPS.contains(&i["request"]["op"].as_str().unwrap_or_default()) => {
+                check(c, Ok(control_answer(i)));
             }
             _ => {
                 let (id, op, binding, args) = req(i);
@@ -793,7 +812,7 @@ fn arena_vectors() {
     );
     assert_eq!(
         ran,
-        281 + 4 + 17 + 52 - 12 - 1,
+        281 + 4 + 17 + 52 + 15 - 12 - 1 - 2,
         "the owners' feature ops run elsewhere"
     );
 }

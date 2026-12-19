@@ -263,6 +263,21 @@ pub async fn serve(link: Link, req: Req, emit: Emit) {
         Ok(_) => "ok".to_owned(),
         Err(e) => e.code.clone(),
     };
+    // an owner feature op on a zone arena (zone-link 0.25.0) goes in the
+    // zone-arena audit log too, with how it ended
+    if super::writes::FEATURE_OPS.contains(&op.as_str()) {
+        let error = answer.as_ref().err().map(|e| e.code.clone());
+        let (bindings, op, binding, args) = (
+            link.bindings.clone(),
+            op.clone(),
+            binding.clone(),
+            args.clone(),
+        );
+        on_game(&*link.game, move |z| {
+            arenaown::audit_zone_arena(z, &bindings, &binding, &op, &args, error.as_deref());
+        })
+        .await;
+    }
     tracing::info!(target: "zonelink", op, name = ?name, outcome, ms = started.elapsed().as_millis() as u64, "request");
     let (ok, error) = match answer {
         Ok(m) => (Some(m), None),

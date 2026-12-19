@@ -103,7 +103,7 @@ pub fn listed_publicly(zone: &Zone, base: &str) -> bool {
 pub fn listed_by_name(zone: &Zone, player: &str, arena: &str) -> bool {
     zone.res
         .get::<ArenaOwn>()
-        .is_none_or(|s| controls::listed_for(&s.book, arena, player))
+        .is_none_or(|s| controls::listed_for(&s.book, &controls::key(arena), player))
 }
 
 /// Keeps a player out of an invite-only arena they may not enter: back to
