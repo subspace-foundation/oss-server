@@ -64,9 +64,10 @@
 //!   of the id as the id: an `npc_hp` threshold on the id compares the
 //!   health last reported, of whichever NPC of the id it was, so it can
 //!   cross back and forth as different NPCs of the id are hit; and a
-//!   `near` on the id centres on the NPC of the id last reported, which
-//!   is the last one to move, spawn or die. The spec leaves this to the
-//!   host. A quest's own spawn, named by `@<ref>`, is one NPC and has
+//!   `near` on the id centres on the position of the id last sent: a
+//!   `near` NPC's spawn or move, or the move before a death while deaths
+//!   are sent, so a centre can stay on a dead NPC's place while the
+//!   others of the id stand still. The spec leaves this to the host. A quest's own spawn, named by `@<ref>`, is one NPC and has
 //!   neither.
 //! - **Actions.** `spawn` and `spawn_group` spawn into the arena's world at
 //!   the place or pixels given, within the zone's NPC limits as the
@@ -595,14 +596,14 @@ pub fn on_world_event(
 ///
 /// The engine holds an NPC id dead after a death until a move, or health
 /// above 0, brings it back (npc 0.13.0), while a pack may have several
-/// NPCs of one id. So the death of an NPC of a pack id always follows
-/// the NPC's move to where it died, which brings the id back if it was
-/// held dead: every NPC of the id that dies counts, once. The host keeps
-/// no copy of which ids the engine holds dead, which could drift from it
-/// (the engine reads health in millionths, so a health above 0 but below
-/// half a millionth leaves the id dead). A death with no position known
-/// (an NPC that died before its first position was sampled) has no move,
-/// so it counts only if the id was not held dead.
+/// NPCs of one id. So the death of an NPC of a pack id, while it is sent,
+/// follows the NPC's move to where it died, which brings the id back if
+/// it was held dead: every NPC of the id that dies counts, once. A pack
+/// NPC's position is known from its spawn on, so the move is always
+/// there; its absence is only defended against. The host keeps no copy
+/// of which ids the engine holds dead, which could drift from it (the
+/// engine reads health in millionths, so a health above 0 but below half
+/// a millionth leaves the id dead).
 ///
 /// The player a `kill` is credited to is the one who did the NPC the most
 /// damage, the same player its experience goes to (the world's death,

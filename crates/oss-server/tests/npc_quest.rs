@@ -769,7 +769,21 @@ impl H {
         })
         .expect("loaded");
         self.tick(5);
-        assert!(!self.npcs(p, "skiff").contains(&n), "skiff #{n} died");
+        let a = self.arena_of(p);
+        let alive = npc::with(&self.zone, |w| {
+            w.arenas.get(&a).is_some_and(|st| {
+                st.world
+                    .summary()
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|x| {
+                        x["npc"].as_u64() == Some(n as u64) && x["alive"].as_bool() == Some(true)
+                    })
+            })
+        })
+        .unwrap_or(false);
+        assert!(!alive, "NPC #{n} died");
     }
 
     /// NPC `n` of `p`'s arena takes `damage` from player `by`.
