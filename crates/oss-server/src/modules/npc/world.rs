@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use oss_npc::check::{CheckContext, NpcPack, PACK_MAX_UNPACKED, SettingDecl, standard_settings};
-use oss_npc::engine::{PlayerState, Region, WorldOptions};
+use oss_npc::engine::{PlayerState, Region, ShipFlight, WorldOptions};
 use oss_npc::{Value, World};
 
 use crate::arena::ArenaId;
@@ -393,6 +393,9 @@ pub struct Inputs {
     pub lim: Limits,
     /// The random seed.
     pub seed: u64,
+    /// Each ship's flight settings, from the arena's settings: NPCs fly as
+    /// players' ships do there.
+    pub ships: BTreeMap<i64, ShipFlight>,
 }
 
 /// Reads what `arena`'s world is built from.
@@ -429,7 +432,39 @@ pub fn inputs(zone: &Zone, arena: ArenaId) -> Result<Inputs, BuildError> {
         reserved: limits::reserved_ships(&cfg),
         lim: Limits::read(zone.cfg.global(), &cfg),
         seed: u64::from(arena.0) ^ zone.now().0,
+        ships: ships(&cfg),
     })
+}
+
+/// The arena's ships' flight settings, from its client settings (as sent to
+/// players, without overrides). NPCs read them when they spawn. A setting
+/// the arena leaves at 0 (unset) takes the engine's default, so an NPC in a
+/// ship the arena does not configure still flies.
+pub fn ships(cfg: &crate::config::ConfigFile) -> BTreeMap<i64, ShipFlight> {
+    let block = crate::clientset::load(cfg).block;
+    let cs = match oss_proto::ClientSettings::decode(block.as_bytes()) {
+        Ok(cs) => cs,
+        Err(e) => {
+            tracing::warn!(target: "npc", error = ?e, "the arena's client settings do not decode; NPC ships fly with the engine's defaults");
+            return BTreeMap::new();
+        }
+    };
+    let d = ShipFlight::default();
+    let or = |v: i64, default: i64| if v > 0 { v } else { default };
+    ShipFlight::from_arena(&oss_sim::ArenaSettings::from_client_settings(&cs))
+        .into_iter()
+        .map(|(k, s)| {
+            let s = ShipFlight {
+                initial_rotation: or(s.initial_rotation, d.initial_rotation),
+                maximum_rotation: or(s.maximum_rotation, d.maximum_rotation),
+                initial_thrust: or(s.initial_thrust, d.initial_thrust),
+                maximum_thrust: or(s.maximum_thrust, d.maximum_thrust),
+                initial_speed: or(s.initial_speed, d.initial_speed),
+                maximum_speed: or(s.maximum_speed, d.maximum_speed),
+            };
+            (k, s)
+        })
+        .collect()
 }
 
 /// Builds the world for `arena` from its config.
@@ -447,6 +482,7 @@ pub fn build_from(arena: ArenaId, inputs: Inputs) -> Result<ArenaNpcs, BuildErro
         reserved,
         lim,
         seed,
+        ships,
     } = inputs;
     let names: BTreeSet<String> = regions.keys().cloned().collect();
     let cx = CheckContext {
@@ -465,6 +501,7 @@ pub fn build_from(arena: ArenaId, inputs: Inputs) -> Result<ArenaNpcs, BuildErro
         regions,
         values: ps.values.clone(),
         sample_every: limits::SAMPLE_EVERY,
+        ships,
         ..WorldOptions::default()
     };
     let world = World::new(&pack, &cx, opts).map_err(|e| match e {
@@ -594,6 +631,7 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
     st.pending = 0;
     let mut spoils = rpg::Spoils::default();
     let mut hp_changed = BTreeSet::new();
+    let mut warped = BTreeSet::new();
     for ev in st.world.take_events() {
         let npc = ev.get("npc").as_int().and_then(|n| usize::try_from(n).ok());
         let at = (
@@ -672,22 +710,42 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
                 outputs::message(zone, arena, &ev, &name, at);
             }
             ("pos", Some(n)) | ("warp", Some(n)) => {
-                if let Some(e) = st.at.get_mut(&n) {
-                    e.1 = at;
+                // the position itself goes out below, from the engine's motion
+                if ev.ev == "warp" {
+                    warped.insert(n);
                 }
-                let force = ev.ev == "warp";
-                if let Some(f) = st.fakes.get_mut(&n) {
-                    let hp = hp.unwrap_or(f.hp_max);
-                    players::send_position(zone, f, at, hp, ev.tick, force, st.limits.position_hz);
+                if let (Some(f), Some(hp)) = (st.fakes.get_mut(&n), hp) {
+                    f.hp = hp;
                 }
             }
             _ => {}
         }
     }
+    send_motion(zone, st, t, &warped);
     quest::hp_changes(zone, arena, st, &hp_changed);
     rpg::settle(zone, arena, spoils);
     encounter::tick(zone, st);
     hud::refresh(zone, arena, st);
+}
+
+/// Each living NPC's motion after the tick `t`: where shots are tested
+/// against it, and its position packet when one is due (see
+/// [`players::send_position`]). A dead NPC is skipped, as its motion keeps
+/// the velocity it died with.
+fn send_motion(zone: &mut Zone, st: &mut ArenaNpcs, t: i64, warped: &BTreeSet<usize>) {
+    let hz = st.limits.position_hz;
+    for (&n, f) in st.fakes.iter_mut() {
+        let Some(m) = st.world.motion(n).filter(|m| m.alive) else {
+            continue;
+        };
+        let warp = warped.contains(&n);
+        let mo = players::Motion::of(f, &m, warp);
+        if let Some(e) = st.at.get_mut(&n) {
+            e.1 = mo.at;
+        }
+        let hp = f.hp;
+        players::send_position(zone, f, mo, hp, t, warp, hz);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -723,7 +781,15 @@ fn on_spawn(
     let hp = hp.unwrap_or(1);
     match players::create(zone, arena, &def, hp, st.t) {
         Some(mut f) => {
-            players::send_position(zone, &mut f, at, hp, st.t, true, st.limits.position_hz);
+            let m = st.world.motion(n).filter(|m| m.alive).map_or(
+                players::Motion {
+                    at,
+                    v: (0, 0),
+                    rot: 0,
+                },
+                |m| players::Motion::of(&mut f, &m, true),
+            );
+            players::send_position(zone, &mut f, m, hp, st.t, true, st.limits.position_hz);
             st.fakes.insert(n, f);
             if let Some(id) = id {
                 st.at.insert(n, (id.to_owned(), at));

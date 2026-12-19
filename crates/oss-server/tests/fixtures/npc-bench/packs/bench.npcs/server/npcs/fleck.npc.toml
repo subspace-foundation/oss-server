@@ -2,6 +2,8 @@ format = 1
 id = "fleck"
 name = "Fleck"
 attitude = "hostile"
+# turns at once, so it fires every volley: the bench loads the emit budget, not flight
+flight = "drone"
 prominence = 1
 elite = false
 
