@@ -59,6 +59,20 @@
 //!   and `npc_arrive` (an NPC coming into an area, or within [`ARRIVE_PX`]
 //!   of a point, that a quest's `npc_arrive` names). From dialogue: `talk`,
 //!   `choice` and `start_quest`.
+//! - **Several NPCs of one id.** The engine keeps one health and one
+//!   position per pack NPC id (npc 0.12.0), and the host reports each NPC
+//!   of the id as the id: an `npc_hp` threshold on the id compares the
+//!   health last reported, of whichever NPC of the id it was, so it can
+//!   cross back and forth as different NPCs of the id are hit; and a
+//!   `near` on the id centres on the position of the id last sent: a
+//!   `near` NPC's spawn or move, or the move before a death while deaths
+//!   are sent, so a centre can stay on a dead NPC's place while the
+//!   others of the id stand still. That move before a death is an
+//!   `npc_move` like any other: whatever reads the id's position from
+//!   `npc_move` reports sees it at the death spot (today `near`; no quest
+//!   trigger fires on a move). The spec leaves all this to the host
+//!   (subspace-extensions#307). A quest's own spawn, named by `@<ref>`,
+//!   is one NPC and has neither.
 //! - **Actions.** `spawn` and `spawn_group` spawn into the arena's world at
 //!   the place or pixels given, within the zone's NPC limits as the
 //!   engine's own spawns are (one with no room is refused, logged);
@@ -356,9 +370,6 @@ pub struct ArenaQuests {
     /// The position last sent of each NPC a `near` centres on
     /// ([`Wants::near`]): one that hasn't moved isn't sent again.
     placed: BTreeMap<usize, (i64, i64)>,
-    /// The NPC ids the engine holds dead, from a death sent since the last
-    /// move or health above 0 sent for the id (npc 0.13.0).
-    dead_ids: BTreeSet<String>,
     /// The whole second of the arena's last quest `message` or `banner`,
     /// and how many it sent in it ([`TEXTS_PER_SECOND`]).
     texts: (u64, u32),
@@ -589,9 +600,14 @@ pub fn on_world_event(
 ///
 /// The engine holds an NPC id dead after a death until a move, or health
 /// above 0, brings it back (npc 0.13.0), while a pack may have several
-/// NPCs of one id. So before the death of an NPC of an id the engine holds
-/// dead, it is sent the NPC's move to where it died: every NPC of the id
-/// that dies counts, once.
+/// NPCs of one id. So the death of an NPC of a pack id, while it is sent,
+/// follows the NPC's move to where it died, which brings the id back if
+/// it was held dead: every NPC of the id that dies counts, once. A pack
+/// NPC's position is known from its spawn on, so the move is always
+/// there; its absence is only defended against. The host keeps no copy
+/// of which ids the engine holds dead, which could drift from it (the
+/// engine reads health in millionths, so a health above 0 but below half
+/// a millionth leaves the id dead).
 ///
 /// The player a `kill` is credited to is the one who did the NPC the most
 /// damage, the same player its experience goes to (the world's death,
@@ -1049,7 +1065,6 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
         inside: BTreeSet::new(),
         hp: BTreeMap::new(),
         placed: BTreeMap::new(),
-        dead_ids: BTreeSet::new(),
         texts: (0, 0),
         fed: 0,
         pack,
@@ -1306,12 +1321,6 @@ pub fn tick(zone: &mut Zone) {
                 if let Some(q) = all.get_mut(&a)
                     && q.hp.insert(n, hp) != Some(hp)
                 {
-                    // health above 0 brings a dead id back (npc 0.13.0)
-                    if let Npc::Id(id) = &npc
-                        && hp > 0.0
-                    {
-                        q.dead_ids.remove(id);
-                    }
                     fires.entry(a).or_default().push(Trigger::NpcHp { npc, hp });
                 }
             }
@@ -1422,8 +1431,7 @@ fn within((x, y): (i64, i64), (cx, cy): (i64, i64), r: i64) -> bool {
 
 /// NPC `n`, `npc` to the quests, died at `at`, killed by `by` or not
 /// ([`npc_died`]): its health 0 while the quests read health, then its
-/// death while it is wanted, after a move to `at` if the engine holds its
-/// id dead.
+/// death while it is wanted, after a move to `at` for an NPC of a pack id.
 fn died(
     q: &mut ArenaQuests,
     n: usize,
@@ -1442,12 +1450,9 @@ fn died(
     if !wanted {
         return;
     }
-    if let Npc::Id(id) = &npc {
-        if let Some((x, y)) = at.filter(|_| q.dead_ids.contains(id)) {
-            let npc = npc.clone();
-            fires.push(Trigger::NpcMove { npc, x, y });
-        }
-        q.dead_ids.insert(id.clone());
+    if let (Npc::Id(_), Some((x, y))) = (&npc, at) {
+        let npc = npc.clone();
+        fires.push(Trigger::NpcMove { npc, x, y });
     }
     fires.push(match by {
         Some(p) => Trigger::Kill {
@@ -1490,10 +1495,6 @@ fn moved(q: &mut ArenaQuests, n: usize, npc: Npc, at: (i64, i64), fires: &mut Ve
     if q.wants.has("npc_move") || (near && q.placed.get(&n) != Some(&at)) {
         if near {
             q.placed.insert(n, at);
-        }
-        // a move brings a dead id back (npc 0.13.0)
-        if let Npc::Id(id) = &npc {
-            q.dead_ids.remove(id);
         }
         fires.push(Trigger::NpcMove {
             npc,
