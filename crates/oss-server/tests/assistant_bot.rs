@@ -118,12 +118,16 @@ impl T {
     /// Alice's arena `duel`, and the fake provider installed when the module
     /// turned on.
     fn new(assistant: Option<&str>) -> T {
+        Self::with_global(assistant, GLOBAL)
+    }
+
+    fn with_global(assistant: Option<&str>, global: &str) -> T {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("assistant-bot-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let w = |p: &str, data: &[u8]| write(&dir, p, data);
         let section = assistant.map_or(String::new(), |a| format!("[Assistant]\n{a}\n"));
-        w("conf/global.conf", format!("{GLOBAL}{section}").as_bytes());
+        w("conf/global.conf", format!("{global}{section}").as_bytes());
         // not a real key: the fake provider never sends it anywhere
         w("conf/assistant.key", b"test-key-not-real\n");
         w(
@@ -718,6 +722,67 @@ fn co_moderators_ask_only_when_the_zone_lets_them() {
 }
 
 // ---- what reaches the provider -------------------------------------------------
+
+#[test]
+fn ship_bounce_requests_distinguish_bombs_from_prize_weights() {
+    let global = "[Arenas]\nOwnerWrites = settings\nOwnerSettings = Warbird:InitialBounty int 0 1000, Warbird:BombBounceCount int 0 3, PrizeWeight:BouncingBullets int 0 255\n";
+    let mut t = T::with_global(Some("KeyFile = conf/assistant.key"), global);
+    let alice = t.member("Alice", "duel");
+    let bombs = "make bombs bounce once in warbird";
+    *t.provider.next.lock().expect("lock") = Proposal {
+        say: "One bounce.".into(),
+        changes: vec![Proposed {
+            section: "Warbird".into(),
+            key: "BombBounceCount".into(),
+            value: "1".into(),
+            why: "Bounce once".into(),
+        }],
+    };
+    let said = t.pm(alice, bombs);
+    assert!(has(&said, "BombBounceCount"), "{said:?}");
+    t.pm(alice, "yes");
+    assert_eq!(
+        t.setting("Warbird", "BombBounceCount").as_deref(),
+        Some("1")
+    );
+    let said = t.pm(alice, "undo. thats not the correct setting");
+    assert!(has(&said, "Undone"), "{said:?}");
+    assert_eq!(t.sent(), 1);
+
+    let bullets = "make bullets in wb not bounce";
+    let refusal = "No allowed setting controls Warbird bullet bounce.";
+    *t.provider.next.lock().expect("lock") = Proposal {
+        say: refusal.into(),
+        changes: vec![],
+    };
+    let said = t.pm(alice, bullets);
+    assert!(has(&said, refusal), "{said:?}");
+    let seen = t.provider.seen.lock().expect("lock");
+    assert!(seen[0].input.ends_with(bombs));
+    assert!(seen[0].catalogue.contains("Warbird:BombBounceCount | int 0..3\n  cfghelp: Integer | Number of times a ship's bombs bounce"));
+    assert!(
+        seen[0]
+            .catalogue
+            .contains("Number of 'Greens' given to ships when they start")
+    );
+    assert!(seen[1].input.ends_with(bullets));
+    assert!(
+        seen[1]
+            .catalogue
+            .contains("Likelihood of 'Bouncing Bullets' prize appearing")
+    );
+    assert!(seen[1].instructions.contains("prefer its per-ship key"));
+    assert!(
+        seen[1]
+            .instructions
+            .contains("Never invent a setting or substitute")
+    );
+    assert!(
+        seen[1]
+            .instructions
+            .contains("return no changes and say so plainly")
+    );
+}
 
 #[test]
 fn names_never_reach_the_provider() {
