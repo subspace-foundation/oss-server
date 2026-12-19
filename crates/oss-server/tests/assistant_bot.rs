@@ -784,9 +784,10 @@ fn staff_may_change_an_arena_with_no_owner_record() {
         Some("Welcome"),
         "the arena reads it"
     );
-    // as ?seta writes it: the change is in the file the arena reads, and says
-    // who asked
-    let text = t.file("arenas/(default)/arena.conf");
+    // as ?seta writes it, and says who asked; in the public arenas' own
+    // configuration, which includes what they read before
+    let text = t.file("arenas/(public)/arena.conf");
+    assert!(text.contains("#include "), "{text}");
     assert!(text.contains("Misc:GreetMessage = Welcome"), "{text}");
     assert!(
         text.contains("set by the assistant for zone op at "),
@@ -802,6 +803,42 @@ fn staff_may_change_an_arena_with_no_owner_record() {
     );
     let said = t.pm(op, "log");
     assert!(has(&said, "applied, undone"), "{said:?}");
+}
+
+/// The public arenas read the default arena's configuration, as other arenas
+/// with no folder of their own do: a staff change to them goes to a
+/// configuration of their own, and the others read what they did before.
+#[test]
+fn a_staff_change_in_public_leaves_other_arenas_reading_the_default_alone() {
+    let mut t = T::new(Some("KeyFile = conf/assistant.key"));
+    let default_before = t.file("arenas/(default)/arena.conf");
+    let other = t.join("Mallory", "elsewhere");
+    assert_eq!(t.basename(other), "elsewhere");
+    let op = t.staff("zone op", "0");
+    t.pm(op, "make the greeting warmer");
+    let said = t.pm(op, "yes");
+    assert!(has(&said, "Applied in (public)"), "{said:?}");
+    assert_eq!(
+        t.live_setting(op, "Misc", "GreetMessage").as_deref(),
+        Some("Welcome")
+    );
+    assert_eq!(
+        t.live_setting(other, "Misc", "GreetMessage").as_deref(),
+        Some("Hello."),
+        "another arena reading the default is unchanged"
+    );
+    assert_eq!(
+        t.file("arenas/(default)/arena.conf"),
+        default_before,
+        "the default arena's configuration is unchanged"
+    );
+    let said = t.pm(op, "undo");
+    assert!(has(&said, "Undone in (public)"), "{said:?}");
+    assert_eq!(
+        t.file("arenas/(default)/arena.conf"),
+        default_before,
+        "and undo leaves it alone too"
+    );
 }
 
 #[test]

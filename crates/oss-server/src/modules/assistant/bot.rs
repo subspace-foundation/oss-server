@@ -18,7 +18,8 @@
 //!   the change replaced, removing a value the owner didn't have.
 //! - **An arena with no owner record** (a public arena, for one) has no owner
 //!   to ask, so only staff may change it (oss-server#441), and its changes
-//!   go to the settings file the arena reads as `?seta` does, checked against
+//!   go to the arena's own settings file as `?seta` writes it (a public
+//!   arena gets one first, [`own_conf`]), checked against
 //!   the same `[Arenas] OwnerSettings`. Such an arena keeps no owner values,
 //!   so an undo writes back what the arena read before and names a setting
 //!   the arena had no value of: a settings file only gains a value.
@@ -33,6 +34,7 @@ use oss_proto::common::chat_type;
 
 use crate::arena::ArenaId;
 use crate::commands::Invocation;
+use crate::config::ConfigFile;
 use crate::config::search::is_valid_path;
 use crate::module::{Module, ModuleError};
 use crate::modules::arenaown;
@@ -358,7 +360,7 @@ fn store(zone: &Zone, base: &str) -> Option<undo::Store> {
 
 /// Writes `writes` to the settings of the arena `arena` reads, as `?seta`
 /// does: an arena with no owner record has no owner write path, so a staff
-/// change goes to the settings file its arena reads, checked against the
+/// change goes to the arena's own settings file ([`own_conf`]), checked against the
 /// same `[Arenas] OwnerSettings`. Returns each setting's value before, in
 /// the order of the writes, as the undo store keeps it.
 fn set_conf(
@@ -393,6 +395,7 @@ fn set_conf(
             old.get(section, key).map(str::to_owned),
         ));
     }
+    let old = own_conf(zone, arena, old)?;
     let info = format!("set by the assistant for {by} at {now}");
     let mut new = old.clone();
     for (section, key, value) in writes {
@@ -613,6 +616,45 @@ fn answered(zone: &mut Zone, from: PlayerId, sender: &str, base: &str, outcome: 
 /// The change, however the arena takes it: an owned arena's through the
 /// owner's own write path, one with no owner record's through the settings
 /// file its arena reads. Each returns the value it replaced.
+/// The configuration a staff change to `arena` is written to: its own. A
+/// public arena with no `arena.conf` of its own reads one other arenas read
+/// too (the default arena's, usually), so it first gets one of its own that
+/// includes that one, as an owner write gives it ([`arenaown::owner::write_dir`]),
+/// and the arenas of its base name move to it. Others keep what they read.
+fn own_conf(
+    zone: &mut Zone,
+    arena: ArenaId,
+    cfg: Arc<ConfigFile>,
+) -> Result<Arc<ConfigFile>, String> {
+    let Some(base) = zone.arenas.get(arena).map(|a| a.basename.clone()) else {
+        return Err("That arena is gone.".into());
+    };
+    let name = base.to_ascii_lowercase();
+    if arenaown::owner::arena_dir(zone, &name).is_some() {
+        return Ok(cfg);
+    }
+    if arenaown::owner::write_dir(zone, &name).is_none() {
+        return Err("This arena has no settings of its own to change.".into());
+    }
+    let own = zone
+        .cfg
+        .open_arena(&base)
+        .map_err(|_| "This arena's settings could not be read.".to_owned())?;
+    // they reload when the change is written (config_updated)
+    let same: Vec<ArenaId> = zone
+        .arenas
+        .iter()
+        .filter(|a| a.basename.eq_ignore_ascii_case(&base))
+        .map(|a| a.id)
+        .collect();
+    for id in same {
+        if let Some(a) = zone.arenas.get_mut(id) {
+            a.cfg = own.clone();
+        }
+    }
+    Ok(own)
+}
+
 fn write_changes(
     zone: &mut Zone,
     arena: ArenaId,

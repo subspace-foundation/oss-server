@@ -8,8 +8,8 @@ before and after, and applies nothing until the owner replies `yes`; `undo` puts
 the last change back exactly.
 
 An arena with no owner record — `(public)`, for one — has no owner to ask, so
-there only staff may change it, and the change goes to the settings file the arena
-reads, as `?seta` does. See [The bot](#the-bot).
+there only staff may change it, and the change goes to that arena's own settings
+file, as `?seta` writes it. See [The bot](#the-bot).
 
 The module is `assistant`. It needs `arenaown` and `fake`, loaded before it in
 `modules.conf`.
@@ -74,10 +74,12 @@ not go to an owner's settings.
 Changes are written as the owner's own, through the same path as `?ownerset` and
 the site, so the zone checks them again and they show in the arena's log with who
 asked. An undo shows there too. In an arena with no owner record the change goes
-to the settings file the arena reads, as `?seta` does, checked against the same
-`[Arenas] OwnerSettings`, and the arena picks it up at once. For `(public)` that
-file is the zone's default `arenas/(default)/arena.conf`, which every arena whose
-own settings include it reads too, so a change there is not only that arena's.
+to the arena's own settings file, as `?seta` writes it, checked against the same
+`[Arenas] OwnerSettings`, and the arena picks it up at once. The public arenas
+read the default arena's `arenas/(default)/arena.conf` until they have a file of
+their own, so the first change gives them `arenas/(public)/arena.conf`, which
+includes what they read before (as a staff write over the zone link does). Other
+arenas that read the default file are not changed.
 
 ## What it may change
 
