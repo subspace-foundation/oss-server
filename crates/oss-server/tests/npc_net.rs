@@ -429,3 +429,40 @@ fn a_jittering_npc_sends_at_most_one_turn_every_turn_gap() {
     // is every 5 here, as 4 ticks on it faces the way last sent again)
     assert!((35..=52).contains(&sent), "{sent} positions in 200 ticks");
 }
+
+#[test]
+fn an_npc_stopping_and_starting_every_tick_sends_at_most_one_every_turn_gap() {
+    let mut h = H::new("Spawn1 = watcher 8000 8160\n");
+    let pilot = h.join("pilot");
+    let body = h.fake("Watcher");
+    // the pilot stands just outside its keep band (500) one tick, so it
+    // steps toward them, and inside it the next, so it stops
+    let near = |h: &H, k: usize| {
+        let x = h.motion(0).expect("the watcher").0.0;
+        (
+            (x + if k.is_multiple_of(2) { 520 } else { 300 }) as i16,
+            8160,
+        )
+    };
+    for k in 0..100 {
+        let at = near(&h, k);
+        h.hold(pilot, at);
+    }
+    // a drone has no engine velocity: whether it moved is whether its
+    // position changed (its packets carry that movement as velocity)
+    let (mut sent, mut moving) = (0, Vec::new());
+    let mut x = h.motion(0).expect("the watcher").0.0;
+    for k in 0..200 {
+        let at = near(&h, k);
+        sent += positions(&h.hold(pilot, at), body).len();
+        let now = h.motion(0).expect("the watcher").0.0;
+        moving.push(now != x);
+        x = now;
+    }
+    assert!(
+        moving.windows(2).all(|w| w[0] != w[1]),
+        "it stops and starts every tick"
+    );
+    // two seconds: one every TURN_GAP (4) ticks at most, not one a tick
+    assert!((35..=52).contains(&sent), "{sent} positions in 200 ticks");
+}

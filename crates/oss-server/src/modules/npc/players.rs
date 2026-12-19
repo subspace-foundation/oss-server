@@ -7,9 +7,9 @@
 //!   ship on the same frequency, with the stealth and cloak bits set, so
 //!   players don't see it.
 //! - Positions go out through `game::fake_position`, on the tick the engine
-//!   has a change clients cannot extrapolate (a stop, a start, a warp; a new
-//!   facing or direction of travel too, but at most once every [`TURN_GAP`]
-//!   ticks) and otherwise at most at the arena's `[Npc] PositionHz` and at
+//!   has a change clients cannot extrapolate (a spawn or warp at once; a
+//!   stop, a start, a new facing or direction of travel at most once every
+//!   [`TURN_GAP`] ticks, held until then) and otherwise at most at the arena's `[Npc] PositionHz` and at
 //!   the NPC's own `stats.position_hz`. Rotation
 //!   is the NPC's facing and velocity the engine's own for the tick
 //!   (`World::motion`), in the classic unit (pixels per 10 seconds, which is
@@ -403,20 +403,20 @@ fn packet(
     p
 }
 
-/// The fewest ticks between two position packets sent for a new facing or
-/// direction of travel alone: at most 25 a second for an NPC that turns or
-/// jitters every tick, while its drawn nose stays within 40 ms of the
-/// engine's (shots leave the nose, so the facing players see matters more
-/// than skipping small turns would save).
+/// The fewest ticks between two position packets sent early for a stop, a
+/// start, a new facing or a new direction of travel: at most 25 a second for
+/// an NPC that turns, or stops and starts, every tick, while what players
+/// see of it stays within 40 ms of the engine (shots leave the nose, so the
+/// facing players see matters more than skipping small turns would save).
 pub const TURN_GAP: i64 = 4;
 
 /// The status bits of a hidden emitter: stealth and cloak.
 const HIDDEN: u8 = status::STEALTH | status::CLOAK;
 
 /// Sends the NPC's motion `m` at engine tick `t`, with its health `hp`: at
-/// once when it stopped or started or when `force` (a spawn or warp); when
-/// it turned to a new facing or changed its direction of travel, at once but
-/// at most once every [`TURN_GAP`] ticks; and otherwise at most at the
+/// once when `force` (a spawn or warp); when it stopped, started, turned to
+/// a new facing or changed its direction of travel, at once but at most once
+/// every [`TURN_GAP`] ticks; and otherwise at most at the
 /// arena's `arena_hz` and the NPC's own rate.
 pub fn send_position(
     zone: &mut Zone,
@@ -430,16 +430,16 @@ pub fn send_position(
     f.hp = hp;
     let moving = m.v != (0, 0);
     let was = f.velocity != (0, 0);
-    // a stop or a start goes out at once: extrapolating past either is what
-    // players see as sliding or snapping
-    let stop_start = f.last.is_none() || moving != was;
-    // a new facing or direction of travel goes out at once too, but no more
-    // than once every TURN_GAP ticks (a change held back goes out when the
-    // gap is over, as it still differs from what was sent)
-    let turned = m.rot != f.rotation
+    // a stop, a start, a new facing or a new direction of travel goes out at
+    // once (extrapolating past a stop or start is what players see as
+    // sliding or snapping), but no more than once every TURN_GAP ticks: a
+    // change held back goes out when the gap is over, as it still differs
+    // from what was sent
+    let changed = moving != was
+        || m.rot != f.rotation
         || (moving && rotation_of(m.v.0, m.v.1) != rotation_of(f.velocity.0, f.velocity.1));
     let gap_over = f.last.is_none_or(|(_, _, lt)| t >= lt + TURN_GAP);
-    if !force && !stop_start && !(turned && gap_over) && t < f.next_send {
+    if !force && !(changed && gap_over) && t < f.next_send {
         return;
     }
     f.next_send = t + (100 / arena_hz.min(f.npc_hz).max(1)).max(1);

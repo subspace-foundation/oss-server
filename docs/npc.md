@@ -25,21 +25,23 @@ A position packet carries exactly those, with velocity in the classic unit
 has no velocity of its own, so its packet carries its movement over the
 tick.
 
-A packet goes out **at once** whenever a client could not extrapolate the NPC
-from the last one: it stopped (velocity 0), started, spawned or warped.
-Otherwise packets go out at most at the arena's `[Npc] PositionHz` and the
-NPC's own `stats.position_hz`. Clients extrapolate between packets with the
-velocity sent, so a stop arrives as a stop instead of the NPC sliding on and
-snapping back.
+A spawn or a warp goes out **at once**. So does any change a client could not
+extrapolate from the last packet: a stop (velocity 0), a start, a new facing
+or a new direction of travel. Those changes are held to at most one packet
+every 4 ticks (`TURN_GAP`), counted from the last packet sent. A change held
+back goes out as soon as the gap is over, because it still differs from what
+was sent. A stop after a long move goes out on its tick, since the gap is long
+over. Otherwise packets go out at most at the arena's `[Npc] PositionHz` and
+the NPC's own `stats.position_hz`. Clients extrapolate between packets with
+the velocity sent, so a stop arrives as a stop instead of the NPC sliding on
+and snapping back.
 
-A new facing or direction of travel also goes out early, but at most once
-every 4 ticks (`TURN_GAP`), counted from the last packet: a change held back
-goes out as soon as the gap is over. An NPC turning or jittering every tick
-then sends at most 25 positions a second, not 100, and what players see of
-its facing is never more than 40 ms behind the engine's. The floor is in
-time rather than in size of turn (sending only turns of two or more steps)
-because shots leave the nose: a drawn nose a step or more off would show
-shots leaving the side.
+An NPC that turns, or stops and starts, every tick (a jittering target, a
+follower at its stop distance, a one-tick thrust pulse) then sends at most 25
+positions a second, not 100. What players see of it is never more than 40 ms
+behind the engine. The floor is in time rather than in size of turn (sending
+only turns of two or more steps) because shots leave the nose: a drawn nose a
+step or more off would show shots leaving the side.
 
 A dead NPC sends nothing. The engine keeps its last velocity, so the module
 checks `alive` before it sends, and its fakes leave with the death.
