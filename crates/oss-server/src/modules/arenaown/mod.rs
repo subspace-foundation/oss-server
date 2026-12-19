@@ -319,6 +319,145 @@ pub fn now_secs(zone: &Zone) -> u64 {
     now_in(zone)
 }
 
+// ---- the zone-arena audit log (zone-link 0.25.0) ------------------------------
+
+/// The zone's local log of the ops on its zone arenas, beside the feature
+/// ops' audit log, one JSON object a line. Nothing over the link removes
+/// or changes it.
+pub const ZONE_ARENA_LOG: &str = "data/zone-arenas.log";
+
+/// One line of [`ZONE_ARENA_LOG`]: an op that named a zone arena and
+/// reached the `forbidden` check (step 7 of Authorizing a request), done or
+/// refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZoneArenaAudit {
+    /// Seconds since the Unix epoch.
+    pub time: u64,
+    /// The zone-link binding.
+    pub binding: String,
+    /// Its player's name, when the binding has one.
+    pub player: Option<String>,
+    pub op: String,
+    /// The arena, in lower case.
+    pub arena: String,
+    /// `done` or the error code.
+    pub result: String,
+}
+
+/// The errors of steps 1 to 5 of Authorizing a request: an op refused
+/// with one of these never reached the `forbidden` check.
+const BEFORE_FORBIDDEN: &[&str] = &[
+    "unknown_op",
+    "scope_denied",
+    "unknown_binding",
+    "bad_request",
+    "not_found",
+];
+
+/// Whether `name` (lower case) is a zone arena now: it exists and has no
+/// record but declined ones.
+pub fn is_zone_arena(zone: &mut Zone, name: &str) -> bool {
+    let book = take_book(zone);
+    let none = BTreeMap::new();
+    let zone_arena = matches!(
+        arenas::target(
+            &book,
+            &mut World {
+                zone,
+                bindings: &none
+            },
+            name
+        ),
+        Some(arenas::Target::Zone)
+    );
+    put_book(zone, book);
+    zone_arena
+}
+
+/// Appends a line to the zone-arena audit log and flushes it; a failure is
+/// logged, the op's answer stands.
+fn append_zone_audit(zone: &Zone, line: &ZoneArenaAudit) {
+    let Some(dir) = &zone.dir else {
+        return;
+    };
+    let path = dir.root().join(ZONE_ARENA_LOG);
+    let written = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)?;
+        let mut text = serde_json::to_vec(line).map_err(std::io::Error::other)?;
+        text.push(b'\n');
+        f.write_all(&text)?;
+        f.sync_all()
+    })();
+    if let Err(e) = written {
+        tracing::error!(target: "arenaown", arena = %line.arena, op = %line.op, "can't write the zone-arena audit log: {e}");
+    }
+}
+
+/// Keeps an op from the link that named an arena in `args["name"]` in the
+/// zone-arena audit log, when that arena is a zone arena and the op reached
+/// the `forbidden` check: `error` is its error code, `None` when it was
+/// done. The owner writes, `arena_content`, the control ops and the owner
+/// feature ops call this once each, with their outcome.
+pub fn audit_zone_arena(
+    zone: &mut Zone,
+    bindings: &BTreeMap<String, String>,
+    binding: &str,
+    op: &str,
+    args: &Map<String, Value>,
+    error: Option<&str>,
+) {
+    if error.is_some_and(|e| BEFORE_FORBIDDEN.contains(&e)) {
+        return;
+    }
+    let Some(arena) = args
+        .get("name")
+        .and_then(Value::as_str)
+        .and_then(arenas::arena_name)
+    else {
+        return;
+    };
+    if !is_zone_arena(zone, &arena) {
+        return;
+    }
+    let line = ZoneArenaAudit {
+        time: now_in(zone),
+        binding: binding.to_owned(),
+        player: bindings.get(binding).cloned(),
+        op: op.to_owned(),
+        arena,
+        result: error.unwrap_or("done").to_owned(),
+    };
+    append_zone_audit(zone, &line);
+}
+
+/// The zone-arena audit log, oldest first; lines that don't parse are
+/// skipped.
+pub fn read_zone_audit(zone: &Zone) -> Vec<ZoneArenaAudit> {
+    let Some(dir) = &zone.dir else {
+        return Vec::new();
+    };
+    std::fs::read_to_string(dir.root().join(ZONE_ARENA_LOG))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+/// The error code of a `res`, `None` when it is `ok`.
+fn res_code(f: &Frame) -> Option<String> {
+    match f {
+        Frame::Res { error: Some(e), .. } => Some(e.code.clone()),
+        _ => None,
+    }
+}
+
 /// What owners may write (`[Arenas]`, zone-link 0.4.0), with the words for
 /// each owner setting (`[OwnerSettingText]`, 0.14.0), and warnings for
 /// values and entries the zone ignores.
@@ -373,6 +512,34 @@ pub fn has_record(zone: &Zone, arena: &str) -> bool {
     zone.res
         .get::<ArenaOwn>()
         .is_some_and(|s| s.book.records.contains_key(&arena.to_ascii_lowercase()))
+}
+
+/// Whether the arena of base name `arena` has a record that is not
+/// declined: an owner's arena, not a zone arena (zone-link 0.25.0).
+pub fn has_standing_record(zone: &Zone, arena: &str) -> bool {
+    zone.res.get::<ArenaOwn>().is_some_and(|s| {
+        s.book
+            .records
+            .get(&arena.to_ascii_lowercase())
+            .is_some_and(|r| r.state != State::Declined)
+    })
+}
+
+/// Whether the arena `name` (lower case) exists: running now, or with a
+/// configuration folder, which for a public arena (a name of digits only)
+/// is the public arenas' own folder.
+fn exists_now(zone: &Zone, name: &str) -> bool {
+    if zone
+        .arenas
+        .iter()
+        .any(|a| a.name.eq_ignore_ascii_case(name))
+    {
+        return true;
+    }
+    let base = owner::base_of(name);
+    zone.dir.as_ref().is_some_and(|d| {
+        crate::config::search::is_valid_path(&base) && d.root().join("arenas").join(&base).is_dir()
+    })
 }
 
 /// Whether `player` owns any arena with an active record.
@@ -522,6 +689,10 @@ impl ArenaWorld for World<'_> {
             .collect();
         out.extend(arena_dirs(self.zone));
         out.into_iter().collect()
+    }
+
+    fn exists(&mut self, arena: &str) -> bool {
+        self.arenas().iter().any(|a| a == arena) || exists_now(self.zone, arena)
     }
 
     fn occupied(&mut self, arena: &str) -> bool {
@@ -842,6 +1013,11 @@ pub fn answer(
     }
     regroup(zone, &a.events);
     controls::carry_out(zone);
+    // a control op on a zone arena (0.25.0)
+    if controls_spec::OPS.contains(&op) {
+        let code = res_code(&a.res);
+        audit_zone_arena(zone, bindings, binding, op, args, code.as_deref());
+    }
     (a.res, a.events)
 }
 
@@ -894,8 +1070,14 @@ pub fn begin_write(
         s.book = book;
     }
     let dir = match &begun {
-        Begun::Go(plan) => owner::arena_dir(zone, &plan.arena),
-        Begun::Done(_) => None,
+        Begun::Go(plan) => owner::write_dir(zone, &plan.arena),
+        Begun::Done(res) => {
+            // answered at once: a refusal, arena_content or a dry run; a
+            // write that goes on is kept when it ends (finish_write)
+            let code = res_code(res);
+            audit_zone_arena(zone, bindings, binding, op, args, code.as_deref());
+            None
+        }
     };
     (begun, dir)
 }
@@ -964,12 +1146,21 @@ pub fn book(zone: &Zone) -> Option<&Book> {
 /// Whether the owner feature op `op` may still change `arena` in its turn
 /// (step 1 again).
 pub fn feature_open(zone: &Zone, op: &str, arena: &str) -> bool {
-    zone.res.get::<ArenaOwn>().is_some_and(|s| {
-        s.book
-            .records
-            .get(arena)
-            .is_some_and(|r| writes::feature_open(op, r.state))
-    })
+    let Some(s) = zone.res.get::<ArenaOwn>() else {
+        return false;
+    };
+    match s.book.records.get(arena) {
+        Some(r) if r.state != State::Declined => writes::feature_open(op, r.state),
+        // a zone arena (0.25.0) while it exists, a declined record's
+        // arena that doesn't as before
+        r => {
+            if exists_now(zone, arena) {
+                true
+            } else {
+                r.is_some_and(|r| writes::feature_open(op, r.state))
+            }
+        }
+    }
 }
 
 /// Appends the `changed` event of an owner feature op that succeeded, by
@@ -979,7 +1170,14 @@ pub fn feature_changed(zone: &mut Zone, arena: &str, player: &str, change: Value
     let Some(s) = zone.res.get_mut::<ArenaOwn>() else {
         return Vec::new();
     };
-    let Some(owner) = s.book.records.get(arena).map(|r| r.owner.clone()) else {
+    // a zone arena (0.25.0) has no record, so no event
+    let Some(owner) = s
+        .book
+        .records
+        .get(arena)
+        .filter(|r| r.state != State::Declined)
+        .map(|r| r.owner.clone())
+    else {
         return Vec::new();
     };
     let seq = s.book.log.last().map_or(1, |e| e.seq + 1);
@@ -1107,6 +1305,18 @@ pub fn finish_write(
     let a = writes::finish(&mut book, &mut live, plan, fetched);
     if let Some(p) = live.staged.take() {
         let _ = std::fs::remove_file(p);
+    }
+    // a zone arena's write (0.25.0), kept with how it ended
+    if plan.is_zone_arena() {
+        let line = ZoneArenaAudit {
+            time: now_in(zone),
+            binding: plan.binding().to_owned(),
+            player: bindings.get(plan.binding()).cloned(),
+            op: plan.op.clone(),
+            arena: plan.arena.clone(),
+            result: res_code(&a.res).unwrap_or_else(|| "done".to_owned()),
+        };
+        append_zone_audit(zone, &line);
     }
     if let Some(s) = zone.res.get_mut::<ArenaOwn>() {
         s.book = book;
@@ -1314,11 +1524,17 @@ impl Module for ArenaOwnModule {
         for w in staff_conf_warnings(zone) {
             tracing::warn!(target: "arenaown", "{w}");
         }
-        let names: Vec<String> = zone
+        let mut names: Vec<String> = zone
             .res
             .get::<ArenaOwn>()
             .map(|s| s.book.records.keys().cloned().collect())
             .unwrap_or_default();
+        // zone arenas' folders too, which staff may have written (0.25.0)
+        for d in arena_dirs(zone) {
+            if !names.contains(&d) {
+                names.push(d);
+            }
+        }
         // staging files of writes the zone stopped in the middle of
         for n in &names {
             if let Some(d) = owner::arena_dir(zone, n) {
