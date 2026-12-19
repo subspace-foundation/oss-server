@@ -456,6 +456,56 @@ fn ops_on_a_zone_arena_are_audited_done_or_refused() {
 }
 
 #[test]
+fn a_refused_write_on_public_arena_0_leaves_no_configuration_behind() {
+    // the public arenas' folder has no arena.conf of its own
+    let mut t = T::new(None);
+    // refused before it begins
+    let (res, _) = t.greet("b_alice", "0", "Mine now.");
+    assert_eq!(code(&res), "forbidden");
+    // begun, then refused when it ends: its fetch failed
+    let args: Map<String, Value> = serde_json::from_value(json!({
+        "name": "0", "file": "zero.lvl", "url": "https://files.example/zero.lvl",
+        "sha256": "00".repeat(32), "size": 100
+    }))
+    .expect("args");
+    let scopes = ["read".to_owned(), "arenas".to_owned()];
+    let (begun, dir) = arenaown::begin_write(
+        &mut t.zone,
+        &t.bindings,
+        &scopes,
+        0,
+        "m1",
+        "set_arena_map",
+        "b_op",
+        &args,
+    );
+    let Begun::Go(plan) = begun else {
+        panic!("the map write begins");
+    };
+    assert!(plan.fetch.is_some());
+    assert!(dir.is_some(), "a fetching write has a folder to stage in");
+    let failed = Err(oss_server::modules::zonelink::proto::ErrorObj::new(
+        "fetch_failed",
+        "404",
+    ));
+    let (res, events) = arenaown::finish_write(&mut t.zone, &t.bindings, &plan, failed, None);
+    let res = serde_json::to_value(res).expect("res");
+    assert_eq!(code(&res), "fetch_failed");
+    assert!(events.is_empty());
+    assert!(
+        t.file("arenas/(public)/arena.conf").is_none(),
+        "a refused write makes no configuration for the public arenas"
+    );
+    // public arenas still load the default arena's configuration
+    t.join("Carol", "0");
+    assert_eq!(t.running_greeting("0").as_deref(), Some("Default hello."));
+    // and a write that is done still makes it
+    ok(&t.greet("b_op", "0", "Be kind.").0);
+    assert!(t.file("arenas/(public)/arena.conf").is_some());
+    assert_eq!(t.running_greeting("0").as_deref(), Some("Be kind."));
+}
+
+#[test]
 fn staff_hide_public_arena_0_and_the_zone_hides_it() {
     let mut t = T::new(Some("[Lua]\nModules =\n"));
     let carol = t.join("Carol", "0");

@@ -88,6 +88,22 @@ pub fn arena_dir(zone: &Zone, name: &str) -> Option<PathBuf> {
     place(zone, name).map(|(d, _)| d)
 }
 
+/// The folder a write to the arena `name` stages its fetched file in
+/// ([`stage`] makes it): the arena's own, or for a public arena with no
+/// `arena.conf` yet the public arenas' folder, which gets its configuration
+/// only when a write is put in place ([`write_dir`], from [`apply`]), so a
+/// write refused after its fetch leaves none behind.
+pub fn stage_dir(zone: &Zone, name: &str) -> Option<PathBuf> {
+    if let Some((d, _)) = place(zone, name) {
+        return Some(d);
+    }
+    let base = base_of(name);
+    if base != crate::arena::PUBLIC_BASENAME {
+        return None;
+    }
+    Some(zone.dir.as_ref()?.root().join("arenas").join(base))
+}
+
 /// The folder a write to the arena `name` lands in. A public arena whose
 /// folder has no `arena.conf` yet loads the configuration the search path
 /// finds for it instead (the default arena's, usually); it gets one of its

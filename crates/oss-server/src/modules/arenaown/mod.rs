@@ -1022,8 +1022,8 @@ pub fn answer(
 }
 
 /// Step 1 of an owner write, or all of `arena_content`, on the game
-/// thread: see [`writes::begin`]. With it, the arena's folder, where the
-/// fetched file is staged.
+/// thread: see [`writes::begin`]. With it, for a write that fetches, the
+/// folder its file is staged in ([`owner::stage_dir`]).
 #[allow(clippy::too_many_arguments)]
 pub fn begin_write(
     zone: &mut Zone,
@@ -1070,7 +1070,12 @@ pub fn begin_write(
         s.book = book;
     }
     let dir = match &begun {
-        Begun::Go(plan) => owner::write_dir(zone, &plan.arena),
+        // only a write that fetches needs its folder now; the rest of what
+        // a write makes waits until it is put in place (finish_write)
+        Begun::Go(plan) => plan
+            .fetch
+            .as_ref()
+            .and_then(|_| owner::stage_dir(zone, &plan.arena)),
         Begun::Done(res) => {
             // answered at once: a refusal, arena_content or a dry run; a
             // write that goes on is kept when it ends (finish_write)
@@ -1537,7 +1542,7 @@ impl Module for ArenaOwnModule {
         }
         // staging files of writes the zone stopped in the middle of
         for n in &names {
-            if let Some(d) = owner::arena_dir(zone, n) {
+            if let Some(d) = owner::stage_dir(zone, n) {
                 owner::clear_staged(&d);
             }
         }
