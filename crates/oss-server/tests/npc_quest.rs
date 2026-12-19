@@ -344,6 +344,41 @@ initial = "i"
 states = [ { id = "i", kind = "idle" } ]
 "#;
 
+const HULK: &str = r#"format = 1
+id = "hulk"
+name = "Hulk"
+attitude = "neutral"
+[stats]
+hp = 10000000
+ship = 7
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+"#;
+
+/// Starts for everyone present on any hulk's death, and is done at once.
+const SALVAGE: &str = r#"format = 1
+id = "salvage"
+name = "Salvage"
+repeat = "always"
+auto_join = true
+start = { on = "npc_death", npc = "hulk" }
+[[stage]]
+id = "seen"
+on_enter = [ { do = "complete" } ]
+"#;
+
+/// Never starts (a hulk's health only falls), but has the hulks' health
+/// read while the arena is idle.
+const GAUGE: &str = r#"format = 1
+id = "gauge"
+name = "Gauge"
+start = { on = "npc_hp", npc = "hulk", above = 0.99 }
+[[stage]]
+id = "seen"
+on_enter = [ { do = "complete" } ]
+"#;
+
 /// Done by coming near the buoy, which never moves.
 const BEACON: &str = r#"format = 1
 id = "beacon"
@@ -416,7 +451,8 @@ fn sha256(data: &[u8]) -> [u8; 32] {
 /// `packs/harbour.npcs`, `cove` runs it with no spawn lines and no boss
 /// reserve, `reef` with no spawn lines and the default reserve, and
 /// `lighthouse` runs `packs/lighthouse.npcs`, and `shoal` runs
-/// `packs/shoal.npcs`. `npc` goes into the global `[Npc]` section.
+/// `packs/shoal.npcs`, and `yard` runs `packs/yard.npcs`. `npc` goes into
+/// the global `[Npc]` section.
 fn zone(npc: &str) -> TempDir {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -437,9 +473,12 @@ fn zone(npc: &str) -> TempDir {
         Spawn1 = keeper 8100 8100\nSpawn2 = barge 8100 8600\n";
     let shoal = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/shoal.npcs\n\
         Spawn1 = buoy 8300 8300\nSpawn2 = spar 8600 8300\nSpawn3 = spar 8650 8300\n";
+    let yard = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/yard.npcs\n\
+        Spawn1 = hulk 8300 8700\nSpawn2 = hulk 8400 8700\n";
     let h = "packs/harbour.npcs/server";
     let l = "packs/lighthouse.npcs/server";
     let s = "packs/shoal.npcs/server";
+    let y = "packs/yard.npcs/server";
     let files: Vec<(String, Vec<u8>)> = vec![
         ("conf/global.conf".into(), global.into_bytes()),
         (
@@ -464,6 +503,7 @@ fn zone(npc: &str) -> TempDir {
         ("arenas/reef/arena.conf".into(), reef.into()),
         ("arenas/lighthouse/arena.conf".into(), lighthouse.into()),
         ("arenas/shoal/arena.conf".into(), shoal.into()),
+        ("arenas/yard/arena.conf".into(), yard.into()),
         (format!("{h}/npcs/skiff.npc.toml"), SKIFF.into()),
         (format!("{h}/npcs/warden.npc.toml"), WARDEN.into()),
         (format!("{h}/npcs/bosun.npc.toml"), BOSUN.into()),
@@ -489,6 +529,9 @@ fn zone(npc: &str) -> TempDir {
         (format!("{s}/quests/beacon.quest.toml"), BEACON.into()),
         (format!("{s}/quests/wreck.quest.toml"), WRECK.into()),
         (format!("{s}/quests/chatter.quest.toml"), CHATTER.into()),
+        (format!("{y}/npcs/hulk.npc.toml"), HULK.into()),
+        (format!("{y}/quests/salvage.quest.toml"), SALVAGE.into()),
+        (format!("{y}/quests/gauge.quest.toml"), GAUGE.into()),
     ];
     for (path, data) in files {
         let p = owned.0.join(path);
@@ -1591,6 +1634,39 @@ fn a_kill_is_also_the_death_an_npc_death_start_waits_for_of_every_npc_of_the_id(
     assert_eq!(count(&said, "Wreck Watch: started."), 1, "{said:?}");
     assert_eq!(count(&said, "Wreck Watch: complete."), 1, "{said:?}");
     assert_eq!(h.status(p).running, 0);
+}
+
+#[test]
+fn a_death_counts_after_a_health_too_small_for_the_engine_to_read() {
+    let mut h = H::new();
+    let p = h.join("hull-diver", false, "yard");
+    assert_eq!(h.status(p).subscribed, vec!["npc_death", "npc_hp"]);
+    let hulks = h.npcs(p, "hulk");
+    assert_eq!(hulks.len(), 2);
+    h.got(p);
+    // one hulk sinks: the engine holds the id dead (npc 0.13.0)
+    h.sink(p, hulks[0], None);
+    let said = h.chats(p);
+    assert_eq!(count(&said, "Salvage: complete."), 1, "{said:?}");
+    // the other is left 3 of its 10000000 within one tick, so its first
+    // health after the death is a health above 0, but below the millionth
+    // the engine reads: the id stays dead to the engine (a hit does at most
+    // 1000000)
+    let a = h.arena_of(p);
+    npc::with(&h.zone, |w| {
+        let world = &mut w.arenas.get_mut(&a).expect("a world").world;
+        for damage in [1_000_000; 9].into_iter().chain([999_997]) {
+            world.hit(hulks[1], i64::from(p.0), None, "bullet", damage);
+        }
+    })
+    .expect("loaded");
+    h.tick(5);
+    assert!(h.npcs(p, "hulk").contains(&hulks[1]), "still afloat");
+    h.got(p);
+    // its death still counts: the move before it brings the id back
+    h.sink(p, hulks[1], None);
+    let said = h.chats(p);
+    assert_eq!(count(&said, "Salvage: complete."), 1, "{said:?}");
 }
 
 #[test]
