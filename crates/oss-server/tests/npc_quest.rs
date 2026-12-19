@@ -56,6 +56,7 @@ const BARGE: &str = r#"format = 1
 id = "barge"
 name = "Barge"
 attitude = "neutral"
+flight = "drone"
 [stats]
 hp = 100
 ship = 4

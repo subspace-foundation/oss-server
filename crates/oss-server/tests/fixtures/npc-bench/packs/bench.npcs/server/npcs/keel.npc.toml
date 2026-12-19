@@ -2,6 +2,8 @@ format = 1
 id = "keel"
 name = "Keel"
 attitude = "hostile"
+# turns at once, so it fires every volley: the bench loads the emit budget, not flight
+flight = "drone"
 prominence = 4
 elite = true
 

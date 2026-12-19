@@ -6,11 +6,16 @@
 //!   emitter is named `<npc>·<emitter id>` (cut to 20 characters), in its own
 //!   ship on the same frequency, with the stealth and cloak bits set, so
 //!   players don't see it.
-//! - Positions go out through `game::fake_position`, at most at the arena's
+//! - Positions go out through `game::fake_position`, every tick the engine
+//!   has a change clients cannot extrapolate (a stop, a start, a new facing,
+//!   a new direction of travel, a warp) and otherwise at most at the arena's
 //!   `[Npc] PositionHz` and at the NPC's own `stats.position_hz`. Rotation
-//!   follows the direction the NPC last moved in; velocity is its movement
-//!   since the last position, in the classic unit (pixels per 10 seconds);
-//!   energy is its health in percent.
+//!   is the NPC's facing and velocity the engine's own for the tick
+//!   (`World::motion`), in the classic unit (pixels per 10 seconds, which is
+//!   milli-pixels a tick), so a stop goes out at once with velocity zero and
+//!   clients do not fly the NPC past it. A drone has no velocity of its own:
+//!   its velocity is its movement over the tick. Energy is its health in
+//!   percent. A dead NPC sends nothing: its motion keeps its last velocity.
 //! - An emitter whose `at` is a point in pixels stays there. One whose `at`
 //!   is a region or a parameter stands where the engine last fired it from
 //!   (with the body until then), and a part with `emitter = true` rides with
@@ -25,6 +30,7 @@
 
 use std::collections::BTreeMap;
 
+use oss_npc::engine::{NpcMotion, fdiv};
 use oss_proto::position::{C2SPosition, ExtraPositionData, status, weapon_type};
 
 use crate::arena::ArenaId;
@@ -216,6 +222,46 @@ pub struct NpcFakes {
     pub last: Option<(i64, i64, i64)>,
     /// The rotation last sent, 0–39.
     pub rotation: i8,
+    /// The velocity last sent, pixels per 10 seconds.
+    pub velocity: (i64, i64),
+    /// The engine position at the last tick, in milli-pixels: a drone's
+    /// velocity is its movement since.
+    pub prev: Option<(i64, i64)>,
+}
+
+/// An NPC's motion on a tick, as its position packet carries it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Motion {
+    /// Where it is, in pixels.
+    pub at: (i64, i64),
+    /// Its velocity, in pixels per 10 seconds (milli-pixels a tick).
+    pub v: (i64, i64),
+    /// Its facing, 0–39.
+    pub rot: i8,
+}
+
+impl Motion {
+    /// The motion of a living NPC from the engine's `m`, `f`'s NPC. A ship's
+    /// velocity is the engine's for the tick; a drone, which has none, gets
+    /// its movement since the last tick, except across a `warp`.
+    pub fn of(f: &mut NpcFakes, m: &NpcMotion, warp: bool) -> Motion {
+        let mut v = (m.vx, m.vy);
+        if v == (0, 0)
+            && !warp
+            && let Some((px, py)) = f.prev
+        {
+            v = (m.x - px, m.y - py);
+        }
+        if warp {
+            v = (0, 0);
+        }
+        f.prev = Some((m.x, m.y));
+        Motion {
+            at: (fdiv(m.x, 1000), fdiv(m.y, 1000)),
+            v,
+            rot: (m.rot % 40) as i8,
+        }
+    }
 }
 
 impl NpcFakes {
@@ -289,6 +335,8 @@ pub fn create(
         next_send: now,
         last: None,
         rotation: 0,
+        velocity: (0, 0),
+        prev: None,
     })
 }
 
@@ -357,43 +405,42 @@ fn packet(
 /// The status bits of a hidden emitter: stealth and cloak.
 const HIDDEN: u8 = status::STEALTH | status::CLOAK;
 
-/// Sends the NPC's position at engine tick `t`, if one is due (or `force`,
-/// for a warp), with its health `hp`: at most at the arena's `arena_hz` and
-/// the NPC's own rate.
-#[allow(clippy::too_many_arguments)]
+/// Sends the NPC's motion `m` at engine tick `t`, with its health `hp`: at
+/// once when clients could not extrapolate it from the last one sent (it
+/// stopped, started, turned to a new facing or changed its direction of
+/// travel) or when `force` (a spawn or warp), and otherwise at most at the
+/// arena's `arena_hz` and the NPC's own rate.
 pub fn send_position(
     zone: &mut Zone,
     f: &mut NpcFakes,
-    (x, y): (i64, i64),
+    m: Motion,
     hp: i64,
     t: i64,
     force: bool,
     arena_hz: i64,
 ) {
     f.hp = hp;
-    if !force && t < f.next_send {
+    let moving = m.v != (0, 0);
+    let was = f.velocity != (0, 0);
+    let changed = f.last.is_none()
+        || moving != was
+        || m.rot != f.rotation
+        || (moving && rotation_of(m.v.0, m.v.1) != rotation_of(f.velocity.0, f.velocity.1));
+    if !force && !changed && t < f.next_send {
         return;
     }
     f.next_send = t + (100 / arena_hz.min(f.npc_hz).max(1)).max(1);
-    let (mut vx, mut vy) = (0, 0);
-    if let Some((lx, ly, lt)) = f.last
-        && !force
-    {
-        let (dx, dy, dt) = (x - lx, y - ly, (t - lt).max(1));
-        if dx != 0 || dy != 0 {
-            f.rotation = rotation_of(dx, dy);
-        }
-        // pixels per tick, times 100 ticks a second, times 10
-        (vx, vy) = (dx * 1000 / dt, dy * 1000 / dt);
-    }
+    let (x, y) = m.at;
+    f.rotation = m.rot;
+    f.velocity = m.v;
     f.last = Some((x, y, t));
-    let body = packet(zone, f, (x, y), f.body, f.rotation, (vx, vy));
+    let body = packet(zone, f, (x, y), f.body, f.rotation, m.v);
     super::super::game::fake_position(zone, f.body, &body);
     for e in &f.emitters {
         let at = e.at((x, y));
         let moving = at == (x, y);
         let (rot, v) = if moving {
-            (f.rotation, (vx, vy))
+            (f.rotation, m.v)
         } else {
             (0, (0, 0))
         };

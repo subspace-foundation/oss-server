@@ -5,7 +5,13 @@
 //! the client settings the first shooter there has; rebuilt when the arena's
 //! config changes), as a client recreates other players' shots
 //! (`fire_remote`), if the shooter is within `[Npc] TrackPx` of a living
-//! NPC. Each tick the copy flies its projectiles against the map's walls,
+//! NPC. Like a client recreating another player's shot, the tap flies the
+//! shot on by the packet's age (the shooter's latency, from its timestamp,
+//! at most a second), so it is where it is on the shooter's screen now. The
+//! NPCs it is tested against are where the engine has them on this tick,
+//! which is where clients draw them: their positions go out with the
+//! engine's own velocity, and at once on every stop and turn, so a client's
+//! extrapolation keeps up with the engine. Each tick the copy flies its projectiles against the map's walls,
 //! and the module tests each one's path against the NPCs' hit circles: their
 //! parts first, then their bodies (`stats.radius`). A projectile that
 //! strikes one ends there, and the hit goes to the world as `World::hit`
@@ -39,6 +45,10 @@ use crate::player::{ClientKind, PlayerId};
 use crate::zone::Zone;
 
 use super::players::NpcDef;
+
+/// The oldest a shot is flown on by, in ticks: a second, as `fire_remote`
+/// allows.
+pub const MAX_AGE: u32 = 100;
 
 /// An NPC as the tap aims at it.
 #[derive(Debug, Clone, PartialEq)]
@@ -127,8 +137,8 @@ impl Tap {
     }
 
     /// Recreates the shot `pos` fired by player `p` in `ship` (0–7) on
-    /// `freq`.
-    pub fn fire(&mut self, p: PlayerId, ship: u8, freq: u16, pos: &C2SPosition) {
+    /// `freq`, `age` ticks ago (the packet's age: see the module docs).
+    pub fn fire(&mut self, p: PlayerId, ship: u8, freq: u16, pos: &C2SPosition, age: u32) {
         let Some(w) = remote_weapon(pos) else {
             return;
         };
@@ -147,7 +157,8 @@ impl Tap {
             energy: None,
         };
         let mut events = Vec::new();
-        self.sim.fire_remote(index, &st, w, 0, &mut events);
+        self.sim
+            .fire_remote(index, &st, w, age.min(MAX_AGE), &mut events);
     }
 
     /// Flies the projectiles one tick, and returns what they hit of
@@ -370,6 +381,8 @@ pub fn on_position(zone: &mut Zone, p: PlayerId, pkt: &[u8]) {
         return;
     };
     let at = (i64::from(pos.x), i64::from(pos.y));
+    // the packet's age in ticks, as `game` reads a position's latency
+    let age = (zone.now().wire().wrapping_sub(pos.time) as i32).clamp(0, MAX_AGE as i32) as u32;
     let (near, has_tap) = super::with(zone, |n| {
         n.arenas.get(&arena).map_or((false, false), |st| {
             (super::world::tracked(st, at), st.tap.is_some())
@@ -393,7 +406,7 @@ pub fn on_position(zone: &mut Zone, p: PlayerId, pkt: &[u8]) {
                 st.tap.get_or_insert(t);
             }
             if let Some(t) = st.tap.as_mut() {
-                t.fire(p, ship, freq, &pos);
+                t.fire(p, ship, freq, &pos, age);
             }
         }
     });
