@@ -19,7 +19,7 @@
 //! - **An arena with no owner record** (a public arena, for one) has no owner
 //!   to ask, so only staff may change it (oss-server#441), and its changes
 //!   go to the arena's own settings file as `?seta` writes it (a public
-//!   arena gets one first, [`own_conf`]), checked against
+//!   arena gets one first, `own_conf`), checked against
 //!   the same `[Arenas] OwnerSettings`. Such an arena keeps no owner values,
 //!   so an undo writes back what the arena read before and names a setting
 //!   the arena had no value of: a settings file only gains a value.
@@ -360,7 +360,7 @@ fn store(zone: &Zone, base: &str) -> Option<undo::Store> {
 
 /// Writes `writes` to the settings of the arena `arena` reads, as `?seta`
 /// does: an arena with no owner record has no owner write path, so a staff
-/// change goes to the arena's own settings file ([`own_conf`]), checked against the
+/// change goes to the arena's own settings file (`own_conf`), checked against the
 /// same `[Arenas] OwnerSettings`. Returns each setting's value before, in
 /// the order of the writes, as the undo store keeps it.
 fn set_conf(
