@@ -67,8 +67,12 @@
 //!   `near` on the id centres on the position of the id last sent: a
 //!   `near` NPC's spawn or move, or the move before a death while deaths
 //!   are sent, so a centre can stay on a dead NPC's place while the
-//!   others of the id stand still. The spec leaves this to the host. A quest's own spawn, named by `@<ref>`, is one NPC and has
-//!   neither.
+//!   others of the id stand still. That move before a death is an
+//!   `npc_move` like any other: whatever reads the id's position from
+//!   `npc_move` reports sees it at the death spot (today `near`; no quest
+//!   trigger fires on a move). The spec leaves all this to the host
+//!   (subspace-extensions#307). A quest's own spawn, named by `@<ref>`,
+//!   is one NPC and has neither.
 //! - **Actions.** `spawn` and `spawn_group` spawn into the arena's world at
 //!   the place or pixels given, within the zone's NPC limits as the
 //!   engine's own spawns are (one with no room is refused, logged);
