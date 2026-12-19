@@ -48,7 +48,7 @@ alone shows help). It answers these words:
 | anything else | askers | A request: the bot shows the changes it proposes. |
 | `yes` | askers | Applies the proposal waiting for this player. |
 | `no` | askers | Drops it. |
-| `undo` | askers | Puts the arena's last applied change back. |
+| `undo` | askers | Puts the arena's last applied change back. A message beginning with the word `undo` also works. |
 
 The askers are the arena's active owner, staff (who have `zonelink_arenas`), and,
 when the operator turns it on, the arena's active co-moderators:
@@ -70,9 +70,15 @@ asked. An undo shows there too.
 ## What it may change
 
 Only the zone's owner settings: the settings in `[Arenas] OwnerSettings`, and only
-while `OwnerWrites` includes `settings`. The settings' labels and help from
-`[OwnerSettingText]` describe them to the model. Every proposed change is checked
-against the setting's type before the owner sees it. The write goes through the
+while `OwnerWrites` includes `settings`. For each allowed ship key, the assistant looks up
+the shared `All` entry in cfghelp. List each ship explicitly in `OwnerSettings`.
+For example, `Warbird:BombBounceCount int 0 3` allows up to three bounces.
+`PrizeWeight:BouncingBullets` changes prize odds across ships. There is no
+per-ship bullet bounce switch in cfghelp. The assistant is instructed to decline
+unsupported changes and name a known unavailable key when applicable.
+
+Every proposed change is checked against the setting's type before the owner
+sees it. The write goes through the
 same checks as the owner's own `?ownerset` and site writes, so the assistant can
 never change more than the owner could by hand.
 
@@ -81,8 +87,9 @@ checked, shown, and applied on the owner's `yes`.
 
 ## What is sent to the provider
 
-- Fixed instructions, and the list of owner settings with their types, labels and
-  help.
+- Fixed instructions, and the list of owner settings with their allowed types and
+  limits, any label, help and group from `[OwnerSettingText]`, and the arena
+  description, type and range from cfghelp when available.
 - The arena's current values of those settings.
 - The owner's words, and up to six earlier turns of the same conversation from the
   last ten minutes.
