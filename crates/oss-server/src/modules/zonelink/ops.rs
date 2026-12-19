@@ -127,6 +127,12 @@ pub trait ZoneView {
         let _ = (player, arena);
         false
     }
+    /// Whether `arena` has a record that is not declined (zone-link
+    /// 0.25.0, `list_arenas`' `record`).
+    fn has_record(&mut self, arena: &str) -> bool {
+        let _ = arena;
+        false
+    }
     /// Whether `player` owns an arena whose record is active.
     fn owns_any_active(&mut self, player: &str) -> bool {
         let _ = player;
@@ -307,6 +313,8 @@ pub fn answer(
                     "players": if a.live { a.players } else { 0 },
                     "may_edit": edit,
                     "map": a.map.as_ref().map(|m| file_info(&m.name, &m.data)),
+                    // since 0.25.0
+                    "record": view.has_record(&a.name),
                 }));
             }
             json!({ "arenas": list })

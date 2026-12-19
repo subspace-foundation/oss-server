@@ -251,6 +251,16 @@ impl ConfigManager {
         Ok(file)
     }
 
+    /// Forgets which files `arena`'s lookups resolved to, so the next open
+    /// for it searches again: for when a file that comes earlier on the
+    /// search path was made, such as an arena's own `arena.conf` where it
+    /// had been reading the default arena's. Files already loaded stay
+    /// shared and are reloaded as before.
+    pub fn forget_resolved(&mut self, arena: &str) {
+        self.resolved
+            .retain(|(a, _), _| a.as_deref().is_none_or(|a| !a.eq_ignore_ascii_case(arena)));
+    }
+
     /// Opens an arena's `arena.conf` (looked up for the arena's base name).
     pub fn open_arena(&mut self, arena_base: &str) -> Result<Arc<ConfigFile>, NotFound> {
         self.open(Some(arena_base), "arena.conf")
@@ -399,6 +409,41 @@ mod tests {
         )]))
         .expect("open");
         assert!(m.reload_changed().is_empty());
+    }
+
+    #[test]
+    fn a_forgotten_lookup_finds_an_arena_conf_made_since() {
+        let root = std::env::temp_dir().join(format!(
+            "oss-config-forget-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let w = |p: &str, t: &str| {
+            let p = root.join(p);
+            std::fs::create_dir_all(p.parent().expect("parent")).expect("dir");
+            std::fs::write(p, t).expect("write");
+        };
+        w("conf/global.conf", "[General]\nName = x\n");
+        w("arenas/(default)/arena.conf", "[Misc]\nA = 1\n");
+        let mut m = ConfigManager::new(ZoneDir::new(&root)).expect("open");
+        let before = m.open_arena("(public)").expect("falls back to (default)");
+        assert_eq!(before.get("Misc", "A"), Some("1"));
+        w("arenas/(public)/arena.conf", "[Misc]\nA = 2\n");
+        // the lookup is kept: the new file isn't seen yet
+        assert_eq!(
+            m.open_arena("(public)").expect("open").get("Misc", "A"),
+            Some("1")
+        );
+        m.forget_resolved("(public)");
+        assert_eq!(
+            m.open_arena("(public)").expect("open").get("Misc", "A"),
+            Some("2")
+        );
+        // other arenas still share the default arena's file
+        let other = m.open_arena("turf").expect("turf");
+        assert!(Arc::ptr_eq(&other, &before));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

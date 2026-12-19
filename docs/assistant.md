@@ -7,6 +7,10 @@ proposes exact changes to the arena's owner settings. The bot shows each change
 before and after, and applies nothing until the owner replies `yes`; `undo` puts
 the last change back exactly.
 
+An arena with no owner record — `(public)`, for one — has no owner to ask, so
+there only staff may change it, and the change goes to that arena's own settings
+file, as `?seta` writes it. See [The bot](#the-bot).
+
 The module is `assistant`. It needs `arenaown` and `fake`, loaded before it in
 `modules.conf`.
 
@@ -63,9 +67,19 @@ arrives and again right before each write, on `yes` and on `undo`: an owner whos
 arena was suspended or given to someone else since, or a co-moderator removed since,
 changes nothing. Anyone else who asks gets a short note at most every ten minutes.
 
+In an arena with no owner record there is no owner to ask, and no co-moderators
+either: only staff may, and what the bot says names the arena, as its change does
+not go to an owner's settings.
+
 Changes are written as the owner's own, through the same path as `?ownerset` and
 the site, so the zone checks them again and they show in the arena's log with who
-asked. An undo shows there too.
+asked. An undo shows there too. In an arena with no owner record the change goes
+to the arena's own settings file, as `?seta` writes it, checked against the same
+`[Arenas] OwnerSettings`, and the arena picks it up at once. The public arenas
+read the default arena's `arenas/(default)/arena.conf` until they have a file of
+their own, so the first change gives them `arenas/(public)/arena.conf`, which
+includes what they read before (as a staff write over the zone link does). Other
+arenas that read the default file are not changed.
 
 ## What it may change
 
@@ -181,3 +195,7 @@ Each arena keeps its last ten change sets in `arenas/<name>/assistant.json`. Eac
 change keeps the owner value it replaced. When the owner had no value of their own,
 undo removes the value, so the arena takes its template's again. Undo never
 overwrites a newer change: a setting changed since is left alone and named.
+
+In an arena with no owner record the change replaced what the arena's settings file
+had, and such a file only gains a value: undo writes back what the file read before,
+and names a setting the file had no value of, leaving it as it is.

@@ -1,6 +1,6 @@
 {
   "spec": "zone-link",
-  "spec_version": "0.16.0",
+  "spec_version": "0.25.0",
   "description": "Arena controls: privacy (open, invite, hidden), restarting now or later and cancelling, a greeting and timed messages, their limits, who may use them, their changed events, and list_arenas leaving out hidden and invite-only arenas.",
   "cases": [
     {
@@ -3168,7 +3168,7 @@
     },
     {
       "id": "controls-no-record",
-      "description": "An arena without a record has no controls over the link.",
+      "description": "Staff read the controls of an arena with no record, a zone arena: those of a new arena (not_found before 0.25.0).",
       "section": "arena-controls",
       "op": "answer",
       "input": {
@@ -3537,9 +3537,13 @@
             {
               "type": "res",
               "id": "908",
-              "error": {
-                "code": "not_found",
-                "message": ""
+              "ok": {
+                "arena": "base",
+                "privacy": "open",
+                "invited": [],
+                "restart_at": null,
+                "greeting": null,
+                "timed": []
               }
             }
           ],
@@ -3598,13 +3602,17 @@
               }
             ],
             "events": [],
-            "controls": null
+            "controls": {
+              "arena": "base",
+              "privacy": "open",
+              "invited": [],
+              "restart_at": null,
+              "greeting": null,
+              "timed": []
+            }
           }
         }
-      },
-      "tags": [
-        "negative"
-      ]
+      }
     },
     {
       "id": "controls-requested",
@@ -29795,35 +29803,40 @@
                 "live": true,
                 "players": 3,
                 "may_edit": false,
-                "map": null
+                "map": null,
+                "record": false
               },
               {
                 "name": "base",
                 "live": true,
                 "players": 1,
                 "may_edit": false,
-                "map": null
+                "map": null,
+                "record": false
               },
               {
                 "name": "duel7",
                 "live": false,
                 "players": 0,
                 "may_edit": false,
-                "map": null
+                "map": null,
+                "record": false
               },
               {
                 "name": "frostbite",
                 "live": false,
                 "players": 0,
                 "may_edit": false,
-                "map": null
+                "map": null,
+                "record": true
               },
               {
                 "name": "oldyard",
                 "live": false,
                 "players": 0,
                 "may_edit": false,
-                "map": null
+                "map": null,
+                "record": true
               }
             ]
           }
@@ -30220,28 +30233,32 @@
                 "live": true,
                 "players": 3,
                 "may_edit": false,
-                "map": null
+                "map": null,
+                "record": false
               },
               {
                 "name": "base",
                 "live": true,
                 "players": 1,
                 "may_edit": false,
-                "map": null
+                "map": null,
+                "record": false
               },
               {
                 "name": "duel7",
                 "live": false,
                 "players": 0,
                 "may_edit": false,
-                "map": null
+                "map": null,
+                "record": false
               },
               {
                 "name": "frostbite",
                 "live": false,
                 "players": 0,
                 "may_edit": false,
-                "map": null
+                "map": null,
+                "record": true
               },
               {
                 "name": "meadow",
@@ -30252,14 +30269,16 @@
                   "name": "meadow.lvl",
                   "size": 12,
                   "sha256": "512dc88032cf9fdd48390f5c7e50e94437f902ba1aadc78b62a513a8517ea05e"
-                }
+                },
+                "record": true
               },
               {
                 "name": "oldyard",
                 "live": false,
                 "players": 0,
                 "may_edit": false,
-                "map": null
+                "map": null,
+                "record": true
               }
             ]
           }
@@ -30656,35 +30675,40 @@
                 "live": true,
                 "players": 3,
                 "may_edit": false,
-                "map": null
+                "map": null,
+                "record": false
               },
               {
                 "name": "base",
                 "live": true,
                 "players": 1,
                 "may_edit": false,
-                "map": null
+                "map": null,
+                "record": false
               },
               {
                 "name": "duel7",
                 "live": false,
                 "players": 0,
                 "may_edit": false,
-                "map": null
+                "map": null,
+                "record": false
               },
               {
                 "name": "frostbite",
                 "live": false,
                 "players": 0,
                 "may_edit": false,
-                "map": null
+                "map": null,
+                "record": true
               },
               {
                 "name": "oldyard",
                 "live": false,
                 "players": 0,
                 "may_edit": false,
-                "map": null
+                "map": null,
+                "record": true
               },
               {
                 "name": "skyhall",
@@ -30695,7 +30719,8 @@
                   "name": "sky.lvl",
                   "size": 12,
                   "sha256": "512dc88032cf9fdd48390f5c7e50e94437f902ba1aadc78b62a513a8517ea05e"
-                }
+                },
+                "record": true
               }
             ]
           }
@@ -31092,28 +31117,32 @@
                 "live": true,
                 "players": 3,
                 "may_edit": false,
-                "map": null
+                "map": null,
+                "record": false
               },
               {
                 "name": "base",
                 "live": true,
                 "players": 1,
                 "may_edit": false,
-                "map": null
+                "map": null,
+                "record": false
               },
               {
                 "name": "duel7",
                 "live": false,
                 "players": 0,
                 "may_edit": false,
-                "map": null
+                "map": null,
+                "record": false
               },
               {
                 "name": "frostbite",
                 "live": false,
                 "players": 0,
                 "may_edit": false,
-                "map": null
+                "map": null,
+                "record": true
               },
               {
                 "name": "meadow",
@@ -31124,14 +31153,16 @@
                   "name": "meadow.lvl",
                   "size": 12,
                   "sha256": "512dc88032cf9fdd48390f5c7e50e94437f902ba1aadc78b62a513a8517ea05e"
-                }
+                },
+                "record": true
               },
               {
                 "name": "oldyard",
                 "live": false,
                 "players": 0,
                 "may_edit": false,
-                "map": null
+                "map": null,
+                "record": true
               },
               {
                 "name": "skyhall",
@@ -31142,7 +31173,8 @@
                   "name": "sky.lvl",
                   "size": 12,
                   "sha256": "512dc88032cf9fdd48390f5c7e50e94437f902ba1aadc78b62a513a8517ea05e"
-                }
+                },
+                "record": true
               }
             ]
           }
