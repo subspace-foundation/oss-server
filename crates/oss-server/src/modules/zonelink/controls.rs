@@ -252,7 +252,11 @@ impl Book {
     pub fn drop_stopped_restarts(&mut self) {
         let records = &self.records;
         for (name, c) in &mut self.controls {
-            if records.get(name).is_none_or(|r| r.state != State::Active) {
+            // a zone arena (0.25.0) keeps its restart
+            if records
+                .get(name)
+                .is_some_and(|r| !matches!(r.state, State::Active | State::Declined))
+            {
                 c.restart_at = None;
             }
         }
@@ -430,13 +434,22 @@ pub fn answer(
         );
     };
     let name = a.name.clone();
-    let Some(r) = book.records.get(&name) else {
-        return fail("not_found", "No arena of that name has a record.");
+    // since 0.25.0 a zone arena too, which only staff run
+    let r = match super::arenas::target(book, world, &name) {
+        None => {
+            return fail("not_found", "No arena of that name has a record or exists.");
+        }
+        Some(super::arenas::Target::Record(r)) => Some(r),
+        Some(super::arenas::Target::Zone) => None,
     };
     let staff = world.has_global_cap(&player, CAP_ARENAS);
-    let owner = r.owner == player;
-    let comod = r.comod_active(&player);
-    let active = r.state == State::Active;
+    let owner = r.is_some_and(|r| r.owner == player);
+    let comod = r.is_some_and(|r| r.comod_active(&player));
+    // a zone arena has no record whose state to check
+    let active = r.is_none_or(|r| r.state == State::Active);
+    let zone_arena = r.is_none();
+    // where the zone keeps them: public arenas share theirs
+    let key = key(&name);
     let may = match op {
         "arena_controls" => owner || comod || staff,
         "set_arena_privacy" => owner || staff,
@@ -451,7 +464,7 @@ pub fn answer(
     if in_flight >= super::ops::MAX_IN_FLIGHT {
         return fail("busy", "Too many requests at once; try again.");
     }
-    let old = book.controls(&name);
+    let old = book.controls(&key);
     if op == "arena_controls" {
         return done(Ok(old.shown(&name)));
     }
@@ -505,7 +518,7 @@ pub fn answer(
         }
         "restart_arena" => {
             let recent = world
-                .restarts(&name)
+                .restarts(&key)
                 .into_iter()
                 .filter(|&t| t + RESTART_WINDOW > now)
                 .count();
@@ -516,7 +529,7 @@ pub fn answer(
                     None,
                 )));
             }
-            world.begin_restart(&name, now);
+            world.begin_restart(&key, now);
             match a.at {
                 Some(at) => {
                     if at <= now || at > now + MAX_AHEAD {
@@ -529,10 +542,10 @@ pub fn answer(
                     json!({"what": "restart", "at": at})
                 }
                 None => {
-                    if !world.arena_live(&name) {
+                    if !world.arena_live(&key) {
                         return fail("not_running", "The arena isn't running.");
                     }
-                    if let Err(e) = world.restart(&name) {
+                    if let Err(e) = world.restart(&key) {
                         return done(Err(e));
                     }
                     new.restart_at = None;
@@ -573,13 +586,34 @@ pub fn answer(
             json!({"what": "messages", "greeting": new.greeting.is_some(), "timed": new.timed.len()})
         }
     };
-    book.controls.insert(name.clone(), new.clone());
-    world.controls_changed(&name, &old, &new);
-    let start = book.log.len();
-    book.append_change(now, &name, &player, change);
+    book.controls.insert(key.clone(), new.clone());
+    world.controls_changed(&key, &old, &new);
     let mut a = done(Ok(new.shown(&name)));
-    a.events = book.log[start..].to_vec();
+    // a zone arena has no record, so no event (0.25.0)
+    if !zone_arena {
+        let start = book.log.len();
+        book.append_change(now, &name, &player, change);
+        a.events = book.log[start..].to_vec();
+    }
     a
+}
+
+/// Where the zone keeps the controls of the arena `name`: under its name,
+/// or for a public arena (a name of digits only, such as `0`) under the
+/// base name the public arenas share, as they share their configuration.
+pub fn key(name: &str) -> String {
+    if !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) {
+        crate::arena::PUBLIC_BASENAME.to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Whether `arena` has a record that is not declined.
+fn standing<'b>(book: &'b Book, arena: &str) -> Option<&'b super::arenas::Record> {
+    book.records
+        .get(arena)
+        .filter(|r| r.state != State::Declined)
 }
 
 /// Whether `player` (lower case) may enter `arena` as its privacy says,
@@ -591,8 +625,9 @@ pub fn may_enter(book: &Book, arena: &str, player: &str) -> bool {
     if c.privacy != Privacy::Invite {
         return true;
     }
-    let Some(r) = book.records.get(arena) else {
-        return true;
+    // a zone arena (0.25.0): its invited players
+    let Some(r) = standing(book, arena) else {
+        return c.is_invited(player);
     };
     r.owner == player || r.comod_active(player) || c.is_invited(player)
 }
@@ -605,7 +640,8 @@ pub fn listed_for(book: &Book, arena: &str, player: &str) -> bool {
     };
     match c.privacy {
         Privacy::Open => true,
-        p => book.records.get(arena).is_none_or(|r| {
+        // a zone arena (0.25.0): its invited players, when invite only
+        p => standing(book, arena).map_or(p == Privacy::Invite && c.is_invited(player), |r| {
             r.owner == player
                 || r.is_comod(player)
                 || (p == Privacy::Invite && c.is_invited(player))
@@ -618,7 +654,8 @@ pub fn listed_for(book: &Book, arena: &str, player: &str) -> bool {
 pub fn restarted_by_zone(book: &mut Book, arena: &str, at: u64) -> Option<super::arenas::Event> {
     let c = book.controls.get_mut(arena)?;
     c.restart_at = None;
-    book.records.get(arena)?;
+    // a zone arena (0.25.0) has no record, so no event
+    standing(book, arena)?;
     book.append_by_zone(at, arena, json!({"what": "restarted"}));
     book.log.last().cloned()
 }

@@ -634,6 +634,23 @@ pub struct Plan {
     /// nothing.
     pub fetch: Option<(Need, Check)>,
     what: What,
+    /// A zone arena's write (zone-link 0.25.0): no record, no event.
+    zone: bool,
+    /// The binding it came from, for the zone-arena audit log.
+    binding: String,
+}
+
+impl Plan {
+    /// Whether the write is to a zone arena (zone-link 0.25.0), which the
+    /// zone keeps in its local audit log.
+    pub fn is_zone_arena(&self) -> bool {
+        self.zone
+    }
+
+    /// The binding the write came from.
+    pub fn binding(&self) -> &str {
+        &self.binding
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -947,8 +964,10 @@ pub fn begin(
             error: None,
         });
     }
-    // 1. the record is active
-    if let Err(e) = active(record) {
+    // 1. the record is active; a zone arena (0.25.0) has none to check
+    if let Some(record) = record
+        && let Err(e) = active(record)
+    {
         return done(e);
     }
     // a dry run (0.14.0) stops here: not begun, not counted, nothing changed
@@ -1048,6 +1067,8 @@ pub fn begin(
         player,
         fetch,
         what,
+        zone: record.is_none(),
+        binding: binding.to_owned(),
     }))
 }
 
@@ -1210,13 +1231,23 @@ pub fn begin_feature(
             "Those arguments aren't right for this operation.",
         ));
     };
-    let Some(record) = book.records.get(&name) else {
-        return Err(fail("not_found", "No arena of that name has a record."));
+    // since 0.25.0 a zone arena too, which staff run as the rules below
+    // say for staff
+    let record = match arenas::target(book, world, &name) {
+        None => {
+            return Err(fail(
+                "not_found",
+                "No arena of that name has a record or exists.",
+            ));
+        }
+        Some(arenas::Target::Record(r)) => Some(r),
+        Some(arenas::Target::Zone) => None,
     };
     // since 0.10.0 a co-moderator of an active record changes feature
     // settings as the owner does
-    let owner = record.owner == player
-        || (op == "set_arena_feature_settings" && record.comod_active(&player));
+    let owner = record.is_some_and(|r| {
+        r.owner == player || (op == "set_arena_feature_settings" && r.comod_active(&player))
+    });
     let features = world.has_global_cap(&player, crate::modules::features::CAP_FEATURES);
     let may = if op == "remove_arena_feature" {
         owner || features || world.has_global_cap(&player, CAP_ARENAS)
@@ -1235,8 +1266,8 @@ pub fn begin_feature(
             "Another feature op is in progress; try again.",
         ));
     }
-    // 1. the record's state
-    if !feature_open(op, record.state) {
+    // 1. the record's state; a zone arena has none to check
+    if record.is_some_and(|r| !feature_open(op, r.state)) {
         return Err(fail(
             "wrong_state",
             "The arena's record does not allow that now.",
@@ -1427,7 +1458,19 @@ pub fn finish(
         res: res_err(id, e),
         events: Vec::new(),
     };
-    if book
+    if plan.zone {
+        // a zone arena (0.25.0) may have been given an owner, or staff
+        // lost their rights, while this write fetched
+        if !matches!(
+            arenas::target(book, world, &plan.arena),
+            Some(arenas::Target::Zone)
+        ) {
+            return fail(err("wrong_state", "The arena got a record meanwhile."));
+        }
+        if !world.has_global_cap(&plan.player, CAP_ARENAS) {
+            return fail(err("forbidden", "Only staff may change a zone arena."));
+        }
+    } else if book
         .records
         .get(&plan.arena)
         .is_none_or(|r| r.state != State::Active)
@@ -1436,10 +1479,11 @@ pub fn finish(
     }
     // the arena may have been transferred, or the co-moderator removed,
     // while this write fetched
-    if book
-        .records
-        .get(&plan.arena)
-        .is_some_and(|r| r.owner != plan.player && !r.comod_active(&plan.player))
+    if !plan.zone
+        && book
+            .records
+            .get(&plan.arena)
+            .is_some_and(|r| r.owner != plan.player && !r.comod_active(&plan.player))
         && !world.has_global_cap(&plan.player, CAP_ARENAS)
     {
         return fail(err(
@@ -1556,22 +1600,28 @@ pub fn finish(
             &format!("The change couldn't be written: {e}"),
         ));
     }
-    let event = log_change(book, world, &name, &plan.player, what);
+    // a zone arena has no record, so its writes append no event (0.25.0)
+    let events = if plan.zone {
+        Vec::new()
+    } else {
+        vec![log_change(book, world, &name, &plan.player, what)]
+    };
     arenas::Answer {
         res: Frame::Res {
             id: id.to_owned(),
             ok: ok.as_object().cloned(),
             error: None,
         },
-        events: vec![event],
+        events,
     }
 }
 
 // ---- the settings checks site and game share -------------------------------
 
-/// Authorizing step 4 for an arena op: the record exists, and the player is
-/// its owner, staff (`zonelink_arenas`), or for [`COMOD_OPS`] an active
-/// co-moderator; a write's kind must be one the zone allows.
+/// Authorizing steps 5 and 7 for an arena op: the arena has a record, and
+/// the player is its owner, staff (`zonelink_arenas`), or for [`COMOD_OPS`]
+/// an active co-moderator; or since 0.25.0 it is a zone arena (`None`),
+/// which only staff may use. A write's kind must be one the zone allows.
 fn authorize<'b>(
     book: &'b Book,
     world: &mut dyn OwnerWorld,
@@ -1579,15 +1629,23 @@ fn authorize<'b>(
     op: &str,
     name: &str,
     player: &str,
-) -> Result<&'b arenas::Record, ErrorObj> {
-    let Some(record) = book.records.get(name) else {
-        return Err(err("not_found", "No arena of that name has a record."));
+) -> Result<Option<&'b arenas::Record>, ErrorObj> {
+    let Some(target) = arenas::target(book, world, name) else {
+        return Err(err(
+            "not_found",
+            "No arena of that name has a record or exists.",
+        ));
     };
     let staff = world.has_global_cap(player, CAP_ARENAS);
+    let record = match target {
+        arenas::Target::Record(r) => Some(r),
+        arenas::Target::Zone => None,
+    };
     // since 0.10.0 a co-moderator of an active record changes its settings
     // and reads its content as the owner does, and nothing else
-    let comod = COMOD_OPS.contains(&op) && record.comod_active(player);
-    if record.owner != player && !staff && !comod {
+    let mine = record
+        .is_some_and(|r| r.owner == player || (COMOD_OPS.contains(&op) && r.comod_active(player)));
+    if !mine && !staff {
         return Err(err(
             "forbidden",
             "Only the arena's owner or staff may do that.",
@@ -1602,6 +1660,23 @@ fn authorize<'b>(
         ));
     }
     Ok(record)
+}
+
+/// The record a settings write from inside the zone needs: those writes
+/// don't take a zone arena, so an arena without a record is `not_found`
+/// there as before.
+fn record_for_zone_write<'b>(
+    book: &'b Book,
+    world: &mut dyn OwnerWorld,
+    policy: &OwnerPolicy,
+    name: &str,
+    player: &str,
+) -> Result<&'b arenas::Record, ErrorObj> {
+    let none = || err("not_found", "No arena of that name has a record.");
+    if !book.records.contains_key(name) {
+        return Err(none());
+    }
+    authorize(book, world, policy, "set_arena_settings", name, player)?.ok_or_else(none)
 }
 
 /// Each change as `OwnerSettings` writes its section and key; a setting not
@@ -1750,7 +1825,7 @@ pub fn may_set_settings(
     name: &str,
     player: &str,
 ) -> Result<(), ErrorObj> {
-    authorize(book, world, policy, "set_arena_settings", name, player).map(|_| ())
+    record_for_zone_write(book, world, policy, name, player).map(|_| ())
 }
 
 /// A settings write that went through.
@@ -1789,7 +1864,7 @@ pub fn set_settings(
             "Those arguments aren't right for this operation.",
         ));
     }
-    let record = authorize(book, world, policy, "set_arena_settings", &name, &player)?;
+    let record = record_for_zone_write(book, world, policy, &name, &player)?;
     let rows = owner_rows(policy, changes, false)?;
     active(record)?;
     take_minute(world, policy, &name)?;

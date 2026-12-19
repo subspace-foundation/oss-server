@@ -56,10 +56,104 @@ pub struct OwnerState {
     pub pack: Option<PackInfo>,
 }
 
-/// `arenas/<name>/`, for a name that passed the arena-name check.
+/// The base name the zone loads the arena `name` by: the name itself, or
+/// for a public arena (a name of digits only, such as `0`) the public
+/// arenas' `(public)`, as ASSS does.
+pub fn base_of(name: &str) -> String {
+    if !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) {
+        crate::arena::PUBLIC_BASENAME.to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// The arena's folder, `arenas/<base>/`, and its base name, when it has an
+/// `arena.conf` of its own.
+fn place(zone: &Zone, name: &str) -> Option<(PathBuf, String)> {
+    let root = zone.dir.as_ref()?.root();
+    let mut bases = vec![name.to_owned()];
+    let base = base_of(name);
+    if base != name {
+        bases.push(base);
+    }
+    bases.into_iter().find_map(|b| {
+        let dir = root.join("arenas").join(&b);
+        (is_valid_path(&b) && dir.join("arena.conf").is_file()).then_some((dir, b))
+    })
+}
+
+/// `arenas/<name>/`, for a name that passed the arena-name check; for a
+/// public arena the public arenas' folder (zone-link 0.25.0).
 pub fn arena_dir(zone: &Zone, name: &str) -> Option<PathBuf> {
-    let dir = zone.dir.as_ref()?.root().join("arenas").join(name);
-    (is_valid_path(name) && dir.join("arena.conf").is_file()).then_some(dir)
+    place(zone, name).map(|(d, _)| d)
+}
+
+/// The folder a write to the arena `name` stages its fetched file in
+/// ([`stage`] makes it): the arena's own, or for a public arena with no
+/// `arena.conf` yet the public arenas' folder, which gets its configuration
+/// only when a write is put in place ([`write_dir`], from [`apply`]), so a
+/// write refused after its fetch leaves none behind.
+pub fn stage_dir(zone: &Zone, name: &str) -> Option<PathBuf> {
+    if let Some((d, _)) = place(zone, name) {
+        return Some(d);
+    }
+    let base = base_of(name);
+    if base != crate::arena::PUBLIC_BASENAME {
+        return None;
+    }
+    Some(zone.dir.as_ref()?.root().join("arenas").join(base))
+}
+
+/// The folder a write to the arena `name` lands in. A public arena whose
+/// folder has no `arena.conf` yet loads the configuration the search path
+/// finds for it instead (the default arena's, usually); it gets one of its
+/// own here that includes that one, so the public arenas read the same
+/// settings as before, then the write's.
+pub fn write_dir(zone: &mut Zone, name: &str) -> Option<PathBuf> {
+    if let Some((d, _)) = place(zone, name) {
+        return Some(d);
+    }
+    let base = base_of(name);
+    if base != crate::arena::PUBLIC_BASENAME {
+        return None;
+    }
+    let root = zone.dir.as_ref()?.root().to_path_buf();
+    let repls = [('n', "arena.conf"), ('b', base.as_str())];
+    let from = crate::config::search::find_on_path(
+        crate::config::search::CONFIG_SEARCH_PATH,
+        &repls,
+        |rel| root.join(rel).is_file(),
+    )?;
+    let dir = root.join("arenas").join(&base);
+    // an `arena.conf` at the zone's root would include itself
+    if from == "arena.conf" {
+        return None;
+    }
+    let text = format!(
+        "; Made by arenaown for the public arenas: the configuration they\n; loaded until staff changed them, then what staff set.\n#include {from}\n"
+    );
+    std::fs::create_dir_all(&dir).ok()?;
+    write_durably(&dir.join("arena.conf"), text.as_bytes()).ok()?;
+    // the zone looks the public arenas' configuration up again, and finds
+    // this one; running public arenas move to it once it is written
+    zone.cfg.forget_resolved(&base);
+    Some(dir)
+}
+
+/// The arena's configuration, read now; a public arena with no folder of
+/// its own reads what the search path finds for it, without keeping that
+/// lookup, so a folder made later is found.
+fn arena_cfg(
+    zone: &mut Zone,
+    base: &str,
+    own: bool,
+) -> Option<std::sync::Arc<crate::config::ConfigFile>> {
+    if own {
+        zone.cfg.open_arena(base).ok()
+    } else {
+        crate::config::ConfigFile::load(zone.cfg.source(), Some(base), "arena.conf")
+            .map(std::sync::Arc::new)
+    }
 }
 
 /// What the owner of `name` set; nothing when the file is missing or
@@ -128,9 +222,16 @@ fn packs(cfg: &crate::config::ConfigFile) -> Result<Vec<(bool, String, String)>,
 
 /// The arena's content as the owner writes see it.
 pub fn content(zone: &mut Zone, name: &str) -> Option<Content> {
-    let dir = arena_dir(zone, name)?;
-    let st = load(&dir);
-    let cfg = zone.cfg.open_arena(name).ok()?;
+    let (st, base, own) = match place(zone, name) {
+        Some((dir, base)) => (load(&dir), base, true),
+        // a public arena without a folder of its own (zone-link 0.25.0)
+        None if base_of(name) == crate::arena::PUBLIC_BASENAME => {
+            (OwnerState::default(), base_of(name), false)
+        }
+        None => return None,
+    };
+    let cfg = arena_cfg(zone, &base, own)?;
+    let name = base.as_str();
     let settings = cfg
         .iter()
         .filter_map(|(k, v)| {
@@ -309,7 +410,9 @@ pub fn apply(
     change: &Change,
     staged: Option<&Path>,
 ) -> Result<(), String> {
-    let dir = arena_dir(zone, name).ok_or("the arena has no folder")?;
+    let dir = write_dir(zone, name).ok_or("the arena has no folder")?;
+    let base = place(zone, name).map_or_else(|| base_of(name), |(_, b)| b);
+    let name = base.as_str();
     let old = load(&dir);
     let mut st = old.clone();
     let mut drop_after: Vec<PathBuf> = Vec::new();
@@ -406,6 +509,27 @@ fn write_state(
     write_durably(&dir.join(CONF), &crate::config::to_latin1(&text)).map_err(|e| e.to_string())?;
     include(dir).map_err(|e| e.to_string())?;
     crate::modules::arenaman::reload_config(zone);
+    // running arenas of this base name that still read another file (the
+    // public arenas, before their folder had an `arena.conf` of their own)
+    // read this one from now on
+    let cfg = zone.cfg.open_arena(name).map_err(|e| e.to_string())?;
+    let stale: Vec<(crate::arena::ArenaId, bool)> = zone
+        .arenas
+        .iter()
+        .filter(|a| a.basename.eq_ignore_ascii_case(name) && !std::sync::Arc::ptr_eq(&a.cfg, &cfg))
+        .map(|a| (a.id, a.status == crate::arena::ArenaStatus::Running))
+        .collect();
+    for (id, running) in stale {
+        if let Some(a) = zone.arenas.get_mut(id) {
+            a.cfg = cfg.clone();
+        }
+        if running {
+            zone.fire(&crate::modules::arenaman::ArenaAction {
+                arena: id,
+                action: crate::modules::arenaman::ArenaActionKind::ConfChanged,
+            });
+        }
+    }
     Ok(())
 }
 
@@ -419,11 +543,12 @@ pub fn apply_pending(zone: &mut Zone, name: &str) -> bool {
     let Some(p) = old.pending_map.clone() else {
         return false;
     };
+    let base = place(zone, name).map_or_else(|| base_of(name), |(_, b)| b);
     if (World {
         zone,
         bindings: &Default::default(),
     })
-    .occupied(name)
+    .occupied(&base)
     {
         return false;
     }
@@ -441,7 +566,7 @@ pub fn apply_pending(zone: &mut Zone, name: &str) -> bool {
     }
     st.map = Some(p);
     st.pending_map = None;
-    match write_state(zone, name, &dir, &st, &old) {
+    match write_state(zone, &base, &dir, &st, &old) {
         Ok(()) => {
             tracing::info!(target: "arenaown", arena = %name, "the owner's new map is in place");
             true
@@ -478,8 +603,14 @@ impl ArenaWorld for Live<'_> {
     fn arenas(&mut self) -> Vec<String> {
         self.w.arenas()
     }
+    fn exists(&mut self, arena: &str) -> bool {
+        self.w.exists(arena)
+    }
     fn occupied(&mut self, arena: &str) -> bool {
-        self.w.occupied(arena)
+        // the arenas that load this one's configuration: every public
+        // arena, for a public arena's
+        let base = place(self.w.zone, arena).map_or_else(|| base_of(arena), |(_, b)| b);
+        self.w.occupied(&base)
     }
     fn knows(&mut self, name: &str) -> bool {
         self.w.knows(name)

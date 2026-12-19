@@ -248,3 +248,19 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   failure cases (0.23.1) set `write_fails`, which the runner models through
   the features store's `WriteCheckSource`, and `zone-packs-preview-bad` no
   longer expects `stage` and `rolled_back` on a preview's error (0.23.2).
+- `zone-link/zone-arenas.json` and `arena-controls.json` (copied unchanged
+  at commit `361b3db8658b9e3019187c55a6180b77b36e66e8`, zone-link 0.25.0),
+  with the changed cases of `answer.json` (`list-arenas-owner` and
+  `list-arenas-sysop`, gaining `list_arenas`' `record`) and of
+  `arenas-owner-may.json` (`ow-content-no-record`, now `forbidden`) from
+  the same commit put in place in `answer.json` and `arenas.json`; the rest
+  of those two files is as before (still the older, unsplit `arenas.json`,
+  and op lists without `set_arena_npc_pack`). Staff using the owner
+  writes, `arena_content`, the control ops and the owner feature ops on a
+  zone arena, an arena that exists with no record, through
+  `oss_server::modules::zonelink::{writes, controls}`.
+  `tests/zonelink_vectors.rs` runs the owner writes, `arena_content` and
+  control-op cases and `tests/zonelink_features_vectors.rs` the two owner
+  feature op cases, each checking its case count; `tests/zone_arenas.rs`
+  covers public arena `0` and a configured arena in a real zone, and the
+  zone's audit log of zone-arena ops.

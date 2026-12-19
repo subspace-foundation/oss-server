@@ -1289,6 +1289,18 @@ fn owner_feature_vectors() {
     run_all(cases, 12);
 }
 
+/// zone-link 0.25.0, Zone arenas: an owner feature op on public arena `0`,
+/// which has no record (the other zone-arena cases run in
+/// zonelink_vectors).
+#[test]
+fn zone_arena_feature_vectors() {
+    let cases: Vec<Value> = load("zone-arenas")
+        .into_iter()
+        .filter(|c| c["input"].get("installed").is_some())
+        .collect();
+    run_all(cases, 2);
+}
+
 /// zone-link 0.8.0, Owner pack ids: a feature whose pack has the `owner.`
 /// prefix (the `set_arena_pack` cases run in zonelink_vectors).
 #[test]
