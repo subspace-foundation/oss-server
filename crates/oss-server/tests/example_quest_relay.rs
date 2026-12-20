@@ -590,5 +590,12 @@ fn a_scripted_pilot_runs_the_whole_line_in_order() {
         "{said:?}"
     );
     assert!(has(&said, "Relight the Belt: complete."), "{said:?}");
+    assert!(
+        has(
+            &said,
+            "The Belt Relay glows again, from the Cradle to the rim. Rive tips a wing and falls in behind you.",
+        ),
+        "{said:?}"
+    );
     assert_eq!(h.status(p).running, 0);
 }

@@ -1,7 +1,7 @@
 format = 1
 id = "race-rive"
 name = "Race Rive"
-time_limit = 45
+time_limit = 60
 start = { on = "signal", name = "race-rive-go" }
 requires = "quest:thread-the-needle = done"
 [[stage]]

@@ -12,7 +12,8 @@ race — using only the triggers and actions the server runs (see
 The Belt Relay carried navigation signals across a quiet asteroid field, from
 the Cradle out to the rim, until the network went dark. Controller Nyx, at the
 Cradle, needs a pilot to re-light it station by station before the lanes close
-for good. A rival pilot, Rive, is already warmed up and wants the run.
+for good. A rival pilot, Rive, is already warmed up and wants the run. When
+the last relay is lit, the Belt glows again from the Cradle to the rim.
 
 Each quest unlocks the next and uses what the one before it taught:
 
