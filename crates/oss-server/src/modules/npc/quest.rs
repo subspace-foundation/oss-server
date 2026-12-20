@@ -62,6 +62,10 @@
 //!   turrets: `ball_carry`, `ball_drop` and `ball_goal` (a ball picked up,
 //!   dropped or scoring), `flag_pickup` and `flag_drop` (at the place the
 //!   flag is put back), `prize` (a green) and `attach` (to a host).
+//!   `hit_taken` comes from the client's own damage reports, over
+//!   `watchdamage`, while it is wanted (`watch`): a client that doesn't
+//!   report can pass a no-hit goal, and the server-side cross-check is
+//!   #432.
 //! - **Several NPCs of one id.** The engine keeps one health and one
 //!   position per pack NPC id (npc 0.12.0), and the host reports each NPC
 //!   of the id as the id: an `npc_hp` threshold on the id compares the
@@ -103,11 +107,12 @@ use crate::arena::ArenaId;
 use crate::commands::Invocation;
 use crate::lua::hud::{self, Goal, Quest, QuestTimer, Style};
 use crate::player::{ClientKind, PlayerId};
-use crate::registry::Owner;
+use crate::registry::{Owner, Scope};
 use crate::time::TICKS_PER_SECOND;
 use crate::zone::Zone;
 
 use super::super::chat::{self, Chat};
+use super::super::watchdamage;
 use super::super::{balls, flagcore, game};
 use super::super::{bots, extension, persist};
 use super::dialogue;
@@ -142,8 +147,9 @@ const STATE_KINDS: [&str; 5] = [
 ];
 
 /// The other triggers a host feeds, only while they are wanted.
-pub const PURE_KINDS: [&str; 16] = [
+pub const PURE_KINDS: [&str; 17] = [
     "choice",
+    "hit_taken",
     "kill",
     "npc_arrive",
     "npc_death",
@@ -337,6 +343,8 @@ struct Member {
     dead: bool,
     /// The attempt on their tracker.
     shown: Option<usize>,
+    /// Their damage is being watched ([`watch`]).
+    watching: bool,
 }
 
 /// A running attempt, as its events tell it.
@@ -488,6 +496,7 @@ fn kind(t: &Trigger) -> &'static str {
         Trigger::FlagDrop { .. } => "flag_drop",
         Trigger::Prize { .. } => "prize",
         Trigger::Attach { .. } => "attach",
+        Trigger::HitTaken { .. } => "hit_taken",
         _ => "",
     }
 }
@@ -704,6 +713,19 @@ pub fn on_attach(zone: &mut Zone, ev: &game::Attach) {
         zone,
         ev.arena,
         Trigger::Attach {
+            pid: i64::from(ev.player.0),
+        },
+    );
+}
+
+/// `PlayerDamage`: a watched player's client reported damage: `hit_taken`.
+/// The event only comes while a module watches them ([`watch`]), so while
+/// `hit_taken` is wanted; `fire` drops it if that changed.
+fn on_player_damage(zone: &mut Zone, ev: &watchdamage::PlayerDamage) {
+    fire(
+        zone,
+        ev.arena,
+        Trigger::HitTaken {
             pid: i64::from(ev.player.0),
         },
     );
@@ -1316,6 +1338,7 @@ fn retire(zone: &mut Zone, mut q: ArenaQuests) {
 /// Removes `pid` from `q`'s engine and stores their state.
 fn remove(zone: &mut Zone, q: &mut ArenaQuests, pid: i64) {
     let run = q.engine.remove_player(pid);
+    watch(zone, q, pid, false);
     let Some(mut m) = q.players.remove(&pid) else {
         return;
     };
@@ -1330,9 +1353,10 @@ fn remove(zone: &mut Zone, q: &mut ArenaQuests, pid: i64) {
     }
 }
 
-/// Registers `?quest`.
+/// Registers `?quest` and the `hit_taken` feed.
 pub fn register(zone: &mut Zone, me: Owner) {
     zone.add_command(me, "quest", None, Some(QUEST_HELP), c_quest);
+    zone.on::<watchdamage::PlayerDamage>(me, Scope::Global, on_player_damage);
 }
 
 /// Drops every engine, keeping their players' state, at unload.
@@ -1357,6 +1381,28 @@ fn player(pid: i64) -> Option<PlayerId> {
 fn owner(zone: &Zone, pid: i64, name: &str) -> Option<PlayerId> {
     let p = player(pid)?;
     zone.players.get(p).filter(|x| x.name == name).map(|x| x.id)
+}
+
+/// Turns member `pid`'s damage watching on or off, if it isn't already. The
+/// host watches a member while `hit_taken` is wanted, so that their client
+/// is told to report damage and the reports reach the engine
+/// ([`on_player_damage`]). Off again once it isn't wanted: the quest ends,
+/// fails or completes, the player leaves, or the engine is dropped.
+///
+/// These are the client's own reports: a client that doesn't report can
+/// pass a no-hit goal. The server-side cross-check is #432.
+fn watch(zone: &mut Zone, q: &mut ArenaQuests, pid: i64, want: bool) {
+    let Some(m) = q.players.get_mut(&pid) else {
+        return;
+    };
+    if m.watching == want {
+        return;
+    }
+    m.watching = want;
+    let Some(p) = player(pid) else {
+        return;
+    };
+    watchdamage::module_watch(zone, p, want);
 }
 
 impl ArenaQuests {
@@ -1445,9 +1491,12 @@ fn join(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, p: PlayerId) {
             sent,
             dead: false,
             shown: None,
+            watching: false,
         },
     );
     q.next.push(Trigger::EnterArena { pid });
+    let want = q.wants.has("hit_taken");
+    watch(zone, q, pid, want);
 }
 
 /// Gives the engine what changed of `pid`'s ledger.
@@ -1784,6 +1833,13 @@ fn step(
         }
     }
     q.wants.all = running(q) > 0;
+    // damage watching follows hit_taken: on for each member while wanted
+    // (a quest or event runs, or one starts on it), off once it isn't
+    let hit = q.wants.has("hit_taken");
+    let pids: Vec<i64> = q.players.keys().copied().collect();
+    for pid in pids {
+        watch(zone, q, pid, hit);
+    }
 }
 
 /// Carries out the events the engine has.
