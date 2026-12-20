@@ -1,0 +1,15 @@
+# 5 of 6 — A Prize from the Deep. The cove's reward is a Thor pickup: the
+# goal is a `prize` of that kind, so the flag the player raises has to be
+# the one the zone hands out as prize 24.
+format = 1
+id = "a_prize_from_the_deep"
+name = "A Prize from the Deep"
+requires = "quest:the_channel_marked = done"
+start = { on = "signal", name = "a_prize_from_the_deep" }
+
+[[stage]]
+id = "raise"
+text = "Raise the colour that came up from the deep."
+goals = [
+  { id = "raised", on = "prize", kind = "thor", text = "Prize raised" },
+]

@@ -1,0 +1,14 @@
+# 2 of 6 — Oil for the Flame. The lamp is not broken, it is dry: the cove's
+# oil drums are carried like any other ball, so the goal is a `ball_carry`.
+format = 1
+id = "oil_for_the_flame"
+name = "Oil for the Flame"
+requires = "quest:the_dark_beacon = done"
+start = { on = "signal", name = "oil_for_the_flame" }
+
+[[stage]]
+id = "fetch"
+text = "Take up an oil drum from the store."
+goals = [
+  { id = "carried", on = "ball_carry", text = "Oil drum carried" },
+]

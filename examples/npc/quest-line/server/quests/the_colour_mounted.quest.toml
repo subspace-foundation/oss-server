@@ -1,0 +1,14 @@
+# 3 of 6 — The Colour Mounted. With oil in the lamp, the cove's colour has
+# to be taken down and carried: a `flag_pickup`, at the player's own place.
+format = 1
+id = "the_colour_mounted"
+name = "The Colour Mounted"
+requires = "quest:oil_for_the_flame = done"
+start = { on = "signal", name = "the_colour_mounted" }
+
+[[stage]]
+id = "mount"
+text = "Take the cove's colour down from the mast."
+goals = [
+  { id = "taken", on = "flag_pickup", text = "Colour taken" },
+]

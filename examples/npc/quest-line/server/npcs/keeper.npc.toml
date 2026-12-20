@@ -1,0 +1,31 @@
+# The Keeper of Harrow Cove: the one who offers the line, and the only way
+# into it. Each option after the first is gated on the quest before it being
+# done, so a player who tries one early is told it is locked and the line's
+# order is never lost.
+format = 1
+id = "keeper"
+name = "Keeper"
+attitude = "friendly"
+
+[stats]
+hp = 500
+ship = 2
+
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+
+[dialogue]
+start = "s"
+
+[[dialogue.node]]
+id = "s"
+text = "The lamp at Harrow Cove has been dark since the swell came. There are six things to do about it, and they go in order."
+options = [
+  { text = "Why is the lamp dark?", do = "start_quest", arg = "the_dark_beacon", go = "s" },
+  { text = "Fetch the oil.", if = "quest:the_dark_beacon = done", else_text = "(locked)", do = "start_quest", arg = "oil_for_the_flame", go = "s" },
+  { text = "Take the colour down.", if = "quest:oil_for_the_flame = done", else_text = "(locked)", do = "start_quest", arg = "the_colour_mounted", go = "s" },
+  { text = "Mark the channel.", if = "quest:the_colour_mounted = done", else_text = "(locked)", do = "start_quest", arg = "the_channel_marked", go = "s" },
+  { text = "Raise a prize.", if = "quest:the_channel_marked = done", else_text = "(locked)", do = "start_quest", arg = "a_prize_from_the_deep", go = "s" },
+  { text = "Run the wreckers off.", if = "quest:a_prize_from_the_deep = done", else_text = "(locked)", do = "start_quest", arg = "wreckers_at_the_bar", go = "s" },
+]

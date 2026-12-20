@@ -1,0 +1,19 @@
+# 6 of 6 — Wreckers at the Bar. The last quest of the line: its stage spawns
+# the foe itself and then asks for that foe's kill, matched by `ref` rather
+# than by pack id.
+format = 1
+id = "wreckers_at_the_bar"
+name = "Wreckers at the Bar"
+requires = "quest:a_prize_from_the_deep = done"
+start = { on = "signal", name = "wreckers_at_the_bar" }
+
+[[stage]]
+id = "clear"
+text = "Run the wreckers off the bar."
+on_enter = [
+  { do = "spawn", npc = "wrecker", ref = "raider", at = "the_bar" },
+  { do = "message", text = "Wreckers are at the bar." },
+]
+goals = [
+  { id = "cleared", on = "kill", npc = "@raider", text = "Wrecker downed" },
+]

@@ -1,0 +1,15 @@
+# A wrecker: the last quest's foe. It has no dialogue (a hostile NPC that
+# could be talked to would be a pack check problem) and no state but idle:
+# the last quest spawns it at the bar and the player puts it down.
+format = 1
+id = "wrecker"
+name = "Wrecker"
+attitude = "hostile"
+
+[stats]
+hp = 400
+ship = 5
+
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
