@@ -1,0 +1,31 @@
+format = 1
+id = "operator"
+name = "Controller Nyx"
+attitude = "friendly"
+[stats]
+hp = 1000
+ship = 2
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+[dialogue]
+start = "root"
+[[dialogue.node]]
+id = "root"
+text = "The Belt Relay is dark, pilot. Relight it, station by station."
+options = [
+  { text = "Relight Alpha.", do = "start_quest", arg = "light-alpha", go = "root" },
+  { text = "Carry the signal.", do = "start_quest", arg = "signal-run", go = "root", if = "quest:light-alpha = done", else_text = "(locked)" },
+  { text = "Relay the flag.", do = "start_quest", arg = "flag-relay", go = "root", if = "quest:signal-run = done", else_text = "(locked)" },
+  { text = "Clear the debris.", do = "start_quest", arg = "clear-the-belt", go = "root", if = "quest:flag-relay = done", else_text = "(locked)" },
+  { text = "Thread the needle.", do = "start_quest", arg = "thread-the-needle", go = "root", if = "quest:clear-the-belt = done", else_text = "(locked)" },
+  { text = "Later legs.", go = "more" },
+]
+[[dialogue.node]]
+id = "more"
+text = "The last legs are the hardest."
+options = [
+  { text = "Race Rive.", do = "start_quest", arg = "race-rive", go = "more", if = "quest:thread-the-needle = done", else_text = "(locked)" },
+  { text = "Relight the belt.", do = "start_quest", arg = "relight-all", go = "more", if = "quest:race-rive = done", else_text = "(locked)" },
+  { text = "Back.", go = "root" },
+]

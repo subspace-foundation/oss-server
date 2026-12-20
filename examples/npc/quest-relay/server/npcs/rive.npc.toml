@@ -1,0 +1,10 @@
+format = 1
+id = "rive"
+name = "Rive"
+attitude = "friendly"
+[stats]
+hp = 500
+ship = 6
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]

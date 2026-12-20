@@ -1,0 +1,14 @@
+# The quest-relay belt: every place a quest names, in pixels (16 px a tile).
+[circle]
+cradle = { x = 1024, y = 8192, r = 200 }
+relay_alpha = { x = 2560, y = 8192, r = 200 }
+signal_depot = { x = 3584, y = 8192, r = 160 }
+relay_beta = { x = 5120, y = 8192, r = 200 }
+debris_field = { x = 6400, y = 8192, r = 240 }
+gate_a = { x = 7680, y = 8192, r = 120 }
+gate_b = { x = 8704, y = 8192, r = 120 }
+gate_c = { x = 9728, y = 8192, r = 120 }
+relay_gamma = { x = 10752, y = 8192, r = 200 }
+relay_delta = { x = 12800, y = 8192, r = 200 }
+finish = { x = 14080, y = 8192, r = 200 }
+pit = { x = 11776, y = 9216, r = 160 }

@@ -1,0 +1,10 @@
+format = 1
+id = "light-alpha"
+name = "First Light"
+start = { on = "signal", name = "light-alpha-go" }
+[[stage]]
+id = "reach"
+text = "Fly to Relay Alpha and come within its ring to re-light it."
+goals = [
+  { id = "alpha", on = "near", at = "relay_alpha", radius = 240, text = "Reach Relay Alpha" },
+]

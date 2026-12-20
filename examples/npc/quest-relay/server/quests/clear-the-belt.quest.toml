@@ -1,0 +1,12 @@
+format = 1
+id = "clear-the-belt"
+name = "Clear the Belt"
+start = { on = "signal", name = "clear-the-belt-go" }
+requires = "quest:flag-relay = done"
+[[stage]]
+id = "hunt"
+text = "Scrap drones are drifting across the lane. Sink two of them."
+on_enter = [ { do = "spawn_group", npc = "scrap", at = "debris_field", size = 2 } ]
+goals = [
+  { id = "sunk", on = "kill", npc = "scrap", count = 2, text = "Scraps sunk" },
+]

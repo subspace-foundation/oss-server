@@ -1,0 +1,10 @@
+format = 1
+id = "scrap"
+name = "Scrap Drone"
+attitude = "hostile"
+[stats]
+hp = 100
+ship = 7
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
