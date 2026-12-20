@@ -376,6 +376,17 @@ rules = [ { on = "talk", npc = "warden", node = "t", do = [
 goals = [ { id = "never", on = "kill", npc = "skiff", count = 99 } ]
 "#;
 
+/// Shows the highest object id the spec allows (0-32767).
+const HI_LVZ: &str = r#"format = 1
+id = "hi_lvz"
+name = "High LVZ"
+repeat = "always"
+start = { on = "signal", name = "hi_lvz" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "lvz", show = "32767", to = "participants" } ]
+"#;
+
 const BUOY: &str = r#"format = 1
 id = "buoy"
 name = "Buoy"
@@ -700,6 +711,7 @@ fn zone(npc: &str) -> TempDir {
         (format!("{h}/quests/untouched.quest.toml"), UNTOUCHED.into()),
         (format!("{h}/quests/brickwall.quest.toml"), BRICKWALL.into()),
         (format!("{h}/quests/flare.quest.toml"), FLARE.into()),
+        (format!("{h}/quests/hi_lvz.quest.toml"), HI_LVZ.into()),
         (format!("{l}/npcs/keeper.npc.toml"), KEEPER.into()),
         (format!("{l}/npcs/barge.npc.toml"), BARGE.into()),
         (format!("{l}/places.toml"), LIGHTHOUSE_PLACES.into()),
@@ -2516,6 +2528,23 @@ fn quest_bricks_go_when_the_attempt_ends() {
 }
 
 #[test]
+fn a_participant_leaving_ends_the_attempt_and_lifts_its_bricks() {
+    let mut h = H::new();
+    let p = h.join("brick-layer", false, "quay");
+    let a = h.arena_of(p);
+    h.got(p);
+    h.start(a, p, "brickwall");
+    h.got(p);
+    assert_eq!(h.status(p).running, 1);
+    quest::leave(&mut h.zone, a, p);
+    h.tick(1);
+    assert_eq!(h.status(p).running, 0, "the attempt ended with the leaver");
+    let packets = h.brick_packets(p);
+    assert_eq!(packets.last(), Some(&Vec::new()), "lifted: {packets:?}");
+    assert!(!h.solid(p, 518, 518), "the lane is gone");
+}
+
+#[test]
 fn lvz_show_and_hide_reach_participants_and_the_arena_and_are_replayed() {
     let mut h = H::new();
     let p = h.join("lamp-lighter", false, "quay");
@@ -2546,4 +2575,15 @@ fn lvz_show_and_hide_reach_participants_and_the_arena_and_are_replayed() {
     let others = h.toggles(q);
     assert!(others.contains(&(1, false)), "{others:?}");
     assert!(!others.contains(&(2, false)), "{others:?}");
+}
+
+#[test]
+fn lvz_accepts_the_highest_object_id() {
+    let mut h = H::new();
+    let p = h.join("lamp-lighter", false, "quay");
+    let a = h.arena_of(p);
+    h.got(p);
+    h.start(a, p, "hi_lvz");
+    let shown = h.toggles(p);
+    assert!(shown.contains(&(32767, true)), "{shown:?}");
 }

@@ -2632,6 +2632,12 @@ fn redrop_bricks(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests) {
     }
 }
 
+/// The object id a quest `lvz` action names, if it is one: 15 bits, so the
+/// high bit of the toggle word stays ours, as objects::parse_id keeps it.
+fn lvz_id(id: &str) -> Option<u16> {
+    id.parse::<u16>().ok().filter(|&id| id < 0x8000)
+}
+
 /// Shows or hides the LVZ object `show`/`hide` names, to the attempt's
 /// participants or the arena.
 fn lvz(
@@ -2648,7 +2654,7 @@ fn lvz(
         (None, Some(id)) => (id, false),
         _ => return,
     };
-    let Ok(id) = id.parse::<u16>() else {
+    let Some(id) = lvz_id(id) else {
         tracing::warn!(target: "npc", id, "quest lvz: not an object number");
         return;
     };
@@ -2762,5 +2768,15 @@ mod tests {
         assert_eq!(read.arrive, BTreeSet::from(["pin".to_owned()]));
         assert_eq!(read.pixels, vec![(10, 20)]);
         assert_eq!(read.anchored, BTreeSet::from(["run".to_owned()]));
+    }
+
+    #[test]
+    fn lvz_object_ids_are_15_bits() {
+        assert_eq!(lvz_id("0"), Some(0));
+        assert_eq!(lvz_id("32767"), Some(32767));
+        assert_eq!(lvz_id("32768"), None);
+        assert_eq!(lvz_id("40000"), None);
+        assert_eq!(lvz_id("65535"), None);
+        assert_eq!(lvz_id("not-a-number"), None);
     }
 }
