@@ -283,6 +283,9 @@ struct ArenaFlags {
     during_init: bool,
     /// Tick the next turf ownership packet is due (turf arenas only).
     next_turf: Ticks,
+    /// Flags owned by another module (a quest's `spawn_flag`) with no flag
+    /// game of their own: flagcore itself takes and drops them.
+    standalone: bool,
 }
 
 fn data(zone: &mut Zone, a: ArenaId) -> Option<&mut ArenaFlags> {
@@ -296,7 +299,7 @@ fn data_ref(zone: &Zone, a: ArenaId) -> Option<&ArenaFlags> {
 }
 
 fn active(zone: &Zone, a: ArenaId) -> bool {
-    data_ref(zone, a).is_some_and(|d| d.game.is_some() && d.carry_mode.is_some())
+    data_ref(zone, a).is_some_and(|d| (d.game.is_some() && d.carry_mode.is_some()) || d.standalone)
 }
 
 fn send_arena<P: Packet>(zone: &mut Zone, a: ArenaId, p: &P) {
@@ -582,6 +585,19 @@ pub fn set_flag(zone: &mut Zone, a: ArenaId, fid: usize, mut nfi: FlagInfo) {
     }
 }
 
+/// Places flag `fid` on the map at `(x, y)` for `freq`, owned by another
+/// module (a quest's `spawn_flag`), in an arena that may have no flag game.
+/// The flag is taken and dropped by flagcore itself; the arena's own flag
+/// game, if it has one, is left in charge.
+pub fn spawn_flag(zone: &mut Zone, a: ArenaId, fid: usize, x: i16, y: i16, freq: i16) {
+    if data_ref(zone, a).is_none_or(|d| d.game.is_none())
+        && let Some(d) = data(zone, a)
+    {
+        d.standalone = true;
+    }
+    set_flag(zone, a, fid, FlagInfo::on_map(x, y, freq));
+}
+
 /// Drops every flag `player` carries and lets the game place them.
 fn cleanup(zone: &mut Zone, a: ArenaId, player: PlayerId, reason: Cleanup) {
     if !active(zone, a) {
@@ -608,6 +624,13 @@ fn cleanup(zone: &mut Zone, a: ArenaId, player: PlayerId, reason: Cleanup) {
         });
         if let Some(g) = &game {
             g.cleanup(zone, a, fid, reason, player, freq);
+        } else {
+            // a flag owned by another module (a quest's `spawn_flag`): put
+            // it back on the map where the carrier stood
+            let (x, y) = zone.players.get(player).map_or((0, 0), |p| {
+                (i32::from(p.pos.x) >> 4, i32::from(p.pos.y) >> 4)
+            });
+            set_flag(zone, a, fid, FlagInfo::on_map(x as i16, y as i16, -1));
         }
     }
 }
@@ -678,8 +701,12 @@ fn on_kill(zone: &mut Zone, k: &KillAnnounced) {
     if killed_flags == 0 {
         return;
     }
-    let Some(mode) = carry_mode(zone, a) else {
-        return;
+    let mode = match carry_mode(zone, a) {
+        Some(m) => m,
+        // flags owned by another module (a quest's `spawn_flag`) are carried
+        // like any others
+        None if data_ref(zone, a).is_some_and(|d| d.standalone) => CARRY_ALL,
+        None => return,
     };
     if mode == CARRY_NONE {
         tracing::warn!(target: "flagcore", pid = k.killed.0, "got flag kill in turf game");
@@ -829,6 +856,9 @@ fn on_touch(zone: &mut Zone, pid: PlayerId, pkt: &[u8]) {
         return;
     }
     let Some(game) = data_ref(zone, a).and_then(|d| d.game.clone()) else {
+        // a flag owned by another module (a quest's `spawn_flag`) has no
+        // game: touching takes it straight away
+        set_flag(zone, a, fid, FlagInfo::carried(pid));
         return;
     };
     if let Some(d) = data(zone, a) {
