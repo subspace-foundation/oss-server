@@ -24,7 +24,10 @@ use oss_proto::wire::FixedStr;
 use oss_server::arena::ArenaId;
 use oss_server::lua::hud::{self, Message, Quest};
 use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::balls::{BallFire, BallPickup, Goal};
 use oss_server::modules::core as core_mod;
+use oss_server::modules::flagcore::{Cleanup, FlagGain, FlagLost, FlagOnMap, GainHow};
+use oss_server::modules::game::{Attach, GreenPickup};
 use oss_server::modules::npc::quest;
 use oss_server::modules::{npc, pack_archive, persist};
 use oss_server::net::Loopback;
@@ -142,6 +145,7 @@ options = [ { text = "Watch the ferry.", do = "start_quest", arg = "ferry", go =
 
 const HARBOUR_PLACES: &str = r#"[rect]
 tower = { x = 8800, y = 8000, w = 200, h = 200 }
+drop_zone = { x = 8480, y = 8480, w = 160, h = 160 }
 [point]
 moor = [8300, 8300]
 "#;
@@ -433,6 +437,73 @@ rules = [
 goals = [ { id = "never", on = "kill", npc = "buoy", count = 99 } ]
 "#;
 
+/// A ball carried, dropped or scored.
+const BALL_CARRY: &str = r#"format = 1
+id = "ballcarry"
+name = "Ball Carry"
+repeat = "always"
+start = { on = "signal", name = "ballcarry" }
+[[stage]]
+id = "go"
+text = "Carry a ball."
+goals = [ { id = "carry", on = "ball_carry", text = "Ball carried" } ]
+"#;
+
+const BALL_GOAL: &str = r#"format = 1
+id = "ballgoal"
+name = "Ball Goal"
+repeat = "always"
+start = { on = "signal", name = "ballgoal" }
+[[stage]]
+id = "go"
+text = "Score a goal."
+goals = [ { id = "goal", on = "ball_goal", text = "Ball in" } ]
+"#;
+
+const FLAG_PICKUP: &str = r#"format = 1
+id = "flagpickup"
+name = "Flag Pickup"
+repeat = "always"
+start = { on = "signal", name = "flagpickup" }
+[[stage]]
+id = "go"
+text = "Take a flag."
+goals = [ { id = "taken", on = "flag_pickup", text = "Flag taken" } ]
+"#;
+
+const FLAG_DROP: &str = r#"format = 1
+id = "flagdrop"
+name = "Flag Drop"
+repeat = "always"
+start = { on = "signal", name = "flagdrop" }
+[[stage]]
+id = "go"
+text = "Drop a flag in the zone."
+goals = [ { id = "dropped", on = "flag_drop", at = "drop_zone", text = "Flag dropped" } ]
+"#;
+
+const PRIZE_QUEST: &str = r#"format = 1
+id = "prizequest"
+name = "Prize"
+repeat = "always"
+start = { on = "signal", name = "prizequest" }
+[[stage]]
+id = "go"
+text = "Take a Thor."
+goals = [ { id = "got", on = "prize", kind = "thor", text = "Thor taken" } ]
+"#;
+
+const ATTACH_QUEST: &str = r#"format = 1
+id = "attachquest"
+name = "Attach"
+repeat = "always"
+start = { on = "signal", name = "attachquest" }
+[[stage]]
+id = "go"
+text = "Attach to a host."
+goals = [ { id = "mounted", on = "attach", text = "Attached" } ]
+"#;
+
 const SHOAL_PLACES: &str = r#"[rect]
 shallows = { x = 8000, y = 8000, w = 100, h = 100 }
 "#;
@@ -536,6 +607,24 @@ fn zone(npc: &str) -> TempDir {
         (format!("{h}/quests/sloop.quest.toml"), SLOOP.into()),
         (format!("{h}/quests/rally.quest.toml"), RALLY.into()),
         (format!("{h}/quests/muster.quest.toml"), MUSTER.into()),
+        (
+            format!("{h}/quests/ballcarry.quest.toml"),
+            BALL_CARRY.into(),
+        ),
+        (format!("{h}/quests/ballgoal.quest.toml"), BALL_GOAL.into()),
+        (
+            format!("{h}/quests/flagpickup.quest.toml"),
+            FLAG_PICKUP.into(),
+        ),
+        (format!("{h}/quests/flagdrop.quest.toml"), FLAG_DROP.into()),
+        (
+            format!("{h}/quests/prizequest.quest.toml"),
+            PRIZE_QUEST.into(),
+        ),
+        (
+            format!("{h}/quests/attachquest.quest.toml"),
+            ATTACH_QUEST.into(),
+        ),
         (format!("{l}/npcs/keeper.npc.toml"), KEEPER.into()),
         (format!("{l}/npcs/barge.npc.toml"), BARGE.into()),
         (format!("{l}/places.toml"), LIGHTHOUSE_PLACES.into()),
@@ -1904,4 +1993,225 @@ fn a_pack_with_an_lvz_action_whose_id_is_not_a_number_is_refused_at_load() {
         "a warning by the pack check: {warnings:?}"
     );
     assert!(quest::status(&h.zone, a).is_none(), "still no quest engine");
+}
+
+#[test]
+fn a_ball_pickup_feeds_ball_carry_to_a_running_quest() {
+    let mut h = H::new();
+    let p = h.join("ball-boy", false, "harbour");
+    let a = h.arena_of(p);
+    h.start(a, p, "ballcarry");
+    assert_eq!(h.status(p).running, 1);
+    h.got(p);
+    h.zone.fire(&BallPickup {
+        arena: a,
+        player: p,
+        ball: 0,
+    });
+    h.tick(5);
+    let said = h.chats(p);
+    assert!(has(&said, "Ball Carry: Ball carried: done."), "{said:?}");
+    assert!(has(&said, "Ball Carry: complete."), "{said:?}");
+}
+
+#[test]
+fn a_ball_fire_feeds_ball_drop_to_a_running_quest() {
+    let mut h = H::new();
+    let p = h.join("ball-thrower", false, "harbour");
+    let a = h.arena_of(p);
+    h.start(a, p, "ballcarry");
+    let before = h.status(p).fed;
+    h.zone.fire(&BallFire {
+        arena: a,
+        player: p,
+        ball: 0,
+    });
+    h.tick(5);
+    assert!(
+        h.status(p).fed > before,
+        "a ball drop is fed while a quest runs"
+    );
+}
+
+#[test]
+fn a_goal_feeds_ball_goal_to_a_running_quest() {
+    let mut h = H::new();
+    let p = h.join("striker", false, "harbour");
+    let a = h.arena_of(p);
+    h.start(a, p, "ballgoal");
+    h.got(p);
+    h.zone.fire(&Goal {
+        arena: a,
+        player: p,
+        ball: 0,
+        x: 10,
+        y: 10,
+    });
+    h.tick(5);
+    let said = h.chats(p);
+    assert!(has(&said, "Ball Goal: Ball in: done."), "{said:?}");
+    assert!(has(&said, "Ball Goal: complete."), "{said:?}");
+}
+
+#[test]
+fn a_flag_gain_feeds_flag_pickup_to_a_running_quest() {
+    let mut h = H::new();
+    let p = h.join("flag-bearer", false, "harbour");
+    let a = h.arena_of(p);
+    h.start(a, p, "flagpickup");
+    h.got(p);
+    h.zone.fire(&FlagGain {
+        arena: a,
+        player: p,
+        fid: 0,
+        how: GainHow::Pickup,
+    });
+    h.tick(5);
+    let said = h.chats(p);
+    assert!(has(&said, "Flag Pickup: Flag taken: done."), "{said:?}");
+    assert!(has(&said, "Flag Pickup: complete."), "{said:?}");
+}
+
+#[test]
+fn a_flag_drop_feeds_at_the_place_the_flag_is_put() {
+    let mut h = H::new();
+    let p = h.join("flag-dropper", false, "harbour");
+    let a = h.arena_of(p);
+    h.start(a, p, "flagdrop");
+    h.got(p);
+    // dropped outside the zone: no goal
+    h.zone.fire(&FlagLost {
+        arena: a,
+        player: p,
+        fid: 0,
+        reason: Cleanup::Dropped,
+    });
+    h.zone.fire(&FlagOnMap {
+        arena: a,
+        fid: 0,
+        x: 100,
+        y: 100,
+        freq: -1,
+    });
+    h.tick(5);
+    let said = h.chats(p);
+    assert!(!said.iter().any(|l| l.contains("Flag dropped")), "{said:?}");
+    // dropped inside: the goal is met
+    h.zone.fire(&FlagLost {
+        arena: a,
+        player: p,
+        fid: 0,
+        reason: Cleanup::Dropped,
+    });
+    h.zone.fire(&FlagOnMap {
+        arena: a,
+        fid: 0,
+        x: 530,
+        y: 530,
+        freq: -1,
+    });
+    h.tick(5);
+    let said = h.chats(p);
+    assert!(has(&said, "Flag Drop: Flag dropped: done."), "{said:?}");
+    assert!(has(&said, "Flag Drop: complete."), "{said:?}");
+}
+
+#[test]
+fn a_green_pickup_feeds_prize_by_its_checker_name() {
+    let mut h = H::new();
+    let p = h.join("prize-taker", false, "harbour");
+    let a = h.arena_of(p);
+    h.start(a, p, "prizequest");
+    h.got(p);
+    h.zone.fire(&GreenPickup {
+        arena: a,
+        player: p,
+        x: 10,
+        y: 10,
+        prize: 24,
+        broadcast: true,
+    });
+    h.tick(5);
+    let said = h.chats(p);
+    assert!(has(&said, "Prize: Thor taken: done."), "{said:?}");
+    assert!(has(&said, "Prize: complete."), "{said:?}");
+}
+
+#[test]
+fn attaching_to_a_host_feeds_attach_to_a_running_quest() {
+    let mut h = H::new();
+    let p = h.join("turret-gunner", false, "harbour");
+    let q = h.join("tank-driver", false, "harbour");
+    let a = h.arena_of(p);
+    h.start(a, p, "attachquest");
+    h.got(p);
+    h.zone.fire(&Attach {
+        arena: a,
+        player: p,
+        host: Some(q),
+    });
+    h.tick(5);
+    let said = h.chats(p);
+    assert!(has(&said, "Attach: Attached: done."), "{said:?}");
+    assert!(has(&said, "Attach: complete."), "{said:?}");
+}
+
+#[test]
+fn an_arena_with_no_running_quest_is_fed_none_of_the_ball_flag_prize_or_attach_events() {
+    let mut h = H::new();
+    let p = h.join("idle-watcher", false, "harbour");
+    let a = h.arena_of(p);
+    let idle = h.status(p);
+    assert!(idle.subscribed.is_empty(), "{idle:?}");
+    h.zone.fire(&BallPickup {
+        arena: a,
+        player: p,
+        ball: 0,
+    });
+    h.zone.fire(&BallFire {
+        arena: a,
+        player: p,
+        ball: 0,
+    });
+    h.zone.fire(&Goal {
+        arena: a,
+        player: p,
+        ball: 0,
+        x: 10,
+        y: 10,
+    });
+    h.zone.fire(&FlagGain {
+        arena: a,
+        player: p,
+        fid: 0,
+        how: GainHow::Pickup,
+    });
+    h.zone.fire(&FlagLost {
+        arena: a,
+        player: p,
+        fid: 0,
+        reason: Cleanup::Dropped,
+    });
+    h.zone.fire(&FlagOnMap {
+        arena: a,
+        fid: 0,
+        x: 10,
+        y: 10,
+        freq: -1,
+    });
+    h.zone.fire(&GreenPickup {
+        arena: a,
+        player: p,
+        x: 10,
+        y: 10,
+        prize: 24,
+        broadcast: true,
+    });
+    h.zone.fire(&Attach {
+        arena: a,
+        player: p,
+        host: Some(p),
+    });
+    h.tick(20);
+    assert_eq!(h.status(p).fed, idle.fed, "nothing fed while idle");
 }

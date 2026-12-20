@@ -69,9 +69,11 @@ use crate::time::Ticks;
 use crate::zone::Zone;
 
 use super::arenaman::{ArenaAction, ArenaActionKind};
+use super::balls::{BallFire, BallPickup, Goal};
 use super::core::{Action, PlayerAction};
 use super::fake::Fake;
-use super::game::{Kill, ReservedShips, ShipFreqChange};
+use super::flagcore::{FlagGain, FlagLost, FlagOnMap};
+use super::game::{Attach, GreenPickup, Kill, ReservedShips, ShipFreqChange};
 
 pub mod combat;
 pub mod commands;
@@ -719,6 +721,14 @@ impl Module for NpcModule {
         zone.on::<PlayerAction>(me, Scope::Global, on_player);
         zone.on::<Kill>(me, Scope::Global, on_kill);
         zone.on::<ShipFreqChange>(me, Scope::Global, on_ship_change);
+        zone.on::<BallPickup>(me, Scope::Global, quest::on_ball_pickup);
+        zone.on::<BallFire>(me, Scope::Global, quest::on_ball_fire);
+        zone.on::<Goal>(me, Scope::Global, quest::on_goal);
+        zone.on::<FlagGain>(me, Scope::Global, quest::on_flag_gain);
+        zone.on::<FlagLost>(me, Scope::Global, quest::on_flag_lost);
+        zone.on::<FlagOnMap>(me, Scope::Global, quest::on_flag_on_map);
+        zone.on::<GreenPickup>(me, Scope::Global, quest::on_green);
+        zone.on::<Attach>(me, Scope::Global, quest::on_attach);
         zone.set_timer(me, 1, 1, |z| {
             tick(z);
             true
