@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use oss_npc::engine::KillMode;
 use oss_npc::quest::Trigger;
@@ -31,6 +32,8 @@ use oss_server::player::{ClientKind, PlayerId};
 use oss_server::runtime::ServerBuilder;
 use oss_server::time::Ticks;
 use oss_server::zone::Zone;
+use tracing_subscriber::layer::{Context, Layer};
+use tracing_subscriber::prelude::*;
 
 const HUD_PACK: &str = "example.quest-hud";
 
@@ -321,6 +324,17 @@ text = "The barge must reach the pier."
 goals = [ { id = "in", on = "npc_arrive", npc = "barge", at = "@dock", text = "Barge in" } ]
 "#;
 
+/// An `lvz` action whose object id is not a number: the pack check refuses
+/// it (npc 0.14.0).
+const BAD_LVZ: &str = r#"format = 1
+id = "bad_lvz"
+name = "Bad LVZ"
+start = { on = "signal", name = "bad" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "lvz", show = "not-a-number" } ]
+"#;
+
 const BUOY: &str = r#"format = 1
 id = "buoy"
 name = "Buoy"
@@ -476,10 +490,12 @@ fn zone(npc: &str) -> TempDir {
         Spawn1 = buoy 8300 8300\nSpawn2 = spar 8600 8300\nSpawn3 = spar 8650 8300\n";
     let yard = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/yard.npcs\n\
         Spawn1 = hulk 8300 8700\nSpawn2 = hulk 8400 8700\n";
+    let broken = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/broken.npcs\n";
     let h = "packs/harbour.npcs/server";
     let l = "packs/lighthouse.npcs/server";
     let s = "packs/shoal.npcs/server";
     let y = "packs/yard.npcs/server";
+    let b = "packs/broken.npcs/server";
     let files: Vec<(String, Vec<u8>)> = vec![
         ("conf/global.conf".into(), global.into_bytes()),
         (
@@ -505,6 +521,7 @@ fn zone(npc: &str) -> TempDir {
         ("arenas/lighthouse/arena.conf".into(), lighthouse.into()),
         ("arenas/shoal/arena.conf".into(), shoal.into()),
         ("arenas/yard/arena.conf".into(), yard.into()),
+        ("arenas/broken/arena.conf".into(), broken.into()),
         (format!("{h}/npcs/skiff.npc.toml"), SKIFF.into()),
         (format!("{h}/npcs/warden.npc.toml"), WARDEN.into()),
         (format!("{h}/npcs/bosun.npc.toml"), BOSUN.into()),
@@ -533,6 +550,7 @@ fn zone(npc: &str) -> TempDir {
         (format!("{y}/npcs/hulk.npc.toml"), HULK.into()),
         (format!("{y}/quests/salvage.quest.toml"), SALVAGE.into()),
         (format!("{y}/quests/gauge.quest.toml"), GAUGE.into()),
+        (format!("{b}/quests/bad_lvz.quest.toml"), BAD_LVZ.into()),
     ];
     for (path, data) in files {
         let p = owned.0.join(path);
@@ -626,8 +644,8 @@ impl H {
         self.lo.collect(&mut self.zone);
     }
 
-    /// Logs in (with the HUD pack when `window`) and enters `arena`.
-    fn join(&mut self, name: &str, window: bool, arena: &str) -> PlayerId {
+    /// Logs in as `name`, with the HUD pack when `window`.
+    fn login(&mut self, name: &str, window: bool) -> PlayerId {
         let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
         let mut buf = Vec::new();
         Login {
@@ -667,6 +685,12 @@ impl H {
             self.send(p, &f.encode(Via::DATAGRAM).expect("encode"));
             self.tick(2);
         }
+        p
+    }
+
+    /// Logs in (with the HUD pack when `window`) and enters `arena`.
+    fn join(&mut self, name: &str, window: bool, arena: &str) -> PlayerId {
+        let p = self.login(name, window);
         self.go(p, arena);
         p
     }
@@ -688,6 +712,24 @@ impl H {
         let a = self.arena_of(p);
         assert!(npc::has_world(&self.zone, a), "{arena} has a world");
         self.at(p, NEAR);
+    }
+
+    /// Sends `p` to `arena` and returns its id, without requiring a world:
+    /// an arena whose pack the pack check refuses has none.
+    fn go_refused(&mut self, p: PlayerId, arena: &str) -> ArenaId {
+        let mut buf = Vec::new();
+        GoArena {
+            ship: 0,
+            x_res: 1024,
+            y_res: 768,
+            arena_type: -3,
+            arena: FixedStr::new(arena.as_bytes()),
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(20);
+        self.arena_of(p)
     }
 
     /// `p` reports a position.
@@ -1815,4 +1857,51 @@ fn an_engine_found_where_the_engines_are_put_back_is_dropped_with_its_players_st
     h.tick(2);
     let failed = BTreeMap::from([("skiffs".to_owned(), "failed".to_owned())]);
     assert_eq!(quest::states(&h.zone, p), failed);
+}
+
+/// Collects the `npc` warnings logged while a zone is built or stepped.
+struct NpcWarn(Arc<Mutex<Vec<String>>>);
+
+struct WarnMessage(String);
+
+impl tracing::field::Visit for WarnMessage {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0 = format!("{value:?}");
+        }
+    }
+}
+
+impl<S: tracing::Subscriber> Layer<S> for NpcWarn {
+    fn on_event(&self, ev: &tracing::Event<'_>, _: Context<'_, S>) {
+        if ev.metadata().target() != "npc" || *ev.metadata().level() != tracing::Level::WARN {
+            return;
+        }
+        let mut m = WarnMessage(String::new());
+        ev.record(&mut m);
+        if let Ok(mut lines) = self.0.lock() {
+            lines.push(m.0);
+        }
+    }
+}
+
+#[test]
+fn a_pack_with_an_lvz_action_whose_id_is_not_a_number_is_refused_at_load() {
+    let mut h = H::new();
+    let p = h.login("brick-layer", false);
+    // the pack check refuses the arena at load: it runs, but has no world
+    // and no quest engine
+    let a = h.go_refused(p, "broken");
+    assert!(!npc::has_world(&h.zone, a), "no world built");
+    assert!(quest::status(&h.zone, a).is_none(), "no quest engine");
+    // the quest host's own pack check refuses it too, with a warning
+    let sink = Arc::new(Mutex::new(Vec::new()));
+    let sub = tracing_subscriber::registry().with(NpcWarn(Arc::clone(&sink)));
+    tracing::subscriber::with_default(sub, || quest::build(&mut h.zone, a));
+    let warnings = sink.lock().map(|g| g.clone()).unwrap_or_default();
+    assert!(
+        warnings.iter().any(|w| w.contains("not-a-number")),
+        "a warning by the pack check: {warnings:?}"
+    );
+    assert!(quest::status(&h.zone, a).is_none(), "still no quest engine");
 }
