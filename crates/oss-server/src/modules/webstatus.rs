@@ -28,9 +28,12 @@
 //! - `GET /chat/ws` (only with `[WebStatus] ChatBridge = 1`): a WebSocket that
 //!   carries the zone's own chat protocol (see [`chatnet`](super::chatnet)),
 //!   one line per text message, to the zone's chat port and back. The page
-//!   logs in with `LOGIN:1;<client>:<name>:<password>`, enters with
-//!   `GO:<arena>` and talks with `SEND:PUB:<text>`; the zone's login check,
-//!   flood control and bans apply as to any chat client. The browser's
+//!   logs in with `LOGIN:1;<client>:<name>:<password>` (or, for a page that
+//!   has a site account instead of the zone password, with a single-use chat
+//!   token the site issues for a bound name, in place of the password — see
+//!   [`ChatTokenError`]); it enters with `GO:<arena>` and talks with
+//!   `SEND:PUB:<text>`. The zone's login check, flood control and bans apply
+//!   as to any chat client. The browser's
 //!   address (the last `X-Forwarded-For` entry, which the web server in
 //!   front sets) is what the zone sees, before the login, so IP bans hold.
 //!   The request's `Origin` must be one of `[WebStatus] Origins`, or, with
@@ -63,7 +66,7 @@
 //! - `[WebStatus] ChatLoginSeconds`: how long a socket may stay open without
 //!   logging in (default 10, 1 to 120).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -78,6 +81,8 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
 use crate::module::{Module, ModuleError};
+use crate::modules::core::{Auth, AuthData, LoginRequest, auth_code, auth_done};
+use crate::player::PlayerId;
 use crate::registry::{Owner, Scope};
 use crate::runtime::ZoneHandle;
 use crate::zone::Zone;
@@ -249,6 +254,7 @@ impl Module for WebStatusModule {
             .get_int("WebStatus", "ChatLines", DEFAULT_CHAT_LINES as i32)
             .clamp(0, MAX_CHAT_LINES as i32) as usize;
         zone.res.insert(WebChatLog::new(keep));
+        zone.res.insert(ChatTokens::default());
         zone.on::<crate::modules::chat::ChatMessage>(me, Scope::Global, |z, ev| {
             use oss_proto::common::chat_type;
             if !matches!(ev.kind, chat_type::PUBLIC | chat_type::PUBLIC_MACRO) {
@@ -279,8 +285,275 @@ impl Module for WebStatusModule {
         Ok(())
     }
 
+    fn post_load(&self, zone: &mut Zone, me: Owner) {
+        // Layer the token login in front of whichever authenticator is loaded,
+        // as the bots module does: a login whose password is a live challenge
+        // is the bridge's token login; everything else is passed on.
+        let inner = zone.iface::<dyn Auth>();
+        let wrapper: Arc<dyn Auth> = Arc::new(TokenAuth { inner });
+        zone.reg.provide::<dyn Auth>(me, Scope::Global, wrapper);
+    }
+
     fn unload(&self, zone: &mut Zone, _me: Owner) {
         zone.res.remove::<WebChatLog>();
+        zone.res.remove::<ChatTokens>();
+    }
+}
+
+// ---- site chat tokens (a page login without the zone password) ----------------
+
+/// The version tag a chat token starts with (`zt1`), so the bridge can tell a
+/// token login from a password login.
+pub const CHAT_TOKEN_TAG: &str = "zt1";
+
+/// The tag a one-time login challenge starts with (`ztc`). The bridge sends
+/// these to the zone's chat port; a client never does.
+const CHALLENGE_TAG: &str = "ztc";
+
+/// How long a token login's one-time challenge stays valid, in seconds.
+const CHALLENGE_SECS: u64 = 60;
+
+/// Why a chat token was refused (the text `/chat/ws` sends after `LOGINBAD:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatTokenError {
+    /// Not a token of this form, or its MAC does not check.
+    Malformed,
+    /// The token's expiry has passed.
+    Expired,
+    /// The token's binding is not bound to the login's name in this zone.
+    NotBound,
+    /// The token was already used.
+    Replayed,
+}
+
+impl ChatTokenError {
+    /// What the page is shown after `LOGINBAD:`.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Malformed => "bad chat token",
+            Self::Expired => "chat token expired",
+            Self::NotBound => "chat token is not for this name",
+            Self::Replayed => "chat token already used",
+        }
+    }
+}
+
+/// Splits a chat token (`zt1.<binding>.<expiry>.<nonce>.<mac>`) into its four
+/// fields, or `None` when it is not of this form.
+pub fn split_chat_token(token: &str) -> Option<(&str, &str, &str, &str)> {
+    let rest = token.strip_prefix(CHAT_TOKEN_TAG)?.strip_prefix('.')?;
+    let mut parts = rest.split('.');
+    let binding = parts.next()?;
+    let expiry = parts.next()?;
+    let nonce = parts.next()?;
+    let mac = parts.next()?;
+    parts
+        .next()
+        .is_none()
+        .then_some((binding, expiry, nonce, mac))
+}
+
+/// The token's proof: HMAC-SHA256 keyed with the zone secret over the token's
+/// fields (`zone-link/1 chat token\n<binding>\n<name>\n<expiry>\n<nonce>`).
+/// The site shares the secret, so only it can make one; the zone checks it.
+fn chat_token_mac(secret: &[u8], binding: &str, name: &str, expiry: &str, nonce: &str) -> [u8; 32] {
+    use hmac::Mac;
+    let mut mac = <hmac::Hmac<sha2::Sha256> as Mac>::new_from_slice(secret)
+        .expect("HMAC takes a key of any length");
+    mac.update(b"zone-link/1 chat token\n");
+    mac.update(binding.as_bytes());
+    mac.update(b"\n");
+    mac.update(name.as_bytes());
+    mac.update(b"\n");
+    mac.update(expiry.as_bytes());
+    mac.update(b"\n");
+    mac.update(nonce.as_bytes());
+    mac.finalize().into_bytes().into()
+}
+
+/// Builds the chat token the site puts in the password field of a `LOGIN`
+/// line, for a player `name` bound as `binding`. `nonce` must be fresh random
+/// bytes: the token is single-use.
+pub fn make_chat_token(
+    secret: &[u8],
+    binding: &str,
+    name: &str,
+    expiry: u64,
+    nonce: &[u8; 8],
+) -> String {
+    let nonce = super::zonelink::proto::hex(nonce);
+    let mac = super::zonelink::proto::hex(&chat_token_mac(
+        secret,
+        binding,
+        name,
+        &expiry.to_string(),
+        &nonce,
+    ));
+    format!("{CHAT_TOKEN_TAG}.{binding}.{expiry}.{nonce}.{mac}")
+}
+
+/// Checks a chat token the way the zone does: the form, the expiry, that
+/// `binding` names `name` in `bindings`, and that `nonce` was not used before.
+/// A good token's nonce is recorded in `used` (single-use); `now` is seconds
+/// since 1970.
+pub fn verify_chat_token(
+    secret: &[u8],
+    bindings: &BTreeMap<String, String>,
+    name: &str,
+    token: &str,
+    now: u64,
+    used: &mut HashMap<String, u64>,
+) -> Result<(), ChatTokenError> {
+    used.retain(|_, e| *e > now);
+    let Some((binding, expiry, nonce, mac)) = split_chat_token(token) else {
+        return Err(ChatTokenError::Malformed);
+    };
+    if !super::zonelink::proto::is_identifier(binding) {
+        return Err(ChatTokenError::Malformed);
+    }
+    let expiry_secs: u64 = expiry.parse().map_err(|_| ChatTokenError::Malformed)?;
+    if expiry_secs <= now {
+        return Err(ChatTokenError::Expired);
+    }
+    if !is_lower_hex(nonce, 16) {
+        return Err(ChatTokenError::Malformed);
+    }
+    let mac = super::zonelink::proto::unhex32(mac).ok_or(ChatTokenError::Malformed)?;
+    match bindings.get(binding) {
+        Some(n) if n.eq_ignore_ascii_case(name) => {}
+        _ => return Err(ChatTokenError::NotBound),
+    }
+    if used.contains_key(nonce) {
+        return Err(ChatTokenError::Replayed);
+    }
+    let expect = chat_token_mac(secret, binding, name, expiry, nonce);
+    if !constant_eq(&expect, &mac) {
+        return Err(ChatTokenError::Malformed);
+    }
+    used.insert(nonce.to_owned(), expiry_secs);
+    Ok(())
+}
+
+fn is_lower_hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn constant_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// The zone secret and bindings a test or tool sets directly, when the
+/// zone-link is not running. In a linked zone these are read from the
+/// zone-link instead.
+#[derive(Debug, Clone)]
+pub struct TokenSeed {
+    /// The zone secret (32 bytes).
+    pub secret: [u8; 32],
+    /// Binding id → player name.
+    pub bindings: BTreeMap<String, String>,
+}
+
+/// The secret and bindings a chat token is checked against: a [`TokenSeed`]
+/// when one is set (tests, tools), else the running zone-link's.
+fn token_link(zone: &Zone) -> (Option<[u8; 32]>, BTreeMap<String, String>) {
+    if let Some(seed) = zone.res.get::<TokenSeed>() {
+        return (Some(seed.secret), seed.bindings.clone());
+    }
+    if let Some(link) = zone.res.get::<super::zonelink::ZoneLink>() {
+        let shared = link
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(st) = &shared.stored {
+            return (
+                super::zonelink::proto::unhex32(&st.secret),
+                st.bindings.clone(),
+            );
+        }
+    }
+    (None, BTreeMap::new())
+}
+
+/// A one-time challenge the bridge left for a token login.
+#[derive(Debug)]
+struct Challenge {
+    name: String,
+    expires: u64,
+}
+
+/// A token login's working state on the zone: the challenges the bridge left
+/// for logins, and the token nonces already used.
+#[derive(Debug, Default)]
+struct ChatTokens {
+    challenges: HashMap<String, Challenge>,
+    used: HashMap<String, u64>,
+}
+
+/// Verifies a chat token on the zone thread and, when it is good, reserves a
+/// one-time challenge the bridge relays as the login's password. `Ok` is the
+/// challenge; `Err` is what the page is shown after `LOGINBAD:`.
+fn reserve_challenge(zone: &mut Zone, name: &str, token: &str) -> Result<String, String> {
+    let (secret, bindings) = token_link(zone);
+    let Some(secret) = secret else {
+        return Err("this zone is not linked to the site".to_owned());
+    };
+    let now = now_secs();
+    let tokens = zone.res.get_or_default::<ChatTokens>();
+    if let Err(e) = verify_chat_token(&secret, &bindings, name, token, now, &mut tokens.used) {
+        return Err(e.reason().to_owned());
+    }
+    let mut nonce = [0u8; 8];
+    oss_net::opensec::os_entropy()(&mut nonce);
+    let challenge = format!("{CHALLENGE_TAG}.{}", super::zonelink::proto::hex(&nonce));
+    tokens.challenges.insert(
+        challenge.clone(),
+        Challenge {
+            name: name.to_owned(),
+            expires: now + CHALLENGE_SECS,
+        },
+    );
+    Ok(challenge)
+}
+
+/// Takes a one-time challenge, returning the name it logs in, or `None` when
+/// `password` is not a live challenge.
+fn take_challenge(zone: &mut Zone, password: &str) -> Option<String> {
+    let tokens = zone.res.get_mut::<ChatTokens>()?;
+    let c = tokens.challenges.remove(password)?;
+    (c.expires > now_secs()).then_some(c.name)
+}
+
+/// The zone's [`Auth`] with a token login in front: a login whose password is
+/// a live challenge (from the bridge) is completed as the name the challenge
+/// names; everything else goes to the authenticator it wraps.
+struct TokenAuth {
+    inner: Option<Arc<dyn Auth>>,
+}
+
+impl Auth for TokenAuth {
+    fn authenticate(&self, zone: &mut Zone, player: PlayerId, login: &LoginRequest) {
+        if let Some(name) = take_challenge(zone, &login.password) {
+            if !login.name.eq_ignore_ascii_case(&name) {
+                let mut ad = AuthData::ok(&name);
+                ad.code = auth_code::CUSTOM_TEXT;
+                ad.custom_text = "the chat token and the login name differ".into();
+                auth_done(zone, player, ad);
+                return;
+            }
+            tracing::info!(target: "webstatus", pid = player.0, name = %name, "chat-token login");
+            auth_done(zone, player, AuthData::ok(&name));
+            return;
+        }
+        match &self.inner {
+            Some(inner) => inner.authenticate(zone, player, login),
+            None => auth_done(zone, player, AuthData::ok(&login.name)),
+        }
     }
 }
 
@@ -613,6 +886,32 @@ async fn claim_address(handle: &ZoneHandle, local: SocketAddr, ip: IpAddr) -> bo
     false
 }
 
+/// Whether `line` is a token login (`LOGIN:<version>[;<client>]:<name>:<token>`
+/// with a chat token in place of the password) and, if so, its version/client,
+/// name and token.
+fn token_login_parts(line: &str) -> Option<(&str, &str, &str)> {
+    let rest = line.strip_prefix("LOGIN:")?;
+    let (vers, rest) = rest.split_once(':')?;
+    let (name, token) = rest.split_once(':')?;
+    split_chat_token(token).map(|_| (vers, name, token))
+}
+
+/// Verifies a chat token on the zone thread and, when it is good, reserves a
+/// one-time challenge the bridge relays as the login's password. `Ok` is the
+/// challenge; `Err` is what the page is shown after `LOGINBAD:`.
+async fn token_login(handle: &ZoneHandle, name: &str, token: &str) -> Result<String, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let name = name.to_owned();
+    let token = token.to_owned();
+    if !handle.run(move |z| {
+        let _ = tx.send(reserve_challenge(z, &name, &token));
+    }) {
+        return Err("the zone is not running".to_owned());
+    }
+    rx.await
+        .unwrap_or_else(|_| Err("the zone is not running".to_owned()))
+}
+
 async fn run_bridge(
     mut socket: WebSocket,
     chat: SocketAddr,
@@ -677,10 +976,38 @@ async fn run_bridge(
                     if t.contains(['\r', '\n']) || t.len() > crate::modules::chatnet::MAX_LINE {
                         break;
                     }
-                    let mut out = crate::config::to_latin1(t);
-                    out.push(b'\n');
-                    if wr.write_all(&out).await.is_err() {
-                        break;
+                    if let Some((vers, name, token)) = token_login_parts(t) {
+                        let (vers, name, token) = (vers.to_owned(), name.to_owned(), token.to_owned());
+                        match token_login(&handle, &name, &token).await {
+                            Ok(challenge) => {
+                                let mut out = crate::config::to_latin1(&format!(
+                                    "LOGIN:{vers}:{name}:{challenge}"
+                                ));
+                                out.push(b'\n');
+                                if wr.write_all(&out).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(reason) => {
+                                if socket
+                                    .send(Message::Text(format!("LOGINBAD:{reason}").into()))
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                                refused += 1;
+                                if refused >= MAX_BAD_LOGINS {
+                                    break;
+                                }
+                            }
+                        }
+                    } else {
+                        let mut out = crate::config::to_latin1(t);
+                        out.push(b'\n');
+                        if wr.write_all(&out).await.is_err() {
+                            break;
+                        }
                     }
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
@@ -826,5 +1153,129 @@ mod tests {
         assert_eq!(arena_param(None), "0");
         assert_eq!(arena_param(Some(" ".into())), "0");
         assert_eq!(arena_param(Some("duel".into())), "duel");
+    }
+
+    #[test]
+    fn chat_tokens_verify_and_refuse() {
+        let secret: Vec<u8> = (0..32).collect();
+        let bindings: BTreeMap<String, String> = [
+            ("b1".to_owned(), "Pilot One".to_owned()),
+            ("b2".to_owned(), "Pilot Two".to_owned()),
+        ]
+        .into();
+        let nonce: [u8; 8] = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77];
+        let token = make_chat_token(&secret, "b1", "Pilot One", 2_000_000_000, &nonce);
+        // test vector: HMAC-SHA256 of the token's fields, keyed with 0..32
+        assert_eq!(
+            token,
+            "zt1.b1.2000000000.0011223344556677.\
+             7c4ee083cc99620caf9fbc8436863c293b000a2ea53f0b60ca8c4b7f5e189947"
+        );
+        let mut used = HashMap::new();
+        assert_eq!(
+            verify_chat_token(
+                &secret,
+                &bindings,
+                "Pilot One",
+                &token,
+                1_999_999_999,
+                &mut used
+            ),
+            Ok(())
+        );
+        // single use: the same token is refused a second time
+        assert_eq!(
+            verify_chat_token(
+                &secret,
+                &bindings,
+                "Pilot One",
+                &token,
+                1_999_999_999,
+                &mut used
+            ),
+            Err(ChatTokenError::Replayed)
+        );
+        // past its expiry
+        let stale = make_chat_token(&secret, "b1", "Pilot One", 1_999_999_999, &nonce);
+        assert_eq!(
+            verify_chat_token(
+                &secret,
+                &bindings,
+                "Pilot One",
+                &stale,
+                2_000_000_000,
+                &mut HashMap::new()
+            ),
+            Err(ChatTokenError::Expired)
+        );
+        // names a player the binding is not bound to
+        assert_eq!(
+            verify_chat_token(
+                &secret,
+                &bindings,
+                "Pilot Two",
+                &token,
+                1_999_999_999,
+                &mut HashMap::new()
+            ),
+            Err(ChatTokenError::NotBound)
+        );
+        // a tampered MAC, and a token of another shape, are malformed
+        let mut tampered = token.clone();
+        let end = tampered.len();
+        tampered.replace_range(end - 1.., "0");
+        assert_eq!(
+            verify_chat_token(
+                &secret,
+                &bindings,
+                "Pilot One",
+                &tampered,
+                1_999_999_999,
+                &mut HashMap::new()
+            ),
+            Err(ChatTokenError::Malformed)
+        );
+        assert_eq!(
+            verify_chat_token(
+                &secret,
+                &bindings,
+                "Pilot One",
+                "not a token",
+                1_999_999_999,
+                &mut HashMap::new()
+            ),
+            Err(ChatTokenError::Malformed)
+        );
+    }
+
+    #[test]
+    fn chat_token_shape_and_detection() {
+        let token = "zt1.b1.2000000000.0011223344556677.\
+                     7c4ee083cc99620caf9fbc8436863c293b000a2ea53f0b60ca8c4b7f5e189947";
+        assert_eq!(
+            split_chat_token(token),
+            Some((
+                "b1",
+                "2000000000",
+                "0011223344556677",
+                "7c4ee083cc99620caf9fbc8436863c293b000a2ea53f0b60ca8c4b7f5e189947"
+            ))
+        );
+        assert_eq!(split_chat_token("zt1.b1.2.3"), None);
+        assert_eq!(split_chat_token("zt1x"), None);
+        assert_eq!(split_chat_token("not a token"), None);
+        // the bridge only rewrites a token login, not a password login
+        assert_eq!(
+            token_login_parts(
+                "LOGIN:1;web:Pilot One:zt1.b1.2000000000.0011223344556677.7c4ee083cc99620caf9fbc8436863c293b000a2ea53f0b60ca8c4b7f5e189947"
+            ),
+            Some((
+                "1;web",
+                "Pilot One",
+                "zt1.b1.2000000000.0011223344556677.7c4ee083cc99620caf9fbc8436863c293b000a2ea53f0b60ca8c4b7f5e189947"
+            ))
+        );
+        assert_eq!(token_login_parts("LOGIN:1;web:Pilot One:pw"), None);
+        assert_eq!(token_login_parts("SEND:PUB:hi"), None);
     }
 }

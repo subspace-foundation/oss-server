@@ -1,9 +1,10 @@
 //! `webstatus` on a running server: real sockets on loopback, chat said by
 //! chat-protocol clients, read back over HTTP.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use oss_server::config::MemSource;
 use oss_server::runtime::{RunningServer, ServerBuilder};
@@ -110,6 +111,32 @@ fn chat_addr(server: &RunningServer) -> SocketAddr {
     rx.recv_timeout(Duration::from_secs(5))
         .expect("zone")
         .expect("chat is listening")
+}
+
+/// Puts a zone secret and its bindings on the zone, so chat tokens can be
+/// checked without running the whole zone-link.
+fn seed_tokens(server: &RunningServer, secret: [u8; 32], bindings: BTreeMap<String, String>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    assert!(
+        server.handle().run(move |z| {
+            z.res
+                .insert(oss_server::modules::webstatus::TokenSeed { secret, bindings });
+            let _ = tx.send(());
+        }),
+        "the zone handle refused the seed"
+    );
+    rx.recv_timeout(Duration::from_secs(5)).expect("seed");
+}
+
+fn unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn chat_token(secret: &[u8; 32], binding: &str, name: &str, expiry: u64, nonce: u8) -> String {
+    oss_server::modules::webstatus::make_chat_token(secret, binding, name, expiry, &[nonce; 8])
 }
 
 /// Polls `path` until `ok` holds (the zone handles chat on its own thread).
@@ -524,5 +551,123 @@ fn guessing_and_idling_are_cut_short() {
         Some(429)
     );
     drop((a2, a3, b1));
+    assert!(server.stop().is_some());
+}
+
+// ---- chat tokens: a site account talks without the zone password -------------
+
+#[test]
+fn a_site_account_can_talk_with_a_chat_token() {
+    let server = start(BRIDGE, true);
+    let web = server.webstatus_addr().expect("webstatus is on");
+    let chat = chat_addr(&server);
+    let host = "zone.example.org";
+    let page = Some("https://zone.example.org");
+
+    let secret: [u8; 32] = [0x5a; 32];
+    seed_tokens(
+        &server,
+        secret,
+        [("b1".to_owned(), "carol".to_owned())].into(),
+    );
+    let now = unix_secs();
+    let good = chat_token(&secret, "b1", "carol", now + 300, 1);
+
+    // the token logs the page in as the bound name, and it can talk
+    let mut bob = Chatter::new(chat, "bob", "");
+    let mut ws = ws_open(web, page, host, Some("198.51.100.40")).expect("upgrade");
+    ws_send(&mut ws, &format!("LOGIN:1;web:carol:{good}"));
+    assert_eq!(ws_wait(&mut ws, "LOGIN"), "LOGINOK:carol");
+    ws_send(&mut ws, "GO:");
+    ws_wait(&mut ws, "INARENA:");
+    bob.wait("ENTERING:carol");
+    ws_send(&mut ws, "SEND:PUB:hello from the site");
+    bob.wait("MSG:PUB:carol:hello from the site");
+    // the zone saw the browser's address before the login, so IP bans hold
+    let (tx, rx) = std::sync::mpsc::channel();
+    server.handle().run(move |z| {
+        let p = z.players.iter().find(|p| p.name == "carol");
+        let _ = tx.send(p.and_then(|p| p.addr).map(|a| a.ip()));
+    });
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5)).expect("zone"),
+        Some(std::net::IpAddr::from([198, 51, 100, 40]))
+    );
+
+    // a password login still works for another name
+    let mut pw = ws_open(web, page, host, Some("198.51.100.41")).expect("upgrade");
+    ws_send(&mut pw, "LOGIN:1;web:dave:pw");
+    assert_eq!(ws_wait(&mut pw, "LOGIN"), "LOGINOK:dave");
+    drop(pw);
+
+    // the token is single-use: a replay is refused
+    let mut replay = ws_open(web, page, host, Some("198.51.100.42")).expect("upgrade");
+    ws_send(&mut replay, &format!("LOGIN:1;web:carol:{good}"));
+    assert_eq!(
+        ws_wait(&mut replay, "LOGIN"),
+        "LOGINBAD:chat token already used"
+    );
+    drop(replay);
+
+    // an expired token is refused
+    let mut stale = ws_open(web, page, host, Some("198.51.100.43")).expect("upgrade");
+    let expired = chat_token(&secret, "b1", "carol", now - 1, 2);
+    ws_send(&mut stale, &format!("LOGIN:1;web:carol:{expired}"));
+    assert_eq!(ws_wait(&mut stale, "LOGIN"), "LOGINBAD:chat token expired");
+    drop(stale);
+
+    // a token for carol names a player the account is not bound to when it is
+    // used to log in as someone else
+    let mut impostor = ws_open(web, page, host, Some("198.51.100.44")).expect("upgrade");
+    let for_carol = chat_token(&secret, "b1", "carol", now + 300, 3);
+    ws_send(&mut impostor, &format!("LOGIN:1;web:mallory:{for_carol}"));
+    assert_eq!(
+        ws_wait(&mut impostor, "LOGIN"),
+        "LOGINBAD:chat token is not for this name"
+    );
+    drop(impostor);
+
+    drop((ws, bob));
+    assert!(server.stop().is_some());
+}
+
+#[test]
+fn a_banned_name_is_refused_for_a_chat_token() {
+    let server = start(BRIDGE, true);
+    let web = server.webstatus_addr().expect("webstatus is on");
+    let host = "zone.example.org";
+    let page = Some("https://zone.example.org");
+
+    let secret: [u8; 32] = [0x5a; 32];
+    seed_tokens(
+        &server,
+        secret,
+        [("b1".to_owned(), "carol".to_owned())].into(),
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    assert!(server.handle().run(move |z| {
+        let _ = tx.send(oss_server::modules::bans::add(
+            z,
+            &oss_server::modules::bans::Ban {
+                id: 0,
+                name: Some("carol".into()),
+                ip: None,
+                machine_id: None,
+                key: None,
+                expires: None,
+                reason: "testing".into(),
+                by: "test".into(),
+            },
+        ));
+    }));
+    rx.recv_timeout(Duration::from_secs(5)).expect("ban");
+
+    let token = chat_token(&secret, "b1", "carol", unix_secs() + 300, 1);
+    let mut ws = ws_open(web, page, host, Some("198.51.100.50")).expect("upgrade");
+    ws_send(&mut ws, &format!("LOGIN:1;web:carol:{token}"));
+    let line = ws_wait(&mut ws, "LOGIN");
+    assert!(line.starts_with("LOGINBAD:"), "{line}");
+    assert!(line.contains("banned"), "{line}");
+    drop(ws);
     assert!(server.stop().is_some());
 }
