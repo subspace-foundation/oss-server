@@ -1,0 +1,23 @@
+format = 1
+id = "foreman"
+name = "Foreman"
+attitude = "friendly"
+[stats]
+hp = 500
+ship = 2
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+[dialogue]
+start = "s"
+[[dialogue.node]]
+id = "s"
+text = "The colony is cut off, and the Frontier mines are dark. I need a runner. What will you do?"
+options = [
+  { text = "Report for duty.", do = "start_quest", arg = "report", go = "s" },
+  { text = "Run the supply line.", do = "start_quest", arg = "supply", if = "quest:report = done", else_text = "(locked)", go = "s" },
+  { text = "Clear the route.", do = "start_quest", arg = "clear", if = "quest:supply = done", else_text = "(locked)", go = "s" },
+  { text = "Light the beacons.", do = "start_quest", arg = "beacons", if = "quest:clear = done", else_text = "(locked)", go = "s" },
+  { text = "Hold the depot.", do = "start_quest", arg = "hold", if = "quest:beacons = done", else_text = "(locked)", go = "s" },
+  { text = "Open the frontier.", do = "start_quest", arg = "open", if = "quest:hold = done", else_text = "(locked)", go = "s" },
+]

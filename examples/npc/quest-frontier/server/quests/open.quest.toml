@@ -1,0 +1,16 @@
+format = 1
+id = "open"
+name = "Open the Frontier"
+requires = "quest:hold = done"
+start = { on = "signal", name = "open" }
+[[stage]]
+id = "breach"
+text = "Break the last raider and reach the Frontier."
+on_enter = [
+  { do = "spawn", npc = "raider", at = "frontier", ref = "boss" },
+  { do = "banner", text = "The last raider holds the Frontier!" },
+]
+goals = [
+  { id = "down", on = "kill", npc = "@boss", text = "Raider broken" },
+  { id = "in", on = "enter", region = "frontier", text = "Frontier reached" },
+]

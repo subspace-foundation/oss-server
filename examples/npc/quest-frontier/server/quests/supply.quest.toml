@@ -1,0 +1,10 @@
+format = 1
+id = "supply"
+name = "The Supply Run"
+requires = "quest:report = done"
+start = { on = "signal", name = "supply" }
+[[stage]]
+id = "run"
+text = "The hauler must reach the Frontier."
+on_enter = [ { do = "spawn", npc = "hauler", at = "colony" } ]
+goals = [ { id = "in", on = "npc_arrive", npc = "hauler", at = "frontier", text = "Hauler at the Frontier" } ]

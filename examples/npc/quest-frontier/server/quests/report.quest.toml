@@ -1,0 +1,8 @@
+format = 1
+id = "report"
+name = "Report for Duty"
+start = { on = "signal", name = "report" }
+[[stage]]
+id = "reach"
+text = "Reach Beacon One."
+goals = [ { id = "one", on = "enter", region = "beacon_1", text = "At Beacon One" } ]

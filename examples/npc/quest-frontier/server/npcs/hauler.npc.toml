@@ -1,0 +1,12 @@
+format = 1
+id = "hauler"
+name = "Hauler"
+attitude = "neutral"
+flight = "drone"
+[stats]
+hp = 200
+ship = 4
+speed = 1000
+[behaviour]
+initial = "p"
+states = [ { id = "p", kind = "patrol", path = "route", loop = "pingpong" } ]

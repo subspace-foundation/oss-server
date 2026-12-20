@@ -1,0 +1,10 @@
+format = 1
+id = "raider"
+name = "Raider"
+attitude = "hostile"
+[stats]
+hp = 100
+ship = 3
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
