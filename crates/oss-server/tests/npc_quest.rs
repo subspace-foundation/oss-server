@@ -29,6 +29,7 @@ use oss_server::modules::core as core_mod;
 use oss_server::modules::flagcore::{Cleanup, FlagGain, FlagLost, FlagOnMap, GainHow};
 use oss_server::modules::game::{Attach, GreenPickup};
 use oss_server::modules::npc::quest;
+use oss_server::modules::watchdamage;
 use oss_server::modules::{npc, pack_archive, persist};
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId};
@@ -504,6 +505,19 @@ text = "Attach to a host."
 goals = [ { id = "mounted", on = "attach", text = "Attached" } ]
 "#;
 
+/// Done only untouched: a reported hit fails it.
+const UNTOUCHED: &str = r#"format = 1
+id = "untouched"
+name = "Untouched"
+repeat = "always"
+start = { on = "signal", name = "untouched" }
+[[stage]]
+id = "run"
+text = "Don't get hit."
+rules = [ { on = "hit_taken", do = [ { do = "fail", text = "You were hit." } ] } ]
+goals = [ { id = "ok", on = "elapsed", seconds = 3600 } ]
+"#;
+
 const SHOAL_PLACES: &str = r#"[rect]
 shallows = { x = 8000, y = 8000, w = 100, h = 100 }
 "#;
@@ -625,6 +639,7 @@ fn zone(npc: &str) -> TempDir {
             format!("{h}/quests/attachquest.quest.toml"),
             ATTACH_QUEST.into(),
         ),
+        (format!("{h}/quests/untouched.quest.toml"), UNTOUCHED.into()),
         (format!("{l}/npcs/keeper.npc.toml"), KEEPER.into()),
         (format!("{l}/npcs/barge.npc.toml"), BARGE.into()),
         (format!("{l}/places.toml"), LIGHTHOUSE_PLACES.into()),
@@ -2266,4 +2281,64 @@ fn an_arena_with_no_running_quest_is_fed_none_of_the_ball_flag_prize_or_attach_e
     });
     h.tick(20);
     assert_eq!(h.status(p).fed, idle.fed, "nothing fed while idle");
+}
+
+#[test]
+fn a_no_hit_quest_fails_when_the_client_reports_damage() {
+    let mut h = H::new();
+    let p = h.join("spotter", false, "harbour");
+    let a = h.arena_of(p);
+    assert_eq!(
+        watchdamage::module_watch_count(&h.zone, p),
+        0,
+        "idle: not watched"
+    );
+    h.start(a, p, "untouched");
+    assert_eq!(h.status(p).running, 1);
+    assert_eq!(
+        watchdamage::module_watch_count(&h.zone, p),
+        1,
+        "watched while it runs"
+    );
+    // the client's own report: the no-hit quest fails
+    h.zone.fire(&watchdamage::PlayerDamage {
+        arena: a,
+        player: p,
+        time: 0,
+        entries: Vec::new(),
+    });
+    h.tick(5);
+    let said = h.chats(p);
+    assert!(has(&said, "Untouched: failed. You were hit."), "{said:?}");
+    assert_eq!(h.status(p).running, 0);
+    assert_eq!(
+        watchdamage::module_watch_count(&h.zone, p),
+        0,
+        "off once it fails"
+    );
+}
+
+#[test]
+fn damage_watching_turns_off_when_the_player_leaves() {
+    let mut h = H::new();
+    let p = h.join("lookout", false, "harbour");
+    let a = h.arena_of(p);
+    assert_eq!(
+        watchdamage::module_watch_count(&h.zone, p),
+        0,
+        "idle: not watched"
+    );
+    h.start(a, p, "untouched");
+    assert_eq!(h.status(p).running, 1);
+    assert_eq!(
+        watchdamage::module_watch_count(&h.zone, p),
+        1,
+        "watched while it runs"
+    );
+    h.go(p, "harbour2");
+    assert_eq!(
+        watchdamage::module_watch_count(&h.zone, p),
+        0,
+        "off once they leave"
+    );
 }
