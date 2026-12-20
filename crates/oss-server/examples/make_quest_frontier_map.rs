@@ -8,12 +8,13 @@
 //!
 //! An invented map for the Frontier quest line (`examples/npc/quest-frontier`):
 //! a walled field in the middle of the grid, with a supply route running west
-//! to east from the Colony to the Frontier. The route passes three beacons and
-//! a depot that sits just north of it, all named eLVL regions the quests read.
-//! Two short "gate" walls flank the route at the third beacon, the bricks the
-//! raiders threw across the road. It has no tileset (clients draw their
-//! default tiles). The output is deterministic, so re-running this produces the
-//! committed file byte for byte.
+//! to east from the Colony to the Frontier. The route passes three beacons,
+//! each a named eLVL region with a visible post at its centre, and a depot
+//! that sits just north of the route, drawn as a small building, all named
+//! eLVL regions the quests read. Two short "gate" walls flank the route at
+//! the third beacon, the bricks the raiders threw across the road. It has no
+//! tileset (clients draw their default tiles). The output is deterministic, so
+//! re-running this produces the same file byte for byte.
 
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
@@ -45,8 +46,8 @@ pub const AREAS: &[Area] = &[
     Area("beacon_3", 544..=558, 500..=524),
     // the mining colony at the far edge of the map
     Area("frontier", 582..=598, 500..=524),
-    // the supply depot, just north of the route
-    Area("depot", 468..=558, 446..=460),
+    // the supply depot, just north of Beacon Two
+    Area("depot", 500..=528, 444..=458),
 ];
 
 /// 2×2 cover blocks off the route, at their top-left tiles.
@@ -57,6 +58,14 @@ const COVER: &[(u16, u16)] = &[(424, 444), (452, 452), (470, 472), (600, 548), (
 const GATE_X: u16 = 543;
 const GATE_NORTH: RangeInclusive<u16> = 484..=496;
 const GATE_SOUTH: RangeInclusive<u16> = 528..=540;
+
+/// The beacon posts: a short post at each beacon's centre, standing on the
+/// route's north edge (tile `x`, top `y`), so the player can see the beacons.
+const BEACON_POSTS: &[(u16, u16)] = &[(475, 500), (513, 500), (551, 500)];
+/// How tall each beacon post is, in tiles.
+const POST_H: u16 = 4;
+/// The depot building, a small block at the depot's centre (top-left tile).
+const DEPOT: (u16, u16) = (512, 450);
 
 /// The pixel centre of area `name`, as the quest host resolves a place.
 pub fn centre(name: &str) -> (i16, i16) {
@@ -87,6 +96,27 @@ pub fn level() -> Level {
     }
     for y in GATE_NORTH.chain(GATE_SOUTH) {
         wall(GATE_X, y);
+    }
+    for &(x, y) in BEACON_POSTS {
+        for dy in 0..POST_H {
+            wall(x, y + dy);
+        }
+    }
+    for (dx, dy) in [
+        (0, 0),
+        (1, 0),
+        (2, 0),
+        (3, 0),
+        (0, 1),
+        (1, 1),
+        (2, 1),
+        (3, 1),
+        (0, 2),
+        (1, 2),
+        (2, 2),
+        (3, 2),
+    ] {
+        wall(DEPOT.0 + dx, DEPOT.1 + dy);
     }
 
     let square = |name: String, x: RangeInclusive<u16>, y: RangeInclusive<u16>| {

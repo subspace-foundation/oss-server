@@ -14,3 +14,11 @@ goals = [
   { id = "down", on = "kill", npc = "@boss", text = "Raider broken" },
   { id = "in", on = "enter", region = "frontier", text = "Frontier reached" },
 ]
+next = "restore"
+[[stage]]
+id = "restore"
+text = "The supply line is open."
+on_enter = [
+  { do = "message", text = "The supply line is open. The Frontier's mines light up again. Well done, runner." },
+  { do = "complete" },
+]

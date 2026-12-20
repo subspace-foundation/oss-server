@@ -5,7 +5,7 @@ requires = "quest:clear = done"
 start = { on = "signal", name = "beacons" }
 [[stage]]
 id = "light"
-text = "Light Beacon Two and Beacon Three."
+text = "Fly through Beacon Two and Beacon Three."
 goals = [
   { id = "two", on = "enter", region = "beacon_2", text = "Beacon Two lit" },
   { id = "three", on = "enter", region = "beacon_3", text = "Beacon Three lit" },

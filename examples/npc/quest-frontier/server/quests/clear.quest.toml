@@ -5,5 +5,5 @@ requires = "quest:supply = done"
 start = { on = "signal", name = "clear" }
 [[stage]]
 id = "hunt"
-text = "Clear two raiders off the route."
+text = "Sink two raiders on the road."
 goals = [ { id = "kills", on = "kill", npc = "raider", count = 2, text = "Raiders cleared" } ]

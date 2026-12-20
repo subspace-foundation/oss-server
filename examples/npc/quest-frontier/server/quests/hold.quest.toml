@@ -5,6 +5,6 @@ requires = "quest:beacons = done"
 start = { on = "signal", name = "hold" }
 [[stage]]
 id = "hold"
-text = "Hold the depot without getting hit."
+text = "Hold the depot for three seconds without being hit."
 rules = [ { on = "hit_taken", do = [ { do = "fail", text = "You were hit." } ] } ]
 goals = [ { id = "held", on = "hold", region = "depot", seconds = 3, text = "Depot held" } ]

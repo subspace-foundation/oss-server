@@ -580,6 +580,13 @@ fn a_player_completes_every_quest_in_order_and_each_is_refused_before() {
     h.tick(5);
     let said = h.chats(p);
     assert!(has(&said, "Open the Frontier: complete."), "{said:?}");
+    assert!(
+        has(
+            &said,
+            "The supply line is open. The Frontier's mines light up again. Well done, runner."
+        ),
+        "{said:?}"
+    );
     assert_eq!(h.status(p).running, 0);
 
     // The line is stored as done, under the player's name.

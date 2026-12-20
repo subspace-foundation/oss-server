@@ -16,14 +16,18 @@ east, joined by a single supply route that runs through three beacons and
 past a depot. Raiders have cut the line and bricked up the gates. You are the
 runner the Foreman sends to open it again, one task at a time.
 
+Every place a quest names is drawn on the map: each beacon is a post beside
+the road and the depot is a small building, so they are easy to find as you
+fly.
+
 | # | Quest | What you do | What it teaches |
 |---|-------|-------------|-----------------|
-| 1 | Report for Duty | Talk to the Foreman, then reach **Beacon One** | Starting a quest from dialogue; reading its goal; flying to a named place |
-| 2 | The Supply Run | A hauler drone sets off from the Colony; see it reach the **Frontier** | Watching an NPC travel, and `npc_arrive` |
+| 1 | Report for Duty | Talk to the Foreman, then fly east to **Beacon One** | Starting a quest from dialogue; reading its goal; flying to a named place |
+| 2 | The Supply Run | A hauler drone sets off from the Colony; follow it to the **Frontier** | Watching an NPC travel, and `npc_arrive` |
 | 3 | Clear the Route | Sink two raiders on the road | Combat, and a `kill` goal with a count |
-| 4 | Light the Beacons | Reach **Beacon Two** and **Beacon Three** | A quest with two goals at once |
+| 4 | Light the Beacons | Fly through **Beacon Two** and **Beacon Three** | A quest with two goals at once |
 | 5 | Hold the Depot | Hold the **depot** for three seconds without being hit | Staying in a place, and the no-hit rule |
-| 6 | Open the Frontier | Break the last raider and enter the **Frontier** | A quest-spawned foe, and the finale |
+| 6 | Open the Frontier | Break the last raider and enter the **Frontier** | A quest-spawned foe, a closing stage, and the ending |
 
 Every place a quest names — the Colony, the three Beacons, the depot and the
 Frontier — is a labelled region on the map. The hauler's route is a path in
