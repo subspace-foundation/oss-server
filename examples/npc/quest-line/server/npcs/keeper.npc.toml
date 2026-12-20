@@ -26,6 +26,6 @@ options = [
   { text = "Fetch the oil.", if = "quest:the_dark_beacon = done", else_text = "(locked)", do = "start_quest", arg = "oil_for_the_flame", go = "s" },
   { text = "Take the colour down.", if = "quest:oil_for_the_flame = done", else_text = "(locked)", do = "start_quest", arg = "the_colour_mounted", go = "s" },
   { text = "Mark the channel.", if = "quest:the_colour_mounted = done", else_text = "(locked)", do = "start_quest", arg = "the_channel_marked", go = "s" },
-  { text = "Raise a prize.", if = "quest:the_channel_marked = done", else_text = "(locked)", do = "start_quest", arg = "a_prize_from_the_deep", go = "s" },
+  { text = "Take the deep's prize.", if = "quest:the_channel_marked = done", else_text = "(locked)", do = "start_quest", arg = "a_prize_from_the_deep", go = "s" },
   { text = "Run the wreckers off.", if = "quest:a_prize_from_the_deep = done", else_text = "(locked)", do = "start_quest", arg = "wreckers_at_the_bar", go = "s" },
 ]

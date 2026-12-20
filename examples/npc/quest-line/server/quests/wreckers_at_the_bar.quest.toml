@@ -1,6 +1,7 @@
 # 6 of 6 — Wreckers at the Bar. The last quest of the line: its stage spawns
 # the foe itself and then asks for that foe's kill, matched by `ref` rather
-# than by pack id.
+# than by pack id. The rule is the line's closing beat: as the foe goes down,
+# the cove's lamp is whole again.
 format = 1
 id = "wreckers_at_the_bar"
 name = "Wreckers at the Bar"
@@ -13,6 +14,15 @@ text = "Run the wreckers off the bar."
 on_enter = [
   { do = "spawn", npc = "wrecker", ref = "raider", at = "the_bar" },
   { do = "message", text = "Wreckers are at the bar." },
+]
+rules = [
+  {
+    on = "kill",
+    npc = "@raider",
+    do = [
+      { do = "message", text = "The wrecker at the bar goes down. Harrow Cove's lamp burns again." },
+    ],
+  },
 ]
 goals = [
   { id = "cleared", on = "kill", npc = "@raider", text = "Wrecker downed" },

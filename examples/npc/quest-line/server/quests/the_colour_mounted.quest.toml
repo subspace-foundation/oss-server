@@ -8,7 +8,7 @@ start = { on = "signal", name = "the_colour_mounted" }
 
 [[stage]]
 id = "mount"
-text = "Take the cove's colour down from the mast."
+text = "Take the cove's colour down."
 goals = [
   { id = "taken", on = "flag_pickup", text = "Colour taken" },
 ]

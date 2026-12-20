@@ -24,17 +24,24 @@ twice over, and a player who tries ahead sees the option locked and, when a
 start is dealt from elsewhere, is told the requirements are not met.
 
 1. **The Dark Beacon** — go down to the lamp room and see what is wrong.
-   Its goal is an `enter` of the map's `lamp_room` region.
-2. **Oil for the Flame** — take up an oil drum from the store: a
-   `ball_carry`.
-3. **The Colour Mounted** — take the cove's colour down from the mast: a
-   `flag_pickup`.
+   Teaches the basics: fly to a named place on the map. Its goal is an
+   `enter` of the map's `lamp_room` region.
+2. **Oil for the Flame** — take up an oil drum from the storehouse: a
+   `ball_carry`. Teaches balls: the cove's oil drums are carried like any
+   other ball.
+3. **The Colour Mounted** — take the cove's colour down: a `flag_pickup`.
+   Teaches flags: the colour is taken up and carried.
 4. **The Channel Marked** — plant the colour on the shoal that bars the
-   channel: a `flag_drop` at the `channel_shoal` region.
-5. **A Prize from the Deep** — raise the colour that came up from the deep:
-   a `prize` of kind `thor`.
+   channel: a `flag_drop` at the `channel_shoal` region. Teaches putting a
+   flag down at a named place.
+5. **A Prize from the Deep** — take up the prize the deep has thrown up: a
+   `prize` of kind `thor`. Teaches prizes: Thor is prize 24 by the
+   checker's naming.
 6. **Wreckers at the Bar** — the quest spawns its own foe at `the_bar` and
    asks for that foe's kill, matched by `ref` rather than by pack id.
+   Teaches quest-spawned foes. Its rule speaks the line's closing as the
+   foe falls: *"The wrecker at the bar goes down. Harrow Cove's lamp burns
+   again."*
 
 Each is started by a `signal` named after itself, so a module, a script or a
 staff command can start any of them without going through the Keeper.
@@ -77,16 +84,66 @@ Spawn1 = keeper 6400 8192
 
 Coordinates are pixels: 6400, 8192 is tile 400, 512, inside the cove's
 `dock`, and within the Keeper's talk range of where players come alongside.
-The pack declares no settings, so the arena needs nothing beyond `Packs`.
+
+The first and last quests need nothing beyond those lines. The rest ask the
+arena for things the pack cannot supply itself:
+
+**Quest 2, the oil drum, is a ball.** The `balls` module must have one on
+the map, and the place to fetch it from is the `storehouse` (tiles
+430-450 x 530-550):
+
+```ini
+[Soccer]
+BallCount = 1
+SpawnX = 440
+SpawnY = 540
+SpawnRadius = 10
+```
+
+`SpawnX`, `SpawnY` and `SpawnRadius` are tiles. The drum spawns when the
+arena starts and comes back after a goal or a drop (`GoalDelay` 0 is at
+once). The goal takes any ball, so that ball is the oil drum.
+
+**Quests 3 and 4 need a flag**, and only a flag game spawns one. Attach the
+warzone modules and give the arena a `[Flag]` section as
+`zone/arenas/ctf/arena.conf` has, with the spawn moved into the cove:
+
+```ini
+[Modules]
+AttachModules = points_kill points_flag fg_wz
+
+[Flag]
+FlagCount = 2
+SpawnX = 512
+SpawnY = 512
+SpawnRadius = 6
+DropRadius = 2
+NeutRadius = 6
+WinDelay = 300
+```
+
+Two flags, so a player carrying one does not win the round out from under
+the quest. The goals take any flag: take one up (quest 3), carry it to the
+`channel_shoal` and drop it there (quest 4).
+
+**Quest 5, the thor, is a green.** Which prizes the cove's greens hold is
+decided by the client from the arena's green seed, which the `security`
+module redraws periodically; a thor (prize 24) turns up among the greens,
+and the quest takes it wherever it appears.
 
 Run the zone with `oss-server --zone <dir>`, log in, and talk to the Keeper.
 
 ## The test
 
 `crates/oss-server/tests/example_quest_line.rs` builds the map in memory,
-runs a zone on the pack as it ships, and plays the line through: the pack is
-put through the npc checker with no problem at all, errors or warnings; the
-Keeper's options 2 to 6 are shown locked and do nothing when picked; the
-engine refuses each of those quests while the one before it is undone; and
-all six are then completed in order, the last by the kill of the foe it
-spawned.
+runs a zone on the pack as it ships, and plays the line through:
+
+- the pack is put through the npc checker with no problem at all, errors or
+  warnings;
+- the map round-trips: the bytes the generator writes parse, and the
+  regions the checker finds in them are the seven places the pack names;
+- the Keeper's options 2 to 6 are shown locked and do nothing when picked;
+- the engine refuses each of those quests while the one before it is
+  undone;
+- all six are then completed in order, the last by the kill of the foe it
+  spawned, and the line's closing message is spoken.

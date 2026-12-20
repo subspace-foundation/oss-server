@@ -60,7 +60,7 @@ const OPTIONS: [&str; 6] = [
     "2. Fetch the oil. (locked)",
     "3. Take the colour down. (locked)",
     "4. Mark the channel. (locked)",
-    "5. Raise a prize. (locked)",
+    "5. Take the deep's prize. (locked)",
     "6. Run the wreckers off. (locked)",
 ];
 
@@ -430,16 +430,9 @@ fn has(lines: &[String], line: &str) -> bool {
     lines.iter().any(|l| l == line)
 }
 
-#[test]
-fn the_pack_passes_its_own_check_with_no_problem_at_all() {
-    let report = check_report(
-        &parse_pack(pack_files()),
-        &CheckContext {
-            regions: Some(quest_line_map::region_names()),
-            ..CheckContext::default()
-        },
-    );
-    let problems: Vec<String> = report
+/// A checker report's problems, errors and warnings alike, as one line each.
+fn problems(report: &oss_npc::Report) -> Vec<String> {
+    report
         .problems
         .iter()
         .map(|p| {
@@ -452,11 +445,49 @@ fn the_pack_passes_its_own_check_with_no_problem_at_all() {
                 p.message
             )
         })
-        .collect();
+        .collect()
+}
+
+#[test]
+fn the_pack_passes_its_own_check_with_no_problem_at_all() {
+    let report = check_report(
+        &parse_pack(pack_files()),
+        &CheckContext {
+            regions: Some(quest_line_map::region_names()),
+            ..CheckContext::default()
+        },
+    );
+    let problems = problems(&report);
     assert!(report.valid, "errors: {problems:?}");
     assert!(problems.is_empty(), "the pack as it ships: {problems:?}");
     assert_eq!(report.npcs.len(), 2, "the Keeper and the wrecker");
     assert_eq!(report.quests.len(), LINE.len(), "the six quests");
+}
+
+#[test]
+fn the_generated_map_is_the_map_the_checker_and_the_zone_see() {
+    // the generator's bytes, parsed back the way the zone parses a map file
+    let bytes = quest_line_map::level().to_bytes();
+    let level = oss_formats::Level::parse(&bytes).expect("the generated map parses back");
+    // the regions read off the map the way the npc world reads them: this is
+    // the `oss-npc check <pack> --map <map>` gate, in process
+    let regions = oss_npc::engine::map_regions(&level).expect("the map's regions are usable");
+    let names: std::collections::BTreeSet<String> = regions.keys().cloned().collect();
+    assert_eq!(
+        names,
+        quest_line_map::region_names(),
+        "the map carries every place the pack names"
+    );
+    let report = check_report(
+        &parse_pack(pack_files()),
+        &CheckContext {
+            regions: Some(names),
+            ..CheckContext::default()
+        },
+    );
+    let problems = problems(&report);
+    assert!(report.valid, "errors: {problems:?}");
+    assert!(problems.is_empty(), "the pack on its own map: {problems:?}");
 }
 
 #[test]
@@ -523,7 +554,7 @@ fn the_line_plays_through_in_order_and_ends_all_six_done() {
     assert!(
         has(
             &said,
-            "The Dark Beacon: Go down to the lamp room and see what is wrong."
+            "The Dark Beacon: Fly east to the lamp room and see what is wrong."
         ),
         "{said:?}"
     );
@@ -617,7 +648,7 @@ fn the_line_plays_through_in_order_and_ends_all_six_done() {
     h.tick(5);
     let said = h.chats(p);
     assert!(
-        has(&said, "A Prize from the Deep: Prize raised: done."),
+        has(&said, "A Prize from the Deep: Thor taken: done."),
         "{said:?}"
     );
     assert!(has(&said, "A Prize from the Deep: complete."), "{said:?}");
@@ -642,6 +673,13 @@ fn the_line_plays_through_in_order_and_ends_all_six_done() {
     h.sink(p, foe[0]);
     h.tick(10);
     let said = h.chats(p);
+    assert!(
+        has(
+            &said,
+            "The wrecker at the bar goes down. Harrow Cove's lamp burns again."
+        ),
+        "the line's closing beat: {said:?}"
+    );
     assert!(
         has(&said, "Wreckers at the Bar: Wrecker downed: done."),
         "{said:?}"

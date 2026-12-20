@@ -8,7 +8,7 @@ start = { on = "signal", name = "oil_for_the_flame" }
 
 [[stage]]
 id = "fetch"
-text = "Take up an oil drum from the store."
+text = "Take up an oil drum from the storehouse."
 goals = [
   { id = "carried", on = "ball_carry", text = "Oil drum carried" },
 ]

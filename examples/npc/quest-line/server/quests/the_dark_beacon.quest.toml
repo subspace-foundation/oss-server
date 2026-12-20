@@ -8,7 +8,7 @@ start = { on = "signal", name = "the_dark_beacon" }
 
 [[stage]]
 id = "look"
-text = "Go down to the lamp room and see what is wrong."
+text = "Fly east to the lamp room and see what is wrong."
 goals = [
   { id = "seen", on = "enter", region = "lamp_room", text = "Lamp room reached" },
 ]
