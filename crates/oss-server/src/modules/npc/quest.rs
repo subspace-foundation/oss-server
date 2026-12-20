@@ -615,7 +615,15 @@ pub fn on_goal(zone: &mut Zone, ev: &balls::Goal) {
 }
 
 /// `FlagGain`: `ev.fid` was taken: `flag_pickup`, at the player's position.
+/// A kill transfer that hands the flag to the killer clears any pending
+/// drop for it, so the next `FlagOnMap` is not read as the dead carrier's
+/// drop.
 pub fn on_flag_gain(zone: &mut Zone, ev: &flagcore::FlagGain) {
+    super::with(zone, |n| {
+        if let Some(q) = n.quests.get_mut(&ev.arena) {
+            q.drops.remove(&ev.fid);
+        }
+    });
     fire(
         zone,
         ev.arena,
@@ -627,8 +635,17 @@ pub fn on_flag_gain(zone: &mut Zone, ev: &flagcore::FlagGain) {
 }
 
 /// `FlagLost`: `ev.fid` left its carrier, before the flag is placed; the
-/// drop is reported at [`on_flag_on_map`].
+/// drop is reported at [`on_flag_on_map`]. Only the reasons that put the
+/// flag on the map (`Dropped` and `InSafe`) record a drop: a kill transfer
+/// hands it to the killer via `FlagGain`, and a ship change, a frequency
+/// change, leaving the arena and the other cleanups don't place it at all.
 pub fn on_flag_lost(zone: &mut Zone, ev: &flagcore::FlagLost) {
+    if !matches!(
+        ev.reason,
+        flagcore::Cleanup::Dropped | flagcore::Cleanup::InSafe
+    ) {
+        return;
+    }
     if !wants(zone, ev.arena, "flag_drop") {
         return;
     }
@@ -640,8 +657,12 @@ pub fn on_flag_lost(zone: &mut Zone, ev: &flagcore::FlagLost) {
 }
 
 /// `FlagOnMap`: a flag `ev.fid` was placed; if it was just dropped, that
-/// drop is `flag_drop`, at the place the flag was put.
+/// drop is `flag_drop`, at the place the flag was put. A turf flag's owner
+/// change comes as an `x` of -1 and is no drop.
 pub fn on_flag_on_map(zone: &mut Zone, ev: &flagcore::FlagOnMap) {
+    if ev.x < 0 {
+        return;
+    }
     let Some(pid) = super::with(zone, |n| {
         n.quests
             .get_mut(&ev.arena)

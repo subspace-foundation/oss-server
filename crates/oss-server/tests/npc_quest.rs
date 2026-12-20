@@ -2117,6 +2117,41 @@ fn a_flag_drop_feeds_at_the_place_the_flag_is_put() {
 }
 
 #[test]
+fn a_flag_lost_by_a_kill_and_then_gained_is_not_a_drop() {
+    let mut h = H::new();
+    let p = h.join("flag-bearer", false, "harbour");
+    let q = h.join("killer", false, "harbour");
+    let a = h.arena_of(p);
+    h.start(a, p, "flagdrop");
+    h.got(p);
+    // killed carrying the flag: it goes to the killer, not to the map
+    h.zone.fire(&FlagLost {
+        arena: a,
+        player: p,
+        fid: 0,
+        reason: Cleanup::KillNormal,
+    });
+    h.zone.fire(&FlagGain {
+        arena: a,
+        player: q,
+        fid: 0,
+        how: GainHow::Kill,
+    });
+    // the flag is later put back inside the drop zone: not `p`'s drop
+    h.zone.fire(&FlagOnMap {
+        arena: a,
+        fid: 0,
+        x: 530,
+        y: 530,
+        freq: -1,
+    });
+    h.tick(5);
+    let said = h.chats(p);
+    assert!(!said.iter().any(|l| l.contains("Flag dropped")), "{said:?}");
+    assert_eq!(h.status(p).running, 1, "the drop goal is not met");
+}
+
+#[test]
 fn a_green_pickup_feeds_prize_by_its_checker_name() {
     let mut h = H::new();
     let p = h.join("prize-taker", false, "harbour");
@@ -2154,6 +2189,23 @@ fn attaching_to_a_host_feeds_attach_to_a_running_quest() {
     let said = h.chats(p);
     assert!(has(&said, "Attach: Attached: done."), "{said:?}");
     assert!(has(&said, "Attach: complete."), "{said:?}");
+}
+
+#[test]
+fn an_attach_to_no_host_is_not_fed() {
+    let mut h = H::new();
+    let p = h.join("turret-gunner", false, "cove");
+    let a = h.arena_of(p);
+    h.start(a, p, "attachquest");
+    let before = h.status(p).fed;
+    h.zone.fire(&Attach {
+        arena: a,
+        player: p,
+        host: None,
+    });
+    h.tick(5);
+    assert_eq!(h.status(p).fed, before, "a detach is not fed");
+    assert_eq!(h.status(p).running, 1, "the attach goal is not met");
 }
 
 #[test]
