@@ -1,6 +1,7 @@
 # 5 of 6 — A Prize from the Deep. The cove's reward is a Thor pickup: the
 # goal is a `prize` of that kind, Thor being prize 24 by the checker's
-# naming of the zone's prize numbers.
+# naming of the zone's prize numbers. Greens turn up anywhere in the arena,
+# so the text says only that the thor comes with them.
 format = 1
 id = "a_prize_from_the_deep"
 name = "A Prize from the Deep"
@@ -9,7 +10,7 @@ start = { on = "signal", name = "a_prize_from_the_deep" }
 
 [[stage]]
 id = "take"
-text = "Take up the prize the deep has thrown up: a thor."
+text = "Take up the prize the deep has thrown up: a thor, among the cove's greens."
 goals = [
   { id = "taken", on = "prize", kind = "thor", text = "Thor taken" },
 ]

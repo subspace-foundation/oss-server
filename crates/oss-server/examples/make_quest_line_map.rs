@@ -103,9 +103,17 @@ pub fn region_names() -> BTreeSet<String> {
 
 #[allow(dead_code)]
 fn main() {
-    let out: PathBuf = ["examples", "npc", "quest-line", "quest-line.lvl"]
-        .iter()
-        .collect();
+    // the map, by default, where the pack's README says to put it; an
+    // argument names another path, so the bytes can be checked without
+    // writing into the repository
+    let out: PathBuf = std::env::args()
+        .nth(1)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            ["examples", "npc", "quest-line", "quest-line.lvl"]
+                .iter()
+                .collect()
+        });
     std::fs::create_dir_all(out.parent().expect("parent")).expect("mkdir");
     std::fs::write(&out, level().to_bytes()).expect("write the map");
     println!("wrote {}", out.display());

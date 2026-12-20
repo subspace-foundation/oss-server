@@ -1,5 +1,7 @@
 # 3 of 6 — The Colour Mounted. With oil in the lamp, the cove's colour has
-# to be taken down and carried: a `flag_pickup`, at the player's own place.
+# to be taken down from the galley and carried: a `flag_pickup`. The flag's
+# spawn is the arena's, and the README puts it in the galley, a named region
+# of the map.
 format = 1
 id = "the_colour_mounted"
 name = "The Colour Mounted"
@@ -8,7 +10,7 @@ start = { on = "signal", name = "the_colour_mounted" }
 
 [[stage]]
 id = "mount"
-text = "Take the cove's colour down."
+text = "Take the cove's colour down from the galley."
 goals = [
   { id = "taken", on = "flag_pickup", text = "Colour taken" },
 ]

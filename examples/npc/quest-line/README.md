@@ -29,14 +29,14 @@ start is dealt from elsewhere, is told the requirements are not met.
 2. **Oil for the Flame** — take up an oil drum from the storehouse: a
    `ball_carry`. Teaches balls: the cove's oil drums are carried like any
    other ball.
-3. **The Colour Mounted** — take the cove's colour down: a `flag_pickup`.
-   Teaches flags: the colour is taken up and carried.
+3. **The Colour Mounted** — take the cove's colour down from the galley: a
+   `flag_pickup`. Teaches flags: the colour is taken up and carried.
 4. **The Channel Marked** — plant the colour on the shoal that bars the
    channel: a `flag_drop` at the `channel_shoal` region. Teaches putting a
    flag down at a named place.
-5. **A Prize from the Deep** — take up the prize the deep has thrown up: a
-   `prize` of kind `thor`. Teaches prizes: Thor is prize 24 by the
-   checker's naming.
+5. **A Prize from the Deep** — take up the prize the deep has thrown up, a
+   thor among the cove's greens: a `prize` of kind `thor`. Teaches prizes:
+   Thor is prize 24 by the checker's naming.
 6. **Wreckers at the Bar** — the quest spawns its own foe at `the_bar` and
    asks for that foe's kill, matched by `ref` rather than by pack id.
    Teaches quest-spawned foes. Its rule speaks the line's closing as the
@@ -106,7 +106,8 @@ once). The goal takes any ball, so that ball is the oil drum.
 
 **Quests 3 and 4 need a flag**, and only a flag game spawns one. Attach the
 warzone modules and give the arena a `[Flag]` section as
-`zone/arenas/ctf/arena.conf` has, with the spawn moved into the cove:
+`zone/arenas/ctf/arena.conf` has, with the spawn moved into the cove's
+`galley`:
 
 ```ini
 [Modules]
@@ -114,8 +115,8 @@ AttachModules = points_kill points_flag fg_wz
 
 [Flag]
 FlagCount = 2
-SpawnX = 512
-SpawnY = 512
+SpawnX = 440
+SpawnY = 480
 SpawnRadius = 6
 DropRadius = 2
 NeutRadius = 6
