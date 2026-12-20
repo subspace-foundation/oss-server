@@ -58,7 +58,10 @@
 //!   npc 0.13.0), `npc_move`, `npc_state`, `npc_phase`
 //!   and `npc_arrive` (an NPC coming into an area, or within [`ARRIVE_PX`]
 //!   of a point, that a quest's `npc_arrive` names). From dialogue: `talk`,
-//!   `choice` and `start_quest`.
+//!   `choice` and `start_quest`. From the zone's balls, flags, prizes and
+//!   turrets: `ball_carry`, `ball_drop` and `ball_goal` (a ball picked up,
+//!   dropped or scoring), `flag_pickup` and `flag_drop` (at the place the
+//!   flag is put back), `prize` (a green) and `attach` (to a host).
 //! - **Several NPCs of one id.** The engine keeps one health and one
 //!   position per pack NPC id (npc 0.12.0), and the host reports each NPC
 //!   of the id as the id: an `npc_hp` threshold on the id compares the
@@ -105,6 +108,7 @@ use crate::time::TICKS_PER_SECOND;
 use crate::zone::Zone;
 
 use super::super::chat::{self, Chat};
+use super::super::{balls, flagcore, game};
 use super::super::{bots, extension, persist};
 use super::dialogue;
 use super::store;
@@ -138,7 +142,7 @@ const STATE_KINDS: [&str; 5] = [
 ];
 
 /// The other triggers a host feeds, only while they are wanted.
-pub const PURE_KINDS: [&str; 9] = [
+pub const PURE_KINDS: [&str; 16] = [
     "choice",
     "kill",
     "npc_arrive",
@@ -148,6 +152,13 @@ pub const PURE_KINDS: [&str; 9] = [
     "npc_phase",
     "npc_state",
     "talk",
+    "attach",
+    "ball_carry",
+    "ball_drop",
+    "ball_goal",
+    "flag_drop",
+    "flag_pickup",
+    "prize",
 ];
 
 const QUEST_HELP: &str = "Module: npc\nTargets: none\nArgs: none\nLists your running quests and what each asks of you now.\n";
@@ -375,6 +386,14 @@ pub struct ArenaQuests {
     texts: (u64, u32),
     /// [`PURE_KINDS`] triggers given the engine.
     fed: u64,
+    /// The zone's ball id for each quest ball index, made by `spawn_ball`.
+    balls: BTreeMap<usize, usize>,
+    /// Flags dropped and not yet placed: `fid` → the carrier's pid, from
+    /// `FlagLost`, resolved by the next `FlagOnMap`.
+    drops: BTreeMap<usize, i64>,
+    /// The place each dropped flag was put, by the carrier's pid, used as
+    /// their position for the `flag_drop` trigger's `at`.
+    drop_at: BTreeMap<i64, (i64, i64)>,
 }
 
 /// An arena's quest host as tests and staff see it.
@@ -462,6 +481,13 @@ fn kind(t: &Trigger) -> &'static str {
         Trigger::Talk { .. } => "talk",
         Trigger::Choice { .. } => "choice",
         Trigger::StartQuest { .. } => "start_quest",
+        Trigger::BallCarry { .. } => "ball_carry",
+        Trigger::BallGoal { .. } => "ball_goal",
+        Trigger::BallDrop { .. } => "ball_drop",
+        Trigger::FlagPickup { .. } => "flag_pickup",
+        Trigger::FlagDrop { .. } => "flag_drop",
+        Trigger::Prize { .. } => "prize",
+        Trigger::Attach { .. } => "attach",
         _ => "",
     }
 }
@@ -497,6 +523,190 @@ pub fn leave(zone: &mut Zone, arena: ArenaId, p: PlayerId) {
         alive: !x.ship.is_spec() && !super::is_dead(zone, p),
     });
     push(zone, In::Leave(arena, p, last));
+}
+
+/// The prize names by SubSpace prize number (1-based), as the pack checker
+/// (`check/quest.rs` in oss-npc) names them.
+const PRIZES: [&str; 28] = [
+    "recharge",
+    "energy",
+    "rotation",
+    "stealth",
+    "cloak",
+    "xradar",
+    "warp",
+    "guns",
+    "bombs",
+    "bounce",
+    "thrust",
+    "speed",
+    "full_charge",
+    "shutdown",
+    "multifire",
+    "proximity",
+    "super",
+    "shields",
+    "shrapnel",
+    "antiwarp",
+    "repel",
+    "burst",
+    "decoy",
+    "thor",
+    "multiprize",
+    "brick",
+    "rocket",
+    "portal",
+];
+
+/// The quest engine's prize name for SubSpace prize `n` (1-based), or none
+/// for no prize or one the checker doesn't name.
+fn prize_name(n: i16) -> Option<&'static str> {
+    PRIZES
+        .get(usize::try_from(n).ok()?.checked_sub(1)?)
+        .copied()
+}
+
+/// The quest engine's ball index for the zone's ball `ball`: the map
+/// [`ArenaQuests::balls`] keeps (for the quest balls `spawn_ball` makes),
+/// else the zone's own id.
+fn ball_index(zone: &Zone, arena: ArenaId, ball: usize) -> usize {
+    super::with(zone, |n| {
+        n.quests
+            .get(&arena)
+            .and_then(|q| q.balls.get(&ball).copied())
+    })
+    .flatten()
+    .unwrap_or(ball)
+}
+
+/// `BallPickup`: the zone's ball `ev.ball` was picked up: `ball_carry`.
+pub fn on_ball_pickup(zone: &mut Zone, ev: &balls::BallPickup) {
+    fire(
+        zone,
+        ev.arena,
+        Trigger::BallCarry {
+            pid: i64::from(ev.player.0),
+            ball: ball_index(zone, ev.arena, ev.ball),
+        },
+    );
+}
+
+/// `BallFire`: the zone's ball `ev.ball` was thrown or dropped: `ball_drop`.
+pub fn on_ball_fire(zone: &mut Zone, ev: &balls::BallFire) {
+    fire(
+        zone,
+        ev.arena,
+        Trigger::BallDrop {
+            pid: i64::from(ev.player.0),
+            ball: ball_index(zone, ev.arena, ev.ball),
+        },
+    );
+}
+
+/// `Goal`: the zone's ball `ev.ball` scored: `ball_goal`.
+pub fn on_goal(zone: &mut Zone, ev: &balls::Goal) {
+    fire(
+        zone,
+        ev.arena,
+        Trigger::BallGoal {
+            ball: ball_index(zone, ev.arena, ev.ball),
+        },
+    );
+}
+
+/// `FlagGain`: `ev.fid` was taken: `flag_pickup`, at the player's position.
+/// A kill transfer that hands the flag to the killer clears any pending
+/// drop for it, so the next `FlagOnMap` is not read as the dead carrier's
+/// drop.
+pub fn on_flag_gain(zone: &mut Zone, ev: &flagcore::FlagGain) {
+    super::with(zone, |n| {
+        if let Some(q) = n.quests.get_mut(&ev.arena) {
+            q.drops.remove(&ev.fid);
+        }
+    });
+    fire(
+        zone,
+        ev.arena,
+        Trigger::FlagPickup {
+            pid: i64::from(ev.player.0),
+            flag: ev.fid,
+        },
+    );
+}
+
+/// `FlagLost`: `ev.fid` left its carrier, before the flag is placed; the
+/// drop is reported at [`on_flag_on_map`]. Only the reasons that put the
+/// flag on the map (`Dropped` and `InSafe`) record a drop: a kill transfer
+/// hands it to the killer via `FlagGain`, and a ship change, a frequency
+/// change, leaving the arena and the other cleanups don't place it at all.
+pub fn on_flag_lost(zone: &mut Zone, ev: &flagcore::FlagLost) {
+    if !matches!(
+        ev.reason,
+        flagcore::Cleanup::Dropped | flagcore::Cleanup::InSafe
+    ) {
+        return;
+    }
+    if !wants(zone, ev.arena, "flag_drop") {
+        return;
+    }
+    super::with(zone, |n| {
+        if let Some(q) = n.quests.get_mut(&ev.arena) {
+            q.drops.insert(ev.fid, i64::from(ev.player.0));
+        }
+    });
+}
+
+/// `FlagOnMap`: a flag `ev.fid` was placed; if it was just dropped, that
+/// drop is `flag_drop`, at the place the flag was put. A turf flag's owner
+/// change comes as an `x` of -1 and is no drop.
+pub fn on_flag_on_map(zone: &mut Zone, ev: &flagcore::FlagOnMap) {
+    if ev.x < 0 {
+        return;
+    }
+    let Some(pid) = super::with(zone, |n| {
+        n.quests
+            .get_mut(&ev.arena)
+            .and_then(|q| q.drops.remove(&ev.fid))
+    })
+    .flatten() else {
+        return;
+    };
+    let at = (i64::from(ev.x) * 16, i64::from(ev.y) * 16);
+    super::with(zone, |n| {
+        if let Some(q) = n.quests.get_mut(&ev.arena) {
+            q.drop_at.insert(pid, at);
+        }
+    });
+    fire(zone, ev.arena, Trigger::FlagDrop { pid, flag: ev.fid });
+}
+
+/// `GreenPickup`: a prize was taken: `prize`, with its checker's name.
+pub fn on_green(zone: &mut Zone, ev: &game::GreenPickup) {
+    let Some(kind) = prize_name(ev.prize) else {
+        return;
+    };
+    fire(
+        zone,
+        ev.arena,
+        Trigger::Prize {
+            pid: i64::from(ev.player.0),
+            kind: kind.to_owned(),
+        },
+    );
+}
+
+/// `Attach`: a player attached to a host: `attach`.
+pub fn on_attach(zone: &mut Zone, ev: &game::Attach) {
+    if ev.host.is_none() {
+        return;
+    }
+    fire(
+        zone,
+        ev.arena,
+        Trigger::Attach {
+            pid: i64::from(ev.player.0),
+        },
+    );
 }
 
 /// The quest states the host keeps for `p` in their arena.
@@ -1067,6 +1277,9 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
         placed: BTreeMap::new(),
         texts: (0, 0),
         fed: 0,
+        balls: BTreeMap::new(),
+        drops: BTreeMap::new(),
+        drop_at: BTreeMap::new(),
         pack,
     };
     zone.res.get_or_default::<Feeds>().0.insert(arena, wants);
@@ -1526,11 +1739,12 @@ fn step(
         .collect();
     // a player's position and life, always; a leaver's as they left
     for (&pid, m) in q.players.iter_mut() {
+        let dropped = q.drop_at.remove(&pid);
         let (at, alive) = match &m.last {
             Some(l) => (l.at, l.alive),
             None => match owner(zone, pid, &m.name).and_then(|p| zone.players.get(p)) {
                 Some(pl) => (
-                    (i64::from(pl.pos.x), i64::from(pl.pos.y)),
+                    dropped.unwrap_or_else(|| (i64::from(pl.pos.x), i64::from(pl.pos.y))),
                     !pl.ship.is_spec() && !super::is_dead(zone, pl.id),
                 ),
                 None => continue,
