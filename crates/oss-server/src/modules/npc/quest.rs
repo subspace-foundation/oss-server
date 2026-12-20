@@ -63,7 +63,7 @@
 //!   dropped or scoring), `flag_pickup` and `flag_drop` (at the place the
 //!   flag is put back), `prize` (a green) and `attach` (to a host).
 //!   `hit_taken` comes from the client's own damage reports, over
-//!   `watchdamage`, while it is wanted ([`watch`]): a client that doesn't
+//!   `watchdamage`, while it is wanted (`watch`): a client that doesn't
 //!   report can pass a no-hit goal, and the server-side cross-check is
 //!   #432.
 //! - **Several NPCs of one id.** The engine keeps one health and one
