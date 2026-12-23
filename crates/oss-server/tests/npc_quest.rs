@@ -5156,22 +5156,57 @@ fn entry_flag_keeps_a_refused_player_out_of_the_arenas_quests() {
 }
 
 #[test]
-fn entry_flag_lets_in_sysops_and_the_arenas_co_moderators() {
+fn entry_flag_lets_in_staff_by_level_for_the_arena_entered() {
     // the owner and co-moderator by the staff list, standing in for an
-    // owned arena's record: capman counts both the same
-    let staff = "[(global)]\nvault-sysop = sysop\nvault-smod = smod\n\
-                 [strongroom]\nvault-owner = arenaowner\nvault-comod = arenacomod\n";
+    // owned arena's record: capman counts both among the arena's groups
+    let staff = "[(global)]\nvault-sysop = sysop\nvault-sysop-2 = sysop\nvault-smod = smod\nvault-mod = mod\n\
+                 [strongroom]\nvault-owner = arenaowner\nvault-comod = arenacomod\n\
+                 vault-local = mod\n\
+                 [cellar]\nvault-elsewhere = arenaowner\n";
     let mut h = zone_with(&[("conf/staff.conf", staff.to_owned())]);
-    for name in ["vault-sysop", "vault-smod", "vault-owner", "vault-comod"] {
-        let (p, _) = h.mint(name);
+    let enter = |h: &mut H, name: &str, logged_in: bool| {
+        let (p, a) = h.mint(name);
         // logged in with their password, as staff are
-        h.zone.players.get_mut(p).expect("there").authenticated = true;
-        let a = h.go_refused(p, "strongroom");
-        assert_eq!(h.name_of(a), "strongroom", "{name} let in");
+        h.zone.players.get_mut(p).expect("there").authenticated = logged_in;
+        (h.go_refused(p, "strongroom") != a, p)
+    };
+    // zone-wide smod and above; this arena's owner, co-moderator and mod
+    for name in [
+        "vault-sysop",
+        "vault-smod",
+        "vault-owner",
+        "vault-comod",
+        "vault-local",
+    ] {
+        let (inside, p) = enter(&mut h, name, true);
+        assert!(inside, "{name} let in");
         assert!(!has(&h.chats(p), "You can't enter strongroom yet."));
     }
-    let (p, a) = h.mint("vault-visitor");
-    assert_eq!(h.go_refused(p, "strongroom"), a, "anyone else is sent back");
+    // a zone-wide mod, another arena's owner, a sysop not logged in with
+    // their password, and anyone else
+    for (name, logged_in) in [
+        ("vault-mod", true),
+        ("vault-elsewhere", true),
+        ("vault-sysop-2", false),
+        ("vault-visitor", true),
+    ] {
+        let (inside, p) = enter(&mut h, name, logged_in);
+        assert!(!inside, "{name} sent back");
+        assert!(has(&h.chats(p), "You can't enter strongroom yet."));
+    }
+}
+
+#[test]
+fn send_to_arena_marks_only_a_move_it_made() {
+    let mut h = H::new();
+    // connected, not logged in: no arena request is taken
+    let p = core_mod::new_connection(&mut h.zone, ClientKind::Vie, None).expect("slot");
+    oss_server::modules::arenaman::send_to_arena(&mut h.zone, p, "mint", (0, 0));
+    assert!(!oss_server::modules::arenaman::sent_by_server(&h.zone, p));
+    // one in the zone is moved, and marked
+    let (q, _) = h.mint("moved-on");
+    oss_server::modules::arenaman::send_to_arena(&mut h.zone, q, "counter", (0, 0));
+    assert!(oss_server::modules::arenaman::sent_by_server(&h.zone, q));
 }
 
 #[test]

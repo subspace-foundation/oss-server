@@ -470,15 +470,21 @@ pub struct GoRequest {
 /// into `req.name`, creating the arena if needed. The core moves the player
 /// in once the arena is running.
 pub fn go(zone: &mut Zone, player: PlayerId, req: GoRequest) {
+    try_go(zone, player, req);
+}
+
+/// [`go`], saying whether the request was taken: `false` for a player not
+/// there, or not in a state to change arenas.
+fn try_go(zone: &mut Zone, player: PlayerId, req: GoRequest) -> bool {
     let Some(st) = zone.players.get(player).map(|p| p.status) else {
-        return;
+        return false;
     };
     if !matches!(
         st,
         PlayerStatus::LoggedIn | PlayerStatus::Playing | PlayerStatus::LeavingArena
     ) {
         tracing::warn!(target: "arenaman", pid = player.0, ?st, "arena request from bad status");
-        return;
+        return false;
     }
     let name = clean_arena_name(&req.name);
     if let Some(p) = zone.players.get_mut(player) {
@@ -497,6 +503,7 @@ pub fn go(zone: &mut Zone, player: PlayerId, req: GoRequest) {
         p.accept_audio = req.accept_audio;
         p.obscenity_filter = req.obscenity_filter;
     }
+    true
 }
 
 /// ASSS `SendToArena`: moves `player` to the arena `name`, keeping their
@@ -528,7 +535,9 @@ pub fn send_to_arena(zone: &mut Zone, player: PlayerId, name: &str, spawn: (i16,
         _ => return,
     };
     let chat = p.kind == ClientKind::Chat;
-    go(zone, player, req);
+    if !try_go(zone, player, req) {
+        return;
+    }
     if let Some(p) = zone.players.get_mut(player) {
         p.ext.insert(Sent);
         if !chat {

@@ -30,9 +30,13 @@
 //!   enter `arena` yet." (the arena's name) and sent back to the last arena
 //!   they were let into, or, if none (or it is this one), to a public
 //!   arena; they take no part in its quests meanwhile. Let in regardless:
-//!   - the zone's `sysop` and `smod` groups, and the arena's owner and
-//!     co-moderators (`arenaowner`, `arenacomod`), so no one is locked out
-//!     of an arena they run;
+//!   - staff, by the staff levels of the groups that count for them there
+//!     (capman's `level_of`): a zone-wide group of `smod` level or above
+//!     (`smod`, `sysop`, `god`), or, for this arena, a group of `mod` level
+//!     or above from its staff-list line or its record (its owner and
+//!     co-moderators, `arenaowner` and `arenacomod`), so no one is locked
+//!     out of an arena they run. Groups for other arenas don't count, nor
+//!     does a zone-wide `mod`;
 //!   - fake players and bots, and a player whose progress couldn't be read;
 //!   - a player sent here by a refusal, whom this arena refuses too (warned:
 //!     sending them on could bounce them between the two for ever), as
@@ -63,11 +67,11 @@ use crate::registry::{Owner, Scope};
 use crate::zone::Zone;
 
 use super::super::arenaman::{self, ArenaAction, ArenaActionKind, ArenaPlace, GlobalConfChanged};
-use super::super::capman::Groups;
+use super::super::capman::{self, Groups};
 use super::super::core::{Action, PlayerAction};
 use super::super::items;
 use super::super::stats::{Stats, stat};
-use super::super::zonelink::arenas::{COMOD_GROUP, OWNER_GROUP};
+use super::super::zonelink::rights::Level;
 use super::super::{bots, chat, persist};
 use super::dialogue::{self, Progression};
 use super::limits;
@@ -356,10 +360,6 @@ struct Bouncing(ArenaId);
 /// any other entry.
 struct Lenient;
 
-/// Groups `[Rpg] EntryFlag` never keeps out: the zone's top staff, and an
-/// arena's owner and co-moderators there.
-const ENTRY_STAFF: [&str; 4] = ["sysop", "smod", OWNER_GROUP, COMOD_GROUP];
-
 /// Whether `[Rpg] EntryFlag` is sending `p` out of `arena`: they are in it
 /// only until the move, and its quests take no part from them.
 pub fn turned_away(zone: &Zone, p: PlayerId, arena: ArenaId) -> bool {
@@ -445,7 +445,7 @@ fn check_entry(zone: &mut Zone, p: PlayerId) {
 }
 
 /// Whether `arena` lets `p` in by its `[Rpg] EntryFlag`: none set, no pack,
-/// staff ([`ENTRY_STAFF`]), a fake player or a bot, progress not read, or
+/// staff (`is_entry_staff`), a fake player or a bot, progress not read, or
 /// the flag held.
 fn admits(zone: &mut Zone, p: PlayerId, arena: ArenaId) -> bool {
     let Some(flag) = zone.arenas.get(arena).and_then(|x| {
@@ -458,13 +458,7 @@ fn admits(zone: &mut Zone, p: PlayerId, arena: ArenaId) -> bool {
     let Some(track) = track_in(zone, arena) else {
         return true;
     };
-    // the groups that count for them here, the arena's own among them, as
-    // capman set them on entering
-    if zone.iface::<dyn Groups>().is_some_and(|g| {
-        g.groups(zone, p)
-            .iter()
-            .any(|x| ENTRY_STAFF.iter().any(|s| x.eq_ignore_ascii_case(s)))
-    }) {
+    if is_entry_staff(zone, p) {
         return true;
     }
     // `None`: a fake player or a bot
@@ -475,6 +469,30 @@ fn admits(zone: &mut Zone, p: PlayerId, arena: ArenaId) -> bool {
                 .is_some_and(|r| r.flags.contains(&flag))
     })
     .unwrap_or(true)
+}
+
+/// Whether `p` is staff `[Rpg] EntryFlag` lets in to the arena they are
+/// entering (see the module doc). The groups that count for them there are
+/// capman's, set on entering (only `default` until they are logged in with
+/// a password): their zone-wide group, and those this arena's staff-list
+/// line and record give them.
+fn is_entry_staff(zone: &mut Zone, p: PlayerId) -> bool {
+    let Some(name) = zone.players.get(p).map(|x| x.name.clone()) else {
+        return false;
+    };
+    let Some(mut here) = zone.iface::<dyn Groups>().map(|g| g.groups(zone, p)) else {
+        return false;
+    };
+    // the zone-wide group, if it counts: what is left is this arena's
+    let zone_wide = capman::zone_group_of(zone, &name);
+    let wide = here
+        .iter()
+        .position(|g| g.eq_ignore_ascii_case(&zone_wide))
+        .map(|i| here.remove(i));
+    if wide.is_some_and(|g| capman::level_of(zone, &g) >= Level::Smod) {
+        return true;
+    }
+    here.iter().any(|g| capman::level_of(zone, g) >= Level::Mod)
 }
 
 fn admit(zone: &mut Zone, p: PlayerId, name: String) {
