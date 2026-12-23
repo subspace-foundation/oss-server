@@ -528,3 +528,88 @@ fn only_a_player_who_outranks_every_group_of_theirs_may_change_their_groups() {
     );
     assert!(said.contains("still count: g, l"), "{said}");
 }
+
+/// The in-game record grant (oss-server#502, #509): the owner of an
+/// `active` record has every `arena_*` capability and a co-moderator the
+/// three `mod` ones, though `arenaowner` and `arenacomod` here have none;
+/// no one else has them, and they have none elsewhere. By name, for the
+/// arenas of the record's base name; in the game, in a numbered copy too.
+#[test]
+fn the_record_grants_its_arena_capabilities_by_name_and_in_a_numbered_copy() {
+    let mut t = T::new(false, "");
+    t.own("b_alice", "duel");
+    t.comod("b_alice", "duel", "Taryn");
+    let grants = [
+        ("Alice", "arena_scripts", true),
+        ("Alice", "arena_controls", true),
+        ("Taryn", "arena_controls", true),
+        ("Taryn", "arena_scripts", false),
+        ("Handy", "arena_controls", false),
+        ("Handy", "arena_scripts", false),
+    ];
+    for (name, cap, want) in grants {
+        assert_eq!(t.may(name, "duel", cap), want, "{name} {cap} by name");
+        assert!(!t.may(name, "elsewhere", cap), "{name} {cap} elsewhere");
+    }
+    // the same players in duel2, a numbered copy of duel
+    let on: Vec<(&str, PlayerId)> = ["Alice", "Taryn", "Handy"]
+        .into_iter()
+        .map(|n| (n, t.join(n, "duel2")))
+        .collect();
+    for (name, cap, want) in grants {
+        let p = on.iter().find(|(n, _)| *n == name).expect("on").1;
+        assert_eq!(t.has(p, cap), want, "{name} {cap} in duel2");
+        assert_eq!(t.has_in(p, "duel2", cap), want, "{name} {cap} in duel2");
+    }
+}
+
+/// `?rmgroup` on an owner takes the record's group, not the grant: it goes
+/// with the player while the record makes them owner.
+#[test]
+fn rmgroup_on_an_owner_leaves_the_record_grant() {
+    let mut t = T::new(false, "");
+    t.own("b_alice", "duel");
+    let op = t.join("Zone Op", "duel");
+    let alice = t.join("Alice", "duel");
+    assert_eq!(t.group(alice), "arenaowner");
+    t.command(op, alice, "rmgroup");
+    assert_eq!(t.group(alice), "default", "the record's group is gone");
+    assert!(!t.has(alice, "cmd_owner_thing"));
+    assert!(t.has(alice, "arena_scripts"), "the grant stays");
+    assert!(t.has_in(alice, "duel", "arena_scripts"));
+    assert!(t.may("Alice", "duel", "arena_scripts"));
+}
+
+/// The grant ends with the owner's place in the record: when it is
+/// transferred to another owner, who has it then, and when it is
+/// suspended, for the owner and the co-moderators alike.
+#[test]
+fn the_record_grant_ends_on_transfer_and_on_suspension() {
+    let mut t = T::new(false, "");
+    t.own("b_alice", "duel");
+    t.comod("b_alice", "duel", "Taryn");
+    let alice = t.join("Alice", "duel");
+    assert!(t.has(alice, "arena_scripts"));
+    t.ok(
+        "b_op",
+        "transfer_arena",
+        json!({"name": "duel", "to": "Handy"}),
+    );
+    assert!(!t.has(alice, "arena_scripts"), "transferred away");
+    assert!(!t.has_in(alice, "duel", "arena_controls"));
+    assert!(!t.may("Alice", "duel", "arena_scripts"));
+    assert!(t.may("Handy", "duel", "arena_scripts"), "the new owner's");
+    let handy = t.join("Handy", "duel");
+    assert!(t.has(handy, "arena_scripts"));
+    t.ok(
+        "b_op",
+        "suspend_arena",
+        json!({"name": "duel", "reason": "a rude map"}),
+    );
+    assert!(!t.has(handy, "arena_scripts"), "suspended");
+    assert!(!t.may("Handy", "duel", "arena_scripts"));
+    assert!(
+        !t.may("Taryn", "duel", "arena_controls"),
+        "the co-mod's too"
+    );
+}
