@@ -1,14 +1,18 @@
-# The quest-relay belt: every place a quest names, in pixels (16 px a tile).
-[circle]
-cradle = { x = 1024, y = 8192, r = 200 }
-relay_alpha = { x = 2560, y = 8192, r = 200 }
-signal_depot = { x = 3584, y = 8192, r = 160 }
-relay_beta = { x = 5120, y = 8192, r = 200 }
-debris_field = { x = 6400, y = 8192, r = 240 }
-gate_a = { x = 7680, y = 8192, r = 120 }
-gate_b = { x = 8704, y = 8192, r = 120 }
-gate_c = { x = 9728, y = 8192, r = 120 }
-relay_gamma = { x = 10752, y = 8192, r = 200 }
-relay_delta = { x = 12800, y = 8192, r = 200 }
-finish = { x = 14080, y = 8192, r = 200 }
-pit = { x = 11776, y = 9216, r = 160 }
+# The places of the Belt the map's regions don't give, in pixels. The
+# regions (cradle, signal_depot, the four relays, debris_field, pit, the
+# three gates and finish) come from the map; these are points and paths,
+# each on an open tile.
+
+[point]
+# where the scrap drones of "Clear the Belt" work, inside the debris field
+scrap_a = [7944, 7240]
+scrap_b = [8200, 7144]
+scrap_c = [8136, 7592]
+# the drones guarding Relay Delta in "Relight the Belt"
+delta_a = [10024, 7400]
+delta_b = [10152, 7528]
+
+[path]
+# Rive's line in "Race Rive": from the start line through gates A, B and C
+# to the finish
+race = [[8136, 8968], [8584, 8968], [9096, 8968], [9608, 8968], [10216, 8968]]

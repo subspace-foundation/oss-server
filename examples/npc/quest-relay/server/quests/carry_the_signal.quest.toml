@@ -1,0 +1,36 @@
+# 2 of 6 - Carry the Signal. Builds on 1: a place, and the arena's ball. The
+# signal is the ball that spawns in the depot pen: pick it up, carry it into
+# Relay Beta's hut and fire it into the receiver (goal tiles), which scores.
+format = 1
+id = "carry_the_signal"
+name = "Carry the Signal"
+requires = "quest:first_light = done"
+start = { on = "signal", name = "carry_the_signal" }
+
+[[stage]]
+id = "pick"
+text = "Fly over the signal, the ball in the depot pen (I11), to pick it up."
+goals = [
+  { id = "aboard", on = "ball_carry", text = "Signal aboard" },
+]
+next = "carry"
+
+[[stage]]
+id = "carry"
+text = "Carry the signal into Relay Beta's hut (I11) through its west door and fire it into the receiver, the square inside."
+goals = [
+  { id = "sent", on = "ball_goal", text = "Signal in Relay Beta" },
+]
+next = "report"
+
+[[stage]]
+id = "report"
+text = "Relay Beta is lit. Fly back to Nyx in the Cradle (H11) and hail them: ?talk."
+goals = [
+  { id = "told", on = "talk", npc = "nyx", node = "s", text = "Nyx told" },
+]
+
+[rewards]
+on_complete = [
+  { do = "message", text = "Nyx: Beta's carrying signal. Gamma wants a flag. Hail me again." },
+]

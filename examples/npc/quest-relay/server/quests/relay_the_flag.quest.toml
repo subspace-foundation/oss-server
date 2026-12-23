@@ -1,0 +1,42 @@
+# 3 of 6 - Relay the Flag. Builds on 2: carrying, against a clock. Take a
+# flag from the depot and be inside Relay Gamma's ring when it drops, 20
+# seconds later (the arena's FlagDropDelay). A flag dropped short says so;
+# take another and go again.
+format = 1
+id = "relay_the_flag"
+name = "Relay the Flag"
+requires = "quest:carry_the_signal = done"
+start = { on = "signal", name = "relay_the_flag" }
+
+[[stage]]
+id = "take"
+text = "Fly over a flag in the depot pen (I11) to take it."
+goals = [
+  { id = "taken", on = "flag_pickup", text = "Flag taken" },
+]
+next = "plant"
+
+[[stage]]
+id = "plant"
+text = "Race to Relay Gamma's ring (K10). The flag drops by itself after 20 seconds: be inside the ring."
+rules = [
+  { on = "flag_drop", if = "not in:relay_gamma", do = [
+    { do = "message", text = "The flag fell short of Relay Gamma. Take a flag again and be quicker." },
+  ] },
+]
+goals = [
+  { id = "planted", on = "flag_drop", at = "relay_gamma", text = "Flag on Relay Gamma" },
+]
+next = "report"
+
+[[stage]]
+id = "report"
+text = "Relay Gamma is lit. Fly back to Nyx in the Cradle (H11) and hail them: ?talk."
+goals = [
+  { id = "told", on = "talk", npc = "nyx", node = "s", text = "Nyx told" },
+]
+
+[rewards]
+on_complete = [
+  { do = "message", text = "Nyx: Three relays lit. But scrap drones are picking at the lane. Hail me again." },
+]

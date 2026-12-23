@@ -1,85 +1,144 @@
-# quest-relay
+# Quest relay: lighting the Belt
 
-An example NPC/quest pack for the oss-server quest host: one arena, one
-generated map, and a line of seven quests that tell one story. It shows what
-the quest host can do today — quests that start from dialogue, unlock each
-other, and progress through places, balls, flags, kills, gates and a timed
-race — using only the triggers and actions the server runs (see
-`crates/oss-server/tests/npc_quest.rs`).
+An example NPC pack: one arena, one generated map, and six quests that tell
+one story in order. Each quest is taken from Nyx and ends by coming back to
+Nyx; each unlocks the next. It needs no Lua and no HUD pack: a classic
+client plays the whole line in private messages.
 
 ## The story
 
-The Belt Relay carried navigation signals across a quiet asteroid field, from
-the Cradle out to the rim, until the network went dark. Controller Nyx, at the
-Cradle, needs a pilot to re-light it station by station before the lanes close
-for good. A rival pilot, Rive, is already warmed up and wants the run. When
-the last relay is lit, the Belt glows again from the Cradle to the rim.
+The Belt Relay guided ships through a field of rock until it went dark.
+Nyx, the relay controller in the Cradle where you spawn, asks you to light
+it again, relay by relay. A rival pilot, Rive, thinks the run should be his.
 
-Each quest unlocks the next and uses what the one before it taught:
+| # | Quest | What you do | What it teaches |
+|---|---|---|---|
+| 1 | First Light | Fly into Relay Alpha's ring (I10), then report back | Taking a job, finding a place, reporting |
+| 2 | Carry the Signal | Carry the signal, the arena's ball, from the depot pen (I11) into Relay Beta's hut (I11) and fire it into the receiver | Picking up, carrying and firing the ball |
+| 3 | Relay the Flag | Take a flag from the depot and be inside Relay Gamma's ring (K10) when it drops, 20 s later | Flags, and a race against the clock |
+| 4 | Clear the Belt | Sink the three scrap drones the quest puts in the debris field (J9); they shoot back | Fighting NPCs |
+| 5 | Race Rive | From the start line (J11), fly through gates A, B and C in order and over the finish (M11) before Rive does | Places in order, against a rival who moves |
+| 6 | Relight the Belt | Sink the two drones guarding Relay Delta (M10), then fly into its ring | Everything together, and the ending |
 
-1. **First Light** (`light-alpha`) — fly to Relay Alpha and come within its
-   ring. Teaches flying to a named place and reading the quest tracker.
-2. **Carry the Signal** (`signal-run`) — pick up the signal ball at the depot.
-   Teaches balls: the signal is a ball you carry.
-3. **Relay the Flag** (`flag-relay`) — take the signal flag, then plant it on
-   Relay Beta. Teaches flags and a two-stage quest.
-4. **Clear the Belt** (`clear-the-belt`) — sink two scrap drones drifting
-   across the lane. Teaches combat.
-5. **Thread the Needle** (`thread-the-needle`) — pass through gates A, B and C
-   in order. Teaches the gate route through the field.
-6. **Race Rive** (`race-rive`) — beat the clock to the finish line before the
-   time limit runs out. Teaches timed runs.
-7. **Relight the Belt** (`relight-all`) — re-light Relay Gamma, then Relay
-   Delta, to close the belt. Brings it all together in a two-stage finish.
+Every job ends with "fly back to Nyx and hail them": that is when Nyx moves
+the story on and opens the next job.
 
-## Install and play
+## Talking to Nyx
 
-1. Make the map. From the repository root:
+Fly up to Nyx in the Cradle. When you come near, Nyx says how to talk: type
+`?talk`, or send Nyx a private message (`:Nyx:hi`). Nyx answers in private
+messages with numbered options; answer with a number, and `0` or `bye` to
+leave. Jobs you can't take yet are shown `(locked)`. A game HUD that reads
+NPC dialogue shows the same thing in its dialogue window. `?quest` lists
+your running quest and what it asks of you now.
 
-   ```text
-   cargo run --example make_quest_relay_map
-   ```
+## Finding the places
 
-   This writes `zone/arenas/quest-relay/quest-relay.lvl`.
+The squares in brackets, such as (K10), are the squares of the grid the
+radar and the map show: a letter for the column, a number for the row.
+Every place is drawn on the map, not only named:
 
-2. Put the pack where the server reads it. Copy `examples/npc/quest-relay/`
-   into the zone's `packs/` directory as `relay.npcs` (so it holds
-   `server/`):
+- **the Cradle** (H11): a walled yard at the west end with a door to the
+  east, where you spawn beside Nyx;
+- **the depot** (I11): a walled pen south-east of the Cradle with a gate on
+  its north side, holding the ball and the flags;
+- **Relay Alpha** (I10), **Relay Gamma** (K10) and **Relay Delta** (M10):
+  rings of single rocks you can fly through;
+- **Relay Beta** (I11): a walled hut east of the Cradle with a door on its
+  west side and the receiver inside, a square of goal tiles: a ball fired
+  into it scores;
+- **the debris field** (J9): a ring of rocks with more rocks inside;
+- **the race course**: the start line (J11) and the finish (M11) are rows
+  of rocks along their north and south edges, and gates A (K11), B (L11)
+  and C (L11) between them are each a pair of posts, one north of the
+  course and one south.
 
-   ```text
-   cp -R examples/npc/quest-relay packs/relay.npcs
-   ```
+## Install
 
-3. Add an arena to the zone that uses the map and the pack, with the
-   Controller at the Cradle:
+From the repository root, with a zone in `myzone` (the first line writes
+the bundled zone there; skip it for a zone you already have):
 
-   ```ini
-   [General]
-   Map = quest-relay.lvl
+```sh
+cargo run --release -p oss-server -- --init-zone myzone
+mkdir -p myzone/packs/quest-relay.npcs myzone/arenas/belt
+cp -R examples/npc/quest-relay/server myzone/packs/quest-relay.npcs/
+cp examples/npc/quest-relay/arena.conf myzone/arenas/belt/arena.conf
+cargo run -p oss-server --example make_quest_relay_map -- myzone/arenas/belt/belt.lvl
+printf 'fg_wz\nnpc\nrpg\n' >> myzone/conf/modules.conf
+cargo run --release -p oss-server -- --zone myzone
+```
 
-   [Npc]
-   Packs = packs/relay.npcs
-   Spawn1 = operator 1024 8192
-   ```
+On its first start the zone prints a zone password (it also keeps it in
+`myzone/conf/passwd.conf` as `ZonePassword`). Log in to `127.0.0.1:5000`
+with any name and that password, then type `?go belt`.
 
-4. The signal ball and flag come from the arena, not the pack (the server does
-   not run the quests' `spawn_ball`/`spawn_flag` yet). Add them to the arena's
-   config, for example a ball at the depot:
+What each step is for:
 
-   ```ini
-   [Soccer]
-   BallCount = 1
-   SpawnX = 224
-   SpawnY = 512
-   SpawnRadius = 2
+- **The modules.** `npc` runs NPCs and quests (it needs `fake`, which the
+  bundled zone loads), `rpg` keeps players' levels and experience, and
+  `fg_wz` is the flag game that puts flags in the arena. Each goes on its
+  own line of `conf/modules.conf`. A zone that already loads one doesn't
+  need it twice.
+- **`arena.conf`** includes `arenas/(default)/arena.conf`, so the arena has
+  the usual ships, weapons, ball and flag settings, and then sets what the
+  line needs: the map; `fg_wz` among the attached modules; a spawn in the
+  Cradle for every team; one ball in the depot; two flags in the depot that
+  drop 20 seconds after they are taken (`FlagDropDelay = 2000`, in
+  hundredths of a second) and go back to the depot when one team has held
+  both on the map for 10 seconds; the pack; and Nyx's spawn line. Every
+  other NPC is spawned by the quest that needs it.
+- **The map** is generated rather than shipped. The generator writes the
+  same bytes every time.
 
-   [Flag]
-   FlagCount = 1
-   ```
+## What is here
 
-5. Fly to the Cradle and talk to Controller Nyx. Each option starts the next
-   quest; later quests are locked until their predecessor is done.
+```text
+arena.conf                     the arena, to copy to arenas/belt/
+server/places.toml             points and paths the quests use
+server/npcs/nyx.npc.toml       Nyx, who gives every job
+server/npcs/scrap.npc.toml     the scrap drones of quests 4 and 6
+server/npcs/rive.npc.toml      Rive, the rival of quest 5
+server/quests/*.quest.toml     the six quests
+README.md                      this file
+```
 
-Every place the quests use is a named region on the generated map and a name
-in `server/places.toml`, and the map is produced deterministically by
-`crates/oss-server/examples/make_quest_relay_map.rs`.
+The map's generator is `crates/oss-server/examples/make_quest_relay_map.rs`.
+Its regions are `cradle`, `signal_depot`, `relay_alpha`, `relay_beta`,
+`relay_gamma`, `relay_delta`, `debris_field`, `pit` (the start line),
+`gate_a`, `gate_b`, `gate_c` and `finish`; a pack's place names are checked
+against the arena map's regions, and `places.toml` adds the points and
+paths: where the drones wait, and Rive's race line.
+
+## How it is built
+
+- **One way in.** Every quest starts from Nyx's dialogue (`start_quest`)
+  and is gated by `requires = "quest:<previous> = done"`; Nyx's option for
+  it shows `(locked)` until then.
+- **Reporting back.** Each quest's last stage is a `talk` goal on Nyx's
+  first node, so hailing Nyx ends it, and Nyx's reply moves the story on.
+- **Nothing shared.** The drones and Rive are spawned by the quest that
+  needs them, with a `ref`, so two players never fight over one foe and a
+  quest can't be left with nothing to do. A quest that fails (the player
+  goes down, or Rive wins) despawns what it spawned, so the next try starts
+  clean. A failed quest can be taken again.
+- **Something in the way.** The drones chase and shoot. Rive waits three
+  seconds on the start line, then flies the race line through the gates
+  once (`patrol`), and the race fails when he arrives at the finish
+  (`npc_arrive`). The gates count only in order (a `gate` goal).
+
+Only actions the server carries out are used: `spawn`, `despawn`,
+`message` and `banner`.
+
+## The test
+
+`crates/oss-server/tests/example_quest_relay.rs` installs a zone by the
+steps above (the bundled zone, the modules, the pack, `arena.conf` and the
+map), checks the README still lists exactly those steps, and plays the line
+on it as a classic client: every quest is taken and reported through Nyx's
+dialogue, the ball and the flags are the arena's own, and after each quest
+the next is offered and the ones after it are still refused. It also checks
+the pack against its map with no problem at all, that the generator is
+deterministic, that every place named is a region or a place and none sits
+in a wall, that the grid squares in the texts are right, that the drones
+shoot back and a death fails their quest cleanly, and that Rive flies the
+race through the gates and wins when left alone.
