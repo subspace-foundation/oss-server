@@ -8,6 +8,11 @@
 //! flag on the map belongs to one team for `Flag:WinDelay` ticks, that team
 //! wins: [`WarzoneWin`] handlers add points (1000 if none do) and the game
 //! resets.
+//!
+//! Flags another module holds ([`flagcore::hold_flag`], a quest's flags) are
+//! not the game's: they are not counted toward a win, their landing does not
+//! restart the win countdown, they are never respawned, and they do not count
+//! toward `Flag:CarryFlags`.
 
 use std::cell::Cell;
 use std::sync::Arc;
@@ -279,7 +284,7 @@ fn spawn_timer(zone: &mut Zone, a: ArenaId) -> bool {
         let Some(f) = flagcore::get_flag(zone, a, fid) else {
             continue;
         };
-        if f.state != FlagState::None {
+        if f.state != FlagState::None || flagcore::is_held(zone, a, fid) {
             continue;
         }
         let was_neut = wz(zone, a).is_some_and(|w| {
@@ -327,7 +332,13 @@ fn check_win(zone: &mut Zone, a: ArenaId) {
     };
     let mut owned = 0;
     let mut win_freq = -1i16;
+    // the game's own flags: a slot another module holds is not one
+    let mut needed = 0;
     for fid in 0..current {
+        if flagcore::is_held(zone, a, fid) {
+            continue;
+        }
+        needed += 1;
         let Some(f) = flagcore::get_flag(zone, a, fid) else {
             continue;
         };
@@ -340,7 +351,7 @@ fn check_win(zone: &mut Zone, a: ArenaId) {
             }
         }
     }
-    if current > 0 && owned == current && win_freq != -1 {
+    if needed > 0 && owned == needed && win_freq != -1 {
         let ev = WarzoneWin {
             arena: a,
             freq: win_freq,
@@ -396,11 +407,8 @@ impl FlagGame for Warzone {
         } else {
             (carry - 1) as i16
         };
-        if zone
-            .players
-            .get(player)
-            .is_some_and(|p| p.flags_carried >= can_carry)
-        {
+        // the game's flags only: not those another module holds
+        if flagcore::count_player_flags(zone, arena, player) as i16 >= can_carry {
             tracing::warn!(target: "fg_wz", pid = player.0, "tried to pick up too many flags");
             return;
         }
@@ -469,7 +477,11 @@ impl Module for FgWzModule {
         zone.reg
             .provide::<dyn FlagGame>(me, Scope::Arena(arena), Arc::new(Warzone { me }));
         zone.on::<FlagOnMap>(me, Scope::Arena(arena), move |z, ev| {
-            // any flag landing restarts the win countdown
+            // any of the game's flags landing restarts the win countdown; a
+            // flag another module holds is not one
+            if flagcore::is_held(z, ev.arena, ev.fid) {
+                return;
+            }
             let Some(delay) = wz(z, ev.arena).map(|w| w.sets.win_delay) else {
                 return;
             };

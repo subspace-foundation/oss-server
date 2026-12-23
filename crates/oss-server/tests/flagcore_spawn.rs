@@ -246,15 +246,16 @@ fn spawn_flag_without_a_flag_game() {
     assert_eq!(h.carried(a), 1);
     assert_eq!(h.evs(), vec![Ev::Gain(a, 0, GainHow::Pickup)]);
 
-    // and drops it where it stands: flag_drop fires, the flag lands on the
-    // tile under the carrier, neutral
+    // and drops it where it stands: flag_drop fires, the flag lands near the
+    // carrier, neutral, two tiles off (out of reach of the ship's box, so
+    // they don't take it straight back)
     h.at(a, 400, 410);
     h.send(a, &[c2s::kind::DROP_FLAGS]);
-    assert_eq!(h.flag(arena, 0), FlagInfo::on_map(400, 410, -1));
+    assert_eq!(h.flag(arena, 0), FlagInfo::on_map(398, 408, -1));
     assert_eq!(h.carried(a), 0);
     assert_eq!(
         h.evs(),
-        vec![Ev::Lost(a, 0, Cleanup::Dropped), Ev::OnMap(0, 400, 410, -1)]
+        vec![Ev::Lost(a, 0, Cleanup::Dropped), Ev::OnMap(0, 398, 408, -1)]
     );
 }
 
@@ -274,8 +275,9 @@ fn dropped_flags_take_separate_free_tiles() {
     h.send(a, &[c2s::kind::DROP_FLAGS]);
     let (f0, f1, f2) = (h.flag(arena, 0), h.flag(arena, 1), h.flag(arena, 2));
     assert_eq!(f0, FlagInfo::on_map(200, 200, -1), "untouched");
-    assert!(near(f1, 200, 200, 1), "{f1:?}");
-    assert!(near(f2, 200, 200, 1), "{f2:?}");
+    // out of reach of the carrier's ship, two tiles off
+    assert!(near(f1, 200, 200, 2), "{f1:?}");
+    assert!(near(f2, 200, 200, 2), "{f2:?}");
     let tiles = [(f0.x, f0.y), (f1.x, f1.y), (f2.x, f2.y)];
     assert!(
         tiles[0] != tiles[1] && tiles[0] != tiles[2] && tiles[1] != tiles[2],
@@ -386,13 +388,14 @@ fn a_ship_change_drops_the_flag() {
     h.evs();
 
     h.send(a, &[c2s::kind::SET_SHIP, 2]);
-    assert_eq!(h.flag(arena, 0), FlagInfo::on_map(250, 260, -1));
+    // near the carrier, out of reach of the ship's box
+    assert_eq!(h.flag(arena, 0), FlagInfo::on_map(248, 258, -1));
     assert_eq!(h.carried(a), 0);
     assert_eq!(
         h.evs(),
         vec![
             Ev::Lost(a, 0, Cleanup::ShipChange),
-            Ev::OnMap(0, 250, 260, -1)
+            Ev::OnMap(0, 248, 258, -1)
         ]
     );
 }
@@ -411,12 +414,12 @@ fn leaving_the_arena_drops_the_flag() {
     h.send(a, &[c2s::kind::LEAVE_ARENA]);
     h.tick(10);
     assert_eq!(h.zone.players.get(a).and_then(|p| p.arena), None);
-    assert_eq!(h.flag(arena, 0), FlagInfo::on_map(700, 710, -1));
+    assert_eq!(h.flag(arena, 0), FlagInfo::on_map(698, 708, -1));
     assert_eq!(
         h.evs(),
         vec![
             Ev::Lost(a, 0, Cleanup::LeftArena),
-            Ev::OnMap(0, 700, 710, -1)
+            Ev::OnMap(0, 698, 708, -1)
         ]
     );
     // whoever is still there can take it
@@ -469,13 +472,13 @@ fn a_freq_change_drops_the_flag() {
 
     h.send(a, &[c2s::kind::SET_FREQ, 5, 0]);
     assert_eq!(h.zone.players.get(a).map(|p| p.freq), Some(5));
-    assert_eq!(h.flag(arena, 0), FlagInfo::on_map(150, 160, -1));
+    assert_eq!(h.flag(arena, 0), FlagInfo::on_map(148, 158, -1));
     assert_eq!(h.carried(a), 0);
     assert_eq!(
         h.evs(),
         vec![
             Ev::Lost(a, 0, Cleanup::FreqChange),
-            Ev::OnMap(0, 150, 160, -1)
+            Ev::OnMap(0, 148, 158, -1)
         ]
     );
 }

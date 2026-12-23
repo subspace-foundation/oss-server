@@ -318,15 +318,18 @@ impl Module for PointsKillModule {
                 return;
             };
             let s = KillSettings::load(&cfg);
-            let carried = killer.flags_carried;
+            // the flag game's flags only, not those another module holds
+            // (flagcore::hold_flag, a quest's)
+            let carried = super::flagcore::count_player_flags(z, k.arena, k.killer) as i32;
+            let killed_flags = super::flagcore::count_player_flags(z, k.arena, k.killed) as i32;
             let killer_bounty = i32::from(killer.pos.bounty);
             let team_kill = killer.freq == killed.freq;
             let team_flags =
                 super::flagcore::count_freq_flags(z, k.arena, killer.freq as i16) as i32;
             let pts = kill_points(
                 i32::from(k.bounty),
-                i32::from(k.flags),
-                i32::from(carried),
+                killed_flags,
+                carried,
                 team_flags,
                 team_kill,
                 killer_bounty,
