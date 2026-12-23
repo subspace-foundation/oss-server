@@ -1,6 +1,9 @@
 //! Where a dropped flag lands: on the carrier's side of any wall, and out of
 //! reach of the carrier's ship (the touch box from the arena's largest ship
-//! radius), for a flag with no game and for the warzone game's drops.
+//! radius), for a flag with no game and for the warzone game's drops. Tiles
+//! ships fly through (fly-under ones here) are no wall; with no free tile in
+//! reach the flag stays under its carrier; a drop at the map's edge stays on
+//! the map.
 
 use oss_proto::Packet;
 use oss_proto::c2s::{self, GoArena, Login};
@@ -222,5 +225,99 @@ fn a_warzone_drop_never_lands_beyond_a_thin_wall() {
         assert_eq!(f.state, FlagState::OnMap, "drop {i}");
         assert!(f.y >= 200, "drop {i} on the carrier's side: {f:?}");
         h.tick(1);
+    }
+}
+
+/// A square of fly-under tiles (176) from `lo` to `hi` on both axes.
+fn fly_under(lo: u32, hi: u32) -> Vec<u8> {
+    let tiles: Vec<(u32, u32, u32)> = (lo..=hi)
+        .flat_map(|x| (lo..=hi).map(move |y| (x, y, 176)))
+        .collect();
+    tile_list(&tiles)
+}
+
+#[test]
+fn a_carrier_among_fly_under_tiles_drops_the_flag_out_of_reach() {
+    // ships fly through fly-under tiles, so they are no wall to the search:
+    // the flag lands on the first empty tile past them, not under the carrier
+    let (mut h, a, arena) = no_game("", Some(fly_under(197, 203)));
+    assert!(flagcore::spawn_flag(&mut h.zone, arena, 0, 220, 200, -1));
+    h.at(a, 200, 200);
+    h.touch(a, 0);
+    assert_eq!(h.flag(arena, 0).carrier, Some(a));
+    h.send(a, &[c2s::kind::DROP_FLAGS]);
+    let f = h.flag(arena, 0);
+    assert_eq!(f.state, FlagState::OnMap);
+    assert!(!touches(14, 200, 200, f.x, f.y), "out of reach: {f:?}");
+    assert!(
+        !(197..=203).contains(&f.x) || !(197..=203).contains(&f.y),
+        "on an empty tile: {f:?}"
+    );
+    assert!((f.x - 200).abs() <= 5 && (f.y - 200).abs() <= 5, "{f:?}");
+}
+
+#[test]
+fn a_warzone_carrier_among_fly_under_tiles_drops_near_them() {
+    // the spawn centre is far away, so a drop that found no reachable tile
+    // and fell back to it shows
+    let conf = "[General]\nMap = test.lvl\n[Modules]\nAttachModules = fg_wz\n\
+        [Flag]\nFlagCount = 1\nSpawnX = 500\nSpawnY = 500\nSpawnRadius = 1\nDropRadius = 2\n\
+        WinDelay = 100000\n";
+    let mut h = H::new(conf, Some(fly_under(196, 204)));
+    let a = h.player("alpha", 0);
+    let arena = h.arena(a);
+    h.tick(500);
+    assert_eq!(h.flag(arena, 0).state, FlagState::OnMap);
+    for i in 0..20 {
+        h.at(a, 200, 200);
+        h.touch(a, 0);
+        assert_eq!(h.flag(arena, 0).carrier, Some(a), "pickup {i}");
+        h.send(a, &[c2s::kind::DROP_FLAGS]);
+        let f = h.flag(arena, 0);
+        assert_eq!(f.state, FlagState::OnMap, "drop {i}");
+        assert!(
+            (f.x - 200).abs() <= 12 && (f.y - 200).abs() <= 12,
+            "drop {i} near the carrier: {f:?}"
+        );
+        assert!((f.x, f.y) != (200, 200), "drop {i} not under them: {f:?}");
+        h.tick(1);
+    }
+}
+
+#[test]
+fn with_no_free_tile_in_reach_the_flag_stays_under_the_carrier() {
+    // a one-tile pocket: walls on all four sides, so nothing the ship can
+    // reach is out of its touch box
+    let walls = tile_list(&[(200, 199, 1), (199, 200, 1), (201, 200, 1), (200, 201, 1)]);
+    let (mut h, a, arena) = no_game("", Some(walls));
+    assert!(flagcore::spawn_flag(&mut h.zone, arena, 0, 220, 200, -1));
+    h.at(a, 200, 200);
+    h.touch(a, 0);
+    h.send(a, &[c2s::kind::DROP_FLAGS]);
+    let f = h.flag(arena, 0);
+    assert_eq!(f.state, FlagState::OnMap);
+    assert_eq!((f.x, f.y), (200, 200), "{f:?}");
+}
+
+#[test]
+fn a_drop_at_the_map_edge_stays_on_the_map() {
+    for (cx, cy) in [(0, 0), (1023, 1023), (0, 512), (1023, 0)] {
+        let (mut h, a, arena) = no_game("", None);
+        assert!(flagcore::spawn_flag(&mut h.zone, arena, 0, 512, 512, -1));
+        h.at(a, cx, cy);
+        h.touch(a, 0);
+        assert_eq!(h.flag(arena, 0).carrier, Some(a), "pickup at {cx},{cy}");
+        h.send(a, &[c2s::kind::DROP_FLAGS]);
+        let f = h.flag(arena, 0);
+        assert_eq!(f.state, FlagState::OnMap);
+        assert!(
+            (0..1024).contains(&f.x) && (0..1024).contains(&f.y),
+            "on the map: {f:?}"
+        );
+        assert!(!touches(14, cx, cy, f.x, f.y), "out of reach: {f:?}");
+        assert!(
+            (f.x - cx).abs() <= 3 && (f.y - cy).abs() <= 3,
+            "near {cx},{cy}: {f:?}"
+        );
     }
 }

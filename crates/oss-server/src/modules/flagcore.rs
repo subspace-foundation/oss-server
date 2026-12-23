@@ -739,29 +739,38 @@ fn standalone(zone: &Zone, a: ArenaId) -> bool {
     data_ref(zone, a).is_some_and(|d| d.standalone && d.game.is_none())
 }
 
-/// Furthest a dropped standalone flag is moved, in tiles, to find a free one.
+/// Furthest a dropped standalone flag is moved, in tiles, to find a free one:
+/// well past the largest touch box (a 255-pixel radius spans 17 tiles each
+/// way).
 const DROP_SEARCH: i32 = 64;
 
-/// Whether a ship can pass map tile `t`, for the drop search: empty, or a
-/// flag, safe-zone or goal tile.
+/// Whether a ship can pass map tile `t`: what the clients fly through
+/// ([`oss_sim::map::is_solid_id`]): empty space, flag, safe and goal tiles,
+/// fly-over and fly-under tiles, wormholes and the rest. Walls, closed doors,
+/// asteroids, stations and bricks stop it.
 fn passable(t: u8) -> bool {
-    t == 0 || (170..=172).contains(&t)
+    !oss_sim::map::is_solid_id(t)
 }
 
 /// The tiles a ship can reach from tile `from` through tiles it can pass,
 /// nearest first (by steps up, left, right and down), at most `within` tiles
-/// from `from` on either axis and inside the map. `from` itself comes first,
-/// whatever is on it. With no map every tile is open. The drop searches here
-/// and in the warzone game ([`super::fg_wz`]) use it, so a flag never lands
-/// on the far side of a wall from its carrier.
-pub fn reachable_tiles(zone: &Zone, a: ArenaId, from: (i32, i32), within: i32) -> Vec<(i32, i32)> {
+/// from `from` on either axis and inside the map, found as they are asked
+/// for. `from` itself comes first, whatever is on it. With no map every tile
+/// is open. The drop searches here and in the warzone game
+/// ([`super::fg_wz`]) use it, so a flag never lands on the far side of a wall
+/// from its carrier.
+pub fn reachable_tiles<'z>(
+    zone: &'z Zone,
+    a: ArenaId,
+    from: (i32, i32),
+    within: i32,
+) -> impl Iterator<Item = (i32, i32)> + 'z {
     let map = super::mapdata::arena_map(zone, a);
     let from = (from.0.clamp(0, 1023), from.1.clamp(0, 1023));
     let mut seen = std::collections::HashSet::from([from]);
     let mut queue = std::collections::VecDeque::from([from]);
-    let mut out = Vec::new();
-    while let Some((x, y)) = queue.pop_front() {
-        out.push((x, y));
+    std::iter::from_fn(move || {
+        let (x, y) = queue.pop_front()?;
         for (dx, dy) in [(0, -1), (-1, 0), (1, 0), (0, 1)] {
             let (nx, ny) = (x + dx, y + dy);
             if !(0..1024).contains(&nx)
@@ -775,8 +784,8 @@ pub fn reachable_tiles(zone: &Zone, a: ArenaId, from: (i32, i32), within: i32) -
             }
             queue.push_back((nx, ny));
         }
-    }
-    out
+        Some((x, y))
+    })
 }
 
 /// How far a ship's touch box reaches from its centre, in pixels, in arena
@@ -823,12 +832,7 @@ fn drop_tile(zone: &Zone, a: ArenaId, fid: usize, px: i32, py: i32) -> (i32, i32
         !no_flags && !taken
     };
     let from = ((px >> 4).clamp(0, 1023), (py >> 4).clamp(0, 1023));
-    // far enough to clear the largest touch box
-    let within = DROP_SEARCH.max(r / 16 + 2);
-    if let Some(t) = reachable_tiles(zone, a, from, within)
-        .into_iter()
-        .find(|&(tx, ty)| free(tx, ty))
-    {
+    if let Some(t) = reachable_tiles(zone, a, from, DROP_SEARCH).find(|&(tx, ty)| free(tx, ty)) {
         return t;
     }
     tracing::warn!(target: "flagcore", arena = a.0, fid, px, py, "no free tile to drop a flag on");

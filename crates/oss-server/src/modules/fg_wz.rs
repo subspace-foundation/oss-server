@@ -213,11 +213,8 @@ fn spawn_flag(
     let map = super::mapdata::arena_map(zone, a).cloned();
     // every try draws within r + 29 of the centre (plus a tile for the
     // empty-tile search)
-    let reach: Option<std::collections::HashSet<(i32, i32)>> = near_carrier.then(|| {
-        flagcore::reachable_tiles(zone, a, (cx, cy), r + 31)
-            .into_iter()
-            .collect()
-    });
+    let reach: Option<std::collections::HashSet<(i32, i32)>> =
+        near_carrier.then(|| flagcore::reachable_tiles(zone, a, (cx, cy), r + 31).collect());
     let mut placed = None;
     for tries in 0..30 {
         let mut rng = std::mem::take(zone.res.get_or_default::<Prng>());
