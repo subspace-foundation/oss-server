@@ -156,6 +156,7 @@ options = [ { text = "Watch the ferry.", do = "start_quest", arg = "ferry", go =
 const HARBOUR_PLACES: &str = r#"[rect]
 tower = { x = 8800, y = 8000, w = 200, h = 200 }
 drop_zone = { x = 8480, y = 8480, w = 160, h = 160 }
+goal_mouth = { x = 8484, y = 8644, w = 8, h = 8 }
 [point]
 moor = [8300, 8300]
 [path]
@@ -585,6 +586,31 @@ start = { on = "signal", name = "ballgoal" }
 id = "go"
 text = "Score a goal."
 goals = [ { id = "goal", on = "ball_goal", text = "Ball in" } ]
+"#;
+
+/// A ball dropped in the drop zone.
+const BALL_DROP_AT: &str = r#"format = 1
+id = "balldropat"
+name = "Ball Drop"
+repeat = "always"
+start = { on = "signal", name = "balldropat" }
+[[stage]]
+id = "go"
+text = "Drop a ball in the drop zone."
+goals = [ { id = "drop", on = "ball_drop", at = "drop_zone", text = "Ball dropped" } ]
+"#;
+
+/// A goal scored in the goal mouth, a few pixels around the centre of tile
+/// (530, 540).
+const BALL_GOAL_AT: &str = r#"format = 1
+id = "ballgoalat"
+name = "Ball Goal At"
+repeat = "always"
+start = { on = "signal", name = "ballgoalat" }
+[[stage]]
+id = "go"
+text = "Score in the goal mouth."
+goals = [ { id = "goal", on = "ball_goal", at = "goal_mouth", text = "Ball in" } ]
 "#;
 
 const FLAG_PICKUP: &str = r#"format = 1
@@ -1276,6 +1302,14 @@ fn zone(npc: &str) -> TempDir {
             BALL_CARRY.into(),
         ),
         (format!("{h}/quests/ballgoal.quest.toml"), BALL_GOAL.into()),
+        (
+            format!("{h}/quests/balldropat.quest.toml"),
+            BALL_DROP_AT.into(),
+        ),
+        (
+            format!("{h}/quests/ballgoalat.quest.toml"),
+            BALL_GOAL_AT.into(),
+        ),
         (
             format!("{h}/quests/flagpickup.quest.toml"),
             FLAG_PICKUP.into(),
@@ -2867,6 +2901,66 @@ fn a_goal_feeds_ball_goal_to_a_running_quest() {
     let said = h.chats(p);
     assert!(has(&said, "Ball Goal: Ball in: done."), "{said:?}");
     assert!(has(&said, "Ball Goal: complete."), "{said:?}");
+}
+
+#[test]
+fn a_ball_drop_goal_is_met_by_a_drop_in_its_area() {
+    let mut h = H::new();
+    let p = h.join("ball-dropper", false, "harbour");
+    let a = h.arena_of(p);
+    h.start(a, p, "balldropat");
+    let drop = |h: &mut H| {
+        h.zone.fire(&BallFire {
+            arena: a,
+            player: p,
+            ball: 0,
+        });
+        h.tick(5);
+    };
+    h.at(p, (8300, 8300));
+    h.tick(2);
+    drop(&mut h);
+    assert_eq!(h.status(p).running, 1, "dropped outside the drop zone");
+    h.got(p);
+    h.at(p, (8560, 8560));
+    h.tick(2);
+    drop(&mut h);
+    let said = h.chats(p);
+    assert!(has(&said, "Ball Drop: Ball dropped: done."), "{said:?}");
+    assert!(has(&said, "Ball Drop: complete."), "{said:?}");
+}
+
+#[test]
+fn a_ball_goal_with_at_is_met_only_by_a_goal_tile_in_it() {
+    let mut h = H::new();
+    let p = h.join("sharpshooter", false, "harbour");
+    let a = h.arena_of(p);
+    h.start(a, p, "ballgoalat");
+    let score = |h: &mut H, x: i16, y: i16| {
+        h.zone.fire(&Goal {
+            arena: a,
+            player: p,
+            ball: 0,
+            x,
+            y,
+        });
+        h.tick(5);
+    };
+    // the carrier stands in the goal mouth; where the ball scored is what counts
+    h.at(p, (8488, 8648));
+    h.tick(2);
+    score(&mut h, 10, 10);
+    // tile 529's centre, 8472, is just outside; so is tile 530's corner, 8480
+    score(&mut h, 529, 540);
+    // x and y the other way round
+    score(&mut h, 540, 530);
+    assert_eq!(h.status(p).running, 1, "scored outside the goal mouth");
+    h.got(p);
+    // tile 530's centre is 8488, tile 540's 8648
+    score(&mut h, 530, 540);
+    let said = h.chats(p);
+    assert!(has(&said, "Ball Goal At: Ball in: done."), "{said:?}");
+    assert!(has(&said, "Ball Goal At: complete."), "{said:?}");
 }
 
 #[test]
