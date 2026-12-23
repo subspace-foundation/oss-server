@@ -96,8 +96,10 @@
 //! it again, playing or stepping aside as before. Each running arena's bots
 //! follow its settings as they are now: a program started with another
 //! skill, senses or radar range starts again, and bots over a lowered
-//! `Bots:Max` go. A program whose bot left or never logged in gets a moment
-//! to end, so how it ended is logged too.
+//! `Bots:Max` go. A program whose bot left the arena gets 3 seconds to end
+//! before the module stops it, and one that never logged in is stopped at
+//! once; either way how it ended is logged too. Unloading the module stops
+//! every program, those still in their 3 seconds too.
 //! An arena's match sizes stay until the arena is destroyed. After every
 //! change each player in the arena holding the pack is sent the new `LIST`.
 //!
@@ -632,8 +634,9 @@ struct Bot {
 type Played = (Skill, Senses, Option<u32>);
 
 /// A program whose bot went on its own (its player left the arena or never
-/// came) and is out of the list: the module waits a moment for it to end,
-/// then logs how it ended.
+/// came) and is out of the list: the module waits until `stop_at` for it to
+/// end ([`ENDING_GRACE`] after its bot left; at once for one that never
+/// logged in), stops it if it hasn't, then logs how it ended.
 struct Ending {
     name: String,
     arena_name: String,
@@ -2450,6 +2453,13 @@ impl Module for BotsModule {
 
     fn unload(&self, zone: &mut Zone, _me: Owner) {
         let _ = remove_where(zone, true, |_| true);
+        // programs still in their grace period go too, stopped and logged:
+        // nothing would ever stop them once the module is gone
+        let now = zone.now();
+        for e in &mut bots(zone).ending {
+            e.stop_at = now;
+        }
+        finish_endings(zone, now);
         zone.res.remove::<Served>();
     }
 }
