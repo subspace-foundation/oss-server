@@ -156,6 +156,8 @@ drop_zone = { x = 8480, y = 8480, w = 160, h = 160 }
 moor = [8300, 8300]
 [path]
 lane = [[8300, 8300], [8600, 8300], [8600, 8600]]
+stair = [[9000, 9000], [10600, 10600]]
+ramp = [[9000, 9400], [10600, 11000]]
 "#;
 
 const LIGHTHOUSE_PLACES: &str = r#"[rect]
@@ -474,6 +476,29 @@ id = "seen"
 on_enter = [ { do = "complete" } ]
 "#;
 
+/// A message to its participants as it starts.
+const HAIL: &str = r#"format = 1
+id = "hail"
+name = "Hail"
+repeat = "always"
+start = { on = "signal", name = "hail" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "message", text = "Hail." } ]
+goals = [ { id = "never", on = "kill", npc = "buoy", count = 99 } ]
+"#;
+
+/// Done by coming near the barge on its lane.
+const TOWLINE: &str = r#"format = 1
+id = "towline"
+name = "Towline"
+repeat = "always"
+start = { on = "signal", name = "towline" }
+[[stage]]
+id = "reach"
+goals = [ { id = "tow", on = "near", npc = "barge", radius = 60, text = "Reach the barge" } ]
+"#;
+
 /// A message and a banner each time a participant enters or leaves the
 /// shallows.
 const CHATTER: &str = r#"format = 1
@@ -582,6 +607,43 @@ text = "Carry the crate."
 on_enter = [ { do = "spawn_ball", at = "moor", ref = "crate" } ]
 goals = [ { id = "carry", on = "ball_carry", ball = "@crate", text = "Crate carried" } ]
 rules = [ { on = "talk", npc = "warden", node = "t", do = [ { do = "fail" } ] } ]
+"#;
+
+/// Keeps bricks along the lane, and fails at the warden's report.
+const SLIPWAY: &str = r#"format = 1
+id = "slipway"
+name = "Slipway"
+repeat = "always"
+start = { on = "signal", name = "slipway" }
+[[stage]]
+id = "wall"
+on_enter = [ { do = "bricks", id = "lane" } ]
+rules = [ { on = "talk", npc = "warden", node = "t", do = [ { do = "fail" } ] } ]
+goals = [ { id = "never", on = "kill", npc = "skiff", count = 99 } ]
+"#;
+
+/// Keeps a whole set of bricks (MAX_BRICKS) along the stair.
+const STAIRS: &str = r#"format = 1
+id = "stairs"
+name = "Stairs"
+repeat = "always"
+start = { on = "signal", name = "stairs" }
+[[stage]]
+id = "wall"
+on_enter = [ { do = "bricks", id = "stair" } ]
+goals = [ { id = "never", on = "kill", npc = "skiff", count = 99 } ]
+"#;
+
+/// Keeps a whole set of bricks (MAX_BRICKS) along the ramp.
+const RAMP: &str = r#"format = 1
+id = "ramp"
+name = "Ramp"
+repeat = "always"
+start = { on = "signal", name = "ramp" }
+[[stage]]
+id = "wall"
+on_enter = [ { do = "bricks", id = "ramp" } ]
+goals = [ { id = "never", on = "kill", npc = "skiff", count = 99 } ]
 "#;
 
 /// Spawns one ball more than an arena holds.
@@ -699,8 +761,9 @@ fn lvz() -> Vec<u8> {
 /// `packs/shoal.npcs`, and `yard` runs `packs/yard.npcs`, and `quay` runs
 /// the harbour pack with `quest.lvz` and a short brick time, `pitch` runs
 /// it with one ball of the zone's own, `court` with `points_goal`, `pier`
-/// with a warzone flag game of no flags, and `turf` with a turf game. `npc`
-/// goes into the global `[Npc]` section.
+/// with a warzone flag game of no flags, `turf` with a turf game, and
+/// `slip` with the shortest brick time (`BrickTime = 0`). `npc` goes into
+/// the global `[Npc]` section.
 fn zone(npc: &str) -> TempDir {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -727,6 +790,9 @@ fn zone(npc: &str) -> TempDir {
     let quay = format!(
         "[General]\nMap = quest.lvl\nLevelFiles = quest.lvz\n[Brick]\nBrickTime = 200\n\
          [Npc]\nPacks = packs/harbour.npcs\n{SPAWNS}"
+    );
+    let slip = format!(
+        "[General]\nMap = quest.lvl\n[Brick]\nBrickTime = 0\n[Npc]\nPacks = packs/harbour.npcs\n{SPAWNS}"
     );
     let pitch = format!(
         "[General]\nMap = quest.lvl\n[Soccer]\nBallCount = 1\n[Npc]\nPacks = packs/harbour.npcs\n{SPAWNS}"
@@ -777,6 +843,7 @@ fn zone(npc: &str) -> TempDir {
         ("arenas/broken/arena.conf".into(), broken.into()),
         ("arenas/quay/arena.conf".into(), quay.into()),
         ("arenas/pitch/arena.conf".into(), pitch.into()),
+        ("arenas/slip/arena.conf".into(), slip.into()),
         ("arenas/pier/arena.conf".into(), pier.into()),
         ("arenas/court/arena.conf".into(), court.into()),
         ("arenas/turf/arena.conf".into(), turf.into()),
@@ -822,17 +889,22 @@ fn zone(npc: &str) -> TempDir {
         (format!("{h}/quests/gift.quest.toml"), GIFT.into()),
         (format!("{h}/quests/hop.quest.toml"), HOP.into()),
         (format!("{h}/quests/chime.quest.toml"), CHIME.into()),
+        (format!("{h}/quests/slipway.quest.toml"), SLIPWAY.into()),
+        (format!("{h}/quests/stairs.quest.toml"), STAIRS.into()),
+        (format!("{h}/quests/ramp.quest.toml"), RAMP.into()),
         (format!("{l}/npcs/keeper.npc.toml"), KEEPER.into()),
         (format!("{l}/npcs/barge.npc.toml"), BARGE.into()),
         (format!("{l}/places.toml"), LIGHTHOUSE_PLACES.into()),
         (format!("{l}/quests/ferry.quest.toml"), FERRY.into()),
         (format!("{l}/quests/watch.quest.toml"), WATCH.into()),
+        (format!("{l}/quests/towline.quest.toml"), TOWLINE.into()),
         (format!("{s}/npcs/buoy.npc.toml"), BUOY.into()),
         (format!("{s}/places.toml"), SHOAL_PLACES.into()),
         (format!("{s}/npcs/spar.npc.toml"), SPAR.into()),
         (format!("{s}/quests/beacon.quest.toml"), BEACON.into()),
         (format!("{s}/quests/wreck.quest.toml"), WRECK.into()),
         (format!("{s}/quests/chatter.quest.toml"), CHATTER.into()),
+        (format!("{s}/quests/hail.quest.toml"), HAIL.into()),
         (format!("{y}/npcs/hulk.npc.toml"), HULK.into()),
         (format!("{y}/quests/salvage.quest.toml"), SALVAGE.into()),
         (format!("{y}/quests/gauge.quest.toml"), GAUGE.into()),
@@ -2076,7 +2148,7 @@ fn a_near_on_an_npc_that_never_moves_has_its_centre_sent_once() {
 }
 
 #[test]
-fn quest_messages_and_banners_keep_to_the_arenas_limit_a_second() {
+fn quest_messages_and_banners_keep_to_their_audiences_limit_a_second() {
     let mut h = H::new();
     let p = h.join("gull-watcher", false, "shoal");
     let a = h.arena_of(p);
@@ -3248,4 +3320,266 @@ fn a_reload_giving_the_arena_balls_while_a_quest_ball_is_out_leaves_it_a_game_ba
     assert_eq!(h.status(p).running, 0, "failed");
     h.tick(2);
     assert_eq!(h.balls(a).len(), 1, "{:?}", h.balls(a));
+}
+
+// ---- clean-ups carried from review
+
+impl H {
+    /// Where NPC `n` of `p`'s arena is, in pixels.
+    fn npc_at(&self, p: PlayerId, n: usize) -> (i16, i16) {
+        let a = self.arena_of(p);
+        npc::with(&self.zone, |w| {
+            w.arenas.get(&a).and_then(|st| {
+                st.world
+                    .summary()
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|x| x["npc"].as_u64() == Some(n as u64))
+                    .and_then(|x| Some((x["x"].as_i64()?, x["y"].as_i64()?)))
+            })
+        })
+        .flatten()
+        .map(|(x, y)| {
+            (
+                i16::try_from(x).expect("on the map"),
+                i16::try_from(y).expect("on the map"),
+            )
+        })
+        .expect("the NPC")
+    }
+}
+
+#[test]
+fn a_moving_near_npc_is_not_sent_while_idle_and_a_starting_quest_has_where_it_is() {
+    let mut h = H::new();
+    let p = h.join("tow-hand", false, "lighthouse");
+    let a = h.arena_of(p);
+    let barge = h.npcs(p, "barge")[0];
+    let home = h.npc_at(p, barge);
+    // the barge patrols its lane while nothing runs: none of its moves goes
+    // to the engine
+    let fed = h.status(p).fed;
+    h.tick(100);
+    assert_eq!(h.status(p).fed, fed, "not sent while idle");
+    let now = h.npc_at(p, barge);
+    assert!((now.0 - home.0).abs() > 150, "it moved: {home:?} {now:?}");
+    // a quest started there and then centres on where it is now, not
+    // where it was last sent (its spawn)
+    h.at(p, home);
+    h.got(p);
+    h.start(a, p, "towline");
+    assert_eq!(h.status(p).running, 1);
+    assert!(h.chats(p).iter().all(|l| !l.contains("done")), "not near");
+    let now = h.npc_at(p, barge);
+    h.at(p, now);
+    let said = h.chats(p);
+    assert!(has(&said, "Towline: Reach the barge: done."), "{said:?}");
+}
+
+#[test]
+fn a_near_npc_spawned_again_after_its_death_is_centred_on_where_it_is() {
+    let mut h = H::new();
+    let p = h.join("buoy-tender", false, "shoal");
+    let a = h.arena_of(p);
+    let buoy = h.npcs(p, "buoy")[0];
+    h.sink(p, buoy, None);
+    // a buoy again, elsewhere; the engine held the id dead after the death
+    npc::with(&h.zone, |w| {
+        let world = &mut w.arenas.get_mut(&a).expect("a world").world;
+        world.spawn("buoy", (8800, 8300), BTreeMap::new())
+    })
+    .expect("loaded")
+    .expect("spawned");
+    h.tick(5);
+    h.at(p, (8300, 8300));
+    h.got(p);
+    h.start(a, p, "beacon");
+    assert_eq!(h.status(p).running, 1);
+    assert!(
+        h.chats(p).iter().all(|l| !l.contains("done")),
+        "not near the old place"
+    );
+    h.at(p, (8820, 8320));
+    let said = h.chats(p);
+    assert!(has(&said, "Beacon: Reach the buoy: done."), "{said:?}");
+}
+
+#[test]
+fn a_death_counts_after_another_npc_of_the_id_brings_it_back_by_its_health() {
+    let mut h = H::new();
+    let p = h.join("hull-diver", false, "yard");
+    let a = h.arena_of(p);
+    let hulks = h.npcs(p, "hulk");
+    assert_eq!(hulks.len(), 2);
+    h.got(p);
+    h.sink(p, hulks[0], None);
+    let said = h.chats(p);
+    assert_eq!(count(&said, "Salvage: complete."), 1, "{said:?}");
+    // the other is hit: its health, above 0, brings the id back before its
+    // own death
+    npc::with(&h.zone, |w| {
+        let world = &mut w.arenas.get_mut(&a).expect("a world").world;
+        world.hit(hulks[1], i64::from(p.0), None, "bullet", 1_000_000);
+    })
+    .expect("loaded");
+    h.tick(5);
+    h.got(p);
+    h.sink(p, hulks[1], None);
+    let said = h.chats(p);
+    assert_eq!(
+        count(&said, "Salvage: complete."),
+        1,
+        "counted once: {said:?}"
+    );
+}
+
+#[test]
+fn a_quest_text_to_one_attempt_is_not_held_back_by_another_attempts_rule() {
+    let mut h = H::new();
+    let p = h.join("gull-watcher", false, "shoal");
+    let q = h.join("harbour-master", false, "shoal");
+    let a = h.arena_of(p);
+    h.start(a, p, "chatter");
+    while h.t % 100 != 99 {
+        h.tick(1);
+    }
+    h.got(p);
+    h.got(q);
+    // the chatter's rule uses up its participants' texts for this second
+    for t in 0..10 {
+        let x = h.zone.players.get_mut(p).expect("the player");
+        (x.pos.x, x.pos.y) = if t % 2 == 0 {
+            (8050, 8050)
+        } else {
+            (8200, 8200)
+        };
+        h.tick(1);
+    }
+    assert_eq!(h.chats(p).len(), quest::TEXTS_PER_SECOND as usize);
+    // in the same second, another attempt's message still goes
+    h.start(a, q, "hail");
+    assert!(h.t % 100 < 50, "the same second");
+    let said = h.chats(q);
+    assert!(has(&said, "Hail."), "{said:?}");
+}
+
+#[test]
+fn a_member_whose_pid_is_given_back_in_the_tick_is_never_unwatched_on_the_new_player() {
+    let mut h = H::new();
+    let p = h.join("deck-hand", false, "harbour");
+    let a = h.arena_of(p);
+    h.start(a, p, "untouched");
+    assert_eq!(watchdamage::module_watch_count(&h.zone, p), 1, "watched");
+    // the member leaves, and the pid is another player's in the same tick,
+    // whom another module watches
+    quest::leave(&mut h.zone, a, p);
+    watchdamage::module_watch(&mut h.zone, p, false);
+    h.zone.players.get_mut(p).expect("the player").name = "rope-maker".into();
+    watchdamage::module_watch(&mut h.zone, p, true);
+    quest::enter(&mut h.zone, a, p);
+    h.tick(1);
+    assert_eq!(
+        watchdamage::module_watch_count(&h.zone, p),
+        1,
+        "the other module's watch is left"
+    );
+}
+
+#[test]
+fn quest_bricks_go_when_an_attempt_fails_or_its_engine_is_rebuilt_or_unloaded() {
+    let mut h = H::new();
+    let p = h.join("brick-layer", false, "quay");
+    let a = h.arena_of(p);
+    // failed
+    h.start(a, p, "slipway");
+    assert!(h.solid(p, 518, 518), "up");
+    h.got(p);
+    h.talk(p, "Warden", "hi");
+    h.talk(p, "Warden", "5");
+    assert_eq!(h.status(p).running, 0, "failed");
+    let packets = h.brick_packets(p);
+    assert_eq!(packets.last(), Some(&Vec::new()), "lifted: {packets:?}");
+    assert!(!h.solid(p, 518, 518), "after a fail");
+    // rebuilt
+    h.start(a, p, "brickwall");
+    assert!(h.solid(p, 518, 518), "up");
+    quest::drop_arena(&mut h.zone, a);
+    quest::build(&mut h.zone, a);
+    h.tick(2);
+    assert!(!h.solid(p, 518, 518), "after a rebuild");
+    // unloaded
+    h.start(a, p, "brickwall");
+    assert!(h.solid(p, 518, 518), "up");
+    quest::unregister(&mut h.zone);
+    assert!(!h.solid(p, 518, 518), "after an unload");
+}
+
+#[test]
+fn an_arena_keeps_at_most_max_quest_bricks() {
+    let mut h = H::new();
+    let names = ["mason-1", "mason-2", "mason-3", "mason-4", "mason-5"];
+    let ps: Vec<PlayerId> = names.iter().map(|n| h.join(n, false, "quay")).collect();
+    let a = h.arena_of(ps[0]);
+    // four whole sets, two attempts each of two quests (the engine runs
+    // at most two of one quest at once)
+    assert_eq!(quest::MAX_QUEST_BRICKS, 4 * npc::encounter::MAX_BRICKS);
+    for (&p, quest) in ps.iter().zip(["stairs", "stairs", "ramp", "ramp"]) {
+        h.got(p);
+        h.start(a, p, quest);
+        assert_eq!(
+            h.dropped_bricks(p).len(),
+            npc::encounter::MAX_BRICKS,
+            "a whole set"
+        );
+    }
+    assert_eq!(h.status(ps[0]).running, 4);
+    // the lane's two bricks more would pass the arena's cap: refused, whole
+    let last = ps[4];
+    h.got(last);
+    let warnings = h.warned(|h| h.start(a, last, "brickwall"));
+    assert!(
+        warnings.iter().any(|w| w.contains("MAX_QUEST_BRICKS")),
+        "{warnings:?}"
+    );
+    assert!(h.dropped_bricks(last).is_empty(), "none dropped");
+    assert!(!h.solid(last, 518, 518), "no lane");
+    assert_eq!(h.status(last).running, 5, "the attempt runs");
+}
+
+#[test]
+fn quest_bricks_are_dropped_again_before_the_shortest_brick_time_is_up() {
+    let mut h = H::new();
+    let p = h.join("brick-layer", false, "slip");
+    let a = h.arena_of(p);
+    // BrickTime 0: a brick lasts the 10 ticks added for lag
+    h.got(p);
+    h.start(a, p, "brickwall");
+    assert_eq!(h.dropped_bricks(p), LANE.to_vec(), "dropped");
+    let mut again = Vec::new();
+    for t in 1..=30 {
+        h.tick(1);
+        if !h.dropped_bricks(p).is_empty() {
+            again.push(t);
+        }
+        assert!(h.solid(p, 518, 518), "up at tick {t}");
+    }
+    // every 7 ticks (three quarters of 10): before the last drop's go
+    assert_eq!(again, vec![6, 13, 20, 27], "{again:?}");
+}
+
+#[test]
+fn a_ball_count_raised_in_the_tick_the_last_quest_ball_goes_is_left_to_the_zone() {
+    let mut h = H::new();
+    let p = h.join("crate-runner", false, "harbour");
+    let a = h.arena_of(p);
+    h.start(a, p, "crate");
+    assert_eq!(h.balls(a), vec![AT_MOOR]);
+    h.talk(p, "Warden", "hi");
+    // ?ballcount 3, and the attempt fails in the same tick
+    balls::set_ball_count(&mut h.zone, a, 3);
+    h.talk(p, "Warden", "5");
+    assert_eq!(h.status(p).running, 0, "failed");
+    h.tick(2);
+    assert_eq!(h.balls(a).len(), 3, "{:?}", h.balls(a));
 }

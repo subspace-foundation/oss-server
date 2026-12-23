@@ -46,9 +46,16 @@
 //!   a signal, a world flag or a dialogue's `start_quest` is fed none of
 //!   them while none runs ([`status`]). Its engine still steps each tick,
 //!   for its schedules, timers and world flags. The exception is where
-//!   the pack NPCs a quest's `near` centres on are: each one's `npc_move`
-//!   goes when it spawns and whenever it moved, so that the engine has
-//!   the centre when a quest starts, also for an NPC that never moves.
+//!   the pack NPCs a quest's `near` centres on are. The host keeps where
+//!   each one last was, from its spawn on, and sends the engine the
+//!   `npc_move` of each that moved since the engine was last told: in
+//!   every step while a quest or event runs, and in any other step that
+//!   has a trigger for the engine. A quest starting from a trigger (a
+//!   `start_quest`, a death) has the centres in the step it starts; one
+//!   starting with no trigger that step (a schedule, a world flag) has
+//!   them from the next step, the engine's last centre until then. A
+//!   patrolling NPC is not sent on every move while nothing runs: `near`
+//!   can't start a quest.
 //! - **Triggers.** From the zone: `enter_arena`, `leave_arena` (the player's
 //!   removal), `death`, `ship_change` and `respawn` (a player killed is back
 //!   when the NPCs see them again). From the world: `npc_hp` (health as a
@@ -87,9 +94,12 @@
 //!   the id. `message` goes to the participants or the arena as an arena
 //!   message, `banner` to the HUD (and as a message to players without a
 //!   game HUD), and `sound` as the sound byte of an empty arena message, at
-//!   most [`TEXTS_PER_SECOND`] of the three in an arena each second.
+//!   most [`TEXTS_PER_SECOND`] of the three each second to each audience:
+//!   an attempt's participants, or the arena. One busy rule uses up only
+//!   its own audience's, so another attempt's texts still go.
 //!   `bricks` are kept along a path until the attempt's `clear_bricks` or
-//!   its end; `lvz` shows or hides a map object.
+//!   its end, at most [`MAX_QUEST_BRICKS`] in an arena at once (a set past
+//!   that is refused, warned); `lvz` shows or hides a map object.
 //! - **Quest balls and flags.** `spawn_ball` puts a ball on the map at the
 //!   place given, in an arena with no goal game (no balls of its own, and
 //!   no `points_goal`): there the quests' balls are the arena's only balls,
@@ -162,11 +172,13 @@ pub const ARRIVE_PX: i64 = 32;
 /// How long a quest's banner shows, in milliseconds.
 const BANNER_MS: u16 = 3000;
 
-/// The most quest `message` and `banner` actions, together, an arena sends
-/// in one whole second; the rest are dropped. As for barks
+/// The most quest `message`, `banner` and `sound` actions, together, sent
+/// to one audience (an attempt's participants, or the arena) in one whole
+/// second; the rest are dropped. As for barks
 /// ([`dialogue::BARKS_PER_SECOND`]): a rule on a trigger that can come
 /// every tick, such as `enter` and `leave` for a player going back and
-/// forth across a region's edge, can't flood the arena.
+/// forth across a region's edge, can't flood its audience, and leaves the
+/// other attempts' texts alone.
 pub const TEXTS_PER_SECOND: u32 = 3;
 
 /// The seconds left of a time limit that classic participants are told.
@@ -440,9 +452,13 @@ pub struct ArenaQuests {
     /// The position last sent of each NPC a `near` centres on
     /// ([`Wants::near`]): one that hasn't moved isn't sent again.
     placed: BTreeMap<usize, (i64, i64)>,
-    /// The whole second of the arena's last quest `message` or `banner`,
-    /// and how many it sent in it ([`TEXTS_PER_SECOND`]).
-    texts: (u64, u32),
+    /// Where each NPC a `near` centres on is, by its id, if it moved since
+    /// the engine was last told: sent with the step's next triggers.
+    centres: BTreeMap<usize, (String, (i64, i64))>,
+    /// The whole second of the last quest text, and how many each audience
+    /// was sent in it ([`TEXTS_PER_SECOND`]): `None` the arena, else the
+    /// attempt whose participants they went to.
+    texts: (u64, BTreeMap<Option<usize>, u32>),
     /// [`PURE_KINDS`] triggers given the engine.
     fed: u64,
     /// The quest balls `spawn_ball` made, by the zone's ball id.
@@ -565,14 +581,12 @@ fn kind(t: &Trigger) -> &'static str {
 }
 
 /// Passes `t` to `arena`'s engine at its next step, if it wants it now. A
-/// `start_quest` always goes, and a `kill` while `npc_death` is wanted
-/// too, since a kill is also the NPC's death (npc 0.12.0).
+/// `start_quest` always goes. An NPC's death or kill never comes this way:
+/// it goes only through [`npc_died`], which sends a kill while `kill` or
+/// `npc_death` is wanted (a kill is also the NPC's death, npc 0.12.0).
 pub fn fire(zone: &mut Zone, arena: ArenaId, t: Trigger) {
     let k = kind(&t);
-    if k == "start_quest"
-        || wants(zone, arena, k)
-        || (k == "kill" && wants(zone, arena, "npc_death"))
-    {
+    if k == "start_quest" || wants(zone, arena, k) {
         push(zone, In::Fire(arena, t));
     }
 }
@@ -1007,7 +1021,8 @@ pub struct WallClock(pub i64);
 fn unix_now(zone: &mut Zone) -> i64 {
     let tick = zone.now().0;
     let wall = zone.res.get::<WallClock>().map(|w| w.0);
-    let since = |at: u64| i64::try_from(tick.saturating_sub(at) / 100).unwrap_or(i64::MAX);
+    let since =
+        |at: u64| i64::try_from(tick.saturating_sub(at) / TICKS_PER_SECOND).unwrap_or(i64::MAX);
     let c = zone.res.get_or_default::<Clock>();
     if let Some(value) = wall {
         let at = match c.wall {
@@ -1406,7 +1421,8 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
         inside: BTreeSet::new(),
         hp: BTreeMap::new(),
         placed: BTreeMap::new(),
-        texts: (0, 0),
+        centres: BTreeMap::new(),
+        texts: (0, BTreeMap::new()),
         fed: 0,
         balls: BTreeMap::new(),
         flags: BTreeMap::new(),
@@ -1531,7 +1547,8 @@ fn watch(zone: &mut Zone, q: &mut ArenaQuests, pid: i64, want: bool) {
         return;
     }
     m.watching = want;
-    let Some(p) = player(pid) else {
+    // the pid may be another player's within the tick
+    let Some(p) = owner(zone, pid, &m.name) else {
         return;
     };
     watchdamage::module_watch(zone, p, want);
@@ -1727,6 +1744,7 @@ pub fn tick(zone: &mut Zone) {
                 if let Some(q) = all.get_mut(&a) {
                     q.hp.remove(&n);
                     q.placed.remove(&n);
+                    q.centres.remove(&n);
                     q.inside.retain(|(m, _)| *m != n);
                 }
             }
@@ -1835,6 +1853,7 @@ fn died(
     fires: &mut Vec<Trigger>,
 ) {
     q.placed.remove(&n);
+    q.centres.remove(&n);
     if q.wants.has("npc_hp") && q.hp.insert(n, 0.0) != Some(0.0) {
         let npc = npc.clone();
         fires.push(Trigger::NpcHp { npc, hp: 0.0 });
@@ -1861,7 +1880,8 @@ fn died(
 /// `npc_arrive` for each place it came into. The engine reads a `@` area
 /// as its attempt's anchor and a point given as pixels as the empty name,
 /// so those are sent: any point given as pixels is one `""`. A pack NPC a
-/// `near` centres on is sent its `npc_move` always, but only when it moved.
+/// `near` centres on is sent its `npc_move` only when it moved: at once
+/// while `npc_move` is wanted, else kept in `centres` for `send_centres`.
 fn moved(q: &mut ArenaQuests, n: usize, npc: Npc, at: (i64, i64), fires: &mut Vec<Trigger>) {
     if q.wants.has("npc_arrive") {
         let anchors = q
@@ -1886,15 +1906,36 @@ fn moved(q: &mut ArenaQuests, n: usize, npc: Npc, at: (i64, i64), fires: &mut Ve
         }
     }
     let near = matches!(&npc, Npc::Id(id) if q.wants.near_ids.contains(id));
-    if q.wants.has("npc_move") || (near && q.placed.get(&n) != Some(&at)) {
+    if q.wants.has("npc_move") {
         if near {
             q.placed.insert(n, at);
+            q.centres.remove(&n);
         }
         fires.push(Trigger::NpcMove {
             npc,
             x: at.0,
             y: at.1,
         });
+    } else if near && let Npc::Id(id) = npc {
+        if q.placed.get(&n) == Some(&at) {
+            q.centres.remove(&n);
+        } else {
+            q.centres.insert(n, (id, at));
+        }
+    }
+}
+
+/// Sends the engine where each NPC a `near` centres on is now, of those
+/// that moved since it was last told.
+fn send_centres(q: &mut ArenaQuests, fired: &mut Vec<Trigger>) {
+    for (n, (id, at)) in std::mem::take(&mut q.centres) {
+        if q.placed.insert(n, at) != Some(at) {
+            fired.push(Trigger::NpcMove {
+                npc: Npc::Id(id),
+                x: at.0,
+                y: at.1,
+            });
+        }
     }
 }
 
@@ -1918,6 +1959,11 @@ fn step(
         .into_iter()
         .chain(fired)
         .collect();
+    // the `near` centres, with any trigger (one may start a quest this
+    // step) and in every step while something runs
+    if !q.centres.is_empty() && (q.wants.all || !fired.is_empty()) {
+        send_centres(q, &mut fired);
+    }
     // a player's position and life, always; a leaver's as they left
     for (&pid, m) in q.players.iter_mut() {
         let dropped = q.drop_at.remove(&pid);
@@ -2343,7 +2389,8 @@ fn countdown(zone: &mut Zone, q: &mut ArenaQuests) {
         let Some(info) = q.info.get(&r.quest).filter(|i| i.time_limit > 0) else {
             continue;
         };
-        let gone = i64::try_from(now.saturating_sub(r.start) / 100).unwrap_or(i64::MAX);
+        let gone =
+            i64::try_from(now.saturating_sub(r.start) / TICKS_PER_SECOND).unwrap_or(i64::MAX);
         let left = info.time_limit.saturating_sub(gone);
         if COUNTDOWN.contains(&left) && r.told.insert(left) {
             let line = format!("{}: {left} seconds left.", info.name);
@@ -2375,8 +2422,8 @@ fn action(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, a: Do, row: &J) 
             bark(zone, arena, &ns, &text);
         }
         Do::Message { text, to } => {
-            if !text_allowed(zone, q) {
-                tracing::debug!(target: "npc", "quest message dropped: over the arena's limit a second");
+            if !text_allowed(zone, q, i, &to) {
+                tracing::debug!(target: "npc", arena = arena.0, "quest message dropped: over its audience's limit a second");
                 return;
             }
             let to = audience(zone, arena, q, i, &to);
@@ -2385,8 +2432,8 @@ fn action(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, a: Do, row: &J) 
             }
         }
         Do::Banner { text, style, to } => {
-            if !text_allowed(zone, q) {
-                tracing::debug!(target: "npc", "quest banner dropped: over the arena's limit a second");
+            if !text_allowed(zone, q, i, &to) {
+                tracing::debug!(target: "npc", arena = arena.0, "quest banner dropped: over its audience's limit a second");
                 return;
             }
             banner(zone, arena, q, i, (&text, &style, &to));
@@ -2409,8 +2456,8 @@ fn action(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, a: Do, row: &J) 
         Do::Prize { kind } => prize(zone, arena, q, i, &kind),
         Do::Warp { to } => warp(zone, arena, q, i, &to),
         Do::Sound { id, to } => {
-            if !text_allowed(zone, q) {
-                tracing::debug!(target: "npc", "quest sound dropped: over the arena's limit a second");
+            if !text_allowed(zone, q, i, &to) {
+                tracing::debug!(target: "npc", arena = arena.0, "quest sound dropped: over its audience's limit a second");
                 return;
             }
             sound(zone, arena, q, i, &id, &to);
@@ -2429,18 +2476,22 @@ fn action(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, a: Do, row: &J) 
     }
 }
 
-/// True if `q`'s arena may send another quest `message` or `banner` now:
-/// at most [`TEXTS_PER_SECOND`] in each whole second, as barks are limited
-/// ([`dialogue::bark_allowed`]). Counts the one sent.
-fn text_allowed(zone: &Zone, q: &mut ArenaQuests) -> bool {
+/// True if attempt `inst` may send another quest `message`, `banner` or
+/// `sound` to `to` now: at most [`TEXTS_PER_SECOND`] to each audience in
+/// each whole second, as barks are limited ([`dialogue::bark_allowed`]).
+/// The audience is the arena for `to = "arena"`, else the attempt's
+/// participants. Counts the one sent.
+fn text_allowed(zone: &Zone, q: &mut ArenaQuests, inst: Option<usize>, to: &str) -> bool {
     let second = zone.now().0 / TICKS_PER_SECOND;
     if q.texts.0 != second {
-        q.texts = (second, 0);
+        q.texts = (second, BTreeMap::new());
     }
-    if q.texts.1 >= TEXTS_PER_SECOND {
+    let key = if to == "arena" { None } else { inst };
+    let sent = q.texts.1.entry(key).or_insert(0);
+    if *sent >= TEXTS_PER_SECOND {
         return false;
     }
-    q.texts.1 += 1;
+    *sent += 1;
     true
 }
 
@@ -2631,8 +2682,15 @@ fn banner(
 const QUEST_BRICK_FREQ: i16 = 9999;
 
 /// Ticks a set of quest bricks is kept before it is dropped again, at the
-/// least, as encounter bricks are dropped again before their time is up.
+/// least, as encounter bricks are dropped again before their time is up;
+/// half the brick time instead where that is shorter, so a set is always
+/// dropped again before its bricks go.
 const MIN_REDROP: u64 = 10;
+
+/// The most quest bricks an arena keeps at once, over every attempt and
+/// path: four sets of [`encounter::MAX_BRICKS`]. A set that would pass it
+/// is refused, warned, as a whole: part of a wall could leave a gap.
+pub const MAX_QUEST_BRICKS: usize = 4 * encounter::MAX_BRICKS;
 
 /// Drops bricks along the path place `path` for attempt `inst`, and keeps
 /// them until that attempt's `clear_bricks` of the same path or its end. A
@@ -2671,6 +2729,11 @@ fn quest_bricks(
     if segs.is_empty() {
         return;
     }
+    let kept: usize = q.bricks.values().map(|s| s.segs.len()).sum();
+    if kept.saturating_add(segs.len()) > MAX_QUEST_BRICKS {
+        tracing::warn!(target: "npc", arena = arena.0, path, bricks = segs.len(), kept, "quest bricks refused: MAX_QUEST_BRICKS in the arena");
+        return;
+    }
     let t = zone.now().0;
     let mut s = PathBricks {
         segs,
@@ -2706,8 +2769,10 @@ fn drop_quest_bricks(zone: &mut Zone, arena: ArenaId, s: &mut PathBricks, t: u64
         s.redrop = u64::MAX;
         return;
     };
-    // drop again a quarter of the brick time early
-    let every = (u64::from(time) * 3 / 4).max(MIN_REDROP);
+    // drop again a quarter of the brick time early, and never as late as
+    // the bricks go
+    let time64 = u64::from(time);
+    let every = (time64 * 3 / 4).max(MIN_REDROP.min(time64 / 2)).max(1);
     s.redrop = t.saturating_add(every);
     // the bricks of the last drop are about to go: forget those gone
     let now = zone.now().wire();
@@ -2924,8 +2989,10 @@ fn heal_balls(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests) {
     }
     let base = own_balls(zone, arena);
     let mut all = balls::balls(zone, arena);
-    if !q.balls.is_empty()
-        && (goal_game(zone, arena) || q.ball_count.is_some_and(|n| all.len() > n))
+    // checked also once the last claim is gone (the attempt ended this
+    // step), so the count someone else raised isn't shrunk away
+    if q.ball_count.is_some_and(|n| all.len() > n)
+        || (!q.balls.is_empty() && goal_game(zone, arena))
     {
         // someone else has the arena's balls now: they keep every one
         tracing::warn!(target: "npc", arena = arena.0, "quest balls let go: the arena's ball count or goal game changed");
