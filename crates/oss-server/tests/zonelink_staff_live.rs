@@ -402,3 +402,26 @@ fn an_owner_has_no_record_rights_in_numbered_copies_over_the_link() {
     let copy = read(&mut t, "b_alice", "get_settings", json!({"arena": "duel2"}));
     assert_eq!(copy["error"]["code"], "forbidden", "{copy}");
 }
+
+#[test]
+fn an_owner_may_not_run_a_numbered_copy_of_their_arena_over_the_link() {
+    let mut t = two_arenas();
+    write(&t.dir, "arenas/duel2/arena.conf", b"[Lua]\nModules =\n");
+    // their own arena: allowed
+    assert!(
+        t.op("b_alice", "arena_controls", json!({"name": "duel"}))
+            .is_ok()
+    );
+    // its numbered copy: the record's group does not reach it over the link
+    // (the arena ops decide with the book taken out, so the record counts
+    // only as its grant, which is for its own arena; the capability manager
+    // agrees, through the trait the link asks)
+    let z = &mut t.zone;
+    let cm = z.iface::<dyn Capabilities>().expect("capman");
+    assert!(cm.has_link_capability(z, "alice", "duel", "duel", "arena_controls"));
+    assert!(!cm.has_link_capability(z, "alice", "duel", "duel2", "arena_controls"));
+    assert_eq!(
+        t.op("b_alice", "arena_controls", json!({"name": "duel2"})),
+        Err("forbidden".into())
+    );
+}
