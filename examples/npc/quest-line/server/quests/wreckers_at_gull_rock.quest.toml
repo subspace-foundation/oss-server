@@ -26,9 +26,9 @@ rules = [
   ] },
 ]
 goals = [
-  { id = "w1", on = "npc_death", npc = "@w1", text = "First wrecker sunk" },
-  { id = "w2", on = "npc_death", npc = "@w2", text = "Second wrecker sunk" },
-  { id = "w3", on = "npc_death", npc = "@w3", text = "Third wrecker sunk" },
+  { id = "w1", on = "npc_death", npc = "@w1", text = "Wrecker sunk" },
+  { id = "w2", on = "npc_death", npc = "@w2", text = "Wrecker sunk" },
+  { id = "w3", on = "npc_death", npc = "@w3", text = "Wrecker sunk" },
 ]
 next = "report"
 

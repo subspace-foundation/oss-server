@@ -121,8 +121,8 @@ captain's run.
   Keeper's first node, so hailing the Keeper ends it, and the Keeper's
   reply moves the story on.
 - **Nothing shared.** The wreckers and the captain are spawned by the
-  quest that needs them, with a `ref`, so two players never fight over one
-  foe. Their goals are `npc_death` on those refs, not `kill`: a `kill`
+  quest that needs them, with a `ref`, so each player gets their own foes.
+  Their goals are `npc_death` on those refs, not `kill`: a `kill`
   counts only for the player who did the most damage, so another player
   finishing the captain would leave the goal open for ever, while
   `npc_death` counts whoever sank him. A quest that fails (the player goes

@@ -947,8 +947,11 @@ fn the_line_plays_through_in_order_through_the_keeper() {
     }
     h.tick(5);
     let said = h.chats(p);
-    assert!(
-        has(&said, "Wreckers at Gull Rock: Third wrecker sunk: done."),
+    assert_eq!(
+        said.iter()
+            .filter(|l| *l == "Wreckers at Gull Rock: Wrecker sunk: done.")
+            .count(),
+        3,
         "{said:?}"
     );
     report(&mut h, p, 4);
@@ -1101,10 +1104,13 @@ fn another_players_kill_still_counts_for_the_quest() {
     }
     h.tick(5);
     let said = h.chats(p);
-    for w in ["First", "Second", "Third"] {
-        let line = format!("Wreckers at Gull Rock: {w} wrecker sunk: done.");
-        assert!(has(&said, &line), "{line}: {said:?}");
-    }
+    assert_eq!(
+        said.iter()
+            .filter(|l| *l == "Wreckers at Gull Rock: Wrecker sunk: done.")
+            .count(),
+        3,
+        "{said:?}"
+    );
     report(&mut h, p, 4);
     play_to_from(&mut h, p, 5, 5);
     h.take_job(p, 6);
