@@ -17,7 +17,7 @@ on_enter = [
 rules = [
   { on = "death", do = [
     { do = "despawn", npc = "@chief" },
-    { do = "fail", text = "The chief got you. Hail the Foreman to try again." },
+    { do = "fail", text = "You went down. Hail the Foreman to try again." },
   ] },
 ]
 goals = [

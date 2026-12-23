@@ -25,6 +25,9 @@ Every job ends with "fly back to the Foreman and hail them": that is when
 the Foreman moves the story on and opens the next job. **After each report,
 hail the Foreman again** to take the next job; a banner reminds you.
 
+Going down fails quests 3, 4 and 6, and quest 5 until its ambush is
+sunk: the Foreman gives the job again. Quests 1 and 2 can't be failed.
+
 ## Talking to the Foreman
 
 You arrive as a spectator: press Esc, then a ship's number (1 to 8), to
@@ -130,7 +133,11 @@ the gate's gap that quest 2 bricks shut, and the hauler's road.
   (`patrol`); a stage-scoped `npc_arrive` rule fails the run if it reaches
   Beacon Three while the ambush is still alive.
 - **Bricks.** Quest 2 bricks the gate's gap (`bricks` on a path place) and
-  lifts the bricks when Beacon Two is lit (`clear_bricks`).
+  lifts the bricks when Beacon Two is lit (`clear_bricks`). Bricks block
+  everyone in the arena, not only the player on the quest, so a timer also
+  lifts them after 20 seconds: a player who takes the job and wanders off
+  can't shut the road for others. The order still holds, as Beacon Three
+  counts only once Beacon Two is lit.
 
 Only actions the server carries out are used: `spawn`, `despawn`,
 `message`, `banner`, `bricks`, `clear_bricks` and `timer`.
@@ -138,8 +145,10 @@ Only actions the server carries out are used: `spawn`, `despawn`,
 ## Known limits
 
 - **Leaving mid-quest.** A player who leaves the arena fails their quest,
-  but a pack has no hook for that, so the NPCs the quest spawned stay until
-  someone sinks them; taking the quest again spawns fresh ones
+  but a pack has no hook for that, so the NPCs the quest spawned stay
+  behind: raiders and the chief until someone sinks them, and a hauler
+  parked wherever it stopped for as long as the arena is up, since it
+  can't be sunk. Taking the quest again spawns fresh ones
   (subspace-foundation/oss-server#480).
 - **Hits are the client's word.** `hit_taken` counts the damage reports a
   client sends over `watchdamage`; a client that sends none can't lose the

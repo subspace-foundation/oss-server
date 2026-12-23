@@ -41,7 +41,7 @@ rules = [
     { do = "despawn", npc = "@r1" },
     { do = "despawn", npc = "@r2" },
     { do = "despawn", npc = "@r3" },
-    { do = "fail", text = "The raiders got you. Hail the Foreman to try again." },
+    { do = "fail", text = "You went down. Hail the Foreman to try again." },
   ] },
 ]
 goals = [

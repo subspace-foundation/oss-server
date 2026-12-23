@@ -29,7 +29,7 @@ use oss_proto::wire::FixedStr;
 use oss_server::arena::ArenaId;
 use oss_server::modules::core as core_mod;
 use oss_server::modules::npc::quest;
-use oss_server::modules::{chat, npc};
+use oss_server::modules::{chat, mapdata, npc};
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId};
 use oss_server::runtime::ServerBuilder;
@@ -1098,7 +1098,7 @@ fn the_raiders_fight_back_and_a_death_fails_the_quest_cleanly() {
     assert!(
         has(
             &said,
-            "Clear the Road: failed. The raiders got you. Hail the Foreman to try again."
+            "Clear the Road: failed. You went down. Hail the Foreman to try again."
         ),
         "{said:?}"
     );
@@ -1169,6 +1169,47 @@ fn another_players_kill_still_counts_for_the_quest() {
     );
 }
 
+/// Whether the gate's gap at Beacon Three is bricked shut in `p`'s arena.
+fn gate_shut(h: &H, p: PlayerId) -> bool {
+    let a = h.arena_of(p);
+    let m = mapdata::arena_map(&h.zone, a).expect("the arena's map");
+    let x = i32::from(quest_frontier_map::GATE_X);
+    let mut gap = quest_frontier_map::GATE_GAP;
+    gap.any(|y| m.tile(x, i32::from(y)) != 0)
+}
+
+/// The gate's bricks block everyone, so they can't stay: a player who takes
+/// "Light the Beacons" and idles shuts the gate for at most 20 seconds, and
+/// another player then gets through the gate to the ambush and the mine.
+#[test]
+fn an_idle_player_cant_keep_the_gate_shut_for_everyone() {
+    let mut h = H::new();
+    let a = h.join("idler");
+    let b = h.join("runner");
+    assert!(!gate_shut(&h, a), "the gate is open at first");
+    play_to(&mut h, a, 1);
+    h.take_job(a, 2);
+    h.stay(a, spawn_px(), 2);
+    assert!(gate_shut(&h, a), "the idler's job bricks the gate");
+    h.stay(a, spawn_px(), 20);
+    assert!(!gate_shut(&h, a), "the bricks are lifted after 20 s");
+    assert_eq!(h.running(a), 1, "the idler's job still runs");
+    // the runner plays the whole line meanwhile, through the gate
+    play_to(&mut h, b, 5);
+    h.take_job(b, 6);
+    let chief = h.npcs(b, "chief");
+    assert_eq!(chief.len(), 1, "the chief");
+    h.sink(b, chief[0].0);
+    h.at(b, px(centre("frontier")));
+    h.tick(10);
+    let said = h.chats(b);
+    assert!(
+        has(&said, "Open the Frontier: Frontier reached: done."),
+        "{said:?}"
+    );
+    assert!(!gate_shut(&h, a), "the gate stays open");
+}
+
 /// Plays the first `n` quests of the line the shortest way, for the tests
 /// of a later quest.
 fn play_to(h: &mut H, p: PlayerId, n: usize) {
@@ -1195,6 +1236,15 @@ fn play_to_from(h: &mut H, p: PlayerId, from: usize, n: usize) {
                 let depot = px(centre("depot"));
                 h.at(p, depot);
                 h.stay(p, depot, 16);
+            }
+            5 => {
+                let line = "The Supply Run: Hauler at Beacon One: done.";
+                assert!(has(&wait_for(h, p, line, 20), line));
+                for (n, _, _) in h.npcs(p, "raider") {
+                    h.sink(p, n);
+                }
+                let line = "The Supply Run: Hauler at the Frontier: done.";
+                assert!(has(&wait_for(h, p, line, 60), line));
             }
             _ => unreachable!(),
         }
