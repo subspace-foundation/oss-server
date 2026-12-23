@@ -1,0 +1,28 @@
+# 1 of 6 - First Light. Teaches the loop every quest of the line follows:
+# take the job from Nyx, fly to a named place, come back and report. Relay
+# Alpha is a ring of rocks, on the map.
+format = 1
+id = "first_light"
+name = "First Light"
+start = { on = "signal", name = "first_light" }
+
+[[stage]]
+id = "wake"
+text = "Fly out of the Cradle's east door and into Relay Alpha's ring (I10)."
+goals = [
+  { id = "alpha", on = "enter", region = "relay_alpha", text = "Relay Alpha awake" },
+]
+next = "report"
+
+[[stage]]
+id = "report"
+text = "Relay Alpha is awake. Fly back to Nyx in the Cradle (H11) and hail them: ?talk."
+goals = [
+  { id = "told", on = "talk", npc = "nyx", node = "s", text = "Nyx told" },
+]
+
+[rewards]
+on_complete = [
+  { do = "banner", text = "Hail Nyx again for your next job" },
+  { do = "message", text = "Nyx: Alpha's awake! Beta next. Hail me again." },
+]

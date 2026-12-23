@@ -167,13 +167,15 @@ impl H {
     }
 }
 
-/// Whether a flag at tile `(x, y)` is out of reach of a ship standing on
-/// tile `(px, py)`, and still close by: at least two tiles off on one axis
-/// (the ship's touch box reaches into the eight tiles around its own), at
-/// most three on either.
+/// Whether a flag at tile `(x, y)` is out of reach of a ship (radius 14)
+/// at the centre of tile `(px, py)`, by the clients' own test (the ship's box
+/// is its radius plus a pixel each way), and still close by: at most three
+/// tiles off on either axis.
 fn dropped_near(x: i16, y: i16, px: i16, py: i16) -> bool {
-    let (dx, dy) = ((x - px).abs(), (y - py).abs());
-    dx.max(dy) >= 2 && dx <= 3 && dy <= 3
+    let (sx, sy, r) = (i32::from(px) * 16 + 8, i32::from(py) * 16 + 8, 15);
+    let (fx, fy) = (i32::from(x) * 16, i32::from(y) * 16);
+    let touched = sx + r > fx && sx - r < fx + 16 && sy + r > fy && sy - r < fy + 16;
+    !touched && (x - px).abs() <= 3 && (y - py).abs() <= 3
 }
 
 fn of(pkts: &[Vec<u8>], kind: u8) -> Vec<Vec<u8>> {
