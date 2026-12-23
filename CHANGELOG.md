@@ -26,6 +26,22 @@ notes on GitHub cover what is listed under its version here.
   grant goes with the player: a `?grplogin` or `?setgroup -t` group adds to
   it, and `?rmgroup` drops the record's group but not the grant.
 
+### Fixed
+
+- **A recycled arena keeps its bots, and a bot that goes says why**
+  (oss-server#499, oss-server#506). `?recyclearena` and an owner's restart
+  no longer stop every bot in the arena: the bots stay and enter it again.
+  A bot that goes on its own (no pilot for `Bots:IdleLeave`, its program
+  ended, its connection dropped, it never logged in) is told to the arena
+  as an arena message and logged at warn; an ended program's line has its
+  exit status and the last 8 lines of its standard error. A program whose
+  bot left the arena gets 3 seconds to end, and how it ended is logged; one
+  that never logged in is stopped at once. Kept bots follow changed
+  `[Bots]` skill, senses and radar settings after a reload or recycle
+  (their programs start again), and bots over a lowered `Bots:Max` go.
+  Unloading the `bots` module also stops programs still in their grace
+  period.
+
 ### Changed
 
 - **Over the zone link, a staff list entry counts by the arena's base name**
