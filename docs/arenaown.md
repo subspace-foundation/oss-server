@@ -411,8 +411,9 @@ OwnerSettings2 = Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3
 - An entry for a setting an earlier entry already lists, in the same key
   or an earlier one, is ignored with a warning: the first, with its range,
   wins.
-- `all` counts only as the first word of `OwnerSettings` itself; in a
-  later key it is an ignored entry, with a warning.
+- `all` in `OwnerSettings2` or a later key is an ignored entry, with a
+  warning (zone-link keeps `all` for the start of `OwnerSettings`, which
+  this server doesn't offer yet).
 
 The site sees one list either way, in the same order.
 
