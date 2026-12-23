@@ -50,8 +50,8 @@
 //! default 127.0.0.1 and the first listening port). It logs in under the
 //! bot's name with a one-time pass the module made, handed to it in the
 //! [`PASS_ENV`] environment variable rather than on its command line (which
-//! any local user can list), and which the module's
-//! [`Auth`] wrapper takes once, within `Bots:PassSeconds` (default 30),
+//! any local user can list), and which the core takes once through
+//! [`check_login`], before any auth module, within `Bots:PassSeconds` (default 30),
 //! and never as an authenticated login, so a bot has no staff group. While
 //! the bot exists every other login under its name is refused. Once in the
 //! arena the bot is held to the ship and team asked for. The behaviour is
@@ -127,7 +127,6 @@
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use oss_proto::ext::bots::{
     self as spec, BotEntry, BotsMessage, Limits, MAX_BOTS, MAX_MATCHES, MatchSize, Seat,
@@ -146,7 +145,7 @@ use crate::zone::Zone;
 
 use super::arenaman::{ArenaAction, ArenaActionKind};
 use super::capman::Capabilities;
-use super::core::{Action, Auth, AuthData, LoginRequest, PlayerAction, auth_code, auth_done};
+use super::core::{Action, AuthData, LoginRequest, PlayerAction, auth_code};
 use super::extension::{self, ExtensionData};
 use super::game::{self, ShipFreqChange};
 use super::zonelink::arenas::{ArenaWorld, Event};
@@ -1617,56 +1616,52 @@ fn sweep(zone: &mut Zone) -> bool {
     true
 }
 
-/// Admits a bot's one login on its pass, refuses anyone else under a bot's
-/// name, and passes every other login to the auth module it wraps.
-struct BotAuth {
-    inner: Option<Arc<dyn Auth>>,
-}
-
-impl Auth for BotAuth {
-    fn authenticate(&self, zone: &mut Zone, player: PlayerId, login: &LoginRequest) {
-        let now = zone.now();
-        let pass_ticks =
-            global_int(zone, "PassSeconds", DEFAULT_PASS_SECONDS, 1, 3600) as u64 * 100;
-        let found = bots(zone)
-            .list
-            .iter_mut()
-            .find(|b| spec::same_name(&b.name, &login.name))
-            .map(|b| {
-                let ok = b.pid.is_none()
-                    && b.stage == Stage::Joining
-                    && b.pass.as_ref().is_some_and(|(pw, at)| {
-                        now.since(*at) < pass_ticks
-                            && constant_eq(pw.as_bytes(), login.password.as_bytes())
-                    });
-                if ok {
-                    // The pass works once.
-                    b.pass = None;
-                    b.pid = Some(player);
-                }
-                (ok, b.name.clone())
-            });
-        match found {
-            Some((true, name)) => {
-                if let Some(p) = zone.players.get_mut(player) {
-                    p.ext.insert(BotMark);
-                }
-                tracing::info!(target: "bots", pid = player.0, bot = %name, "bot logged in");
-                // Not authenticated: a bot never gets a staff group.
-                auth_done(zone, player, AuthData::ok(&name));
+/// Checks a login under a bot's name. The core calls this for every login
+/// after reserved names and bans and before the zone's [`super::core::Auth`],
+/// so it holds whichever auth module is loaded (or none) and wherever `bots`
+/// sits in the module list. There is no `Auth` wrapper: one layered over
+/// `auth_file` would hide it from the check that closes a zone accepting any
+/// login.
+///
+/// `Some(result)` for a bot's name: the bot's one login on its pass, within
+/// `Bots:PassSeconds` (never authenticated, so a bot has no staff group), or
+/// a refusal for anyone else. `None` for every other name, and always while
+/// `bots` isn't loaded: the auth module decides.
+pub fn check_login(zone: &mut Zone, player: PlayerId, login: &LoginRequest) -> Option<AuthData> {
+    zone.res.get::<Served>()?;
+    let now = zone.now();
+    let pass_ticks = global_int(zone, "PassSeconds", DEFAULT_PASS_SECONDS, 1, 3600) as u64 * 100;
+    let (ok, name) = bots(zone)
+        .list
+        .iter_mut()
+        .find(|b| spec::same_name(&b.name, &login.name))
+        .map(|b| {
+            let ok = b.pid.is_none()
+                && b.stage == Stage::Joining
+                && b.pass.as_ref().is_some_and(|(pw, at)| {
+                    now.since(*at) < pass_ticks
+                        && constant_eq(pw.as_bytes(), login.password.as_bytes())
+                });
+            if ok {
+                // The pass works once.
+                b.pass = None;
+                b.pid = Some(player);
             }
-            Some((false, name)) => {
-                tracing::info!(target: "bots", pid = player.0, bot = %name, "login under a bot's name refused");
-                let mut ad = AuthData::ok(&name);
-                ad.code = auth_code::CUSTOM_TEXT;
-                ad.custom_text = "That name belongs to a bot here.".into();
-                auth_done(zone, player, ad);
-            }
-            None => match &self.inner {
-                Some(inner) => inner.authenticate(zone, player, login),
-                None => auth_done(zone, player, AuthData::ok(&login.name)),
-            },
+            (ok, b.name.clone())
+        })?;
+    if ok {
+        if let Some(p) = zone.players.get_mut(player) {
+            p.ext.insert(BotMark);
         }
+        tracing::info!(target: "bots", pid = player.0, bot = %name, "bot logged in");
+        // Not authenticated: a bot never gets a staff group.
+        Some(AuthData::ok(&name))
+    } else {
+        tracing::info!(target: "bots", pid = player.0, bot = %name, "login under a bot's name refused");
+        let mut ad = AuthData::ok(&name);
+        ad.code = auth_code::CUSTOM_TEXT;
+        ad.custom_text = "That name belongs to a bot here.".into();
+        Some(ad)
     }
 }
 
@@ -2047,8 +2042,8 @@ pub fn link_answer(
     (a.res, events)
 }
 
-/// The `bots` module. Needs `extension` to receive anything; load it after
-/// the auth module, which it wraps.
+/// The `bots` module. Needs `extension` to receive anything. It may load
+/// before or after the auth module: the core calls [`check_login`].
 pub struct BotsModule;
 
 impl Module for BotsModule {
@@ -2062,12 +2057,6 @@ impl Module for BotsModule {
         check_settings(zone);
         zone.res.insert(Served);
         Ok(())
-    }
-
-    fn post_load(&self, zone: &mut Zone, me: Owner) {
-        let inner = zone.iface::<dyn Auth>();
-        let wrapper: Arc<dyn Auth> = Arc::new(BotAuth { inner });
-        zone.reg.provide::<dyn Auth>(me, Scope::Global, wrapper);
     }
 
     fn unload(&self, zone: &mut Zone, _me: Owner) {
