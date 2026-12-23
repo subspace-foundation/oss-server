@@ -280,7 +280,10 @@ fn rect_segments((tx, ty, tw, th): (i64, i64, i64, i64)) -> Vec<(i32, i32, i32, 
 
 /// The parts of brick `seg` over empty tiles of the map (or players'
 /// bricks).
-fn split_open(m: &ArenaMap, (x1, y1, x2, y2): (i32, i32, i32, i32)) -> Vec<(i32, i32, i32, i32)> {
+pub(super) fn split_open(
+    m: &ArenaMap,
+    (x1, y1, x2, y2): (i32, i32, i32, i32),
+) -> Vec<(i32, i32, i32, i32)> {
     let open = |x: i32, y: i32| matches!(m.tile(x, y), 0 | TILE_BRICK);
     let tiles: Vec<(i32, i32)> = if y1 == y2 {
         (x1.min(x2)..=x1.max(x2)).map(|x| (x, y1)).collect()
@@ -304,7 +307,7 @@ fn split_open(m: &ArenaMap, (x1, y1, x2, y2): (i32, i32, i32, i32)) -> Vec<(i32,
 
 /// A path in pixels as bricks: each leg from point to point as the tiles
 /// a line through them crosses, one brick a run of tiles in a row.
-fn path_segments(path: &[(i64, i64)]) -> Vec<(i32, i32, i32, i32)> {
+pub(super) fn path_segments(path: &[(i64, i64)]) -> Vec<(i32, i32, i32, i32)> {
     let tile = |(x, y): (i64, i64)| {
         let c = |v: i64| (v.clamp(0, MAP_TILES * TILE_PX - 1) / TILE_PX) as i32;
         (c(x), c(y))

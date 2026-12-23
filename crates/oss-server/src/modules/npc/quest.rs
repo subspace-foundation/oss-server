@@ -100,11 +100,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use oss_npc::engine::Region;
 use oss_npc::quest::{Action as Do, Engine, Event as QuestEvent, Npc, Spot, Trigger};
-use oss_proto::common::chat_type;
+use oss_proto::common::{Brick, chat_type};
 use serde_json::{Value as J, json};
 
 use crate::arena::ArenaId;
-use crate::commands::Invocation;
+use crate::commands::{Invocation, Target};
 use crate::lua::hud::{self, Goal, Quest, QuestTimer, Style};
 use crate::player::{ClientKind, PlayerId};
 use crate::registry::{Owner, Scope};
@@ -113,9 +113,10 @@ use crate::zone::Zone;
 
 use super::super::chat::{self, Chat};
 use super::super::watchdamage;
-use super::super::{balls, flagcore, game};
+use super::super::{balls, bricks, flagcore, game, mapdata, objects};
 use super::super::{bots, extension, persist};
 use super::dialogue;
+use super::encounter;
 use super::store;
 use super::world::{self, ArenaNpcs};
 
@@ -312,6 +313,7 @@ enum Shape {
 #[derive(Debug, Default)]
 struct Places {
     shapes: BTreeMap<String, Shape>,
+    paths: BTreeMap<String, Vec<(i64, i64)>>,
     regions: BTreeMap<String, Region>,
 }
 
@@ -362,6 +364,17 @@ struct Run {
     anchor: Option<String>,
 }
 
+/// Bricks a running attempt keeps along one path place.
+#[derive(Debug)]
+struct PathBricks {
+    /// Tile segments `(x1, y1, x2, y2)`.
+    segs: Vec<(i32, i32, i32, i32)>,
+    /// The zone tick to drop them again on.
+    redrop: u64,
+    /// The bricks dropped for it that may still be live.
+    dropped: Vec<Brick>,
+}
+
 /// One arena's quests.
 pub struct ArenaQuests {
     engine: Engine,
@@ -377,6 +390,9 @@ pub struct ArenaQuests {
     anchored: BTreeSet<String>,
     players: BTreeMap<i64, Member>,
     runs: BTreeMap<usize, Run>,
+    /// The bricks each running attempt keeps, by its engine instance and
+    /// the path place's id.
+    bricks: BTreeMap<(usize, String), PathBricks>,
     /// Triggers for the next step: the players added since.
     next: Vec<Trigger>,
     /// Players who left, removed after this tick's step.
@@ -1129,10 +1145,29 @@ fn read_places(files: &BTreeMap<String, String>, regions: BTreeMap<String, Regio
             shapes.insert(name, Shape::Point(x, y));
         }
     }
-    Places { shapes, regions }
+    let mut paths = BTreeMap::new();
+    for (name, v) in section("path").unwrap_or_default() {
+        let pts: Vec<(i64, i64)> = v
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(pair)
+            .collect();
+        paths.insert(name, pts);
+    }
+    Places {
+        shapes,
+        paths,
+        regions,
+    }
 }
 
 impl Places {
+    /// The points of path `name`, in pixels.
+    fn path(&self, name: &str) -> Option<&[(i64, i64)]> {
+        self.paths.get(name).map(Vec::as_slice)
+    }
+
     /// Where a spawn at `name` goes, as the engine places it.
     fn point(&self, name: &str) -> Option<(i64, i64)> {
         match self.shapes.get(name) {
@@ -1292,6 +1327,7 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
         places: read_places(&inp.pack.files, inp.regions),
         players: BTreeMap::new(),
         runs: BTreeMap::new(),
+        bricks: BTreeMap::new(),
         next: Vec::new(),
         leaving: Vec::new(),
         inside: BTreeSet::new(),
@@ -1323,12 +1359,13 @@ pub fn drop_arena(zone: &mut Zone, arena: ArenaId) {
     let Some(q) = super::with(zone, |n| n.quests.remove(&arena)).flatten() else {
         return;
     };
-    retire(zone, q);
+    retire(zone, arena, q);
 }
 
-/// Ends engine `q`, out of the zone's worlds: each of its players is
-/// removed and their state stored.
-fn retire(zone: &mut Zone, mut q: ArenaQuests) {
+/// Ends engine `q` of `arena`, out of the zone's worlds: each of its
+/// players is removed and their state stored, and its bricks are lifted.
+fn retire(zone: &mut Zone, arena: ArenaId, mut q: ArenaQuests) {
+    lift_quest_bricks(zone, arena, std::mem::take(&mut q.bricks).into_values());
     let pids: Vec<i64> = q.players.keys().copied().collect();
     for pid in pids {
         remove(zone, &mut q, pid);
@@ -1665,7 +1702,7 @@ pub fn put_engines(zone: &mut Zone, engines: Engines) {
         {
             f.0.remove(&arena);
         }
-        retire(zone, q);
+        retire(zone, arena, q);
     }
     let s = zone.res.get_or_default::<Stepping>();
     s.out = s.out.saturating_sub(1);
@@ -1826,12 +1863,14 @@ fn step(
         .map(|(i, _)| *i)
         .collect();
     for inst in ended {
+        lift_inst_bricks(zone, arena, q, inst);
         if let Some(r) = q.runs.remove(&inst) {
             for pid in r.members {
                 retrack(zone, q, pid, inst);
             }
         }
     }
+    redrop_bricks(zone, arena, q);
     q.wants.all = running(q) > 0;
     // damage watching follows hit_taken: on for each member while wanted
     // (a quest or event runs, or one starts on it), off once it isn't
@@ -2250,6 +2289,14 @@ fn action(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, a: Do, row: &J) 
             }
             banner(zone, arena, q, i, (&text, &style, &to));
         }
+        Do::Bricks { id } => quest_bricks(zone, arena, q, i, &id),
+        Do::ClearBricks { id } => clear_bricks(zone, arena, q, i, &id),
+        Do::Lvz {
+            show,
+            hide,
+            location: _,
+            to,
+        } => lvz(zone, arena, q, i, &show, &hide, &to),
         Do::WorldFlag { .. }
         | Do::Stage { .. }
         | Do::Timer { .. }
@@ -2455,6 +2502,171 @@ fn banner(
     tell_to(zone, &who, text);
 }
 
+// ---- bricks and LVZ objects
+
+/// The frequency quest bricks are on: the pack's default NPC frequency
+/// (the spec's `freq` default), which no player shares unless they chose
+/// it, so the bricks block everyone else.
+const QUEST_BRICK_FREQ: i16 = 9999;
+
+/// Ticks a set of quest bricks is kept before it is dropped again, at the
+/// least, as encounter bricks are dropped again before their time is up.
+const MIN_REDROP: u64 = 10;
+
+/// Drops bricks along the path place `path` for attempt `inst`, and keeps
+/// them until that attempt's `clear_bricks` of the same path or its end. A
+/// repeated `bricks` on a path the attempt already keeps does nothing
+/// (npc 0.14.0).
+fn quest_bricks(
+    zone: &mut Zone,
+    arena: ArenaId,
+    q: &mut ArenaQuests,
+    inst: Option<usize>,
+    path: &str,
+) {
+    let Some(inst) = inst else {
+        return;
+    };
+    let key = (inst, path.to_owned());
+    if q.bricks.contains_key(&key) {
+        return;
+    }
+    let Some(points) = q.places.path(path) else {
+        tracing::warn!(target: "npc", path, "quest bricks: no such path");
+        return;
+    };
+    let segs = encounter::path_segments(points);
+    let mut segs: Vec<(i32, i32, i32, i32)> = match mapdata::arena_map(zone, arena) {
+        Some(m) => segs
+            .into_iter()
+            .flat_map(|s| encounter::split_open(m, s))
+            .collect(),
+        None => segs,
+    };
+    if segs.len() > encounter::MAX_BRICKS {
+        tracing::warn!(target: "npc", path, bricks = segs.len(), "more bricks than MAX_BRICKS; the rest are left out");
+        segs.truncate(encounter::MAX_BRICKS);
+    }
+    if segs.is_empty() {
+        return;
+    }
+    let t = zone.now().0;
+    let mut s = PathBricks {
+        segs,
+        redrop: t,
+        dropped: Vec::new(),
+    };
+    drop_quest_bricks(zone, arena, &mut s, t);
+    tracing::debug!(target: "npc", path, bricks = s.segs.len(), "quest bricks dropped");
+    q.bricks.insert(key, s);
+}
+
+/// Lifts the bricks attempt `inst` keeps along path `path`, if it does.
+fn clear_bricks(
+    zone: &mut Zone,
+    arena: ArenaId,
+    q: &mut ArenaQuests,
+    inst: Option<usize>,
+    path: &str,
+) {
+    let Some(inst) = inst else {
+        return;
+    };
+    let Some(s) = q.bricks.remove(&(inst, path.to_owned())) else {
+        return;
+    };
+    lift_quest_bricks(zone, arena, [s].into_iter());
+}
+
+/// Drops `s`'s bricks again now, and sets when to drop them again.
+fn drop_quest_bricks(zone: &mut Zone, arena: ArenaId, s: &mut PathBricks, t: u64) {
+    let Some(time) = bricks::brick_time(zone, arena) else {
+        // no bricks module: nothing to drop, now or later
+        s.redrop = u64::MAX;
+        return;
+    };
+    // drop again a quarter of the brick time early
+    let every = (u64::from(time) * 3 / 4).max(MIN_REDROP);
+    s.redrop = t.saturating_add(every);
+    // the bricks of the last drop are about to go: forget those gone
+    let now = zone.now().wire();
+    s.dropped
+        .retain(|b| (now.wrapping_sub(b.start_time.wrapping_add(time)) as i32) <= 0);
+    for &seg in &s.segs {
+        if let Some(b) = bricks::drop_brick_as(zone, arena, QUEST_BRICK_FREQ, seg) {
+            s.dropped.push(b);
+        }
+    }
+}
+
+/// Lifts the dropped bricks of every set in `sets`, if any are live.
+fn lift_quest_bricks(zone: &mut Zone, arena: ArenaId, sets: impl Iterator<Item = PathBricks>) {
+    let gone: Vec<Brick> = sets.flat_map(|s| s.dropped).collect();
+    if !gone.is_empty() {
+        bricks::lift_bricks(zone, arena, &gone);
+    }
+}
+
+/// Lifts every brick attempt `inst` keeps.
+fn lift_inst_bricks(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, inst: usize) {
+    let keys: Vec<(usize, String)> = q
+        .bricks
+        .keys()
+        .filter(|(i, _)| *i == inst)
+        .cloned()
+        .collect();
+    for key in keys {
+        if let Some(s) = q.bricks.remove(&key) {
+            lift_quest_bricks(zone, arena, [s].into_iter());
+        }
+    }
+}
+
+/// Drops the bricks due again.
+fn redrop_bricks(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests) {
+    let t = zone.now().0;
+    for s in q.bricks.values_mut() {
+        if t >= s.redrop {
+            drop_quest_bricks(zone, arena, s, t);
+        }
+    }
+}
+
+/// The object id a quest `lvz` action names, if it is one: 15 bits, so the
+/// high bit of the toggle word stays ours, as objects::parse_id keeps it.
+fn lvz_id(id: &str) -> Option<u16> {
+    id.parse::<u16>().ok().filter(|&id| id < 0x8000)
+}
+
+/// Shows or hides the LVZ object `show`/`hide` names, to the attempt's
+/// participants or the arena.
+fn lvz(
+    zone: &mut Zone,
+    arena: ArenaId,
+    q: &ArenaQuests,
+    inst: Option<usize>,
+    show: &Option<String>,
+    hide: &Option<String>,
+    to: &str,
+) {
+    let (id, on) = match (show, hide) {
+        (Some(id), None) => (id, true),
+        (None, Some(id)) => (id, false),
+        _ => return,
+    };
+    let Some(id) = lvz_id(id) else {
+        tracing::warn!(target: "npc", id, "quest lvz: not an object number");
+        return;
+    };
+    if to == "arena" {
+        objects::toggle(zone, Target::Arena(arena), id, on);
+        return;
+    }
+    for p in audience(zone, arena, q, inst, to) {
+        objects::toggle(zone, Target::Player(p), id, on);
+    }
+}
+
 // ---- ?quest
 
 fn c_quest(zone: &mut Zone, inv: &Invocation<'_>) {
@@ -2556,5 +2768,15 @@ mod tests {
         assert_eq!(read.arrive, BTreeSet::from(["pin".to_owned()]));
         assert_eq!(read.pixels, vec![(10, 20)]);
         assert_eq!(read.anchored, BTreeSet::from(["run".to_owned()]));
+    }
+
+    #[test]
+    fn lvz_object_ids_are_15_bits() {
+        assert_eq!(lvz_id("0"), Some(0));
+        assert_eq!(lvz_id("32767"), Some(32767));
+        assert_eq!(lvz_id("32768"), None);
+        assert_eq!(lvz_id("40000"), None);
+        assert_eq!(lvz_id("65535"), None);
+        assert_eq!(lvz_id("not-a-number"), None);
     }
 }
