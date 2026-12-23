@@ -83,9 +83,10 @@ pub struct Kind {
     pub changed: fn(&mut Zone, PlayerId, u32, bool),
 }
 
-/// The registered kinds (a zone resource).
+/// The registered kinds (a zone resource): each kind's registrations, the
+/// latest last, which is the one asked.
 #[derive(Default)]
-struct Kinds(BTreeMap<String, Kind>);
+struct Kinds(BTreeMap<String, Vec<Kind>>);
 
 /// An online player's grants, by kind, read at login and kept up to date.
 #[derive(Debug, Default, Clone)]
@@ -129,30 +130,52 @@ fn unix_now() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-/// Registers `kind`, replacing any earlier registration of it. Fails if this
-/// module is not loaded or the kind is not a [`valid_kind`].
+/// Registers `kind` over any earlier registration of it, which answers
+/// again once this one's module unloads (a module registering again
+/// replaces its own). Fails if this module is not loaded or the kind is
+/// not a [`valid_kind`].
 pub fn register_kind(zone: &mut Zone, kind: &str, k: Kind) -> Result<(), GrantError> {
     if !valid_kind(kind) {
         return Err(GrantError::NoSuchKind);
     }
-    zone.res
+    let regs = zone
+        .res
         .get_mut::<Kinds>()
         .ok_or(GrantError::Unavailable)?
         .0
-        .insert(kind.to_owned(), k);
+        .entry(kind.to_owned())
+        .or_default();
+    regs.retain(|r| r.owner != k.owner);
+    regs.push(k);
     Ok(())
 }
 
 /// Removes every kind `owner` registered.
 pub fn unregister_kinds(zone: &mut Zone, owner: Owner) {
     if let Some(k) = zone.res.get_mut::<Kinds>() {
-        k.0.retain(|_, v| v.owner != owner);
+        k.0.retain(|_, regs| {
+            regs.retain(|r| r.owner != owner);
+            !regs.is_empty()
+        });
     }
+}
+
+/// The id of `kind` that `text` names (an id, or a name or reference the
+/// kind knows), as the module that registered the kind finds it: what
+/// `?grant` would give for `text`. `None` for an unknown kind or text.
+pub fn find(zone: &Zone, kind: &str, text: &str) -> Option<u32> {
+    let k = kind_entry(zone, kind).ok()?;
+    (k.find)(zone, text)
 }
 
 fn kind_entry(zone: &Zone, kind: &str) -> Result<Kind, GrantError> {
     let kinds = zone.res.get::<Kinds>().ok_or(GrantError::Unavailable)?;
-    kinds.0.get(kind).copied().ok_or(GrantError::NoSuchKind)
+    kinds
+        .0
+        .get(kind)
+        .and_then(|regs| regs.last())
+        .copied()
+        .ok_or(GrantError::NoSuchKind)
 }
 
 fn read(db: &Connection, name: &str) -> rusqlite::Result<BTreeMap<String, Vec<u32>>> {
@@ -480,5 +503,65 @@ mod tests {
         }
         assert!(valid_name("Ace") && valid_name(" a b "));
         assert!(!valid_name("") && !valid_name("a:b") && !valid_name(&"x".repeat(24)));
+    }
+
+    #[test]
+    fn find_asks_the_kind_that_registered() {
+        let cfg = crate::config::ConfigManager::new(crate::config::MemSource::new([(
+            "conf/global.conf",
+            "",
+        )]))
+        .expect("cfg");
+        let mut zone = Zone::new(cfg, crate::module::ModuleCatalog::default());
+        assert_eq!(find(&zone, "banner", "regalia/laurel"), None, "not loaded");
+        zone.res.insert(Kinds::default());
+        let kind = Kind {
+            owner: Owner(7),
+            find: |_, text| (text == "regalia/laurel").then_some(12),
+            describe: |_, _| None,
+            changed: |_, _, _, _| {},
+        };
+        register_kind(&mut zone, "banner", kind).expect("registered");
+        assert_eq!(find(&zone, "banner", "regalia/laurel"), Some(12));
+        assert_eq!(find(&zone, "banner", "regalia/crown"), None);
+        assert_eq!(find(&zone, "title", "regalia/laurel"), None, "another kind");
+        unregister_kinds(&mut zone, Owner(7));
+        assert_eq!(
+            find(&zone, "banner", "regalia/laurel"),
+            None,
+            "its module gone"
+        );
+    }
+
+    #[test]
+    fn a_kind_registered_twice_falls_back_to_the_earlier_when_the_later_unloads() {
+        let cfg = crate::config::ConfigManager::new(crate::config::MemSource::new([(
+            "conf/global.conf",
+            "",
+        )]))
+        .expect("cfg");
+        let mut zone = Zone::new(cfg, crate::module::ModuleCatalog::default());
+        zone.res.insert(Kinds::default());
+        let kind = |owner, find: fn(&Zone, &str) -> Option<u32>| Kind {
+            owner: Owner(owner),
+            find,
+            describe: |_, _| None,
+            changed: |_, _, _, _| {},
+        };
+        register_kind(&mut zone, "banner", kind(1, |_, _| Some(1))).expect("first");
+        register_kind(&mut zone, "banner", kind(2, |_, _| Some(2))).expect("second");
+        assert_eq!(find(&zone, "banner", "x"), Some(2), "the latest");
+        // the first registering again replaces its own, on top
+        register_kind(&mut zone, "banner", kind(1, |_, _| Some(3))).expect("again");
+        assert_eq!(find(&zone, "banner", "x"), Some(3));
+        unregister_kinds(&mut zone, Owner(1));
+        assert_eq!(
+            find(&zone, "banner", "x"),
+            Some(2),
+            "the other still loaded"
+        );
+        unregister_kinds(&mut zone, Owner(2));
+        assert_eq!(find(&zone, "banner", "x"), None);
+        assert!(zone.res.get::<Kinds>().expect("kinds").0.is_empty());
     }
 }
