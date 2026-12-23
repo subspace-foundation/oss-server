@@ -20,11 +20,12 @@ notes on GitHub cover what is listed under its version here.
   manifest `api` stays 0.9.0. See [docs/lua.md](docs/lua.md).
 - **In the game, an arena's record grants its arena capabilities**
   (oss-server#502). The owner of an `active` record has the `smod` arena
-  capabilities (all eight `arena_*`) and its co-mods the three
-  `mod` ones in the arena and its numbered copies, as over the zone link,
-  even when `groupdef.conf` gives `arenaowner` and `arenacomod` none. The
-  grant goes with the player: a `?grplogin` or `?setgroup -t` group adds to
-  it, and `?rmgroup` drops the record's group but not the grant.
+  capabilities (all eight `arena_*`) and its co-mods the three `mod` ones
+  in the arena and its numbered copies (the same lists the zone link
+  grants, though there only in the exact arena), even when `groupdef.conf`
+  gives `arenaowner` and `arenacomod` none. The grant goes with the player:
+  a `?grplogin` or `?setgroup -t` group adds to it, and `?rmgroup` drops the
+  record's group but not the grant.
 
 ### Fixed
 
