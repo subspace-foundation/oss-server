@@ -516,6 +516,17 @@ fn on_player(zone: &mut Zone, ev: &PlayerAction) {
 }
 
 fn on_ship_change(zone: &mut Zone, ev: &ShipFreqChange) {
+    // npc 0.17.0: every team change, a ship change into or out of spectating
+    // and a set frequency alike, is what quest parties match on
+    if ev.freq != ev.old_freq {
+        let pid = i64::from(ev.player.0);
+        let freq = i64::from(ev.freq);
+        quest::fire(
+            zone,
+            ev.arena,
+            oss_npc::quest::Trigger::FreqChange { pid, freq },
+        );
+    }
     if ev.ship == ev.old_ship {
         return;
     }
