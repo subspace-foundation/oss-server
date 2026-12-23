@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use oss_proto::Packet;
 use oss_proto::c2s::{self, GoArena, Login};
+use oss_proto::s2c::{self, S2CChat};
 use oss_proto::wire::FixedStr;
 use oss_server::commands::Target;
 use oss_server::modules::DEFAULT_MODULES;
@@ -31,16 +32,23 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 /// A small groupdef ranked as the spec ranks the built-in groups: sysop
 /// above everything, an owner as an smod (no zone group here outranks it
 /// but sysop), a co-moderator as a mod; `helper` is a zone group of the
-/// zone's own that outranks nobody.
+/// zone's own that outranks nobody. `g`, `l` and the two actors are
+/// unordered groups: `g` outranks an owner but not `l`, and `l` outranks
+/// nobody; `ace` outranks `g` and an owner but not `l`, and `boss` all three.
 const GROUPS: &[u8] = b"[default]\ncmd_go\n\
+[g]\ncmd_go\nhigher_than_arenaowner\n\
+[l]\ncmd_go\n\
+[ace]\ncmd_go\nprivcmd_setgroup\nprivcmd_rmgroup\nhigher_than_default\nhigher_than_g\nhigher_than_arenaowner\n\
+[boss]\ncmd_go\nprivcmd_setgroup\nprivcmd_rmgroup\nhigher_than_default\nhigher_than_g\nhigher_than_l\nhigher_than_arenaowner\n\
 [arenaowner]\ncmd_go\ncmd_owner_thing\n\
 [arenacomod]\ncmd_go\ncmd_comod_thing\n\
 [helper]\ncmd_go\ncmd_helper_thing\n\
 [mod]\ncmd_go\ncmd_mod_thing\nseemodchat\nhigher_than_default\nhigher_than_arenacomod\n\
-[sysop]\ncmd_go\nprivcmd_setgroup\nseemodchat\nsendmodchat\nzonelink_arenas\n\
+[sysop]\ncmd_go\nprivcmd_setgroup\nprivcmd_rmgroup\nseemodchat\nsendmodchat\nzonelink_arenas\n\
 higher_than_default\nhigher_than_mod\nhigher_than_helper\nhigher_than_arenaowner\nhigher_than_arenacomod\n";
 
-const STAFF: &str = "[(global)]\nzone op = sysop\nsmoddy = smod\nmoddy = mod\nhandy = helper\n";
+const STAFF: &str = "[(global)]\nzone op = sysop\nsmoddy = smod\nmoddy = mod\nhandy = helper\n\
+taryn = g\nace = ace\nboss = boss\n";
 
 struct T {
     zone: Zone,
@@ -123,6 +131,7 @@ impl T {
             ("b_mod", "Moddy"),
             ("b_alice", "Alice"),
             ("b_handy", "Handy"),
+            ("b_taryn", "Taryn"),
         ]
         .into_iter()
         .map(|(b, n)| (b.to_owned(), n.to_owned()))
@@ -262,6 +271,18 @@ impl T {
         self.tick();
     }
 
+    /// The chat texts sent to `p` since last asked.
+    fn texts(&mut self, p: PlayerId) -> Vec<String> {
+        self.lo
+            .take(p)
+            .into_iter()
+            .filter(|(d, _)| d[0] == s2c::kind::CHAT)
+            .map(|(d, _)| {
+                String::from_utf8_lossy(&S2CChat::decode(&d).expect("chat").0.text).into_owned()
+            })
+            .collect()
+    }
+
     fn staff_list(&self) -> String {
         std::fs::read_to_string(self.dir.join("conf/staff.conf")).unwrap_or_default()
     }
@@ -399,4 +420,85 @@ fn with_the_shipped_groupdef_a_mod_cannot_take_an_owners_group() {
     assert!(cm.higher_than(&mut t.zone, smoddy, alice));
     let cm = t.zone.iface::<dyn Capabilities>().expect("capman");
     assert!(!cm.higher_than(&mut t.zone, moddy, alice));
+}
+
+#[test]
+fn rmgroup_takes_only_the_reported_group_and_says_what_is_left() {
+    // a zone helper whom the staff list makes a mod in one arena: reported
+    // as the mod there, since a helper outranks nobody
+    let mut t = T::new(false, "[elsewhere]\nhandy = mod\n");
+    let op = t.join("Zone Op", "elsewhere");
+    let handy = t.join("Handy", "elsewhere");
+    assert_eq!(t.group(handy), "mod");
+    t.texts(op);
+    t.command(op, handy, "rmgroup");
+    assert_eq!(t.group(handy), "helper");
+    assert!(
+        t.has(handy, "cmd_helper_thing"),
+        "the zone-wide group stays"
+    );
+    assert!(!t.has(handy, "cmd_mod_thing"));
+    let said = t.texts(op).join("\n");
+    assert!(said.contains("Removed group mod from Handy"), "{said}");
+    assert!(said.contains("still count: helper"), "{said}");
+    let staff = t.staff_list();
+    assert!(staff.contains("handy = helper"), "{staff}");
+}
+
+#[test]
+fn a_permanent_setgroup_replaces_only_the_group_from_its_own_source() {
+    let mut t = T::new(false, "");
+    let op = t.join("Zone Op", "elsewhere");
+    let handy = t.join("Handy", "elsewhere");
+    // for the arena: the zone-wide helper stays and counts
+    t.texts(op);
+    t.command(op, handy, "setgroup mod");
+    assert_eq!(t.group(handy), "mod");
+    assert!(t.has(handy, "cmd_mod_thing"));
+    assert!(t.has(handy, "cmd_helper_thing"));
+    let said = t.texts(op).join("\n");
+    assert!(
+        said.contains("Their other groups still count: helper"),
+        "{said}"
+    );
+    // zone-wide: the helper goes, the arena's mod stays
+    t.command(op, handy, "setgroup -a mod");
+    assert_eq!(t.group(handy), "mod");
+    assert!(!t.has(handy, "cmd_helper_thing"));
+    assert!(t.has(handy, "cmd_mod_thing"));
+}
+
+#[test]
+fn only_a_player_who_outranks_every_group_of_theirs_may_change_their_groups() {
+    // Taryn's groups don't line up: their zone-wide g outranks the owner
+    // group but not their staff-list l, and l outranks nothing, so they are
+    // reported as the owner although g outranks it
+    let mut t = T::new(false, "[duel]\ntaryn = l\n");
+    t.own("b_taryn", "duel");
+    let taryn = t.join("Taryn", "duel");
+    assert_eq!(t.group(taryn), "arenaowner");
+    let ace = t.join("Ace", "duel");
+    let before = t.staff_list();
+    let cm = t.zone.iface::<dyn Capabilities>().expect("capman");
+    assert!(
+        !cm.higher_than(&mut t.zone, ace, taryn),
+        "ace outranks the reported group but not l"
+    );
+    t.command(ace, taryn, "rmgroup");
+    t.command(ace, taryn, "setgroup default");
+    assert_eq!(t.group(taryn), "arenaowner");
+    assert!(t.has(taryn, "cmd_owner_thing"));
+    assert_eq!(t.staff_list(), before, "nothing written");
+    // one who outranks all three may
+    let boss = t.join("Boss", "duel");
+    let cm = t.zone.iface::<dyn Capabilities>().expect("capman");
+    assert!(cm.higher_than(&mut t.zone, boss, taryn));
+    t.texts(boss);
+    t.command(boss, taryn, "rmgroup");
+    let said = t.texts(boss).join("\n");
+    assert!(
+        said.contains("Removed group arenaowner from Taryn"),
+        "{said}"
+    );
+    assert!(said.contains("still count: g, l"), "{said}");
 }

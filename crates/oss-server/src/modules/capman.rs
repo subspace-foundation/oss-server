@@ -52,8 +52,10 @@ pub trait Capabilities: Send + Sync {
     ) -> bool;
     /// Does the global group of `name` have `cap`?
     fn has_capability_by_name(&self, zone: &mut Zone, name: &str, cap: &str) -> bool;
-    /// Would `name` have `cap` in arenas with base name `arena_base` (the
-    /// higher of their group there and their zone-wide group)? Needs no player to be connected. The default ignores the arena.
+    /// Would `name` have `cap` in arenas with base name `arena_base`: does
+    /// any group that counts for them there (zone-wide, the staff list's
+    /// for the arena, an owned arena's record) have it? Needs no player to
+    /// be connected. The default ignores the arena.
     fn has_capability_by_name_in_arena(
         &self,
         zone: &mut Zone,
@@ -64,14 +66,20 @@ pub trait Capabilities: Send + Sync {
         let _ = arena_base;
         self.has_capability_by_name(zone, name, cap)
     }
-    /// Is `a` in a group higher than `b`'s (`higher_than_<group>`)?
+    /// Does `a` outrank `b`: have `higher_than_<group>` for every group that
+    /// counts for `b`, not only the one `b` is reported in?
     fn higher_than(&self, zone: &mut Zone, a: PlayerId, b: PlayerId) -> bool;
 }
 
 /// Group management (ASSS `Igroupman`).
 pub trait Groups: Send + Sync {
-    /// The player's current group.
+    /// The player's current group: the one they are reported in.
     fn group(&self, zone: &Zone, player: PlayerId) -> String;
+    /// Every group that counts for the player where they are, the reported
+    /// one among them.
+    fn groups(&self, zone: &Zone, player: PlayerId) -> Vec<String> {
+        vec![self.group(zone, player)]
+    }
     /// Sets the group for this session only.
     fn set_temp_group(&self, zone: &mut Zone, player: PlayerId, group: &str);
     /// Sets the group permanently (globally or for the player's arena).
@@ -328,14 +336,26 @@ impl Capabilities for CapMan {
     }
 
     fn higher_than(&self, zone: &mut Zone, a: PlayerId, b: PlayerId) -> bool {
-        let bg = current(zone, b).group;
-        self.has_capability(zone, a, &format!("higher_than_{bg}"))
+        // every group of b's, so a group of b's that the reported one
+        // doesn't outrank still guards them
+        let theirs = current(zone, b).counted;
+        theirs
+            .iter()
+            .all(|(g, _)| self.has_capability(zone, a, &format!("higher_than_{g}")))
     }
 }
 
 impl Groups for CapMan {
     fn group(&self, zone: &Zone, player: PlayerId) -> String {
         current(zone, player).group
+    }
+
+    fn groups(&self, zone: &Zone, player: PlayerId) -> Vec<String> {
+        current(zone, player)
+            .counted
+            .into_iter()
+            .map(|(g, _)| g)
+            .collect()
     }
 
     fn set_temp_group(&self, zone: &mut Zone, player: PlayerId, group: &str) {

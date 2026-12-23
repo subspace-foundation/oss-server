@@ -216,17 +216,26 @@ mod: smods (and so sysops) have `higher_than_arenaowner`, and mods (and so
 smods and sysops) `higher_than_arenacomod`. So a mod who owns an arena is
 reported as its owner, and a mod can't `?setgroup` or `?rmgroup` an owner.
 
-Two things change for existing zones:
+To change another player's groups (`?setgroup`, `?rmgroup`), or to kick or
+ban them, a player needs `higher_than_<group>` for every group that counts
+for them, not only the one they are reported in. `?rmgroup` takes away the
+reported group and says which of their other groups still count; a
+permanent `?setgroup` replaces only the group from the same place
+(zone-wide with `-a`, else the arena's line).
+
+Two things change for existing zones (also in the
+[changelog](../CHANGELOG.md)):
 
 - A zone with its own `groupdef.conf` gets the ranking only once it adds
   those lines (`higher_than_arenaowner` to its smod group,
   `higher_than_arenacomod` to its mod group). Without them its zone staff
   who own an arena are reported as `arenaowner` there, though they keep
   their own capabilities.
-- A staff list line for one arena only adds: it can no longer take a
-  capability away. Demoting zone staff in one arena with a lower line
-  there (say `[duel] name = default` for a zone mod) no longer works; their
-  zone-wide group still counts. Change their zone-wide group instead.
+- A staff list line for one arena only adds, in every zone, owned arenas or
+  not: it can no longer take a capability away. Demoting zone staff in one
+  arena with a lower line there (say `[duel] name = default` for a zone mod)
+  no longer works; their zone-wide group still counts. Change their
+  zone-wide group instead.
   `?setgroup -t` still replaces every group for the session.
 
 ### Names with a space at either end
