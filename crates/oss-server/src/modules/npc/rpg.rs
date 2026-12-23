@@ -33,10 +33,12 @@
 //!   - staff, by the staff levels of the groups that count for them there
 //!     (capman's `level_of`): a zone-wide group of `smod` level or above
 //!     (`smod`, `sysop`, `god`), or, for this arena, a group of `mod` level
-//!     or above from its staff-list line or its record (its owner and
-//!     co-moderators, `arenaowner` and `arenacomod`), so no one is locked
-//!     out of an arena they run. Groups for other arenas don't count, nor
-//!     does a zone-wide `mod`;
+//!     or above from its staff-list line or a session group (`?grplogin`,
+//!     `?setgroup -t`); and the owner and co-moderators of the `active`
+//!     record covering it (by its base name, so numbered copies too), by
+//!     their place in the record whatever group they are in, as capman's
+//!     `level_now` counts it, so no one is locked out of an arena they run.
+//!     Groups for other arenas don't count, nor does a zone-wide `mod`;
 //!   - fake players and bots, and a player whose progress couldn't be read;
 //!   - a player sent here by a refusal, whom this arena refuses too (warned:
 //!     sending them on could bounce them between the two for ever), as
@@ -475,11 +477,18 @@ fn admits(zone: &mut Zone, p: PlayerId, arena: ArenaId) -> bool {
 /// entering (see the module doc). The groups that count for them there are
 /// capman's, set on entering (only `default` until they are logged in with
 /// a password): their zone-wide group, and those this arena's staff-list
-/// line and record give them.
+/// line and record give them; and their place in the `active` record
+/// covering the arena ([`capman::record_of`]), which goes with them under a
+/// session group or after `?rmgroup`, as in [`capman::level_now`].
 fn is_entry_staff(zone: &mut Zone, p: PlayerId) -> bool {
     let Some(name) = zone.players.get(p).map(|x| x.name.clone()) else {
         return false;
     };
+    // the record's owner (`smod`) and co-moderators (`mod`), whatever
+    // group they are in now
+    if capman::record_of(zone, p, None).is_some_and(|r| r.level() >= Level::Mod) {
+        return true;
+    }
     let Some(mut here) = zone.iface::<dyn Groups>().map(|g| g.groups(zone, p)) else {
         return false;
     };
