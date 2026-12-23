@@ -413,8 +413,10 @@ Since 0.21.0 the limits bind players, not staff: staff requests skip
 staff). See [Limits](arenaown.md#limits-staff-and-players-own-limits).
 
 With owner writes turned on (`[Arenas] OwnerWrites`), the owner of an active
-arena may also change its listed settings, its map and its level files
-(`set_arena_settings`, `set_arena_map`, `add_arena_file`,
+arena may also change its listed settings (`[Arenas] OwnerSettings`,
+which since zone-link 0.31.0 may go on in `OwnerSettings2` to
+`OwnerSettings16`, see [Several keys](arenaown.md#several-keys)), its map
+and its level files (`set_arena_settings`, `set_arena_map`, `add_arena_file`,
 `remove_arena_file`), see what they set (`arena_content`),
 and read their own arena's settings, map and level files as if they had
 `zonelink_arena` there. `set_arena_pack` is refused for now: owner packs are
