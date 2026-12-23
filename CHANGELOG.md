@@ -7,6 +7,15 @@ notes on GitHub cover what is listed under its version here.
 
 ### Added
 
+- **Owner script ops** (oss-server#312, zone-link 0.27.0 "Owner scripts").
+  With `[Arenas] OwnerScripts = on` and `scripts` on `OwnerWrites`, an
+  arena's owner and staff keep up to 8 Lua scripts in it from the site
+  (`set_arena_script`, `remove_arena_script`, `set_arena_script_enabled`,
+  `wipe_arena_script_data`), and anyone with `arena_settings` there reads
+  them (`list_arena_scripts`, `get_arena_script`, `arena_script_log`).
+  Sources are compiled before they are kept; `transfer_arena` disables the
+  arena's scripts. The zone keeps them in `arenas/<arena>/scripts.json` but
+  does not run them yet. See [docs/arenaown.md](docs/arenaown.md#owner-scripts).
 - **Lua modules see staff levels** (oss-server#489, oss-server#502,
   lua-server-api 0.13.0 "Staff levels"). `player.level(pid)` and
   `player.has(pid, cap)` answer from the groups the game counts for the
