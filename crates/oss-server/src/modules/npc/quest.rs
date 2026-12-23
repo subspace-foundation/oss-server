@@ -1650,11 +1650,12 @@ const GRANTS: [(&str, &str); 3] = [
 ];
 
 /// The ledger fields the zone keeps for `p`: their level, experience,
-/// flags and standing, their titles, looks and banners among the pack
-/// rewards (`title:` conditions read them), and, where the items module
-/// runs, their money and
-/// their items (by catalogue key, summed over their hulls), which `items`
-/// conditions and `take_item` read.
+/// flags and standing; their titles, looks and banners, as a quest names
+/// them (a pack reward by its local id, or `<pack>:<id>` for another
+/// pack's; a banner pack's banner by its reference, `<banner pack>/<key>`),
+/// which `title:` conditions read; and, where the items module runs, their
+/// money and their items (by catalogue key, summed over their hulls), which
+/// `items` conditions and `take_item` read.
 fn ledger(zone: &Zone, p: PlayerId, pack: &str) -> J {
     let prog = dialogue::progression(zone);
     let level = dialogue::level_with(prog.as_deref(), zone, p);
