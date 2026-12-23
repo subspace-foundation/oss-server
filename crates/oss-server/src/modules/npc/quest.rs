@@ -793,8 +793,10 @@ pub fn on_ball_fire(zone: &mut Zone, ev: &balls::BallFire) {
     );
 }
 
-/// `Goal`: the zone's ball `ev.ball` scored: `ball_goal`. A quest ball
-/// scored is put back where it was spawned at the next step.
+/// `Goal`: the zone's ball `ev.ball` scored: `ball_goal`, at the pixel
+/// centre of the goal tile (npc 0.18.0), which a `ball_goal`'s `at` is
+/// matched on. A quest ball scored is put back where it was spawned at the
+/// next step.
 pub fn on_goal(zone: &mut Zone, ev: &balls::Goal) {
     super::with(zone, |n| {
         if let Some(q) = n.quests.get_mut(&ev.arena)
@@ -808,8 +810,15 @@ pub fn on_goal(zone: &mut Zone, ev: &balls::Goal) {
         ev.arena,
         Trigger::BallGoal {
             ball: ball_index(zone, ev.arena, ev.ball),
+            x: Some(tile_centre(ev.x)),
+            y: Some(tile_centre(ev.y)),
         },
     );
+}
+
+/// The pixel centre of map tile `t`.
+fn tile_centre(t: i16) -> i64 {
+    i64::from(t) * 16 + 8
 }
 
 /// `FlagGain`: `ev.fid` was taken: `flag_pickup`, at the player's position.
