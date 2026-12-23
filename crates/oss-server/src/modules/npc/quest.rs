@@ -86,11 +86,24 @@
 //!   `despawn` and `bark` act on the quest's NPC, or on the living NPCs of
 //!   the id. `message` goes to the participants or the arena as an arena
 //!   message, `banner` to the HUD (and as a message to players without a
-//!   game HUD), at most [`TEXTS_PER_SECOND`] of the two in an arena each
-//!   second. `npc_state`, `npc_path`, `npc_attitude`, `sound` and `music`
-//!   have no host call yet, and the actions on balls, flags, prizes, bricks,
-//!   objects and warps, and the ledger changes the engine reports, are not
-//!   applied: each is logged at debug.
+//!   game HUD), and `sound` as the sound byte of an empty arena message, at
+//!   most [`TEXTS_PER_SECOND`] of the three in an arena each second.
+//!   `bricks` are kept along a path until the attempt's `clear_bricks` or
+//!   its end; `lvz` shows or hides a map object. `spawn_ball` puts a ball on
+//!   the map at the place given, in a ball slot of the zone's that a quest
+//!   ball freed or one added to the arena's ball count; `spawn_flag` puts a
+//!   flag there in an arena with a flag game, and in one without places
+//!   nothing and warns once, so its `@ref` names no flag. Each ball or flag
+//!   is the attempt's: when the attempt ends it is taken off the map and its
+//!   slot kept for the next. A ball or flag the quests didn't spawn reaches
+//!   the engine under an index no spawn is given ([`UNSPAWNED`]), so a goal
+//!   on a `@ref` counts only the one it names. `prize` gives each
+//!   participant in a ship the prize, as a purchase does; `warp` sends them
+//!   to the place's point. A ball's `lvz` has no host call to draw an object
+//!   on a ball and is logged; `music` waits on a cue message (oss-core#153)
+//!   and is logged. `npc_state`, `npc_path` and `npc_attitude` have no host
+//!   call yet, and the ledger changes the engine reports are not applied:
+//!   each is logged at debug.
 //! - **Progress.** A player's tracker is their latest running quest, sent
 //!   as `HUD_QUEST` to players with a game HUD; others get its starts,
 //!   stages, goals, ends and the last minute of a time limit as messages.
@@ -101,11 +114,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use oss_npc::engine::Region;
 use oss_npc::quest::{Action as Do, Engine, Event as QuestEvent, Npc, Spot, Trigger};
 use oss_proto::common::{Brick, chat_type};
+use oss_proto::s2c::{PrizeReceive, WarpTo};
 use serde_json::{Value as J, json};
 
 use crate::arena::ArenaId;
 use crate::commands::{Invocation, Target};
 use crate::lua::hud::{self, Goal, Quest, QuestTimer, Style};
+use crate::net::SendFlags;
 use crate::player::{ClientKind, PlayerId};
 use crate::registry::{Owner, Scope};
 use crate::time::TICKS_PER_SECOND;
@@ -113,7 +128,7 @@ use crate::zone::Zone;
 
 use super::super::chat::{self, Chat};
 use super::super::watchdamage;
-use super::super::{balls, bricks, flagcore, game, mapdata, objects};
+use super::super::{anticheat, balls, bricks, flagcore, game, mapdata, objects};
 use super::super::{bots, extension, persist};
 use super::dialogue;
 use super::encounter;
@@ -410,8 +425,19 @@ pub struct ArenaQuests {
     texts: (u64, u32),
     /// [`PURE_KINDS`] triggers given the engine.
     fed: u64,
-    /// The zone's ball id for each quest ball index, made by `spawn_ball`.
-    balls: BTreeMap<usize, usize>,
+    /// The quest balls `spawn_ball` made: the zone's ball id → the attempt
+    /// that made it and its index in the engine.
+    balls: BTreeMap<usize, (usize, usize)>,
+    /// The quest flags `spawn_flag` made: the zone's flag id → the attempt
+    /// that made it and its index in the engine.
+    flags: BTreeMap<usize, (usize, usize)>,
+    /// Ball slots quest balls had and gave back, taken off the map: used
+    /// again before the arena's ball count grows.
+    spare_balls: BTreeSet<usize>,
+    /// Flag slots quest flags had and gave back.
+    spare_flags: BTreeSet<usize>,
+    /// A `spawn_flag` with no flag game was warned of.
+    flag_warned: bool,
     /// Flags dropped and not yet placed: `fid` → the carrier's pid, from
     /// `FlagLost`, resolved by the next `FlagOnMap`.
     drops: BTreeMap<usize, i64>,
@@ -591,17 +617,34 @@ fn prize_name(n: i16) -> Option<&'static str> {
         .copied()
 }
 
-/// The quest engine's ball index for the zone's ball `ball`: the map
-/// [`ArenaQuests::balls`] keeps (for the quest balls `spawn_ball` makes),
-/// else the zone's own id.
+/// Where the indices of the balls and flags the quests didn't spawn start:
+/// the zone's id plus this. The engine gives its spawns indices from 0 up,
+/// one each, so none reaches it, and a goal on a `@ref` never counts a ball
+/// or flag the quest didn't make. A goal naming no ball or flag counts any.
+pub const UNSPAWNED: usize = 1 << 30;
+
+/// The quest engine's ball index for the zone's ball `ball`: the index of
+/// the quest ball `spawn_ball` made there, else [`UNSPAWNED`] plus its id.
 fn ball_index(zone: &Zone, arena: ArenaId, ball: usize) -> usize {
     super::with(zone, |n| {
         n.quests
             .get(&arena)
-            .and_then(|q| q.balls.get(&ball).copied())
+            .and_then(|q| q.balls.get(&ball).map(|&(_, i)| i))
     })
     .flatten()
-    .unwrap_or(ball)
+    .unwrap_or(UNSPAWNED.saturating_add(ball))
+}
+
+/// The quest engine's flag index for the zone's flag `fid`, as
+/// [`ball_index`] for balls.
+fn flag_index(zone: &Zone, arena: ArenaId, fid: usize) -> usize {
+    super::with(zone, |n| {
+        n.quests
+            .get(&arena)
+            .and_then(|q| q.flags.get(&fid).map(|&(_, i)| i))
+    })
+    .flatten()
+    .unwrap_or(UNSPAWNED.saturating_add(fid))
 }
 
 /// `BallPickup`: the zone's ball `ev.ball` was picked up: `ball_carry`.
@@ -654,7 +697,7 @@ pub fn on_flag_gain(zone: &mut Zone, ev: &flagcore::FlagGain) {
         ev.arena,
         Trigger::FlagPickup {
             pid: i64::from(ev.player.0),
-            flag: ev.fid,
+            flag: flag_index(zone, ev.arena, ev.fid),
         },
     );
 }
@@ -702,7 +745,8 @@ pub fn on_flag_on_map(zone: &mut Zone, ev: &flagcore::FlagOnMap) {
             q.drop_at.insert(pid, at);
         }
     });
-    fire(zone, ev.arena, Trigger::FlagDrop { pid, flag: ev.fid });
+    let flag = flag_index(zone, ev.arena, ev.fid);
+    fire(zone, ev.arena, Trigger::FlagDrop { pid, flag });
 }
 
 /// `GreenPickup`: a prize was taken: `prize`, with its checker's name.
@@ -1336,6 +1380,10 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
         texts: (0, 0),
         fed: 0,
         balls: BTreeMap::new(),
+        flags: BTreeMap::new(),
+        spare_balls: BTreeSet::new(),
+        spare_flags: BTreeSet::new(),
+        flag_warned: false,
         drops: BTreeMap::new(),
         drop_at: BTreeMap::new(),
         pack,
@@ -1366,6 +1414,15 @@ pub fn drop_arena(zone: &mut Zone, arena: ArenaId) {
 /// players is removed and their state stored, and its bricks are lifted.
 fn retire(zone: &mut Zone, arena: ArenaId, mut q: ArenaQuests) {
     lift_quest_bricks(zone, arena, std::mem::take(&mut q.bricks).into_values());
+    let insts: BTreeSet<usize> = q
+        .balls
+        .values()
+        .chain(q.flags.values())
+        .map(|&(i, _)| i)
+        .collect();
+    for inst in insts {
+        release_inst(zone, arena, &mut q, inst);
+    }
     let pids: Vec<i64> = q.players.keys().copied().collect();
     for pid in pids {
         remove(zone, &mut q, pid);
@@ -1864,6 +1921,7 @@ fn step(
         .collect();
     for inst in ended {
         lift_inst_bricks(zone, arena, q, inst);
+        release_inst(zone, arena, q, inst);
         if let Some(r) = q.runs.remove(&inst) {
             for pid in r.members {
                 retrack(zone, q, pid, inst);
@@ -2297,6 +2355,25 @@ fn action(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, a: Do, row: &J) 
             location: _,
             to,
         } => lvz(zone, arena, q, i, &show, &hide, &to),
+        Do::SpawnBall { at, index, lvz } => {
+            if let Some(id) = lvz {
+                tracing::debug!(target: "npc", id, "quest ball lvz: no host call draws an object on a ball");
+            }
+            spawn_ball(zone, arena, q, i, &at, index);
+        }
+        Do::SpawnFlag { at, index } => spawn_flag(zone, arena, q, i, &at, index),
+        Do::Prize { kind } => prize(zone, arena, q, i, &kind),
+        Do::Warp { to } => warp(zone, arena, q, i, &to),
+        Do::Sound { id, to } => {
+            if !text_allowed(zone, q) {
+                tracing::debug!(target: "npc", "quest sound dropped: over the arena's limit a second");
+                return;
+            }
+            sound(zone, arena, q, i, &id, &to);
+        }
+        Do::Music { id, to } => {
+            tracing::debug!(target: "npc", id, to, "quest music: no cue message yet (oss-core#153)");
+        }
         Do::WorldFlag { .. }
         | Do::Stage { .. }
         | Do::Timer { .. }
@@ -2664,6 +2741,242 @@ fn lvz(
     }
     for p in audience(zone, arena, q, inst, to) {
         objects::toggle(zone, Target::Player(p), id, on);
+    }
+}
+
+// ---- balls, flags, prizes, warps and sounds
+
+/// Pixels as a ball's position: on the map, `0..16384`.
+fn map_px(v: i64) -> i16 {
+    i16::try_from(v.clamp(0, 16383)).unwrap_or(0)
+}
+
+/// Pixels as a tile: on the map, `0..1024`.
+fn map_tile(v: i64) -> i16 {
+    i16::try_from(v.clamp(0, 16383) / 16).unwrap_or(0)
+}
+
+/// The point a ball or flag action's `at` names, in pixels.
+fn spot_point(q: &ArenaQuests, at: &Spot) -> Option<(i64, i64)> {
+    match at {
+        Spot::Pixels(x, y) => Some((*x, *y)),
+        Spot::Place(name) => q.places.point(name),
+    }
+}
+
+/// Puts a ball for attempt `inst` on the map at `at`, as quest ball `index`.
+/// It takes a slot a quest ball gave back, else one the arena's ball count
+/// grows by, up to [`balls::MAX_BALLS`]; with none, it is refused (warned).
+fn spawn_ball(
+    zone: &mut Zone,
+    arena: ArenaId,
+    q: &mut ArenaQuests,
+    inst: Option<usize>,
+    at: &Spot,
+    index: usize,
+) {
+    let Some(inst) = inst else {
+        return;
+    };
+    let Some((x, y)) = spot_point(q, at) else {
+        tracing::warn!(target: "npc", "quest spawn_ball: no such place");
+        return;
+    };
+    let have = balls::balls(zone, arena).len();
+    let spare = q.spare_balls.iter().copied().find(|&b| b < have);
+    let bid = match spare {
+        Some(b) => {
+            q.spare_balls.remove(&b);
+            b
+        }
+        None if have < balls::MAX_BALLS => {
+            balls::set_ball_count(zone, arena, have + 1);
+            if balls::balls(zone, arena).len() != have + 1 {
+                tracing::warn!(target: "npc", "quest spawn_ball refused: the arena has no balls");
+                return;
+            }
+            have
+        }
+        None => {
+            tracing::warn!(target: "npc", "quest spawn_ball refused: the arena has MAX_BALLS balls");
+            return;
+        }
+    };
+    let ball = balls::Ball {
+        state: balls::BallState::OnMap,
+        x: map_px(x),
+        y: map_px(y),
+        time: zone.now().wire(),
+        ..balls::Ball::default()
+    };
+    balls::place_ball(zone, arena, bid, ball);
+    q.balls.insert(bid, (inst, index));
+}
+
+/// Puts a flag for attempt `inst` on the map at `at`, as quest flag `index`,
+/// in an arena with a flag game: in a slot a quest flag gave back, else the
+/// next after the arena's flags. With no flag game it places nothing and
+/// warns, once an engine, so no flag is ever reported as `index`.
+fn spawn_flag(
+    zone: &mut Zone,
+    arena: ArenaId,
+    q: &mut ArenaQuests,
+    inst: Option<usize>,
+    at: &Spot,
+    index: usize,
+) {
+    let Some(inst) = inst else {
+        return;
+    };
+    if flagcore::carry_mode(zone, arena).is_none() {
+        if !std::mem::replace(&mut q.flag_warned, true) {
+            tracing::warn!(target: "npc", arena = arena.0, "quest spawn_flag: the arena has no flag game; nothing placed");
+        }
+        return;
+    }
+    let Some((x, y)) = spot_point(q, at) else {
+        tracing::warn!(target: "npc", "quest spawn_flag: no such place");
+        return;
+    };
+    let free = |zone: &Zone, fid: usize| {
+        flagcore::get_flag(zone, arena, fid).is_none_or(|f| f.state == flagcore::FlagState::None)
+    };
+    let spare = q.spare_flags.iter().copied().find(|&f| free(zone, f));
+    let fid = match spare {
+        Some(f) => {
+            q.spare_flags.remove(&f);
+            f
+        }
+        None => flagcore::flag_count(zone, arena),
+    };
+    if fid >= flagcore::MAX_FLAGS {
+        tracing::warn!(target: "npc", "quest spawn_flag refused: the arena has MAX_FLAGS flags");
+        return;
+    }
+    let (tx, ty) = (map_tile(x), map_tile(y));
+    flagcore::set_flag(zone, arena, fid, flagcore::FlagInfo::on_map(tx, ty, -1));
+    if flagcore::get_flag(zone, arena, fid).is_none_or(|f| f.state != flagcore::FlagState::OnMap) {
+        tracing::warn!(target: "npc", fid, "quest spawn_flag refused by the flag game");
+        return;
+    }
+    q.flags.insert(fid, (inst, index));
+}
+
+/// Takes the balls and flags attempt `inst` made off the map, keeping their
+/// slots for the next.
+fn release_inst(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, inst: usize) {
+    let gone: Vec<usize> = q
+        .balls
+        .iter()
+        .filter(|(_, (i, _))| *i == inst)
+        .map(|(b, _)| *b)
+        .collect();
+    for bid in gone {
+        q.balls.remove(&bid);
+        // off the playable area, as a ball count shrinking takes one
+        let off = balls::Ball {
+            state: balls::BallState::OnMap,
+            x: 30000,
+            y: 30000,
+            ..balls::Ball::default()
+        };
+        balls::place_ball(zone, arena, bid, off);
+        q.spare_balls.insert(bid);
+    }
+    let gone: Vec<usize> = q
+        .flags
+        .iter()
+        .filter(|(_, (i, _))| *i == inst)
+        .map(|(f, _)| *f)
+        .collect();
+    for fid in gone {
+        q.flags.remove(&fid);
+        if flagcore::get_flag(zone, arena, fid)
+            .is_some_and(|f| f.state != flagcore::FlagState::None)
+        {
+            let none = flagcore::FlagInfo {
+                state: flagcore::FlagState::None,
+                carrier: None,
+                ..flagcore::FlagInfo::default()
+            };
+            flagcore::set_flag(zone, arena, fid, none);
+        }
+        q.spare_flags.insert(fid);
+    }
+}
+
+/// The SubSpace prize number of a quest prize name.
+fn prize_number(kind: &str) -> Option<i16> {
+    let i = PRIZES.iter().position(|k| *k == kind)?;
+    i16::try_from(i + 1).ok()
+}
+
+/// The participants of attempt `inst` in a ship.
+fn playing(zone: &Zone, arena: ArenaId, q: &ArenaQuests, inst: Option<usize>) -> Vec<PlayerId> {
+    audience(zone, arena, q, inst, "participants")
+        .into_iter()
+        .filter(|&p| zone.players.get(p).is_some_and(|x| !x.ship.is_spec()))
+        .collect()
+}
+
+/// Gives each participant of attempt `inst` in a ship the prize `kind`, as
+/// a purchase does: the prize, then what the anti-cheat lets them hold.
+fn prize(zone: &mut Zone, arena: ArenaId, q: &ArenaQuests, inst: Option<usize>, kind: &str) {
+    let Some(prize) = prize_number(kind) else {
+        tracing::warn!(target: "npc", kind, "quest prize: no such prize");
+        return;
+    };
+    let mut buf = Vec::with_capacity(8);
+    oss_proto::Packet::encode(&PrizeReceive { count: 1, prize }, &mut buf);
+    for p in playing(zone, arena, q, inst) {
+        zone.send(p, &buf, SendFlags::RELIABLE);
+        anticheat::prize_taken(zone, p, i32::from(prize));
+    }
+}
+
+/// Warps each participant of attempt `inst` in a ship to the point of place
+/// `to`, excused the jump.
+fn warp(zone: &mut Zone, arena: ArenaId, q: &ArenaQuests, inst: Option<usize>, to: &str) {
+    let Some((x, y)) = q.places.point(to) else {
+        tracing::warn!(target: "npc", to, "quest warp: no such place");
+        return;
+    };
+    let mut buf = Vec::with_capacity(5);
+    oss_proto::Packet::encode(
+        &WarpTo {
+            x: map_tile(x),
+            y: map_tile(y),
+        },
+        &mut buf,
+    );
+    for p in playing(zone, arena, q, inst) {
+        zone.send(p, &buf, SendFlags::RELIABLE_URGENT);
+        anticheat::excuse(zone, p, anticheat::Excuse::Jump);
+    }
+}
+
+/// The sound number a quest `sound` names: 1-255.
+fn sound_id(id: &str) -> Option<u8> {
+    id.parse::<u8>().ok().filter(|&n| n > 0)
+}
+
+/// Plays sound `id` to the players `to` names: the sound byte of an empty
+/// arena message.
+fn sound(
+    zone: &mut Zone,
+    arena: ArenaId,
+    q: &ArenaQuests,
+    inst: Option<usize>,
+    id: &str,
+    to: &str,
+) {
+    let Some(n) = sound_id(id) else {
+        tracing::warn!(target: "npc", id, "quest sound: not a sound number");
+        return;
+    };
+    let who = audience(zone, arena, q, inst, to);
+    if let Some(c) = zone.iface::<dyn Chat>() {
+        c.send_any_message(zone, &who, chat_type::ARENA, n, -1, "");
     }
 }
 
