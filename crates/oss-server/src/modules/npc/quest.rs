@@ -154,8 +154,9 @@
 //!   `grant_banner` is given by name through the zone's grants, so it
 //!   lasts: the item is the pack's own id among the rewards its
 //!   `rewards.toml` registered ([`packrewards`]).
-//!   One no pack registered, and a banner of a banner pack the quest pack
-//!   uses, are logged at debug. A `record` keeps the member's time to
+//!   A banner of a banner pack the quest pack uses (`<banner pack>/<key>`)
+//!   is found as the banners module names it; one the zone doesn't know is
+//!   logged at debug. A `record` keeps the member's time to
 //!   finish on its board when it beats their best: one best time a board,
 //!   per player and pack, kept with their quest state, given the engine
 //!   when they enter.
@@ -2470,8 +2471,9 @@ fn earner(zone: &Zone, q: &ArenaQuests, pid: i64) -> Option<PlayerId> {
 /// lasts. The item is the pack's local id, looked up in the rewards the
 /// pack registered (its `rewards.toml`); `<pack>:<id>` names another
 /// pack's. A banner of a banner pack the quest pack uses
-/// (`<banner pack>/<key>`) has no lookup yet and is logged at debug, as is
-/// an item no pack registered. Either way the engine is then given the
+/// (`<banner pack>/<key>`) is found as the banner kind's module names it
+/// (`grants::find`). An item the zone doesn't know is logged at debug.
+/// Either way the engine is then given the
 /// member's grants again (`ledger`): it holds what the zone gave, so a
 /// `title:` condition never passes on a grant the zone didn't make.
 fn grant(zone: &mut Zone, q: &mut ArenaQuests, row: &J) {
@@ -2504,16 +2506,18 @@ fn grant(zone: &mut Zone, q: &mut ArenaQuests, row: &J) {
 /// Gives player `p` (`name`) grant `item` of `kind` from quest pack `pack`,
 /// as [`grant`] describes.
 fn give(zone: &mut Zone, pack: &str, p: PlayerId, name: &str, kind: &str, item: &str) {
-    if item.contains('/') {
-        tracing::debug!(target: "npc", pid = p.0, kind, item, "quest grant of a banner pack's banner: no lookup yet");
-        return;
-    }
-    let (pack, local) = item.split_once(':').unwrap_or((pack, item));
-    let Some(id) = packrewards::id(zone, pack, kind, local) else {
-        tracing::debug!(target: "npc", pid = p.0, kind, item, "quest grant of an item no pack registered");
+    let id = if item.contains('/') {
+        // a banner pack's banner, as the kind's own module names it
+        grants::find(zone, kind, item)
+    } else {
+        let (pack, local) = item.split_once(':').unwrap_or((pack, item));
+        packrewards::id(zone, pack, kind, local).map(u32::from)
+    };
+    let Some(id) = id else {
+        tracing::debug!(target: "npc", pid = p.0, kind, item, "quest grant of an item the zone doesn't know");
         return;
     };
-    if let Err(e) = grants::grant(zone, kind, name, u32::from(id), "npc", "quest reward") {
+    if let Err(e) = grants::grant(zone, kind, name, id, "npc", "quest reward") {
         tracing::warn!(target: "npc", pid = p.0, kind, item, ?e, "quest grant not given");
     }
 }

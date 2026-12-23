@@ -150,6 +150,14 @@ pub fn unregister_kinds(zone: &mut Zone, owner: Owner) {
     }
 }
 
+/// The id of `kind` that `text` names (an id, or a name or reference the
+/// kind knows), as the module that registered the kind finds it: what
+/// `?grant` would give for `text`. `None` for an unknown kind or text.
+pub fn find(zone: &Zone, kind: &str, text: &str) -> Option<u32> {
+    let k = kind_entry(zone, kind).ok()?;
+    (k.find)(zone, text)
+}
+
 fn kind_entry(zone: &Zone, kind: &str) -> Result<Kind, GrantError> {
     let kinds = zone.res.get::<Kinds>().ok_or(GrantError::Unavailable)?;
     kinds.0.get(kind).copied().ok_or(GrantError::NoSuchKind)
@@ -480,5 +488,33 @@ mod tests {
         }
         assert!(valid_name("Ace") && valid_name(" a b "));
         assert!(!valid_name("") && !valid_name("a:b") && !valid_name(&"x".repeat(24)));
+    }
+
+    #[test]
+    fn find_asks_the_kind_that_registered() {
+        let cfg = crate::config::ConfigManager::new(crate::config::MemSource::new([(
+            "conf/global.conf",
+            "",
+        )]))
+        .expect("cfg");
+        let mut zone = Zone::new(cfg, crate::module::ModuleCatalog::default());
+        assert_eq!(find(&zone, "banner", "regalia/laurel"), None, "not loaded");
+        zone.res.insert(Kinds::default());
+        let kind = Kind {
+            owner: Owner(7),
+            find: |_, text| (text == "regalia/laurel").then_some(12),
+            describe: |_, _| None,
+            changed: |_, _, _, _| {},
+        };
+        register_kind(&mut zone, "banner", kind).expect("registered");
+        assert_eq!(find(&zone, "banner", "regalia/laurel"), Some(12));
+        assert_eq!(find(&zone, "banner", "regalia/crown"), None);
+        assert_eq!(find(&zone, "title", "regalia/laurel"), None, "another kind");
+        unregister_kinds(&mut zone, Owner(7));
+        assert_eq!(
+            find(&zone, "banner", "regalia/laurel"),
+            None,
+            "its module gone"
+        );
     }
 }

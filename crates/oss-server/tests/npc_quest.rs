@@ -911,6 +911,19 @@ on_complete = [
 ]
 "#;
 
+/// A banner of a banner pack, by its reference.
+const REGALIA: &str = r#"format = 1
+id = "regalia"
+name = "Regalia"
+repeat = "always"
+start = { on = "signal", name = "regalia" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "complete" } ]
+[rewards]
+on_complete = [ { do = "grant_banner", banner = "regalia/laurel" } ]
+"#;
+
 /// Starts only for a champion.
 const HERALD: &str = r#"format = 1
 id = "herald"
@@ -1199,6 +1212,7 @@ fn zone(npc: &str) -> TempDir {
         (format!("{m}/quests/sprint.quest.toml"), SPRINT.into()),
         (format!("{m}/quests/crown.quest.toml"), CROWN.into()),
         (format!("{m}/quests/herald.quest.toml"), HERALD.into()),
+        (format!("{m}/quests/regalia.quest.toml"), REGALIA.into()),
         (format!("{m}/quests/dash.quest.toml"), DASH.into()),
         (format!("{m}/quests/strongbox.quest.toml"), STRONGBOX.into()),
         (format!("{m}/quests/shift.quest.toml"), SHIFT.into()),
@@ -4401,4 +4415,21 @@ fn a_quest_grant_no_pack_registered_is_not_given_and_a_bot_gets_none() {
     for kind in ["title", "skin", "banner"] {
         assert!(grants::held(&h.zone, q, kind).is_empty(), "{kind}");
     }
+}
+
+#[test]
+fn a_banner_packs_banner_is_granted_as_the_banner_kind_names_it() {
+    let mut h = H::new();
+    // the banner kind's module, standing in for a banner pack's `regalia/laurel`
+    let kind = grants::Kind {
+        owner: oss_server::registry::Owner(901),
+        find: |_, text| (text == "regalia/laurel").then_some(41),
+        describe: |_, id| (id == 41).then(|| "regalia/laurel".to_owned()),
+        changed: |_, _, _, _| {},
+    };
+    grants::register_kind(&mut h.zone, "banner", kind).expect("registered");
+    let (p, a) = h.mint("coin-pilot");
+    h.start(a, p, "regalia");
+    assert!(has(&h.chats(p), "Regalia: complete."));
+    assert_eq!(grants::held(&h.zone, p, "banner"), vec![41]);
 }
