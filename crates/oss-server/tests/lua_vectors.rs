@@ -259,37 +259,46 @@ fn arg(j: &Json) -> Value {
     }
 }
 
-/// The test host's staff (0.12.0): `host.groups` and each player's
+/// The test host's staff (0.12.0, `record_arena` 0.13.0): `host.groups` and each player's
 /// `group`, `arena_group` and `record`, and `host.owner_script`.
 fn staff(host: &Json, s: &mut Shared) {
     let groups = host["groups"].as_object().cloned().unwrap_or_default();
-    let mut level_of = |g: &str| match g {
-        "mod" => Level::Mod,
-        "smod" => Level::Smod,
-        "sysop" => Level::Sysop,
-        _ => groups
-            .get(g)
-            .and_then(|d| d["level"].as_str())
-            .and_then(Level::parse)
-            .unwrap_or(Level::Default),
-    };
+    // 0.13.0: the record counts when it names the arena or its base name
+    let arena = host["arena"].as_str().unwrap_or("test");
+    let record_arena = host["record_arena"].as_str().unwrap_or(arena);
+    let record_counts = record_arena == arena || record_arena == oss_server::arena::basename(arena);
     for p in host["players"].as_array().into_iter().flatten() {
         let record = match p["record"].as_str() {
             Some("owner") => Some(RecordRole::Owner),
             Some("comod") => Some(RecordRole::Comod),
             Some(other) => panic!("record {other}"),
             None => None,
-        };
+        }
+        .filter(|_| record_counts);
+        // since 0.12.1 `host.staff` may give the arena group instead, by
+        // the entry for the arena's base name
+        let pid = p["pid"].as_u64().unwrap().to_string();
+        let base = oss_server::arena::basename(arena);
+        let from_staff = host["staff"][base.as_str()][pid.as_str()].as_str();
         let standing = Standing::new(
             p["group"].as_str().unwrap_or("default"),
-            p["arena_group"].as_str(),
+            p["arena_group"].as_str().or(from_staff),
             record,
-            &mut level_of,
         );
         s.staff
             .players
             .insert(p["pid"].as_u64().unwrap() as u16, standing);
     }
+    let levels: BTreeMap<String, Level> = groups
+        .iter()
+        .filter_map(|(g, d)| Some((g.clone(), Level::parse(d["level"].as_str()?)?)))
+        .collect();
+    s.staff.level_of = Some(Rc::new(move |g: &str| match g {
+        "mod" | "arenacomod" => Level::Mod,
+        "smod" | "arenaowner" => Level::Smod,
+        "sysop" => Level::Sysop,
+        _ => levels.get(g).copied().unwrap_or(Level::Default),
+    }));
     let caps: BTreeMap<String, Vec<String>> = groups
         .iter()
         .map(|(g, d)| {
@@ -656,8 +665,8 @@ fn parse_settings(input: &Json) -> Result<Json, SettingsError> {
 /// Cases that assume another API version than this server's:
 /// `run-bad-manifest` names API 0.9.0 as newer than the host's, from before
 /// lua-server-api 0.9.0 (owners' rectangle regions), which this server
-/// implements; `api-newer-patch` takes `api = "0.12.1"` as no newer, which
-/// holds for a 0.12 host. This server has 0.12.0's staff level calls but
+/// implements; `api-newer-patch` takes `api = "0.13.1"` as no newer, which
+/// holds for a 0.13 host. This server has 0.13.0's staff level calls but
 /// not 0.10.0's NPCs nor 0.11.0's grants, so its manifests stay at API
 /// 0.9.0 (`settings::API`); [`a_newer_patch_of_this_servers_api_is_accepted`]
 /// checks the same rule at that version.
@@ -757,7 +766,7 @@ fn server_matchmaking_vectors() {
 
 #[test]
 fn server_staff_level_vectors() {
-    check("staff-levels", STAFF_LEVELS, 28);
+    check("staff-levels", STAFF_LEVELS, 35);
 }
 
 #[test]

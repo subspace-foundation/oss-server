@@ -346,6 +346,18 @@ pub fn staff_arenas_of(zone: &mut Zone, name: &str) -> Vec<String> {
 /// group of the zone's own ranks one level above the highest built-in
 /// group it has `higher_than_<group>` for, and `default` with none.
 pub fn level_of(zone: &mut Zone, group: &str) -> Level {
+    let groupdef = files(zone).0;
+    level_by(group, &|cap| {
+        groupdef
+            .as_ref()
+            .is_some_and(|g| g.get(group, cap).is_some())
+    })
+}
+
+/// [`level_of`], with `has(cap)` saying whether `group`'s definition has
+/// `cap` (for a caller holding the group definitions, such as the Lua
+/// host's snapshot of them).
+pub fn level_by(group: &str, has: &dyn Fn(&str) -> bool) -> Level {
     let g = group.to_ascii_lowercase();
     match g.as_str() {
         DEFAULT_GROUP => return Level::Default,
@@ -356,16 +368,54 @@ pub fn level_of(zone: &mut Zone, group: &str) -> Level {
         super::zonelink::arenas::COMOD_GROUP => return Level::Mod,
         _ => {}
     }
-    let above = |zone: &mut Zone, b: &str| group_has(zone, group, &format!("higher_than_{b}"));
-    if above(zone, "sysop") || above(zone, "smod") {
+    let above = |b: &str| has(&format!("higher_than_{b}"));
+    if above("sysop") || above("smod") {
         Level::Sysop
-    } else if above(zone, "mod") {
+    } else if above("mod") {
         Level::Smod
-    } else if above(zone, DEFAULT_GROUP) {
+    } else if above(DEFAULT_GROUP) {
         Level::Mod
     } else {
         Level::Default
     }
+}
+
+/// Where a group that counts for a player comes from ([`counted_groups_of`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Counted {
+    /// Their zone-wide group (`default` without a staff line).
+    ZoneWide,
+    /// The staff list's entry for the arena's base name.
+    Arena,
+    /// A group for this session alone (`?grplogin`, `?setgroup -t`), which
+    /// replaces every other.
+    Session,
+    /// The arena's `active` record (by base name, so numbered copies too):
+    /// its owner's group.
+    Owner,
+    /// The same, a co-moderator's group.
+    Comod,
+}
+
+/// The groups that count for `player`'s capabilities in the arena they are
+/// in, as capman holds them: zone-wide, the staff list's base-name entry and
+/// the active record's group, or a session group alone. A player who has
+/// not logged in with a known password has `default` alone.
+pub fn counted_groups_of(zone: &Zone, player: PlayerId) -> Vec<(String, Counted)> {
+    current(zone, player)
+        .counted
+        .into_iter()
+        .map(|(g, s)| {
+            let from = match s {
+                Source::Default | Source::Global => Counted::ZoneWide,
+                Source::Arena => Counted::Arena,
+                Source::Temp => Counted::Session,
+                Source::Owner if g == super::zonelink::arenas::OWNER_GROUP => Counted::Owner,
+                Source::Owner => Counted::Comod,
+            };
+            (g, from)
+        })
+        .collect()
 }
 
 fn current(zone: &Zone, player: PlayerId) -> GroupData {

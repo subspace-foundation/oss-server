@@ -67,8 +67,8 @@ use oss_proto::common::chat_type;
 use oss_proto::s2c::{PrizeReceive, ShipReset, WarpTo};
 
 use super::api::{
-    BallView, FlagView, LargeSends, Level, Out, PlayerInfo, RecordRole, Shared, Staff, Standing,
-    Target,
+    BallView, FlagView, GroupFrom, LargeSends, Level, Out, PlayerInfo, RecordRole, Shared, Staff,
+    Standing, Target,
 };
 use super::engine::{Engine, Step};
 use super::hud;
@@ -560,62 +560,55 @@ struct ArenaView {
     staff: Staff,
 }
 
-/// `player`'s staff level in `arena` as a module there counts it: `default`
-/// when they are not in it.
+/// `player`'s staff level in `arena` as a module there counts it: the
+/// highest of the groups capman counts for them there, `default` when they
+/// are not in it.
 fn level_in(zone: &mut Zone, arena: ArenaId, player: PlayerId) -> Level {
-    let here = zone
-        .players
-        .get(player)
-        .filter(|p| p.arena == Some(arena))
-        .map(info);
-    match here {
-        Some(i) => staff_view(zone, arena, std::slice::from_ref(&i)).level(i.pid),
-        None => Level::Default,
+    use crate::modules::capman;
+    if zone.players.get(player).and_then(|p| p.arena) != Some(arena) {
+        return Level::Default;
     }
+    capman::counted_groups_of(zone, player)
+        .iter()
+        .map(|(g, _)| capman::level_of(zone, g))
+        .max()
+        .unwrap_or(Level::Default)
 }
 
-/// The staff standing of the arena's `players` (lua-server-api 0.12.0),
-/// by zone-link 0.28.0's rule for a check that names an arena: their
-/// zone-wide group, the staff list's group for the arena's base name, and
-/// the group the `active` record of exactly this arena gives them, so the
-/// owner of `duel` is no owner in `duel2`. A player who has not logged in
-/// is at `default`, as capman has them.
-fn staff_view(zone: &mut Zone, arena: ArenaId, players: &[PlayerInfo]) -> Staff {
-    use crate::modules::{arenaown, capman};
-    let Some((name, base)) = zone
-        .arenas
-        .get(arena)
-        .map(|a| (a.name.clone(), a.basename.clone()))
-    else {
-        return Staff::default();
-    };
+/// A module's view of `players`' groups (lua-server-api 0.13.0): the ones
+/// capman counts for their capabilities in the arena they are in, so a
+/// session group (`?grplogin`, `?setgroup -t`) replaces the others, the
+/// staff list's entry is the one for the arena's base name, and an
+/// `active` record covers its arena's numbered copies, as in the game.
+/// Their levels and capabilities are worked out only when the module asks,
+/// from the zone's group definitions as they stood for this call.
+fn staff_view(zone: &mut Zone, players: &[PlayerInfo]) -> Staff {
+    use crate::modules::capman::{self, Counted};
     let mut staff = Staff::default();
     for p in players {
-        let Some(pl) = zone.players.get(PlayerId(p.pid)) else {
-            continue;
-        };
-        let standing = if pl.authenticated {
-            let who = pl.name.clone();
-            let zone_group = capman::zone_group_of(zone, &who);
-            let arena_group = capman::staff_group_of(zone, &who, &base);
-            let record = if arenaown::owns_active(zone, &who, &name) {
-                Some(RecordRole::Owner)
-            } else if arenaown::helps_active(zone, &who, &name) {
-                Some(RecordRole::Comod)
-            } else {
-                None
-            };
-            Standing::new(&zone_group, arena_group.as_deref(), record, &mut |g| {
-                capman::level_of(zone, g)
+        let groups = capman::counted_groups_of(zone, PlayerId(p.pid))
+            .into_iter()
+            .map(|(g, c)| {
+                let from = match c {
+                    Counted::ZoneWide | Counted::Session => GroupFrom::Zone,
+                    Counted::Arena => GroupFrom::Arena,
+                    Counted::Owner => GroupFrom::Record(RecordRole::Owner),
+                    Counted::Comod => GroupFrom::Record(RecordRole::Comod),
+                };
+                (g, from)
             })
-        } else {
-            Standing::new(capman::DEFAULT_GROUP, None, None, &mut |_| Level::Default)
-        };
-        staff.players.insert(p.pid, standing);
+            .collect();
+        staff.players.insert(p.pid, Standing::from_groups(groups));
     }
     let groupdef = zone.cfg.open(None, "groupdef.conf").ok();
+    let defs = groupdef.clone();
     staff.group_has = Some(Rc::new(move |g: &str, cap: &str| {
-        groupdef.as_ref().is_some_and(|f| f.get(g, cap).is_some())
+        defs.as_ref().is_some_and(|f| f.get(g, cap).is_some())
+    }));
+    staff.level_of = Some(Rc::new(move |g: &str| {
+        capman::level_by(g, &|cap| {
+            groupdef.as_ref().is_some_and(|f| f.get(g, cap).is_some())
+        })
     }));
     staff
 }
@@ -830,7 +823,7 @@ fn view_for(
     extra: Option<&str>,
 ) -> ArenaView {
     let players = players(zone, arena, except);
-    let staff = staff_view(zone, arena, &players);
+    let staff = staff_view(zone, &players);
     let zone = &*zone;
     let a = zone.arenas.get(arena);
     let flags = (0..flagcore::flag_count(zone, arena))

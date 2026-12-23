@@ -102,8 +102,14 @@ struct H {
 
 impl H {
     fn new(dir: &TempDir) -> Self {
+        Self::with_modules(dir, &[])
+    }
+
+    /// [`H::new`], with `extra` modules loaded too.
+    fn with_modules(dir: &TempDir, extra: &[&str]) -> Self {
         let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
         modules.extend(["extension", "lua"]);
+        modules.extend(extra);
         let zone = ServerBuilder::new(&dir.0)
             .modules(modules)
             .build_zone()
@@ -691,6 +697,114 @@ end)";
     assert!(!for_a.contains(&"call".to_owned()), "{for_a:?}");
     let for_b = listed(&mut h, b);
     assert!(for_b.contains(&"call".to_owned()), "{for_b:?}");
+}
+
+/// lua-server-api 0.13.0 in the zone, by the groups capman counts: the
+/// staff list's entry for the base name, an active record's owner and
+/// co-mod in a numbered copy of its arena (their groups and its grant, here
+/// with `arenaowner` and `arenacomod` defined without arena capabilities),
+/// and a session group from `?grplogin` mid-session, which replaces the
+/// others for `player.level`, `player.has`, the command level, command
+/// discovery and `?help`.
+#[test]
+fn staff_levels_follow_the_groups_capman_counts() {
+    let src = "\
+command.add('call', 'Calls the match', function(p)
+  server.message(p.pid, 'called')
+end, 'mod')
+command.add('ping', '', function(p)
+  server.message(p.pid, 'pong ' .. player.level(p.pid) .. ' '
+    .. tostring(player.has(p.pid, 'arena_settings')) .. ' '
+    .. tostring(player.has(p.pid, 'cmd_warn')))
+end)";
+    let dir = temp_zone("staff", &[("staff", src)]);
+    let w = |p: &str, data: String| {
+        let path = dir.0.join(p);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, data).expect("write");
+    };
+    let cmds = "cmd_go = 1\ncmd_call = 1\ncmd_ping = 1\ncmd_help = 1\ncmd_grplogin = 1\n";
+    w(
+        "conf/groupdef.conf",
+        format!(
+            "[default]\n{cmds}[mod]\n{cmds}cmd_warn = 1\n[smod]\n{cmds}cmd_warn = 1\n\
+             [arenaowner]\n{cmds}[arenacomod]\n{cmds}"
+        ),
+    );
+    w(
+        "conf/staff.conf",
+        "[duel]\ngamma-tester = mod\n[GroupPasswords]\nsmod = sesame\n".to_owned(),
+    );
+    let mut passwd = "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n[users]\n".to_owned();
+    for name in ["gamma-tester", "olive-tester", "coral-tester"] {
+        let hash = oss_server::modules::auth_file::hash_password(name, "x");
+        passwd.push_str(&format!("{name} = {hash}\n"));
+    }
+    w("conf/passwd.conf", passwd);
+    w(
+        "arena-templates/default/arena.conf",
+        "[Lua]\nModules = staff\n".to_owned(),
+    );
+    w(
+        "data/arenas.json",
+        serde_json::json!({
+            "records": [{
+                "name": "duel", "owner": "olive-tester", "state": "active",
+                "template": "default", "pitch": "One on one.", "reason": null,
+                "comods": ["coral-tester"]
+            }],
+            "log": []
+        })
+        .to_string(),
+    );
+    let mut h = H::with_modules(&dir, &["arenaown"]);
+    // all in duel2, a numbered copy of the owned arena duel
+    let join = |h: &mut H, name: &str| {
+        let p = h.join_with(name, None, Some("duel2"));
+        h.take(p);
+        p
+    };
+    let alpha = join(&mut h, "alpha-tester");
+    let gamma = join(&mut h, "gamma-tester");
+    let olive = join(&mut h, "olive-tester");
+    let coral = join(&mut h, "coral-tester");
+
+    let listed = |h: &mut H, p| -> bool {
+        oss_server::modules::cmdlist::list_for(&mut h.zone, p)
+            .iter()
+            .any(|c| c.name == "call")
+    };
+    let check = |h: &mut H, p, pong: &str, may: bool| {
+        h.chat(p, "?ping");
+        assert_eq!(h.texts(p), vec![pong.to_owned()]);
+        h.chat(p, "?call");
+        let called = h.texts(p).iter().any(|t| t == "called");
+        assert_eq!(called, may, "{pong}");
+        assert_eq!(listed(h, p), may, "{pong}");
+        h.chat(p, "?help call");
+        let help = h.texts(p);
+        assert_eq!(
+            help.iter().any(|t| t == "Help on '?call':"),
+            may,
+            "{pong}: {help:?}"
+        );
+    };
+    // no password login: the [default] group alone
+    check(&mut h, alpha, "pong default false false", false);
+    // the staff list's [duel] entry covers duel2
+    check(&mut h, gamma, "pong mod false true", true);
+    // the record of duel covers duel2: its groups and its grant
+    check(&mut h, olive, "pong smod true false", true);
+    check(&mut h, coral, "pong mod true false", true);
+
+    // a session group replaces the others mid-session
+    h.chat(alpha, "?grplogin smod sesame");
+    let texts = h.texts(alpha);
+    assert!(
+        texts.iter().any(|t| t == "You are now in group smod."),
+        "{texts:?}"
+    );
+    check(&mut h, alpha, "pong smod false true", true);
 }
 
 #[test]

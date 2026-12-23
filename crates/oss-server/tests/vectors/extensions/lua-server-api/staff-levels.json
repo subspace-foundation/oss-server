@@ -1,8 +1,8 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "lua-server-api",
-  "spec_version": "0.12.0",
-  "description": "Staff levels (0.12.0): player.level, player.has and command.add's level, against the test host's groups and players' group, arena_group and record.",
+  "spec_version": "0.13.0",
+  "description": "Staff levels (0.13.0): player.level, player.has and command.add's level, against the test host's groups, staff, record_arena and owner_script, and players' group, arena_group and record.",
   "cases": [
     {
       "id": "level-calls",
@@ -6500,6 +6500,933 @@
                 {
                   "command_denied": {
                     "to": 3,
+                    "name": "call"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "staff-numbered-copy",
+      "description": "In a numbered copy, the staff list's entry for the base name counts, and one under the copy's own name does not.",
+      "section": "staff-levels",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 1,
+              "freq": 1
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 2,
+              "freq": 0
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 14,
+              "name": "Visitor",
+              "ship": 6,
+              "freq": 0
+            }
+          ],
+          "store": {},
+          "groups": {
+            "mod": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "cmd_warn"
+              ]
+            },
+            "smod": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "arena_upload",
+                "arena_features",
+                "arena_privacy",
+                "arena_comods",
+                "arena_scripts",
+                "cmd_warn"
+              ]
+            },
+            "sysop": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "arena_upload",
+                "arena_features",
+                "arena_privacy",
+                "arena_comods",
+                "arena_scripts",
+                "cmd_warn",
+                "zonelink_arenas",
+                "zonelink_features",
+                "zonelink_zone",
+                "zonelink_link"
+              ]
+            },
+            "arenaowner": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "arena_upload",
+                "arena_features",
+                "arena_privacy",
+                "arena_comods",
+                "arena_scripts"
+              ]
+            },
+            "arenacomod": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls"
+              ]
+            },
+            "referee": {
+              "level": "mod",
+              "caps": [
+                "arena_controls",
+                "referee_call"
+              ]
+            },
+            "trickster": {
+              "caps": [
+                "zonelink_arenas",
+                "zonelink_zone"
+              ]
+            }
+          },
+          "arena": "duel2",
+          "staff": {
+            "duel": {
+              "1": "smod",
+              "2": "mod"
+            },
+            "duel2": {
+              "3": "sysop"
+            },
+            "(public)": {
+              "14": "mod"
+            }
+          }
+        },
+        "source": "return player.level(1), player.level(2), player.level(3), player.level(14)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "smod",
+              "mod",
+              "default",
+              "default"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "staff-base-arena",
+      "description": "In the base arena itself, its entry counts as well.",
+      "section": "staff-levels",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 1,
+              "freq": 1
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 2,
+              "freq": 0
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 14,
+              "name": "Visitor",
+              "ship": 6,
+              "freq": 0
+            }
+          ],
+          "store": {},
+          "groups": {
+            "mod": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "cmd_warn"
+              ]
+            },
+            "smod": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "arena_upload",
+                "arena_features",
+                "arena_privacy",
+                "arena_comods",
+                "arena_scripts",
+                "cmd_warn"
+              ]
+            },
+            "sysop": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "arena_upload",
+                "arena_features",
+                "arena_privacy",
+                "arena_comods",
+                "arena_scripts",
+                "cmd_warn",
+                "zonelink_arenas",
+                "zonelink_features",
+                "zonelink_zone",
+                "zonelink_link"
+              ]
+            },
+            "arenaowner": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "arena_upload",
+                "arena_features",
+                "arena_privacy",
+                "arena_comods",
+                "arena_scripts"
+              ]
+            },
+            "arenacomod": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls"
+              ]
+            },
+            "referee": {
+              "level": "mod",
+              "caps": [
+                "arena_controls",
+                "referee_call"
+              ]
+            },
+            "trickster": {
+              "caps": [
+                "zonelink_arenas",
+                "zonelink_zone"
+              ]
+            }
+          },
+          "arena": "duel",
+          "staff": {
+            "duel": {
+              "1": "smod",
+              "2": "mod"
+            },
+            "duel2": {
+              "3": "sysop"
+            },
+            "(public)": {
+              "14": "mod"
+            }
+          }
+        },
+        "source": "return player.level(1), player.level(2), player.level(3), player.level(14)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "smod",
+              "mod",
+              "default",
+              "default"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "staff-public-arena",
+      "description": "A public arena, named by digits only, takes the entry for the public arenas.",
+      "section": "staff-levels",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 1,
+              "freq": 1
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 2,
+              "freq": 0
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 14,
+              "name": "Visitor",
+              "ship": 6,
+              "freq": 0
+            }
+          ],
+          "store": {},
+          "groups": {
+            "mod": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "cmd_warn"
+              ]
+            },
+            "smod": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "arena_upload",
+                "arena_features",
+                "arena_privacy",
+                "arena_comods",
+                "arena_scripts",
+                "cmd_warn"
+              ]
+            },
+            "sysop": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "arena_upload",
+                "arena_features",
+                "arena_privacy",
+                "arena_comods",
+                "arena_scripts",
+                "cmd_warn",
+                "zonelink_arenas",
+                "zonelink_features",
+                "zonelink_zone",
+                "zonelink_link"
+              ]
+            },
+            "arenaowner": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "arena_upload",
+                "arena_features",
+                "arena_privacy",
+                "arena_comods",
+                "arena_scripts"
+              ]
+            },
+            "arenacomod": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls"
+              ]
+            },
+            "referee": {
+              "level": "mod",
+              "caps": [
+                "arena_controls",
+                "referee_call"
+              ]
+            },
+            "trickster": {
+              "caps": [
+                "zonelink_arenas",
+                "zonelink_zone"
+              ]
+            }
+          },
+          "arena": "1",
+          "staff": {
+            "duel": {
+              "1": "smod",
+              "2": "mod"
+            },
+            "duel2": {
+              "3": "sysop"
+            },
+            "(public)": {
+              "14": "mod"
+            }
+          }
+        },
+        "source": "return player.level(1), player.level(2), player.level(3), player.level(14), player.has(14, 'arena_settings')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "default",
+              "default",
+              "default",
+              "mod",
+              true
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "record-numbered-copy",
+      "description": "A record covers its arena's numbered copies: in duel2, the record of duel gives its owner smod and its co-mod mod, with their grants.",
+      "section": "staff-levels",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 6,
+              "name": "Arena Owner",
+              "ship": 6,
+              "freq": 0,
+              "record": "owner"
+            },
+            {
+              "pid": 7,
+              "name": "Arena Comod",
+              "ship": 7,
+              "freq": 1,
+              "record": "comod"
+            }
+          ],
+          "store": {},
+          "groups": {
+            "mod": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "cmd_warn"
+              ]
+            },
+            "smod": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "arena_upload",
+                "arena_features",
+                "arena_privacy",
+                "arena_comods",
+                "arena_scripts",
+                "cmd_warn"
+              ]
+            },
+            "sysop": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "arena_upload",
+                "arena_features",
+                "arena_privacy",
+                "arena_comods",
+                "arena_scripts",
+                "cmd_warn",
+                "zonelink_arenas",
+                "zonelink_features",
+                "zonelink_zone",
+                "zonelink_link"
+              ]
+            },
+            "arenaowner": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "arena_upload",
+                "arena_features",
+                "arena_privacy",
+                "arena_comods",
+                "arena_scripts"
+              ]
+            },
+            "arenacomod": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls"
+              ]
+            },
+            "referee": {
+              "level": "mod",
+              "caps": [
+                "arena_controls",
+                "referee_call"
+              ]
+            },
+            "trickster": {
+              "caps": [
+                "zonelink_arenas",
+                "zonelink_zone"
+              ]
+            }
+          },
+          "arena": "duel2",
+          "record_arena": "duel"
+        },
+        "source": "return player.level(6), player.level(7), player.has(6, 'arena_scripts'), player.has(7, 'arena_controls')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "smod",
+              "mod",
+              true,
+              true
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "record-other-arena",
+      "description": "A record of another arena gives nothing: in duel2, the record of meadow counts for no one.",
+      "section": "staff-levels",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 6,
+              "name": "Arena Owner",
+              "ship": 6,
+              "freq": 0,
+              "record": "owner"
+            },
+            {
+              "pid": 7,
+              "name": "Arena Comod",
+              "ship": 7,
+              "freq": 1,
+              "record": "comod"
+            }
+          ],
+          "store": {},
+          "groups": {
+            "mod": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "cmd_warn"
+              ]
+            },
+            "smod": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "arena_upload",
+                "arena_features",
+                "arena_privacy",
+                "arena_comods",
+                "arena_scripts",
+                "cmd_warn"
+              ]
+            },
+            "sysop": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "arena_upload",
+                "arena_features",
+                "arena_privacy",
+                "arena_comods",
+                "arena_scripts",
+                "cmd_warn",
+                "zonelink_arenas",
+                "zonelink_features",
+                "zonelink_zone",
+                "zonelink_link"
+              ]
+            },
+            "arenaowner": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "arena_upload",
+                "arena_features",
+                "arena_privacy",
+                "arena_comods",
+                "arena_scripts"
+              ]
+            },
+            "arenacomod": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls"
+              ]
+            },
+            "referee": {
+              "level": "mod",
+              "caps": [
+                "arena_controls",
+                "referee_call"
+              ]
+            },
+            "trickster": {
+              "caps": [
+                "zonelink_arenas",
+                "zonelink_zone"
+              ]
+            }
+          },
+          "arena": "duel2",
+          "record_arena": "meadow"
+        },
+        "source": "return player.level(6), player.level(7), player.has(6, 'arena_scripts'), player.has(7, 'arena_controls')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "default",
+              "default",
+              false,
+              false
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "record-grant-copy",
+      "description": "In a numbered copy the record's grant holds as well as its group: here arenaowner and arenacomod have no capabilities, and in duel2 the owner of duel's record still has arena_scripts and its co-mod arena_controls (but not arena_scripts); a grant is never a zone-wide-only capability.",
+      "section": "staff-levels",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 6,
+              "name": "Arena Owner",
+              "ship": 6,
+              "freq": 0,
+              "record": "owner"
+            },
+            {
+              "pid": 7,
+              "name": "Arena Comod",
+              "ship": 7,
+              "freq": 1,
+              "record": "comod"
+            }
+          ],
+          "store": {},
+          "groups": {
+            "mod": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "cmd_warn"
+              ]
+            },
+            "smod": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "arena_upload",
+                "arena_features",
+                "arena_privacy",
+                "arena_comods",
+                "arena_scripts",
+                "cmd_warn"
+              ]
+            },
+            "sysop": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "arena_upload",
+                "arena_features",
+                "arena_privacy",
+                "arena_comods",
+                "arena_scripts",
+                "cmd_warn",
+                "zonelink_arenas",
+                "zonelink_features",
+                "zonelink_zone",
+                "zonelink_link"
+              ]
+            },
+            "arenaowner": {
+              "caps": []
+            },
+            "arenacomod": {
+              "caps": []
+            },
+            "referee": {
+              "level": "mod",
+              "caps": [
+                "arena_controls",
+                "referee_call"
+              ]
+            },
+            "trickster": {
+              "caps": [
+                "zonelink_arenas",
+                "zonelink_zone"
+              ]
+            }
+          },
+          "arena": "duel2",
+          "record_arena": "duel"
+        },
+        "source": "return player.has(6, 'arena_scripts'), player.has(7, 'arena_controls'), player.has(7, 'arena_scripts'), player.has(6, 'zonelink_arenas')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              true,
+              false,
+              false
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "owner-script-record-copy",
+      "description": "An owner script's smod command in duel2 runs for the owner of duel's record, not for its co-mod.",
+      "section": "staff-levels",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 6,
+              "name": "Arena Owner",
+              "ship": 6,
+              "freq": 0,
+              "record": "owner"
+            },
+            {
+              "pid": 7,
+              "name": "Arena Comod",
+              "ship": 7,
+              "freq": 1,
+              "record": "comod"
+            }
+          ],
+          "store": {},
+          "groups": {
+            "mod": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "cmd_warn"
+              ]
+            },
+            "smod": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "arena_upload",
+                "arena_features",
+                "arena_privacy",
+                "arena_comods",
+                "arena_scripts",
+                "cmd_warn"
+              ]
+            },
+            "sysop": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "arena_upload",
+                "arena_features",
+                "arena_privacy",
+                "arena_comods",
+                "arena_scripts",
+                "cmd_warn",
+                "zonelink_arenas",
+                "zonelink_features",
+                "zonelink_zone",
+                "zonelink_link"
+              ]
+            },
+            "arenaowner": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls",
+                "arena_upload",
+                "arena_features",
+                "arena_privacy",
+                "arena_comods",
+                "arena_scripts"
+              ]
+            },
+            "arenacomod": {
+              "caps": [
+                "arena_settings",
+                "arena_bots",
+                "arena_controls"
+              ]
+            },
+            "referee": {
+              "level": "mod",
+              "caps": [
+                "arena_controls",
+                "referee_call"
+              ]
+            },
+            "trickster": {
+              "caps": [
+                "zonelink_arenas",
+                "zonelink_zone"
+              ]
+            }
+          },
+          "owner_script": true,
+          "arena": "duel2",
+          "record_arena": "duel"
+        },
+        "source": "command.add('call', 'Calls the match', function(p) server.message(p.pid, 'called by ' .. p.name) end, 'smod')",
+        "steps": [
+          {
+            "game": "command",
+            "data": {
+              "from": {
+                "pid": 6,
+                "name": "Arena Owner",
+                "ship": 6,
+                "freq": 0
+              },
+              "name": "call",
+              "args": ""
+            }
+          },
+          {
+            "game": "command",
+            "data": {
+              "from": {
+                "pid": 7,
+                "name": "Arena Comod",
+                "ship": 7,
+                "freq": 1
+              },
+              "name": "call",
+              "args": ""
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "command_add": "call"
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "message": {
+                    "to": 6,
+                    "text": "called by Arena Owner"
+                  }
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "command_denied": {
+                    "to": 7,
                     "name": "call"
                   }
                 }

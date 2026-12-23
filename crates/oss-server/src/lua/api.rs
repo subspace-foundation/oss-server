@@ -499,7 +499,8 @@ pub struct Shared {
 
 pub use crate::modules::zonelink::rights::Level;
 
-/// A player's place in the arena's `active` record.
+/// A player's place in the `active` record of the arena (or, for a numbered
+/// copy, of its base name: lua-server-api 0.13.0).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordRole {
     /// Its owner: `arenaowner`, ranked `smod`.
@@ -508,103 +509,79 @@ pub enum RecordRole {
     Comod,
 }
 
+/// Where a group that counts for a player in the arena comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupFrom {
+    /// Zone-wide: their zone-wide group, or a session group (`?grplogin`,
+    /// `?setgroup -t`), which replaces every other. The zone-wide-only
+    /// capabilities count from these alone.
+    Zone,
+    /// The staff list's entry for the arena's base name.
+    Arena,
+    /// The arena's `active` record.
+    Record(RecordRole),
+}
+
 /// A player's groups that count in the module's arena (lua-server-api
-/// 0.12.0 "Staff levels", by zone-link 0.28.0's rule for a check that names
-/// an arena).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// 0.13.0 "Staff levels"). Their level and capabilities are worked out only
+/// when a module asks, by [`Staff`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Standing {
-    /// The zone-wide group.
-    zone_group: String,
-    /// The staff list's group for the arena, then the record's group.
-    arena_groups: Vec<String>,
-    /// The level of their effective group: the highest of their groups'.
-    level: Level,
-    /// Their place in the arena's `active` record.
-    record: Option<RecordRole>,
+    groups: Vec<(String, GroupFrom)>,
 }
 
 impl Standing {
-    /// From the zone-wide group, the staff list's group for the arena (for
-    /// a numbered copy, its base name's), and the player's place in the
-    /// `active` record of exactly this arena. `level_of` ranks a group;
-    /// the record's groups rank `smod` and `mod` whatever it says.
-    pub fn new(
-        zone_group: &str,
-        arena_group: Option<&str>,
-        record: Option<RecordRole>,
-        level_of: &mut dyn FnMut(&str) -> Level,
-    ) -> Self {
-        let mut level = level_of(zone_group);
-        let mut arena_groups = Vec::new();
+    /// From the groups that count, as the zone's capability manager holds
+    /// them.
+    pub fn from_groups(groups: Vec<(String, GroupFrom)>) -> Self {
+        Self { groups }
+    }
+
+    /// From the zone-wide group, the staff list's group for the arena's
+    /// base name, and the player's place in the `active` record that covers
+    /// the arena.
+    pub fn new(zone_group: &str, arena_group: Option<&str>, record: Option<RecordRole>) -> Self {
+        use crate::modules::zonelink::arenas::{COMOD_GROUP, OWNER_GROUP};
+        let mut groups = vec![(zone_group.to_owned(), GroupFrom::Zone)];
         if let Some(g) = arena_group {
-            level = level.max(level_of(g));
-            arena_groups.push(g.to_owned());
+            groups.push((g.to_owned(), GroupFrom::Arena));
         }
         match record {
             Some(RecordRole::Owner) => {
-                level = level.max(Level::Smod);
-                arena_groups.push(crate::modules::zonelink::arenas::OWNER_GROUP.to_owned());
+                groups.push((OWNER_GROUP.to_owned(), GroupFrom::Record(RecordRole::Owner)));
             }
             Some(RecordRole::Comod) => {
-                level = level.max(Level::Mod);
-                arena_groups.push(crate::modules::zonelink::arenas::COMOD_GROUP.to_owned());
+                groups.push((COMOD_GROUP.to_owned(), GroupFrom::Record(RecordRole::Comod)));
             }
             None => {}
         }
-        Self {
-            zone_group: zone_group.to_owned(),
-            arena_groups,
-            level,
-            record,
-        }
+        Self { groups }
     }
 
-    /// The level of their effective group in the arena.
-    pub fn level(&self) -> Level {
-        self.level
-    }
-
-    /// Their level as an owner script counts it: the record's alone,
-    /// `smod` for its owner, `mod` for a co-mod, else `default`.
-    pub fn record_level(&self) -> Level {
-        match self.record {
-            Some(RecordRole::Owner) => Level::Smod,
-            Some(RecordRole::Comod) => Level::Mod,
-            None => Level::Default,
-        }
-    }
-
-    /// Whether `cap` holds for them in the arena: any of their groups that
-    /// count has it (the zone-wide-only ones from the zone-wide group
-    /// alone), or the record's grant gives it.
-    pub fn has(&self, cap: &str, group_has: &dyn Fn(&str, &str) -> bool) -> bool {
-        use crate::modules::zonelink::rights::{MOD_CAPS, SMOD_CAPS, ZONE_ONLY};
-        if group_has(&self.zone_group, cap) {
-            return true;
-        }
-        if ZONE_ONLY.contains(&cap) {
-            return false;
-        }
-        let granted: &[&str] = match self.record {
-            Some(RecordRole::Owner) => &SMOD_CAPS,
-            Some(RecordRole::Comod) => &MOD_CAPS,
-            None => &[],
-        };
-        granted.contains(&cap) || self.arena_groups.iter().any(|g| group_has(g, cap))
+    /// Their place in the record, if a group of theirs comes from one.
+    pub fn record(&self) -> Option<RecordRole> {
+        self.groups.iter().find_map(|(_, f)| match f {
+            GroupFrom::Record(r) => Some(*r),
+            _ => None,
+        })
     }
 }
 
 /// Whether group `.0` has capability `.1`, by the zone's group definitions.
 pub type GroupHas = Rc<dyn Fn(&str, &str) -> bool>;
+/// A group's staff level, by the zone's group definitions.
+pub type LevelOf = Rc<dyn Fn(&str) -> Level>;
 
 /// The players' staff standing in the module's arena (0.12.0): a player
-/// with none is at `default` with no capabilities, as a bot usually is.
+/// with none is at `default` with no capabilities.
 #[derive(Clone, Default)]
 pub struct Staff {
-    /// pid → standing.
+    /// pid → their groups.
     pub players: HashMap<u16, Standing>,
     /// Whether a group's definition has a capability; `None`: none has any.
     pub group_has: Option<GroupHas>,
+    /// A group's level; `None`: every group is at `default`.
+    pub level_of: Option<LevelOf>,
 }
 
 impl std::fmt::Debug for Staff {
@@ -616,32 +593,62 @@ impl std::fmt::Debug for Staff {
 }
 
 impl Staff {
-    /// `pid`'s level (`default` without a standing).
-    pub fn level(&self, pid: u16) -> Level {
-        self.players
-            .get(&pid)
-            .map_or(Level::Default, Standing::level)
+    fn level_of(&self, group: &str) -> Level {
+        self.level_of.as_ref().map_or(Level::Default, |f| f(group))
     }
 
-    /// Whether `cap` holds for `pid`.
+    fn group_has(&self, group: &str, cap: &str) -> bool {
+        self.group_has.as_ref().is_some_and(|f| f(group, cap))
+    }
+
+    /// `pid`'s level: the highest of their groups' (`default` without a
+    /// standing).
+    pub fn level(&self, pid: u16) -> Level {
+        self.players.get(&pid).map_or(Level::Default, |s| {
+            s.groups
+                .iter()
+                .map(|(g, _)| self.level_of(g))
+                .max()
+                .unwrap_or(Level::Default)
+        })
+    }
+
+    /// Whether `cap` holds for `pid`: any of their groups has it (the
+    /// zone-wide-only capabilities from a zone-wide group alone), or their
+    /// record's grant gives it (shared with the zone link's rules, so it
+    /// holds whatever the group definitions say).
     pub fn has(&self, pid: u16, cap: &str) -> bool {
-        let none = |_: &str, _: &str| false;
-        let group_has: &dyn Fn(&str, &str) -> bool = match &self.group_has {
-            Some(f) => f.as_ref(),
-            None => &none,
+        use crate::modules::zonelink::rights::{ZONE_ONLY, grant_caps};
+        let Some(s) = self.players.get(&pid) else {
+            return false;
         };
-        self.players
-            .get(&pid)
-            .is_some_and(|s| s.has(cap, group_has))
+        let zone_only = ZONE_ONLY.contains(&cap);
+        if s.groups
+            .iter()
+            .any(|(g, f)| (!zone_only || *f == GroupFrom::Zone) && self.group_has(g, cap))
+        {
+            return true;
+        }
+        let record = s.record();
+        !zone_only
+            && grant_caps(
+                record == Some(RecordRole::Owner),
+                record == Some(RecordRole::Comod),
+            )
+            .contains(&cap)
     }
 
     /// `pid`'s level for a command's `level`: theirs, or for an owner
-    /// script the record's alone.
+    /// script the record's alone (`smod` for its owner, `mod` for a
+    /// co-mod, else `default`).
     pub fn command_level(&self, pid: u16, owner_script: bool) -> Level {
-        match self.players.get(&pid) {
+        if !owner_script {
+            return self.level(pid);
+        }
+        match self.players.get(&pid).and_then(Standing::record) {
+            Some(RecordRole::Owner) => Level::Smod,
+            Some(RecordRole::Comod) => Level::Mod,
             None => Level::Default,
-            Some(s) if owner_script => s.record_level(),
-            Some(s) => s.level(),
         }
     }
 }

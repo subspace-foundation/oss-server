@@ -212,6 +212,25 @@ impl Commands {
             .unwrap_or_default()
     }
 
+    /// The gates that decide whether a player in `arena` is told of command
+    /// `name` (command discovery, `?help`): `None` when no gate applies (a
+    /// handler that applies there is ungated, or none has a gate), else the
+    /// gates of the handlers that apply there, one of which must pass.
+    pub fn gates_for(&self, name: &str, arena: Option<ArenaId>) -> Option<Vec<CommandGate>> {
+        let all = self.map.get(&name.to_ascii_lowercase())?;
+        if all.iter().all(|c| c.gate.is_none()) {
+            return None;
+        }
+        let here: Vec<&Command> = all
+            .iter()
+            .filter(|c| c.arena.is_none() || c.arena == arena)
+            .collect();
+        if here.iter().any(|c| c.gate.is_none()) {
+            return None;
+        }
+        Some(here.iter().filter_map(|c| c.gate.clone()).collect())
+    }
+
     /// Help text for `name`, if any handler provided one.
     pub fn help(&self, name: &str) -> Option<Arc<str>> {
         self.map
