@@ -49,6 +49,8 @@ struct Key {
     arena: Option<ArenaId>,
     group: String,
     generation: u64,
+    /// What each gated command's gate says of the player now, in order.
+    gates: Vec<bool>,
 }
 
 /// A player's list, kept once the client has asked for it.
@@ -64,17 +66,33 @@ pub fn list_for(zone: &mut Zone, player: PlayerId) -> Vec<CommandEntry> {
     let arena = zone.players.get(player).and_then(|p| p.arena);
     // Every handler cmdman runs for the name in this arena: one command.
     let mut by_name: BTreeMap<String, Vec<(bool, Arc<CommandInfo>)>> = BTreeMap::new();
+    let mut gates: BTreeMap<String, Vec<crate::commands::CommandGate>> = BTreeMap::new();
+    let mut ungated: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for (name, c) in zone.commands.iter() {
         if c.arena.is_none() || c.arena == arena {
             by_name
                 .entry(name.to_owned())
                 .or_default()
                 .push((c.arena.is_some(), c.info.clone()));
+            match &c.gate {
+                Some(g) => gates.entry(name.to_owned()).or_default().push(g.clone()),
+                None => {
+                    ungated.insert(name.to_owned());
+                }
+            }
         }
     }
     let mut list = Vec::new();
     for (name, mut handlers) in by_name {
         if !commands::is_valid_name(&name) {
+            continue;
+        }
+        // a command only gated handlers give is listed if one passes
+        if !ungated.contains(&name)
+            && !gates
+                .get(&name)
+                .is_some_and(|gs| gs.iter().any(|g| g(zone, player)))
+        {
             continue;
         }
         let mut allowed = 0;
@@ -180,14 +198,24 @@ pub fn fit(mut list: Vec<CommandEntry>) -> Vec<CommandEntry> {
     list
 }
 
-fn key_of(zone: &Zone, player: PlayerId) -> Key {
+fn key_of(zone: &mut Zone, player: PlayerId) -> Key {
+    let arena = zone.players.get(player).and_then(|p| p.arena);
+    let mut named: Vec<(String, crate::commands::CommandGate)> = zone
+        .commands
+        .iter()
+        .filter(|(_, c)| c.arena.is_none() || c.arena == arena)
+        .filter_map(|(n, c)| c.gate.clone().map(|g| (n.to_owned(), g)))
+        .collect();
+    named.sort_by(|a, b| a.0.cmp(&b.0));
+    let gates = named.into_iter().map(|(_, g)| g(zone, player)).collect();
     Key {
-        arena: zone.players.get(player).and_then(|p| p.arena),
+        arena,
         group: zone
             .iface::<dyn Groups>()
             .map(|g| g.group(zone, player))
             .unwrap_or_default(),
         generation: zone.commands.generation(),
+        gates,
     }
 }
 

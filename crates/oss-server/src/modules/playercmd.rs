@@ -84,7 +84,19 @@ fn c_help(zone: &mut Zone, inv: &Invocation<'_>) {
         setting_help(zone, inv.sender, topic);
         return;
     }
-    match zone.commands.help(topic) {
+    // a command a gate hides from the player (a Lua module's command
+    // `level`) is one they are not told of
+    let arena = zone.players.get(inv.sender).and_then(|p| p.arena);
+    let hidden = zone
+        .commands
+        .gates_for(topic, arena)
+        .is_some_and(|gates| !gates.iter().any(|g| g(zone, inv.sender)));
+    let help = if hidden {
+        None
+    } else {
+        zone.commands.help(topic)
+    };
+    match help {
         Some(text) => {
             message(zone, inv.sender, &format!("Help on '?{topic}':"));
             for line in text.lines() {

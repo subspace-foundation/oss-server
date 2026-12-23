@@ -96,11 +96,21 @@ switches (`OwnerWrites`, `OwnerControls`, `[Features] OwnerMay` and
 
 So with the shipped groups a zone mod may change any arena's settings, bots
 and controls over the link, and a player the staff list makes `smod` for
-`duel` may do everything an owner does in `duel`, and nothing elsewhere:
-not even in a numbered copy such as `duel2`, which a record never covers
-over the link (in the game numbered copies still share the base name's
-owner and co-moderators). A staff list line, which names a base name,
-covers its numbered copies over the link too.
+`duel` may do everything an owner does in `duel` and in its numbered copies
+such as `duel2`, and nothing elsewhere. The staff list counts by the
+arena's base name (zone-link 0.28.1), as in the game:
+
+- a staff list section names a base name and covers its numbered copies:
+  `[duel]` covers `duel`, `duel2` and so on;
+- public arenas, whose names are all digits (`0`, `1`, ...), take the
+  `[(public)]` section;
+- a section under a name that ends in a digit (`[duel2]`, `[0]`) never
+  counts, over the link or in `my_rights`.
+
+Only records stop at the exact arena: over the link, an owner or co-mod
+acts only in the arena their record names, never in its numbered copies
+(in the game numbered copies still share the base name's owner and
+co-moderators).
 
 `my_rights` (scope `read`) tells the site what the binding's player may do:
 their zone-wide group with its level and capabilities, and each arena where
