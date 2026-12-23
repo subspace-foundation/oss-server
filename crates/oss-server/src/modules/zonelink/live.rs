@@ -259,7 +259,7 @@ impl ZoneView for LiveZone<'_> {
                 let base = self
                     .files(a)
                     .map_or_else(|| crate::arena::basename(a), |f| f.basename);
-                crate::modules::capman::has_link_capability(self.zone, player, &base, a, cap)
+                cm.has_link_capability(self.zone, player, &base, a, cap)
             }
         }
     }

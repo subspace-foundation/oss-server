@@ -69,6 +69,24 @@ pub trait Capabilities: Send + Sync {
         let _ = arena_base;
         self.has_capability_by_name(zone, name, cap)
     }
+    /// Over the zone link (zone-link 0.28.0): would `name` have `cap` in
+    /// exactly the arena `arena` (lower case, base name `arena_base`)? As
+    /// [`Capabilities::has_capability_by_name_in_arena`], except that an
+    /// owned arena's record counts only in its own arena, not in numbered
+    /// copies of it; a staff list line for the base name covers them all.
+    /// The link's checks ask this, so an implementation of its own is used.
+    /// The default asks [`Capabilities::has_capability_by_name_in_arena`].
+    fn has_link_capability(
+        &self,
+        zone: &mut Zone,
+        name: &str,
+        arena_base: &str,
+        arena: &str,
+        cap: &str,
+    ) -> bool {
+        let _ = arena;
+        self.has_capability_by_name_in_arena(zone, name, arena_base, cap)
+    }
     /// Does `a` outrank `b`: have `higher_than_<group>` for every group that
     /// counts for `b`, not only the one `b` is reported in?
     fn higher_than(&self, zone: &mut Zone, a: PlayerId, b: PlayerId) -> bool;
@@ -97,6 +115,13 @@ pub trait Groups: Send + Sync {
     /// Takes away the group the player is reported in, permanently; any
     /// other group that counts for them stays (`default` when none does).
     fn remove_group(&self, zone: &mut Zone, player: PlayerId, info: &str);
+    /// Whether the group the player is reported in is the one an owned
+    /// arena's record gives them there, which [`Groups::remove_group`] drops
+    /// only until they next enter the arena. The default: never.
+    fn group_from_record(&self, zone: &Zone, player: PlayerId) -> bool {
+        let _ = (zone, player);
+        false
+    }
     /// Checks a group password from `staff.conf` `[GroupPasswords]`.
     fn check_group_password(&self, zone: &mut Zone, group: &str, password: &str) -> bool;
 }
@@ -440,6 +465,17 @@ impl Capabilities for CapMan {
         any_has(zone, &g, cap)
     }
 
+    fn has_link_capability(
+        &self,
+        zone: &mut Zone,
+        name: &str,
+        arena_base: &str,
+        arena: &str,
+        cap: &str,
+    ) -> bool {
+        has_link_capability(zone, name, arena_base, arena, cap)
+    }
+
     fn higher_than(&self, zone: &mut Zone, a: PlayerId, b: PlayerId) -> bool {
         // every group of b's, so a group of b's that the reported one
         // doesn't outrank still guards them
@@ -453,6 +489,10 @@ impl Capabilities for CapMan {
 impl Groups for CapMan {
     fn group(&self, zone: &Zone, player: PlayerId) -> String {
         current(zone, player).group
+    }
+
+    fn group_from_record(&self, zone: &Zone, player: PlayerId) -> bool {
+        current(zone, player).source == Source::Owner
     }
 
     fn groups(&self, zone: &Zone, player: PlayerId) -> Vec<String> {

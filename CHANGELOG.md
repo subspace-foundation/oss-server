@@ -34,6 +34,15 @@ notes on GitHub cover what is listed under its version here.
     smod-level one), or it is reported as `default`.
   - In an arena, a player with no `[(global)]` line now counts the `default`
     group as their zone-wide group alongside an arena line.
+  - Over the link an arena's record gives its owner and co-mods their
+    group in that arena only, not in its numbered copies (`duel2` for
+    `duel`), as `my_rights` reports it; in the game numbered copies still
+    share it. A staff list line for the base name covers its copies both
+    ways (oss-server#496).
+  - `?rmgroup` on a group an owned arena's record gives (`arenaowner`,
+    `arenacomod`) now says it was dropped until the player next enters the
+    arena, where it comes back; an `arenaowner` or `arenacomod` line in
+    `staff.conf` is still removed for good, and says so (oss-server#496).
 
 - **Groups in an arena add up instead of replacing each other** (oss-server#483,
   zone-link 0.28.0 "Staff levels"). In an arena, a player's zone-wide group

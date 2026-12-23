@@ -681,12 +681,16 @@ impl ArenaWorld for World<'_> {
     }
 
     fn has_arena_cap(&mut self, player: &str, arena: &str, cap: &str) -> bool {
-        // the record's group only in its own arena, not in numbered copies
-        if self.zone.iface::<dyn Capabilities>().is_none() {
+        // the record's group only in its own arena, not in numbered copies.
+        // The arena and bot ops take the book out while they decide, so a
+        // record's group reaches them only as its grant (`rights::granted`,
+        // its own arena only), and this adds the zone-wide and staff list
+        // groups.
+        let Some(cm) = self.zone.iface::<dyn Capabilities>() else {
             return false;
-        }
+        };
         let base = crate::arena::basename(arena);
-        crate::modules::capman::has_link_capability(self.zone, player, &base, arena, cap)
+        cm.has_link_capability(self.zone, player, &base, arena, cap)
     }
 
     fn arenas(&mut self) -> Vec<String> {
