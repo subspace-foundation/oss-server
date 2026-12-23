@@ -8,8 +8,8 @@ notes on GitHub cover what is listed under its version here.
 ### Added
 
 - **Quests tell several NPCs of one pack id apart** (oss-server#515,
-  npc 0.20.0). The quest host gives each spawned NPC of a pack id its own
-  instance number, so an `npc_hp` on the id reads the lowest health among
+  npc 0.20.0 and 0.24.0). The quest host gives each spawned NPC of a pack
+  id its own instance number, so an `npc_hp` on the id reads the lowest health among
   the living ones, a `near` on the id is near any living one, and each
   death counts once. Before, the NPCs of an id were one NPC to the quests:
   a health threshold could cross back and forth as different ones were
@@ -19,9 +19,18 @@ notes on GitHub cover what is listed under its version here.
   reaches the quests even while no quest runs, and so does any change of
   its health (a heal, a reset or a rescale) once the quests hold its
   health. An NPC removed right as it spawns (no room for its fake players,
-  or no free slot) is never told to the quests. An NPC despawned without a
-  death is still read as alive at its last place until npc 0.24.0
-  (subspace-extensions#376) gives the host a way to say so.
+  or no free slot) is never told to the quests, and one despawned without
+  a death leaves them as gone (npc 0.24.0 `npc_gone`): no death counted,
+  and its health and place no longer read.
+- **Owner script ops** (oss-server#312, zone-link 0.27.0 "Owner scripts").
+  With `[Arenas] OwnerScripts = on` and `scripts` on `OwnerWrites`, an
+  arena's owner and staff keep up to 8 Lua scripts in it from the site
+  (`set_arena_script`, `remove_arena_script`, `set_arena_script_enabled`,
+  `wipe_arena_script_data`), and anyone with `arena_settings` there reads
+  them (`list_arena_scripts`, `get_arena_script`, `arena_script_log`).
+  Sources are compiled before they are kept; `transfer_arena` disables the
+  arena's scripts. The zone keeps them in `arenas/<arena>/scripts.json` but
+  does not run them yet. See [docs/arenaown.md](docs/arenaown.md#owner-scripts).
 - **Lua modules see staff levels** (oss-server#489, oss-server#502,
   lua-server-api 0.13.0 "Staff levels"). `player.level(pid)` and
   `player.has(pid, cap)` answer from the groups the game counts for the

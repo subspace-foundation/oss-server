@@ -282,9 +282,18 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `072e2d6974d6c0cc7bc279051384d4787deacf5e` (zone-link 0.28.0) put in place
   (an arena group now adds to the global group); the rest of `answer.json` and the other files are as before, so
   their `zone_info` cases predate `my_rights` and the runners compare
-  `zone_info`'s `ops` with `my_rights` left out. Staff levels and scopes,
+  `zone_info`'s `ops` with `my_rights` left out (and, since owner scripts,
+  the seven script ops and `arenas`' `owner_scripts` and
+  `script_store_max_bytes`). Staff levels and scopes,
   `oss_server::modules::zonelink::rights`: `tests/zonelink_staff_levels.rs`
   runs every `rights` and `may` case, `tests/zonelink_vectors.rs` the
-  `answer` cases but `ans-zone-smod-set-script` (the owner script ops are
-  not implemented yet), and `tests/zonelink_features_vectors.rs` the one
+  `answer` cases, and `tests/zonelink_features_vectors.rs` the one
   with a features store, each checking its case count.
+- `zone-link/owner-scripts.json` (copied at commit
+  `606d65fe06ec8031e23eb1dc1775208b5c13ac9c`, zone-link 0.31.1): the owner
+  script ops of zone-link 0.27.0, which
+  `oss_server::modules::zonelink::{scripts, writes}` implement.
+  `tests/zonelink_vectors.rs` runs the script ops' `answer` cases and
+  `transfer_arena`'s, checking their count, and `zone_info`'s script policy;
+  the `owner_script` cases, which run scripts, and the cases of
+  `OwnerSettings` `all` wait for those parts.

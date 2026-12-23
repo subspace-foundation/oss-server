@@ -11,6 +11,10 @@
 //! 3. [`finish`], on the game thread again, in turn with the arena ops:
 //!    the record checked again, the pack's conflicts, then the write and its
 //!    `changed` event.
+//!
+//! The script ops (zone-link 0.27.0) run here too: the three that read
+//! answer in [`begin`], as `arena_content` does, and the four that write
+//! fetch nothing, so they go from [`begin`] to [`finish`] at once.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -28,7 +32,17 @@ pub const OPS: &[&str] = &[
     "remove_arena_file",
     "set_arena_pack",
     "arena_content",
+    "list_arena_scripts",
+    "get_arena_script",
+    "set_arena_script",
+    "remove_arena_script",
+    "set_arena_script_enabled",
+    "arena_script_log",
+    "wipe_arena_script_data",
 ];
+
+/// The script ops (zone-link 0.27.0) that only read.
+pub const SCRIPT_READS: &[&str] = &["list_arena_scripts", "get_arena_script", "arena_script_log"];
 
 /// The owner writes a co-moderator of an active record may use as its
 /// owner does (zone-link 0.10.0): the others upload or decide.
@@ -43,7 +57,7 @@ pub const FEATURE_OPS: &[&str] = &[
 ];
 
 /// The kinds of owner write, in the order `zone_info` lists them.
-pub const KINDS: &[&str] = &["settings", "map", "files", "pack", "bots"];
+pub const KINDS: &[&str] = &["settings", "map", "files", "pack", "bots", "scripts"];
 
 /// The whole fetch of an owner's file, redirects included.
 pub const FETCH_SECONDS: u64 = 30;
@@ -231,6 +245,10 @@ pub struct OwnerPolicy {
     pub sources: Vec<String>,
     /// `FeaturesMax` (0.5.0): the most owner features one arena may have.
     pub features_max: u32,
+    /// `OwnerScripts` is `on` (0.27.0); see [`OwnerPolicy::scripts_on`].
+    pub owner_scripts: bool,
+    /// `ScriptStoreMaxBytes` (0.27.0).
+    pub script_store_max_bytes: u64,
 }
 
 impl OwnerPolicy {
@@ -248,7 +266,7 @@ impl OwnerPolicy {
             match KINDS.iter().find(|k| k.eq_ignore_ascii_case(e)) {
                 Some(k) => writes.push(*k),
                 None => warn.push(format!(
-                    "Arenas:OwnerWrites entry {e:?} is not settings, map, files or pack: ignored"
+                    "Arenas:OwnerWrites entry {e:?} is not settings, map, files, pack, bots or scripts: ignored"
                 )),
             }
         }
@@ -297,6 +315,24 @@ impl OwnerPolicy {
         let files_max = num("FilesMax", 10, 65535) as u32;
         let file_max_bytes = num("FileMaxBytes", 5_242_880, 8_388_608);
         let features_max = num("FeaturesMax", 5, 64) as u32;
+        let script_store_max_bytes = num(
+            "ScriptStoreMaxBytes",
+            super::scripts::STORE_MAX_DEFAULT,
+            super::scripts::STORE_MAX_LIMIT,
+        );
+        let owner_scripts = match get("OwnerScripts") {
+            None => false,
+            Some(v) => match v.trim().to_ascii_lowercase().as_str() {
+                "on" => true,
+                "off" => false,
+                _ => {
+                    warn.push(format!(
+                        "Arenas:OwnerScripts {v:?} is neither on nor off: owner scripts are off"
+                    ));
+                    false
+                }
+            },
+        };
         let (sources, bad) = super::features::sources(get("Sources").as_deref());
         for b in bad {
             warn.push(format!(
@@ -313,6 +349,8 @@ impl OwnerPolicy {
                 file_max_bytes,
                 sources,
                 features_max,
+                owner_scripts,
+                script_store_max_bytes,
             },
             warn,
         )
@@ -372,6 +410,14 @@ impl OwnerPolicy {
         into["file_max_bytes"] = self.file_max_bytes.into();
         into["sources"] = json!(self.sources);
         into["features_max"] = self.features_max.into();
+        into["owner_scripts"] = if self.scripts_on() { "on" } else { "off" }.into();
+        into["script_store_max_bytes"] = self.script_store_max_bytes.into();
+    }
+
+    /// Owner scripts are on (0.27.0): `OwnerScripts` is `on` and
+    /// `OwnerWrites` names `scripts`.
+    pub fn scripts_on(&self) -> bool {
+        self.owner_scripts && self.allows("scripts")
     }
 
     fn allows(&self, kind: &str) -> bool {
@@ -568,6 +614,9 @@ pub enum Change {
     },
     /// The owner pack, or `None` to take it out.
     Pack(Option<(PackInfo, Vec<u8>)>),
+    /// The arena's scripts, their data and log as they are from now on
+    /// (0.27.0).
+    Scripts(super::scripts::Scripts),
 }
 
 /// What owner writes need from the zone, besides [`ArenaWorld`].
@@ -586,6 +635,17 @@ pub trait OwnerWorld: ArenaWorld {
     /// template's: what a settings write replaces, for an exact undo.
     fn owner_values(&mut self, _arena: &str) -> Vec<(String, String, String)> {
         Vec::new()
+    }
+    /// The arena's owner scripts, their data and log (0.27.0); an error
+    /// when they can't be read now, so nothing is written over them.
+    fn scripts(&mut self, _arena: &str) -> Result<super::scripts::Scripts, String> {
+        Ok(super::scripts::Scripts::default())
+    }
+    /// Whether this zone runs owner scripts at all: a zone without the
+    /// scripts' runtime keeps them and answers the script ops, and no
+    /// script of it is ever `running`.
+    fn runs_scripts(&mut self) -> bool {
+        false
     }
 }
 
@@ -638,6 +698,8 @@ pub struct Plan {
     zone: bool,
     /// The binding it came from, for the zone-arena audit log.
     binding: String,
+    /// Owner scripts were on when it began (0.27.0).
+    scripts_on: bool,
 }
 
 impl Plan {
@@ -662,6 +724,11 @@ enum What {
     RemoveFile(String),
     Pack,
     NoPack,
+    /// A script's name and source (0.27.0).
+    SetScript(String, String),
+    RemoveScript(String),
+    EnableScript(String, bool),
+    WipeScriptData,
 }
 
 /// The bytes of a fetch, checked; or the error to answer with.
@@ -711,7 +778,12 @@ fn takes(op: &str) -> &'static [(&'static str, bool)] {
         ],
         "remove_arena_file" => &[("name", true), ("file", true)],
         "set_arena_pack" => &[("name", true), ("url", true), ("sha256", false)],
-        "arena_content" => &[("name", true)],
+        "arena_content" | "list_arena_scripts" => &[("name", true)],
+        "get_arena_script" | "remove_arena_script" => &[("name", true), ("script", true)],
+        "set_arena_script" => &[("name", true), ("script", true), ("source", true)],
+        "set_arena_script_enabled" => &[("name", true), ("script", true), ("enabled", true)],
+        "arena_script_log" => &[("name", true), ("script", false)],
+        "wipe_arena_script_data" => &[("name", true), ("confirm", true)],
         _ => &[],
     }
 }
@@ -731,6 +803,11 @@ struct Args {
     url: Option<String>,
     sha256: Option<String>,
     size: Option<u64>,
+    /// A script op's script name, in lower case (0.27.0).
+    script: Option<String>,
+    source: Option<String>,
+    enabled: Option<bool>,
+    confirm: Option<String>,
 }
 
 fn parse_args(op: &str, args: &Map<String, Value>) -> Option<Args> {
@@ -816,6 +893,22 @@ fn parse_args(op: &str, args: &Map<String, Value>) -> Option<Args> {
             Some(n)
         }
     };
+    let script = match args.get("script") {
+        None => None,
+        Some(v) => Some(super::scripts::script_name(v.as_str()?)?),
+    };
+    let text = |k: &str| -> Option<Option<String>> {
+        match args.get(k) {
+            None => Some(None),
+            Some(v) => Some(Some(v.as_str()?.to_owned())),
+        }
+    };
+    let source = text("source")?;
+    let confirm = text("confirm")?;
+    let enabled = match args.get("enabled") {
+        None => None,
+        Some(v) => Some(v.as_bool()?),
+    };
     Some(Args {
         name,
         changes,
@@ -824,7 +917,18 @@ fn parse_args(op: &str, args: &Map<String, Value>) -> Option<Args> {
         url,
         sha256,
         size,
+        script,
+        source,
+        enabled,
+        confirm,
     })
+}
+
+/// Whether `args` are well formed for the owner write or script op `op`
+/// (step 4 of Authorizing a request): a `bad_request` for args that are
+/// comes from the op's own checks.
+pub fn args_ok(op: &str, args: &Map<String, Value>) -> bool {
+    parse_args(op, args).is_some()
 }
 
 /// `arena_content`'s answer for the arena of `record` (`None`: no content
@@ -947,12 +1051,33 @@ pub fn begin(
         Ok(r) => r,
         Err(e) => return done(e),
     };
+    // 0.27.0: while owner scripts are off, no script is added, changed or
+    // enabled, at the step where a kind not on OwnerWrites is refused
+    let adds_script =
+        op == "set_arena_script" || (op == "set_arena_script_enabled" && a.enabled == Some(true));
+    if adds_script && !policy.scripts_on() {
+        return done(err(
+            "forbidden",
+            "This zone does not allow owner scripts now.",
+        ));
+    }
     let changes = match owner_rows(policy, &a.changes, a.dry_run) {
         Ok(c) => c,
         Err(e) => return done(e),
     };
     if in_flight >= super::ops::MAX_IN_FLIGHT {
         return done(err("busy", "Too many requests at once; try again."));
+    }
+    if SCRIPT_READS.contains(&op) {
+        let ok = match script_read(book, world, policy, op, &a) {
+            Ok(ok) => ok,
+            Err(e) => return done(e),
+        };
+        return Begun::Done(Frame::Res {
+            id: id.to_owned(),
+            ok: ok.as_object().cloned(),
+            error: None,
+        });
     }
     if op == "arena_content" {
         let c = world.content(&a.name);
@@ -1051,6 +1176,42 @@ pub fn begin(
             }
             (None, What::RemoveFile(file))
         }
+        "set_arena_script" => {
+            let script = a.script.clone().unwrap_or_default();
+            let source = a.source.clone().unwrap_or_default();
+            if let Err(e) = super::scripts::check_source(&source) {
+                return done(e);
+            }
+            let have = match read_scripts(world, &a.name) {
+                Ok(s) => s,
+                Err(e) => return done(e),
+            };
+            if have.get(&script).is_none() && have.scripts.len() >= super::scripts::MAX_SCRIPTS {
+                return done(scripts_full());
+            }
+            if let Err(e) = super::scripts::compile(&source) {
+                return done(e);
+            }
+            (None, What::SetScript(script, source))
+        }
+        "remove_arena_script" | "set_arena_script_enabled" => {
+            // an unknown script is no_such_script in its turn (finish)
+            let script = a.script.clone().unwrap_or_default();
+            match a.enabled {
+                Some(on) => (None, What::EnableScript(script, on)),
+                None => (None, What::RemoveScript(script)),
+            }
+        }
+        "wipe_arena_script_data" => {
+            let confirm = a.confirm.clone().unwrap_or_default();
+            if !confirm.eq_ignore_ascii_case(&a.name) {
+                return done(err(
+                    "bad_request",
+                    "To wipe the script data, confirm with the arena's name.",
+                ));
+            }
+            (None, What::WipeScriptData)
+        }
         _ => {
             // set_arena_pack
             if a.url.is_none() {
@@ -1069,7 +1230,109 @@ pub fn begin(
         what,
         zone: record.is_none(),
         binding: binding.to_owned(),
+        scripts_on: policy.scripts_on(),
     }))
+}
+
+fn no_such_script() -> ErrorObj {
+    err("no_such_script", "The arena has no script of that name.")
+}
+
+/// The arena's scripts, or `internal` when they can't be read now.
+fn read_scripts(
+    world: &mut dyn OwnerWorld,
+    name: &str,
+) -> Result<super::scripts::Scripts, ErrorObj> {
+    world.scripts(name).map_err(|e| {
+        err(
+            "internal",
+            &format!("The arena's scripts couldn't be read: {e}"),
+        )
+    })
+}
+
+fn scripts_full() -> ErrorObj {
+    let mut e = err("limit_reached", "The arena has as many scripts as it may.");
+    e.extra.insert("limit".into(), "scripts".into());
+    e
+}
+
+/// Whether the arena's scripts run now, as far as the arena goes: owner
+/// scripts are on, this zone runs them, its record is `active` (or it is a
+/// zone arena, `None`) and it is running.
+fn scripts_run(
+    world: &mut dyn OwnerWorld,
+    on: bool,
+    record: Option<&arenas::Record>,
+    name: &str,
+) -> bool {
+    on && record.is_none_or(|r| r.state == State::Active)
+        && world.runs_scripts()
+        && world.arena_live(name)
+}
+
+/// The arena's script entries, `game` first, then by name.
+fn script_entries(s: &super::scripts::Scripts, on: bool, runs: bool) -> Vec<Value> {
+    s.ordered()
+        .into_iter()
+        .map(|x| super::scripts::entry(x, super::scripts::state(x, on, runs)))
+        .collect()
+}
+
+/// `list_arena_scripts`' answer for the arena `name` (lower case, an
+/// arena with a record or a zone arena), as the script ops' harness also
+/// gives it after an op.
+pub fn scripts_json(
+    book: &Book,
+    world: &mut dyn OwnerWorld,
+    policy: &OwnerPolicy,
+    name: &str,
+) -> Result<Value, ErrorObj> {
+    let s = read_scripts(world, name)?;
+    let on = policy.scripts_on();
+    let runs = scripts_run(world, on, book.records.get(name), name);
+    Ok(json!({
+        "arena": name,
+        "scripts": script_entries(&s, on, runs),
+        "store_bytes": s.store_bytes(),
+        "store_max": policy.script_store_max_bytes,
+    }))
+}
+
+/// The script ops that only read (0.27.0), once authorized.
+fn script_read(
+    book: &Book,
+    world: &mut dyn OwnerWorld,
+    policy: &OwnerPolicy,
+    op: &str,
+    a: &Args,
+) -> Result<Value, ErrorObj> {
+    let name = a.name.as_str();
+    match op {
+        "list_arena_scripts" => scripts_json(book, world, policy, name),
+        "get_arena_script" => {
+            let s = read_scripts(world, name)?;
+            let script = a.script.as_deref().unwrap_or_default();
+            let x = s.get(script).ok_or_else(no_such_script)?;
+            let on = policy.scripts_on();
+            let runs = scripts_run(world, on, book.records.get(name), name);
+            Ok(json!({
+                "arena": name,
+                "script": super::scripts::entry(x, super::scripts::state(x, on, runs)),
+                "source": x.source,
+            }))
+        }
+        _ => {
+            // arena_script_log
+            let s = read_scripts(world, name)?;
+            let lines: Vec<&super::scripts::LogLine> = s
+                .log
+                .iter()
+                .filter(|l| a.script.as_ref().is_none_or(|x| *x == l.script))
+                .collect();
+            Ok(json!({ "arena": name, "lines": lines }))
+        }
+    }
 }
 
 /// An owner feature op that passed [`begin_feature`].
@@ -1549,6 +1812,28 @@ pub fn finish(
                 json!({"what": "file_removed", "name": file}),
             )
         }
+        What::SetScript(_, _)
+        | What::RemoveScript(_)
+        | What::EnableScript(_, _)
+        | What::WipeScriptData => {
+            match script_change(world, plan) {
+                Ok(Some(x)) => x,
+                Ok(None) => {
+                    // an empty wipe: counted, nothing changed, no event
+                    return arenas::Answer {
+                        res: Frame::Res {
+                            id: id.to_owned(),
+                            ok: json!({"arena": name, "store_bytes": 0})
+                                .as_object()
+                                .cloned(),
+                            error: None,
+                        },
+                        events: Vec::new(),
+                    };
+                }
+                Err(e) => return fail(e),
+            }
+        }
         What::Pack => {
             let c = checked.unwrap_or(Checked {
                 data: Vec::new(),
@@ -1663,6 +1948,90 @@ fn record_for_zone_write<'b>(
         return Err(none());
     }
     authorize(book, world, policy, "set_arena_settings", name, player)?.ok_or_else(none)
+}
+
+/// A script write's change, its result and its event's `change`, checked
+/// again in its turn; `None` for a wipe of empty data, which changes
+/// nothing.
+fn script_change(
+    world: &mut dyn OwnerWorld,
+    plan: &Plan,
+) -> Result<Option<(Change, Value, Value)>, ErrorObj> {
+    use super::scripts::{Script, sha256};
+    let name = plan.arena.as_str();
+    let mut s = read_scripts(world, name)?;
+    let on = plan.scripts_on;
+    // the record is active here, or the arena is a zone arena
+    let runs = on && world.runs_scripts() && world.arena_live(name);
+    let one = |s: &super::scripts::Scripts, script: &str| -> Result<Value, ErrorObj> {
+        let x = s.get(script).ok_or_else(no_such_script)?;
+        Ok(super::scripts::entry(x, super::scripts::state(x, on, runs)))
+    };
+    let (ok, what) = match &plan.what {
+        What::SetScript(script, source) => {
+            let count = s.scripts.len();
+            match s.scripts.iter_mut().find(|x| x.script == *script) {
+                Some(x) => {
+                    x.source = source.clone();
+                    x.failed = false;
+                }
+                None if count >= super::scripts::MAX_SCRIPTS => {
+                    return Err(scripts_full());
+                }
+                None => s.scripts.push(Script {
+                    script: script.clone(),
+                    source: source.clone(),
+                    enabled: true,
+                    failed: false,
+                }),
+            }
+            let entry = one(&s, script)?;
+            let enabled = s.get(script).is_some_and(|x| x.enabled);
+            (
+                json!({"arena": name, "script": entry}),
+                json!({"what": "script", "script": script, "sha256": sha256(source), "enabled": enabled}),
+            )
+        }
+        What::RemoveScript(script) => {
+            if s.get(script).is_none() {
+                return Err(no_such_script());
+            }
+            s.scripts.retain(|x| x.script != *script);
+            (
+                json!({"arena": name, "scripts": script_entries(&s, on, runs)}),
+                json!({"what": "script", "script": script, "sha256": null, "enabled": false}),
+            )
+        }
+        What::EnableScript(script, enabled) => {
+            let x = s
+                .scripts
+                .iter_mut()
+                .find(|x| x.script == *script)
+                .ok_or_else(no_such_script)?;
+            x.enabled = *enabled;
+            if *enabled {
+                // enabling tries a failed script again
+                x.failed = false;
+            }
+            let sha = sha256(&x.source);
+            (
+                json!({"arena": name, "script": one(&s, script)?}),
+                json!({"what": "script", "script": script, "sha256": sha, "enabled": enabled}),
+            )
+        }
+        _ => {
+            // wipe_arena_script_data
+            if s.data.is_empty() {
+                return Ok(None);
+            }
+            s.data.clear();
+            (
+                json!({"arena": name, "store_bytes": 0}),
+                json!({"what": "script_data"}),
+            )
+        }
+    };
+    Ok(Some((Change::Scripts(s), ok, what)))
 }
 
 /// Each change as `OwnerSettings` writes its section and key; a setting not

@@ -317,9 +317,10 @@ fn a_sysop_installs_a_bundle_through_the_link() {
 
     let info = next(&mut rx);
     let info = &info[0]["ok"];
-    // the 44 ops of zone-link 0.23.0 other than the bot ops, and 0.28.0's
-    // my_rights (this zone has no set_arena_npc_pack nor owner script ops)
-    assert_eq!(info["ops"].as_array().map(Vec::len), Some(45));
+    // the 44 ops of zone-link 0.23.0 other than the bot ops, 0.27.0's seven
+    // owner script ops and 0.28.0's my_rights (this zone has no
+    // set_arena_npc_pack)
+    assert_eq!(info["ops"].as_array().map(Vec::len), Some(52));
     assert!(info["server_api"].is_string(), "{info}");
     assert_eq!(info["capabilities"]["ledger"], 1, "{info}");
     assert_eq!(
