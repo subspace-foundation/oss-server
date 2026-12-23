@@ -1,0 +1,43 @@
+# 3 of 6 - The Cove's Colour. Teaches flags: take one of the arena's flags
+# from the galley pen and plant it on the channel shoal. The arena drops a
+# carried flag 15 seconds after it is taken (Flag:FlagDropDelay), so the
+# goal is a race: be inside the shoal's ring of rocks when it drops.
+format = 1
+id = "the_cove_colour"
+name = "The Cove's Colour"
+requires = "quest:oil_for_the_lamp = done"
+start = { on = "signal", name = "the_cove_colour" }
+
+[[stage]]
+id = "take"
+text = "Fly over a flag in the galley pen (I12) to take it."
+goals = [
+  { id = "taken", on = "flag_pickup", text = "Colour taken" },
+]
+next = "plant"
+
+[[stage]]
+id = "plant"
+text = "Race to the channel shoal, the ring of rocks (K12). The flag drops by itself after 15 seconds: be inside the ring."
+rules = [
+  { on = "flag_drop", if = "not in:channel_shoal", do = [
+    { do = "message", text = "The colour fell short. That flag is your team's now and can't be retaken: take the other. Once your team owns both, they go back to the galley after 10 s." },
+  ] },
+]
+goals = [
+  { id = "planted", on = "flag_drop", at = "channel_shoal", text = "Shoal marked" },
+]
+next = "report"
+
+[[stage]]
+id = "report"
+text = "The channel is marked. Fly back to the Keeper on the jetty (H11) and hail them: ?talk."
+goals = [
+  { id = "told", on = "talk", npc = "keeper", node = "s", text = "Keeper told" },
+]
+
+[rewards]
+on_complete = [
+  { do = "banner", text = "Hail the Keeper again for your next job" },
+  { do = "message", text = "Keeper: The channel's marked. But someone burns false lights at Gull Rock. Hail me again." },
+]
