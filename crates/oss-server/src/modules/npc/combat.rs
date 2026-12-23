@@ -32,6 +32,7 @@
 //! they strike, and a bomb that strikes an NPC leaves no shrapnel.
 
 use std::collections::{BTreeMap, HashMap};
+use std::time::Instant;
 
 use oss_proto::Packet;
 use oss_proto::position::{C2SPosition, weapon_type};
@@ -371,7 +372,10 @@ pub fn shooter(zone: &Zone, p: PlayerId) -> Option<(ArenaId, u8, u16)> {
 }
 
 /// The weapon tap: a C2S position packet from player `p`. A shot fired
-/// within `TrackPx` of a living NPC is recreated in the arena's copy.
+/// within `TrackPx` of a living NPC is recreated in the arena's copy. A shot
+/// taken counts in the arena's hit tracking time
+/// ([`Timings`](super::world::Timings)), from its arena's lookup on; a
+/// position with no shot, or one far from every NPC, is not counted.
 pub fn on_position(zone: &mut Zone, p: PlayerId, pkt: &[u8]) {
     let Ok(pos) = C2SPosition::decode(pkt) else {
         return;
@@ -382,6 +386,26 @@ pub fn on_position(zone: &mut Zone, p: PlayerId, pkt: &[u8]) {
     let Some((arena, ship, freq)) = shooter(zone, p) else {
         return;
     };
+    let start = Instant::now();
+    if take_shot(zone, p, &pos, (arena, ship, freq)) {
+        let ns = super::world::ns_since(start);
+        super::with(zone, |n| {
+            if let Some(st) = n.arenas.get_mut(&arena) {
+                st.timings.track_ns = st.timings.track_ns.saturating_add(ns);
+                st.timings.track_calls += 1;
+            }
+        });
+    }
+}
+
+/// [`on_position`]'s shot from `p`, in `arena` in `ship` on `freq`:
+/// whether the tap took it.
+fn take_shot(
+    zone: &mut Zone,
+    p: PlayerId,
+    pos: &C2SPosition,
+    (arena, ship, freq): (ArenaId, u8, u16),
+) -> bool {
     let at = (i64::from(pos.x), i64::from(pos.y));
     // the packet's age in ticks, as `game` reads a position's latency
     let age = (zone.now().wire().wrapping_sub(pos.time) as i32).clamp(0, MAX_AGE as i32) as u32;
@@ -392,14 +416,14 @@ pub fn on_position(zone: &mut Zone, p: PlayerId, pkt: &[u8]) {
     })
     .unwrap_or((false, false));
     if !near {
-        return;
+        return false;
     }
     let new = if has_tap {
         None
     } else {
         match Tap::new(zone, arena, p) {
             Some(t) => Some(t),
-            None => return,
+            None => return false,
         }
     };
     super::with(zone, |n| {
@@ -408,10 +432,11 @@ pub fn on_position(zone: &mut Zone, p: PlayerId, pkt: &[u8]) {
                 st.tap.get_or_insert(t);
             }
             if let Some(t) = st.tap.as_mut() {
-                t.fire(p, ship, freq, &pos, age);
+                t.fire(p, ship, freq, pos, age);
             }
         }
     });
+    true
 }
 
 #[cfg(test)]
