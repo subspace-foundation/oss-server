@@ -1,15 +1,47 @@
-# A wrecker: the last quest's foe. It has no dialogue (a hostile NPC that
-# could be talked to would be a pack check problem) and no state but idle:
-# the last quest spawns it at the bar and the player puts it down.
+# A wrecker: the foe of "Wreckers at Gull Rock" and the raiders of "Hold the
+# Lamp". Only quests spawn them, each at a place it names. A wrecker sits
+# where it was put until a player comes within 700 pixels, then closes in
+# and shoots; it goes back to its spot, mended, if it is drawn 1200 pixels
+# away or loses its target. It has no dialogue: a hostile NPC only barks.
 format = 1
 id = "wrecker"
 name = "Wrecker"
 attitude = "hostile"
+level = 2
 
 [stats]
-hp = 400
-ship = 5
+hp = 500
+ship = 3
+speed = 180
+turn = 270
 
 [behaviour]
-initial = "i"
-states = [ { id = "i", kind = "idle" } ]
+initial = "lurk"
+aggro_radius = 700
+leash = { radius = 1200 }
+states = [
+  { id = "lurk", kind = "idle", face = "target" },
+  { id = "fight", kind = "chase", keep = [160, 360] },
+  { id = "home", kind = "return", heal = true },
+]
+on = [
+  { from = "lurk", when = "aggro", to = "fight" },
+  { from = "fight", when = "no_target", to = "home" },
+  { from = "*", when = "leash", to = "home" },
+  { from = "home", when = "home_reached", to = "lurk" },
+]
+
+[[skill]]
+id = "shot"
+range = [0, 600]
+cooldown_ms = 800
+steps = [
+  { at_ms = 0, do = "telegraph", shape = "line", target = "top_threat", size = 600, ms = 300, tell = "face" },
+  { at_ms = 300, do = "emit", pattern = "aimed", target = "top_threat", weapon = "bullet" },
+]
+
+[dialogue]
+barks = [ { when = "aggro", lines = ["Put that light out!", "No lamp tonight!"] } ]
+
+[rewards]
+xp = 20

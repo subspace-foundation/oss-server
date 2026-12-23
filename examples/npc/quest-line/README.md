@@ -1,150 +1,141 @@
-# Quest line
+# Quest line: the lamp at Harrow Cove
 
-An example NPC pack: one arena, one map, and six quests that tell one story
-in order. It needs no Lua module and no HUD pack — a classic client plays
-the whole line in private messages.
+An example NPC pack: one arena, one generated map, and six quests that tell
+one story in order. Each quest is taken from the Keeper and ends by coming
+back to the Keeper; each unlocks the next. It needs no Lua and no HUD pack:
+a classic client plays the whole line in private messages.
+
+## The story
+
+The lamp at Harrow Cove has been dark since the swell came, and wreckers
+burn false lights to bring ships onto the rocks. The Keeper, on the jetty
+where you spawn, asks for your help one job at a time.
+
+| # | Quest | What you do | What it teaches |
+|---|---|---|---|
+| 1 | The Dark Lamp | Fly into the lamp house (L10), then report back | Taking a job, finding a place, reporting |
+| 2 | Oil for the Lamp | Carry the oil drum, the arena's ball, from the storehouse pen (I9) into the lamp house and fire it into the lamp | Picking up, carrying and firing the ball |
+| 3 | The Cove's Colour | Take a flag from the galley pen (I12) and be inside the shoal's ring (K12) when it drops, 15 s later | Flags, and a race against the clock |
+| 4 | Wreckers at Gull Rock | Sink the three wreckers the quest puts at Gull Rock (J9); they shoot back | Fighting NPCs |
+| 5 | Hold the Lamp | Hold the lamp house for 20 s while raiders come at its west door; the east door is bricked up for you | Holding ground under attack |
+| 6 | The Captain's Run | Sink the wreck captain before he runs from Gull Rock to the bar (L9) | A chase against a moving NPC |
+
+Every job ends with "fly back to the Keeper and hail them": that is when the
+Keeper moves the story on and opens the next job.
+
+## Talking to the Keeper
+
+Fly up to the Keeper on the jetty. When you come near, the Keeper says how
+to talk: type `?talk`, or send the Keeper a private message (`:Keeper:hi`).
+The Keeper answers in private messages with numbered options; answer with a
+number, and `0` or `bye` to leave. Jobs you can't take yet are shown
+`(locked)`. A game HUD that reads NPC dialogue shows the same thing in its
+dialogue window. `?quest` lists your running quest and what it asks of you
+now.
+
+## Finding the places
+
+The squares in brackets, such as (L10), are the squares of the grid the
+radar and the map show: a letter for the column, a number for the row.
+Every place is drawn on the map, not only named:
+
+- **the jetty** (H11): two long walls at the west end, where you spawn
+  beside the Keeper;
+- **the storehouse** (I9) and **the galley** (I12): walled pens with a gate,
+  north-west and south-west of the jetty, holding the ball and the flags;
+- **the lamp house** (L10): a walled hut at the east end with a door on its
+  west and east sides and the lamp inside, a square of goal tiles: a ball
+  fired into it scores;
+- **Gull Rock** (J9), **the channel shoal** (K12) and **the bar** (L9):
+  rings of single rocks you can fly through.
+
+## Install
+
+From the repository root, with a zone in `myzone` (the first line writes
+the bundled zone there; skip it for a zone you already have):
+
+```sh
+cargo run --release -p oss-server -- --init-zone myzone
+mkdir -p myzone/packs/quest-line.npcs myzone/arenas/cove
+cp -R examples/npc/quest-line/server myzone/packs/quest-line.npcs/
+cp examples/npc/quest-line/arena.conf myzone/arenas/cove/arena.conf
+cargo run -p oss-server --example make_quest_line_map -- myzone/arenas/cove/cove.lvl
+printf 'fg_wz\nnpc\nrpg\n' >> myzone/conf/modules.conf
+cargo run --release -p oss-server -- --zone myzone
+```
+
+On its first start the zone prints a zone password (it also keeps it in
+`myzone/conf/passwd.conf` as `ZonePassword`). Log in to `127.0.0.1:5000` with any name and that
+password, then type `?go cove`.
+
+What each step is for:
+
+- **The modules.** `npc` runs NPCs and quests (it needs `fake`, which the
+  bundled zone loads), `rpg` keeps players' levels and experience, and
+  `fg_wz` is the flag game that puts flags in the arena. Each goes on its
+  own line of `conf/modules.conf`. A zone that already loads one doesn't
+  need it twice.
+- **`arena.conf`** includes `arenas/(default)/arena.conf`, so the arena has
+  the usual ships, weapons, ball and flag settings, and then sets what the
+  line needs: the map; `fg_wz` among the attached modules; a spawn on the
+  jetty for every team; one ball in the storehouse; two flags in the galley
+  that drop 15 seconds after they are taken (`FlagDropDelay = 1500`, in
+  hundredths of a second) and go back to the galley when one team has held
+  both on the map for 10 seconds; the pack; and the Keeper's spawn line.
+- **The map** is generated rather than shipped. The generator writes the
+  same bytes every time.
 
 ## What is here
 
 ```text
-server/npcs/keeper.npc.toml    the Keeper, who offers the line
-server/npcs/wrecker.npc.toml   the foe the last quest spawns
-server/quests/*.quest.toml     the six quests, in the order they run
+arena.conf                     the arena, to copy to arenas/cove/
+server/places.toml             points and paths the quests use
+server/npcs/keeper.npc.toml    the Keeper, who gives every job
+server/npcs/wrecker.npc.toml   the wreckers of quests 4 and 5
+server/npcs/captain.npc.toml   the captain of quest 6
+server/quests/*.quest.toml     the six quests
 README.md                      this file
 ```
 
-The map is not here. It is generated (below), so the pack ships as text.
+The map's generator is `crates/oss-server/examples/make_quest_line_map.rs`.
+Its regions are `dock`, `storehouse`, `galley`, `lamp_room`, `gull_rock`,
+`channel_shoal` and `the_bar`; a pack's place names are checked against the
+arena map's regions, and `places.toml` adds the points and paths inside
+them: where the wreckers put in, the east door the Keeper bricks up and the
+captain's run.
 
-## The line
+## How it is built
 
-Each quest is offered by the Keeper, and each but the first is gated on the
-one before it: its option stays locked until that quest is done, and the
-quest refuses to start by `requires` until then. The order is therefore kept
-twice over, and a player who tries ahead sees the option locked and, when a
-start is dealt from elsewhere, is told the requirements are not met.
+- **One way in.** Every quest starts from the Keeper's dialogue
+  (`start_quest`) and is gated by `requires = "quest:<previous> = done"`;
+  the Keeper's option for it shows `(locked)` until then.
+- **Reporting back.** Each quest's last stage is a `talk` goal on the
+  Keeper's first node, so hailing the Keeper ends it, and the Keeper's
+  reply moves the story on.
+- **Nothing shared.** The wreckers and the captain are spawned by the
+  quest that needs them, with a `ref`, so two players never fight over one
+  foe and a quest can't be left with nothing to do. A quest that fails
+  (the player goes down, or the captain gets away) despawns what it
+  spawned, so the next try starts clean. A failed quest can be taken again.
+- **Something in the way.** The wreckers chase and shoot; the raiders of
+  quest 5 come in two waves; the captain runs a path (`patrol`, once) and
+  the quest fails when he arrives (`npc_arrive`).
+- **Bricks.** Quest 5 bricks up the lamp house's east door (`bricks` on a
+  path place) and clears it when the hold is over (`clear_bricks`).
 
-1. **The Dark Beacon** — go down to the lamp room and see what is wrong.
-   Teaches the basics: fly to a named place on the map. Its goal is an
-   `enter` of the map's `lamp_room` region.
-2. **Oil for the Flame** — take up an oil drum from the storehouse: a
-   `ball_carry`. Teaches balls: the cove's oil drums are carried like any
-   other ball.
-3. **The Colour Mounted** — take the cove's colour down from the galley: a
-   `flag_pickup`. Teaches flags: the colour is taken up and carried.
-4. **The Channel Marked** — plant the colour on the shoal that bars the
-   channel: a `flag_drop` at the `channel_shoal` region. Teaches putting a
-   flag down at a named place.
-5. **A Prize from the Deep** — take up the prize the deep has thrown up, a
-   thor among the cove's greens: a `prize` of kind `thor`. Teaches prizes:
-   Thor is prize 24 by the checker's naming.
-6. **Wreckers at the Bar** — the quest spawns its own foe at `the_bar` and
-   asks for that foe's kill, matched by `ref` rather than by pack id.
-   Teaches quest-spawned foes. Its rule speaks the line's closing as the
-   foe falls: *"The wrecker at the bar goes down. Harrow Cove's lamp burns
-   again."*
-
-Each is started by a `signal` named after itself, so a module, a script or a
-staff command can start any of them without going through the Keeper.
-
-The pack uses only the actions the server carries out for quests: `spawn`,
-`message`. `bricks`, `clear_bricks`, `lvz`, `npc_state`, `npc_path` and
-`npc_attitude` are logged as not carried out by this zone yet, and nothing
-here depends on them.
-
-## The map
-
-`crates/oss-server/examples/make_quest_line_map.rs` generates Harrow Cove: a
-walled cove in the middle of the grid, with eight blocks of two-by-two cover
-and seven named eLVL regions. Run it from the repository root:
-
-```text
-cargo run --example make_quest_line_map
-```
-
-It writes `examples/npc/quest-line/quest-line.lvl`, and the same bytes every
-time. The regions are `dock`, `galley`, `storehouse`, `gull_rock`,
-`lamp_room`, `channel_shoal` and `the_bar`. A pack's place names are checked
-against the arena map's regions, so those regions are the pack's places and
-it needs no `places.toml`; a place is a region's centre, in pixels.
-
-## Setting it up
-
-Copy `server/` into `packs/quest-line.npcs/` in your zone, generate the map
-above and put it in the zone as `maps/cove.lvl`, then in the arena's
-`arena.conf`:
-
-```ini
-[General]
-Map = cove.lvl
-
-[Npc]
-Packs = packs/quest-line.npcs
-Spawn1 = keeper 6400 8192
-```
-
-Coordinates are pixels: 6400, 8192 is tile 400, 512, inside the cove's
-`dock`, and within the Keeper's talk range of where players come alongside.
-
-The first and last quests need nothing beyond those lines. The rest ask the
-arena for things the pack cannot supply itself:
-
-**Quest 2, the oil drum, is a ball.** The `balls` module must have one on
-the map, and the place to fetch it from is the `storehouse` (tiles
-430-450 x 530-550):
-
-```ini
-[Soccer]
-BallCount = 1
-SpawnX = 440
-SpawnY = 540
-SpawnRadius = 10
-```
-
-`SpawnX`, `SpawnY` and `SpawnRadius` are tiles. The drum spawns when the
-arena starts and comes back after a goal or a drop (`GoalDelay` 0 is at
-once). The goal takes any ball, so that ball is the oil drum.
-
-**Quests 3 and 4 need a flag**, and only a flag game spawns one. Attach the
-warzone modules and give the arena a `[Flag]` section as
-`zone/arenas/ctf/arena.conf` has, with the spawn moved into the cove's
-`galley`:
-
-```ini
-[Modules]
-AttachModules = points_kill points_flag fg_wz
-
-[Flag]
-FlagCount = 2
-SpawnX = 440
-SpawnY = 480
-SpawnRadius = 6
-DropRadius = 2
-NeutRadius = 6
-WinDelay = 300
-```
-
-Two flags, so a player carrying one does not win the round out from under
-the quest. The goals take any flag: take one up (quest 3), carry it to the
-`channel_shoal` and drop it there (quest 4).
-
-**Quest 5, the thor, is a green.** Which prizes the cove's greens hold is
-decided by the client from the arena's green seed, which the `security`
-module redraws periodically; a thor (prize 24) turns up among the greens,
-and the quest takes it wherever it appears.
-
-Run the zone with `oss-server --zone <dir>`, log in, and talk to the Keeper.
+Only actions the server carries out are used: `spawn`, `despawn`,
+`message`, `banner`, `bricks`, `clear_bricks` and `timer`.
 
 ## The test
 
-`crates/oss-server/tests/example_quest_line.rs` builds the map in memory,
-runs a zone on the pack as it ships, and plays the line through:
-
-- the pack is put through the npc checker with no problem at all, errors or
-  warnings;
-- the map round-trips: the bytes the generator writes parse, and the
-  regions the checker finds in them are the seven places the pack names;
-- the Keeper's options 2 to 6 are shown locked and do nothing when picked;
-- the engine refuses each of those quests while the one before it is
-  undone;
-- all six are then completed in order, the last by the kill of the foe it
-  spawned, and the line's closing message is spoken.
+`crates/oss-server/tests/example_quest_line.rs` installs a zone by the steps
+above (the bundled zone, the modules, the pack, `arena.conf` and the map),
+checks the README still lists exactly those steps, and plays the line on it
+as a classic client: every quest is taken and reported through the Keeper's
+dialogue, the ball and the flags are the arena's own, and after each quest
+the next is offered and the ones after it are still refused. It also checks
+the pack against its map with no problem at all, that the generator is
+deterministic, that every place named is a region or a place and none sits
+in a wall, that the grid squares in the texts are right, that the wreckers
+shoot back and a death fails their quest cleanly, and that the captain runs
+for the bar and escapes when left alone.

@@ -1,0 +1,27 @@
+# 1 of 6 - The Dark Lamp. Teaches the loop every quest of the line follows:
+# take the job from the Keeper, fly to a named place, come back and report.
+# The lamp house is a walled hut with two doors, drawn on the map.
+format = 1
+id = "the_dark_lamp"
+name = "The Dark Lamp"
+start = { on = "signal", name = "the_dark_lamp" }
+
+[[stage]]
+id = "look"
+text = "Fly east to the lamp house (L10) and go in through its west door."
+goals = [
+  { id = "inside", on = "enter", region = "lamp_room", text = "Lamp house reached" },
+]
+next = "report"
+
+[[stage]]
+id = "report"
+text = "The lamp is dry. Fly back to the Keeper on the jetty (H11) and hail them: ?talk."
+goals = [
+  { id = "told", on = "talk", npc = "keeper", node = "s", text = "Keeper told" },
+]
+
+[rewards]
+on_complete = [
+  { do = "message", text = "Keeper: Dry! No wonder. Hail me again for the next job." },
+]

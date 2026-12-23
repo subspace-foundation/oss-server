@@ -1,0 +1,67 @@
+# 5 of 6 - Hold the Lamp. Builds on 1 and 4: hold the lamp house for 20
+# seconds while raiders (wreckers) come at its west door, two at once and two
+# more after 8 seconds. The quest bricks up the east door while it runs, so
+# the fight comes from one side. Going down fails it and takes the raiders
+# away; the bricks go when the attempt ends.
+format = 1
+id = "hold_the_lamp"
+name = "Hold the Lamp"
+requires = "quest:wreckers_at_gull_rock = done"
+start = { on = "signal", name = "hold_the_lamp" }
+
+[[stage]]
+id = "go"
+text = "Fly into the lamp house (L10)."
+goals = [
+  { id = "inside", on = "enter", region = "lamp_room", text = "In the lamp house" },
+]
+next = "hold"
+
+[[stage]]
+id = "hold"
+text = "Hold the lamp house for 20 seconds. Raiders come at the west door."
+on_enter = [
+  { do = "bricks", id = "east_door" },
+  { do = "message", text = "Keeper: East door bricked up. Here they come!" },
+  { do = "spawn", npc = "wrecker", at = "west_landing", ref = "r1" },
+  { do = "spawn", npc = "wrecker", at = "west_landing", ref = "r2" },
+  { do = "timer", name = "wave", s = 8 },
+]
+rules = [
+  { on = "timer", name = "wave", do = [
+    { do = "spawn", npc = "wrecker", at = "west_landing", ref = "r3" },
+    { do = "spawn", npc = "wrecker", at = "west_landing", ref = "r4" },
+    { do = "message", text = "Two more raiders at the west door!" },
+  ] },
+  { on = "death", do = [
+    { do = "despawn", npc = "@r1" },
+    { do = "despawn", npc = "@r2" },
+    { do = "despawn", npc = "@r3" },
+    { do = "despawn", npc = "@r4" },
+    { do = "fail", text = "The raiders got you. Hail the Keeper to try again." },
+  ] },
+]
+goals = [
+  { id = "held", on = "hold", region = "lamp_room", seconds = 20, text = "Lamp house held" },
+]
+next = "report"
+
+[[stage]]
+id = "report"
+text = "The lamp is lit. Fly back to the Keeper on the jetty (H11) and hail them: ?talk."
+on_enter = [
+  { do = "clear_bricks", id = "east_door" },
+  { do = "despawn", npc = "@r1" },
+  { do = "despawn", npc = "@r2" },
+  { do = "despawn", npc = "@r3" },
+  { do = "despawn", npc = "@r4" },
+  { do = "message", text = "The lamp is lit! The raiders fall back." },
+]
+goals = [
+  { id = "told", on = "talk", npc = "keeper", node = "s", text = "Keeper told" },
+]
+
+[rewards]
+on_complete = [
+  { do = "message", text = "Keeper: The lamp burns! One wrecker is left, their captain. Hail me again." },
+]

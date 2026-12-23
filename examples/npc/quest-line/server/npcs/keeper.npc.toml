@@ -1,31 +1,91 @@
-# The Keeper of Harrow Cove: the one who offers the line, and the only way
-# into it. Each option after the first is gated on the quest before it being
-# done, so a player who tries one early is told it is locked and the line's
-# order is never lost.
+# The Keeper of Harrow Cove, on the jetty where players spawn. The only way
+# into the line: each quest is started from the Keeper's dialogue, and each
+# ends by coming back to report. A quest's option stays locked until the
+# quest before it is done, so the order can't be lost.
+#
+# Classic players talk to the Keeper over private messages or with ?talk;
+# the bark tells them so when they come near.
 format = 1
 id = "keeper"
 name = "Keeper"
+title = "Lamp keeper"
 attitude = "friendly"
+marker = "offer"
 
 [stats]
-hp = 500
+hp = 1000
 ship = 2
+invulnerable = true
 
 [behaviour]
-initial = "i"
-states = [ { id = "i", kind = "idle" } ]
+initial = "watch"
+states = [ { id = "watch", kind = "idle", face = "target" } ]
 
 [dialogue]
+talk_range = 300
+barks = [
+  { when = "player_near 400", every_s = 30, lines = [
+    "Over here, on the jetty! Type ?talk, or send me a private message, and answer with a number.",
+  ] },
+]
 start = "s"
 
 [[dialogue.node]]
 id = "s"
-text = "The lamp at Harrow Cove has been dark since the swell came. There are six things to do about it, and they go in order."
+text = "The lamp at Harrow Cove has been dark since the swell came, and wreckers wait for ships to break on the rocks. Help me light it again, one job at a time."
 options = [
-  { text = "Why is the lamp dark?", do = "start_quest", arg = "the_dark_beacon", go = "s" },
-  { text = "Fetch the oil.", if = "quest:the_dark_beacon = done", else_text = "(locked)", do = "start_quest", arg = "oil_for_the_flame", go = "s" },
-  { text = "Take the colour down.", if = "quest:oil_for_the_flame = done", else_text = "(locked)", do = "start_quest", arg = "the_colour_mounted", go = "s" },
-  { text = "Mark the channel.", if = "quest:the_colour_mounted = done", else_text = "(locked)", do = "start_quest", arg = "the_channel_marked", go = "s" },
-  { text = "Take the deep's prize.", if = "quest:the_channel_marked = done", else_text = "(locked)", do = "start_quest", arg = "a_prize_from_the_deep", go = "s" },
-  { text = "Run the wreckers off.", if = "quest:a_prize_from_the_deep = done", else_text = "(locked)", do = "start_quest", arg = "wreckers_at_the_bar", go = "s" },
+  { text = "The dark lamp", go = "q1" },
+  { text = "Oil for the lamp", if = "quest:the_dark_lamp = done", else_text = "(locked)", go = "q2" },
+  { text = "The cove's colour", if = "quest:oil_for_the_lamp = done", else_text = "(locked)", go = "q3" },
+  { text = "Wreckers at Gull Rock", if = "quest:the_cove_colour = done", else_text = "(locked)", go = "q4" },
+  { text = "Hold the lamp", if = "quest:wreckers_at_gull_rock = done", else_text = "(locked)", go = "q5" },
+  { text = "The captain's run", if = "quest:hold_the_lamp = done", else_text = "(locked)", go = "q6" },
+]
+
+[[dialogue.node]]
+id = "q1"
+text = "First, see what's wrong. The lamp house is the walled hut at the east end of the cove (L10). Fly in through its west door, then come back and tell me."
+options = [
+  { text = "I'll go and look.", if = "quest:the_dark_lamp != done", else_text = "(done)", do = "start_quest", arg = "the_dark_lamp" },
+  { text = "Back", go = "s" },
+]
+
+[[dialogue.node]]
+id = "q2"
+text = "Dry, you say. The oil drum is the ball in the storehouse pen (I9), north of here. Fly over it to pick it up, carry it into the lamp house (L10) and fire it into the lamp, the square inside."
+options = [
+  { text = "I'll fetch the oil.", if = "quest:oil_for_the_lamp != done", else_text = "(done)", do = "start_quest", arg = "oil_for_the_lamp" },
+  { text = "Back", go = "s" },
+]
+
+[[dialogue.node]]
+id = "q3"
+text = "Ships need to see the channel. Take a colour, a flag, from the galley pen (I12) and carry it to the channel shoal, the ring of rocks (K12). A flag drops by itself 15 seconds after you take it: be inside the ring when it does."
+options = [
+  { text = "I'll mark the shoal.", if = "quest:the_cove_colour != done", else_text = "(done)", do = "start_quest", arg = "the_cove_colour" },
+  { text = "Back", go = "s" },
+]
+
+[[dialogue.node]]
+id = "q4"
+text = "Wreckers burn false lights at Gull Rock, the ring of rocks (J9). Three of them. They shoot back, so keep moving. Sink all three."
+options = [
+  { text = "I'll deal with them.", if = "quest:wreckers_at_gull_rock != done", else_text = "(done)", do = "start_quest", arg = "wreckers_at_gull_rock" },
+  { text = "Back", go = "s" },
+]
+
+[[dialogue.node]]
+id = "q5"
+text = "I'll light the lamp, but it takes time. Hold the lamp house (L10) for 20 seconds while raiders come at its west door. I'll brick up the east door for you. Stay alive."
+options = [
+  { text = "I'll hold it.", if = "quest:hold_the_lamp != done", else_text = "(done)", do = "start_quest", arg = "hold_the_lamp" },
+  { text = "Back", go = "s" },
+]
+
+[[dialogue.node]]
+id = "q6"
+text = "Their captain is loading his boat at Gull Rock (J9). Once he casts off he runs for the bar (L9), and if he gets there he's gone. Sink him first."
+options = [
+  { text = "He won't get away.", if = "quest:the_captains_run != done", else_text = "(done)", do = "start_quest", arg = "the_captains_run" },
+  { text = "Back", go = "s" },
 ]
