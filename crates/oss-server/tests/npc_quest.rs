@@ -39,7 +39,7 @@ use oss_server::modules::npc::dialogue::Progression;
 use oss_server::modules::npc::quest;
 use oss_server::modules::stats::{Stats, stat};
 use oss_server::modules::watchdamage;
-use oss_server::modules::{items, npc, pack_archive, persist};
+use oss_server::modules::{grants, items, npc, pack_archive, packrewards, persist};
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId};
 use oss_server::runtime::ServerBuilder;
@@ -867,6 +867,64 @@ id = "s"
 on_enter = [ { do = "complete" } ]
 "#;
 
+/// Keeps the time to finish on the `sprint` board: done once the player
+/// leaves the sprint's start.
+const SPRINT: &str = r#"format = 1
+id = "sprint"
+name = "Sprint"
+repeat = "always"
+start = { on = "signal", name = "sprint" }
+[[stage]]
+id = "s"
+goals = [ { id = "go", on = "elapsed", seconds = 3 } ]
+[rewards]
+on_complete = [ { do = "record", board = "sprint" } ]
+"#;
+
+/// Keeps the time to finish on the `sprint` board, faster.
+const DASH: &str = r#"format = 1
+id = "dash"
+name = "Dash"
+repeat = "always"
+start = { on = "signal", name = "dash" }
+[[stage]]
+id = "s"
+goals = [ { id = "go", on = "elapsed", seconds = 1 } ]
+[rewards]
+on_complete = [ { do = "record", board = "sprint" } ]
+"#;
+
+/// A title, a look and a banner of the `mint` pack's rewards.
+const CROWN: &str = r#"format = 1
+id = "crown"
+name = "Crown"
+repeat = "always"
+start = { on = "signal", name = "crown" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "complete" } ]
+[rewards]
+on_complete = [
+  { do = "title", id = "champion" },
+  { do = "look", id = "gilded" },
+  { do = "grant_banner", banner = "laurel" },
+]
+"#;
+
+/// The `mint` pack's rewards, as its `rewards.toml` registers them.
+const MINT_REWARDS: &str = r#"
+[[titles]]
+id = "champion"
+name = "Champion"
+[[looks]]
+id = "gilded"
+name = "Gilded"
+sheet = 1
+[[banners]]
+id = "laurel"
+name = "Laurel"
+"#;
+
 /// Options shown only with the `mint` rewards.
 const MINTER: &str = r#"format = 1
 id = "minter"
@@ -1126,6 +1184,9 @@ fn zone(npc: &str) -> TempDir {
         (format!("{m}/quests/pass.quest.toml"), PASS.into()),
         (format!("{m}/quests/gate.quest.toml"), GATE.into()),
         (format!("{m}/quests/vault.quest.toml"), VAULT.into()),
+        (format!("{m}/quests/sprint.quest.toml"), SPRINT.into()),
+        (format!("{m}/quests/crown.quest.toml"), CROWN.into()),
+        (format!("{m}/quests/dash.quest.toml"), DASH.into()),
         (format!("{m}/quests/strongbox.quest.toml"), STRONGBOX.into()),
         (format!("{m}/quests/shift.quest.toml"), SHIFT.into()),
         (format!("{m}/loot/strongbox.toml"), STRONGBOX_LOOT.into()),
@@ -1160,6 +1221,9 @@ fn modules() -> Vec<&'static str> {
         "fake",
         "npc",
         "rpg",
+        "grants",
+        "skins",
+        "titles",
     ]);
     m
 }
@@ -3313,24 +3377,30 @@ fn a_spawn_ball_where_a_goal_game_runs_warns_once_and_places_nothing() {
 }
 
 #[test]
-fn a_spawn_flag_with_no_flag_game_warns_once_and_its_ref_names_no_flag() {
+fn a_spawn_flag_with_no_flag_game_is_placed_by_the_zone_and_goes_with_the_attempt() {
     let mut h = H::new();
     let p = h.join("flag-bearer", false, "harbour");
     let q = h.join("flag-follower", false, "harbour");
     let a = h.arena_of(p);
+    assert_eq!(flagcore::carry_mode(&h.zone, a), None, "no flag game");
     let warnings = h.warned(|h| {
         h.start(a, p, "standard");
         h.start(a, q, "standard");
     });
+    assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(h.status(p).running, 2);
-    let no_game: Vec<&String> = warnings
-        .iter()
-        .filter(|w| w.contains("no flag game"))
-        .collect();
-    assert_eq!(no_game.len(), 1, "warned once: {warnings:?}");
-    assert_eq!(flagcore::flag_count(&h.zone, a), 0, "nothing placed");
-    // the zone's flag 0 is not the quest's flag (the engine's index 0)
+    // a flag each, placed as the zone's own, held by no game
+    for fid in [0, 1] {
+        let f = flagcore::get_flag(&h.zone, a, fid).expect("placed");
+        assert_eq!(
+            (f.state, f.x, f.y),
+            (FlagState::OnMap, MOOR_TILE.0, MOOR_TILE.1)
+        );
+        assert!(!flagcore::is_held(&h.zone, a, fid));
+    }
+    // the first attempt's flag is its `@standard`, not the other's
     h.got(p);
+    h.got(q);
     h.zone.fire(&FlagGain {
         arena: a,
         player: p,
@@ -3338,12 +3408,11 @@ fn a_spawn_flag_with_no_flag_game_warns_once_and_its_ref_names_no_flag() {
         how: GainHow::Pickup,
     });
     h.tick(5);
-    let said = h.chats(p);
-    assert!(
-        !said.iter().any(|l| l.contains("Standard taken")),
-        "{said:?}"
-    );
-    assert_eq!(h.status(p).running, 2);
+    assert!(has(&h.chats(p), "Standard: complete."));
+    assert!(!has(&h.chats(q), "Standard: complete."));
+    assert_eq!(h.status(p).running, 1);
+    let f = flagcore::get_flag(&h.zone, a, 0).expect("flag 0");
+    assert_eq!(f.state, FlagState::None, "taken off with the attempt");
 }
 
 #[test]
@@ -3374,6 +3443,7 @@ fn a_spawn_flag_in_a_flag_game_is_placed_counts_and_goes_with_the_attempt() {
         (f.state, f.x, f.y),
         (FlagState::OnMap, MOOR_TILE.0, MOOR_TILE.1)
     );
+    assert!(flagcore::is_held(&h.zone, a, 0), "held apart from the game");
     let seen = h.sent::<FlagLocation>(p, s2c::kind::FLAG_LOCATION);
     assert!(
         seen.iter()
@@ -3392,6 +3462,7 @@ fn a_spawn_flag_in_a_flag_game_is_placed_counts_and_goes_with_the_attempt() {
     assert!(has(&said, "Standard: complete."), "{said:?}");
     let f = flagcore::get_flag(&h.zone, a, 0).expect("flag 0");
     assert_eq!(f.state, FlagState::None, "taken off with the attempt");
+    assert!(!flagcore::is_held(&h.zone, a, 0), "given back");
     // the next attempt's flag takes that slot, also after a rebuild
     quest::drop_arena(&mut h.zone, a);
     quest::build(&mut h.zone, a);
@@ -3400,17 +3471,38 @@ fn a_spawn_flag_in_a_flag_game_is_placed_counts_and_goes_with_the_attempt() {
     assert_eq!(flagcore::flag_count(&h.zone, a), 1);
     let f = flagcore::get_flag(&h.zone, a, 0).expect("flag 0");
     assert_eq!(f.state, FlagState::OnMap);
+    assert!(flagcore::is_held(&h.zone, a, 0), "held again");
 }
 
 #[test]
-fn a_quest_flag_a_flag_reset_takes_off_is_put_back() {
+fn a_flag_games_reset_leaves_a_quest_flag_where_it_is() {
     let mut h = H::new();
     let p = h.join("flag-bearer", false, "pier");
     let a = h.arena_of(p);
     h.start(a, p, "standard");
     flagcore::flag_reset(&mut h.zone, a, -1, 0);
+    h.tick(2);
     let f = flagcore::get_flag(&h.zone, a, 0).expect("flag 0");
-    assert_eq!(f.state, FlagState::None, "the reset took it");
+    assert_eq!(
+        (f.state, f.x, f.y),
+        (FlagState::OnMap, MOOR_TILE.0, MOOR_TILE.1),
+        "held: not the game's to reset"
+    );
+    assert_eq!(h.status(p).running, 1);
+}
+
+#[test]
+fn a_quest_flag_the_zone_takes_off_the_map_is_put_back() {
+    let mut h = H::new();
+    let p = h.join("flag-bearer", false, "pier");
+    let a = h.arena_of(p);
+    h.start(a, p, "standard");
+    let none = flagcore::FlagInfo {
+        state: FlagState::None,
+        carrier: None,
+        ..flagcore::FlagInfo::default()
+    };
+    flagcore::set_flag(&mut h.zone, a, 0, none);
     h.tick(2);
     let f = flagcore::get_flag(&h.zone, a, 0).expect("flag 0");
     assert_eq!(
@@ -3418,7 +3510,7 @@ fn a_quest_flag_a_flag_reset_takes_off_is_put_back() {
         (FlagState::OnMap, MOOR_TILE.0, MOOR_TILE.1),
         "put back"
     );
-    assert_eq!(h.status(p).running, 1);
+    assert!(flagcore::is_held(&h.zone, a, 0));
 }
 
 #[test]
@@ -4164,4 +4256,127 @@ fn a_reward_is_not_given_to_another_player_holding_the_members_pid() {
     h.tick(5 * 100 + 10);
     assert_eq!(h.prog().xp(&h.zone, p).unwrap_or(0), 0);
     assert_eq!(h.money(p), money);
+}
+
+#[test]
+fn without_the_rpg_layer_quest_experience_is_not_sent_back_over_the_engines() {
+    let mut h = H::without_rpg();
+    let (p, a) = h.mint("coin-pilot");
+    let before = h.status(p).ledger_sends;
+    h.start(a, p, "wages");
+    assert!(has(&h.chats(p), "Wages: complete."));
+    // past the next ledger update: nothing the zone keeps changed
+    h.tick(150);
+    assert_eq!(h.status(p).ledger_sends, before);
+}
+
+impl H {
+    /// `p`'s best times on the `mint` pack's boards, as stored.
+    fn records(&self, p: PlayerId) -> serde_json::Value {
+        let name = self.zone.players.get(p).expect("there").name.clone();
+        let key = npc::store::player_key(&name);
+        let state = persist::with_db(&self.zone, |db| {
+            npc::store::load_quest_state(db, &key, MINT)
+        })
+        .expect("persist")
+        .expect("read")
+        .unwrap_or_default();
+        state["records"].clone()
+    }
+}
+
+#[test]
+fn a_record_is_kept_only_when_it_beats_the_stored_one_and_lasts_across_a_restart() {
+    let mut h = H::new();
+    let (p, a) = h.mint("coin-pilot");
+    h.start(a, p, "sprint");
+    h.tick(400);
+    assert!(has(&h.chats(p), "Sprint: complete."));
+    let first = h.records(p)["sprint"].as_i64().expect("kept");
+    assert!((3000..3100).contains(&first), "{first}");
+    // a faster time beats it
+    h.start(a, p, "dash");
+    h.tick(200);
+    let best = h.records(p)["sprint"].as_i64().expect("kept");
+    assert!(best < first && (1000..1100).contains(&best), "{best}");
+    // a slower one doesn't
+    h.start(a, p, "sprint");
+    h.tick(400);
+    assert_eq!(h.records(p)["sprint"].as_i64(), Some(best));
+    let mut h = h.restart();
+    let (p, a) = h.mint("coin-pilot");
+    assert_eq!(
+        h.records(p)["sprint"].as_i64(),
+        Some(best),
+        "after a restart"
+    );
+    // a slower time after the restart keeps the stored best
+    h.start(a, p, "sprint");
+    h.tick(400);
+    assert_eq!(h.records(p)["sprint"].as_i64(), Some(best));
+}
+
+#[test]
+fn a_quests_title_look_and_banner_are_granted_by_name_and_last_across_a_restart() {
+    let mut h = H::new();
+    packrewards::register_pack_rewards(&mut h.zone, MINT, MINT_REWARDS).expect("registered");
+    let (p, a) = h.mint("coin-pilot");
+    let ids: Vec<(&str, u32)> = [
+        ("title", "champion"),
+        ("skin", "gilded"),
+        ("banner", "laurel"),
+    ]
+    .into_iter()
+    .map(|(kind, local)| {
+        let id = packrewards::id(&h.zone, MINT, kind, local).expect("registered");
+        (kind, u32::from(id))
+    })
+    .collect();
+    for &(kind, _) in &ids {
+        assert!(grants::held(&h.zone, p, kind).is_empty(), "{kind}");
+    }
+    h.start(a, p, "crown");
+    assert!(has(&h.chats(p), "Crown: complete."));
+    for &(kind, id) in &ids {
+        assert_eq!(grants::held(&h.zone, p, kind), vec![id], "{kind}");
+    }
+    // again: nothing more
+    h.start(a, p, "crown");
+    for &(kind, id) in &ids {
+        assert_eq!(grants::held(&h.zone, p, kind), vec![id], "{kind}");
+    }
+    let mut h = h.restart();
+    packrewards::register_pack_rewards(&mut h.zone, MINT, MINT_REWARDS).expect("registered");
+    let (p, _) = h.mint("coin-pilot");
+    for &(kind, id) in &ids {
+        assert_eq!(
+            grants::held(&h.zone, p, kind),
+            vec![id],
+            "{kind} after a restart"
+        );
+    }
+}
+
+#[test]
+fn a_quest_grant_no_pack_registered_is_not_given_and_a_bot_gets_none() {
+    let mut h = H::new();
+    let (p, a) = h.mint("coin-pilot");
+    h.start(a, p, "crown");
+    assert!(has(&h.chats(p), "Crown: complete."));
+    for kind in ["title", "skin", "banner"] {
+        assert!(grants::held(&h.zone, p, kind).is_empty(), "{kind}");
+    }
+    packrewards::register_pack_rewards(&mut h.zone, MINT, MINT_REWARDS).expect("registered");
+    let q = h.join("brass-pilot", false, "mint");
+    h.tick(2);
+    h.zone
+        .players
+        .get_mut(q)
+        .expect("there")
+        .ext
+        .insert(BotMark);
+    h.start(a, q, "crown");
+    for kind in ["title", "skin", "banner"] {
+        assert!(grants::held(&h.zone, q, kind).is_empty(), "{kind}");
+    }
 }
