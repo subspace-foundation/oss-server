@@ -624,7 +624,7 @@ fn token_login_parts(line: &str) -> Option<(&str, &str, &str)> {
     let (vers, rest) = rest.split_once(':')?;
     let (name, token) = rest.split_once(':')?;
     token
-        .starts_with(crate::modules::zonelink::chat_token::TAG)
+        .starts_with(crate::modules::zonelink::chat_token::PREFIX)
         .then_some((vers, name, token))
 }
 
@@ -882,6 +882,8 @@ mod tests {
             Some(("1;web", "Pilot One", "zlc1.b1.2.n.m"))
         );
         assert_eq!(token_login_parts("LOGIN:1;web:Pilot One:secret"), None);
+        // only `zlc1.` makes a token: a password that merely starts `zlc1` is a password
+        assert_eq!(token_login_parts("LOGIN:1;web:Pilot One:zlc1secret"), None);
         assert_eq!(token_login_parts("SEND:PUB:zlc1.b1"), None);
         assert_eq!(token_login_parts("LOGIN:1;web"), None);
     }

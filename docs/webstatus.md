@@ -122,7 +122,8 @@ ChatTokens = 1   ; default 0: off
 
 It needs the `zonelink` module and a linked zone. With `ChatTokens` off, the bridge doesn't look
 for tokens, and a token is only a password, which is wrong. With it on, a bridge login whose
-password starts with `zlc1` is read as a token.
+password starts with `zlc1.` is read as a token and checked only as one; any other is a
+password.
 
 It is an ordinary login:
 - **The right token logs in** as the bound name and, like any second login, replaces a connection

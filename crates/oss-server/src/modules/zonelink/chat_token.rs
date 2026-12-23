@@ -28,6 +28,9 @@ use super::proto::{hex, is_identifier, unhex32};
 
 /// The tag a chat token starts with.
 pub const TAG: &str = "zlc1";
+/// What a password starts with to be read as a chat token (when they are
+/// on): the tag and its `.`. Any other password is a password.
+pub const PREFIX: &str = "zlc1.";
 /// How far ahead of the zone's clock a token's expiry may be, in seconds.
 pub const MAX_AHEAD: u64 = 60;
 /// The tag a ticket starts with.
