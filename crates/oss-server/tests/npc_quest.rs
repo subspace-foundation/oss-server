@@ -26,16 +26,20 @@ use oss_proto::wire::FixedStr;
 
 use oss_server::arena::ArenaId;
 use oss_server::lua::hud::{self, Message, Quest};
+use oss_server::lua::ledger::Store;
 use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::balls::{self, BallFire, BallPickup, BallState, Goal};
+use oss_server::modules::bots::BotMark;
 use oss_server::modules::core as core_mod;
 use oss_server::modules::flagcore::{
     self, Cleanup, FlagGain, FlagLost, FlagOnMap, FlagState, GainHow,
 };
 use oss_server::modules::game::{Attach, GreenPickup};
+use oss_server::modules::npc::dialogue::Progression;
 use oss_server::modules::npc::quest;
+use oss_server::modules::stats::{Stats, stat};
 use oss_server::modules::watchdamage;
-use oss_server::modules::{npc, pack_archive, persist};
+use oss_server::modules::{items, npc, pack_archive, persist};
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId};
 use oss_server::runtime::ServerBuilder;
@@ -752,6 +756,163 @@ const SPAWNS: &str = "Spawn1 = warden 8100 8100\nSpawn2 = bosun 8150 8100\nSpawn
 Spawn4 = skiff 8450 8400\nSpawn5 = skiff 8500 8400\nSpawn6 = skiff 8550 8400\nSpawn7 = skiff 8600 8400\n";
 const NEAR: (i16, i16) = (8120, 8110);
 const TOWER: (i16, i16) = (8900, 8100);
+/// Rewards of each kind, one quest a kind, for the `mint` arena.
+const WAGES: &str = r#"format = 1
+id = "wages"
+name = "Wages"
+repeat = "always"
+start = { on = "signal", name = "wages" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "complete" } ]
+[rewards]
+on_complete = [ { do = "give_xp", amount = 40 } ]
+"#;
+
+const PURSE: &str = r#"format = 1
+id = "purse"
+name = "Purse"
+repeat = "always"
+start = { on = "signal", name = "purse" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "complete" } ]
+[rewards]
+on_complete = [ { do = "give_credits", amount = 75 } ]
+"#;
+
+const COINS: &str = r#"format = 1
+id = "coins"
+name = "Coins"
+repeat = "always"
+start = { on = "signal", name = "coins" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "complete" } ]
+[rewards]
+on_complete = [ { do = "give_item", item = "old_coin", count = 3 } ]
+"#;
+
+/// Takes two coins, from a player the zone's ledger says holds two.
+const DUES: &str = r#"format = 1
+id = "dues"
+name = "Dues"
+repeat = "always"
+requires = "items:old_coin >= 2"
+start = { on = "signal", name = "dues" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "complete" } ]
+[rewards]
+on_complete = [ { do = "take_item", item = "old_coin", count = 2 } ]
+"#;
+
+const GUILD: &str = r#"format = 1
+id = "guild"
+name = "Guild"
+repeat = "always"
+start = { on = "signal", name = "guild" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "complete" } ]
+[rewards]
+on_complete = [ { do = "standing", faction = "guild", amount = 400 } ]
+"#;
+
+const PASS: &str = r#"format = 1
+id = "pass"
+name = "Pass"
+repeat = "always"
+start = { on = "signal", name = "pass" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "complete" } ]
+[rewards]
+on_complete = [ { do = "set_flag", flag = "pass" } ]
+"#;
+
+/// Starts only for a player with the pass.
+const GATE: &str = r#"format = 1
+id = "gate"
+name = "Gate"
+repeat = "always"
+requires = "flag:pass"
+start = { on = "signal", name = "gate" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "complete" } ]
+"#;
+
+const STRONGBOX: &str = r#"format = 1
+id = "strongbox"
+name = "Strongbox"
+repeat = "always"
+start = { on = "signal", name = "strongbox" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "complete" } ]
+[rewards]
+on_complete = [ { do = "loot", table = "strongbox" } ]
+"#;
+
+/// Starts only for a player holding ten coins, more than a hull holds.
+const VAULT: &str = r#"format = 1
+id = "vault"
+name = "Vault"
+repeat = "always"
+requires = "items:old_coin >= 10"
+start = { on = "signal", name = "vault" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "complete" } ]
+"#;
+
+/// Options shown only with the `mint` rewards.
+const MINTER: &str = r#"format = 1
+id = "minter"
+name = "Minter"
+attitude = "friendly"
+[stats]
+hp = 500
+ship = 2
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+[dialogue]
+start = "s"
+[[dialogue.node]]
+id = "s"
+text = "The mint is open."
+options = [
+  { text = "Guild hall.", if = "standing:guild >= 400", else_text = "(no standing)", go = "s" },
+  { text = "Through the gate.", if = "flag:pass", else_text = "(no pass)", go = "s" },
+  { text = "Count the coins.", if = "items:old_coin >= 3", else_text = "(no coins)", go = "s" },
+]
+"#;
+
+/// Sure drops of points, credits and a coin, and a coin never won.
+const STRONGBOX_LOOT: &str = r#"drops = [
+  { points = 30 },
+  { credits = 20 },
+  { item = "old_coin", count = 1 },
+  { item = "old_coin", count = 4, chance = 0.0 },
+]
+"#;
+
+/// Waits five seconds, then gives experience and credits: an attempt
+/// still running when a test changes a member.
+const SHIFT: &str = r#"format = 1
+id = "shift"
+name = "Shift"
+repeat = "always"
+start = { on = "signal", name = "shift" }
+[[stage]]
+id = "s"
+goals = [ { id = "ok", on = "elapsed", seconds = 5 } ]
+[rewards]
+on_complete = [ { do = "give_xp", amount = 40 }, { do = "give_credits", amount = 75 } ]
+"#;
+
 /// The quest host's wall clock when a test's zone first opens, in seconds
 /// since the epoch: the engines' clock reads it, never the real time.
 const WALL: i64 = 1_900_000_000;
@@ -799,8 +960,9 @@ fn lvz() -> Vec<u8> {
 /// `slip` with the shortest brick time (`BrickTime = 0`). `canal` runs
 /// `packs/canal.npcs` (a patrolling barge, quests started only by the
 /// host's triggers) and `lock` `packs/lock.npcs` (the barge, and a quest
-/// the engine starts on entering a region). `npc` goes into the global
-/// `[Npc]` section.
+/// the engine starts on entering a region). `mint` runs `packs/mint.npcs`
+/// (a reward of each kind) with the items module, whose catalogue has the
+/// `old_coin`. `npc` goes into the global `[Npc]` section.
 fn zone(npc: &str) -> TempDir {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -811,7 +973,10 @@ fn zone(npc: &str) -> TempDir {
     std::fs::create_dir(&dir).expect("a directory of this name already exists");
     let owned = TempDir(dir);
     let global = format!(
-        "[Chat]\nMessageReliable = 1\nFloodLimit = 0\n[Packs]\nOptional = {HUD_PACK} 1.0.0\n[Npc]\n{npc}\n"
+        "[Chat]\nMessageReliable = 1\nFloodLimit = 0\n[Packs]\nOptional = {HUD_PACK} 1.0.0\n\
+         [Items]\nStartMoney = 100\nCategory1 = Salvage\n\
+         [Item1]\nName = Old Coin\nKey = old_coin\nCategory = 1\nBuy = 5\nSell = 1\nShips = all\nMax = 9\n\
+         [Npc]\n{npc}\n"
     );
     let harbour =
         format!("[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/harbour.npcs\n{SPAWNS}");
@@ -823,6 +988,8 @@ fn zone(npc: &str) -> TempDir {
         Spawn1 = barge 8100 8600\n";
     let lock = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/lock.npcs\n\
         Spawn1 = barge 8100 8600\n";
+    let mint = "[General]\nMap = quest.lvl\n[Modules]\nAttachModules = items\n\
+        [Npc]\nPacks = packs/mint.npcs\nSpawn1 = minter 8100 8100\n";
     let shoal = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/shoal.npcs\n\
         Spawn1 = buoy 8300 8300\nSpawn2 = spar 8600 8300\nSpawn3 = spar 8650 8300\n";
     let yard = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/yard.npcs\n\
@@ -855,6 +1022,7 @@ fn zone(npc: &str) -> TempDir {
     let s = "packs/shoal.npcs/server";
     let c = "packs/canal.npcs/server";
     let k = "packs/lock.npcs/server";
+    let m = "packs/mint.npcs/server";
     let y = "packs/yard.npcs/server";
     let b = "packs/broken.npcs/server";
     let files: Vec<(String, Vec<u8>)> = vec![
@@ -889,6 +1057,7 @@ fn zone(npc: &str) -> TempDir {
         ("arenas/slip/arena.conf".into(), slip.into()),
         ("arenas/canal/arena.conf".into(), canal.into()),
         ("arenas/lock/arena.conf".into(), lock.into()),
+        ("arenas/mint/arena.conf".into(), mint.into()),
         ("arenas/pier/arena.conf".into(), pier.into()),
         ("arenas/court/arena.conf".into(), court.into()),
         ("arenas/turf/arena.conf".into(), turf.into()),
@@ -948,6 +1117,18 @@ fn zone(npc: &str) -> TempDir {
         (format!("{k}/npcs/barge.npc.toml"), BARGE.into()),
         (format!("{k}/places.toml"), LOCK_PLACES.into()),
         (format!("{k}/quests/lockgate.quest.toml"), LOCKGATE.into()),
+        (format!("{m}/npcs/minter.npc.toml"), MINTER.into()),
+        (format!("{m}/quests/wages.quest.toml"), WAGES.into()),
+        (format!("{m}/quests/purse.quest.toml"), PURSE.into()),
+        (format!("{m}/quests/coins.quest.toml"), COINS.into()),
+        (format!("{m}/quests/dues.quest.toml"), DUES.into()),
+        (format!("{m}/quests/guild.quest.toml"), GUILD.into()),
+        (format!("{m}/quests/pass.quest.toml"), PASS.into()),
+        (format!("{m}/quests/gate.quest.toml"), GATE.into()),
+        (format!("{m}/quests/vault.quest.toml"), VAULT.into()),
+        (format!("{m}/quests/strongbox.quest.toml"), STRONGBOX.into()),
+        (format!("{m}/quests/shift.quest.toml"), SHIFT.into()),
+        (format!("{m}/loot/strongbox.toml"), STRONGBOX_LOOT.into()),
         (format!("{s}/npcs/buoy.npc.toml"), BUOY.into()),
         (format!("{s}/places.toml"), SHOAL_PLACES.into()),
         (format!("{s}/npcs/spar.npc.toml"), SPAR.into()),
@@ -1015,8 +1196,19 @@ impl H {
 
     /// Opens the zone in `dir` with the host's wall clock at `wall`.
     fn open_at(dir: TempDir, wall: i64) -> Self {
+        Self::open_with(dir, wall, modules())
+    }
+
+    /// A zone without the RPG layer.
+    fn without_rpg() -> Self {
+        let mut m = modules();
+        m.retain(|&x| x != "rpg");
+        Self::open_with(zone(""), WALL, m)
+    }
+
+    fn open_with(dir: TempDir, wall: i64, modules: Vec<&'static str>) -> Self {
         let mut zone = ServerBuilder::new(&dir.0)
-            .modules(modules())
+            .modules(modules)
             .build_zone()
             .expect("zone");
         zone.res.insert(quest::WallClock(wall));
@@ -3685,4 +3877,291 @@ fn an_attempt_failed_and_started_again_shares_its_players_text_budget() {
         quest::TEXTS_PER_SECOND as usize,
         "{said:?}"
     );
+}
+
+// ---- rewards (Q7)
+
+/// The `mint` pack's id, which keys its standing.
+const MINT: &str = "mint.npcs";
+
+impl H {
+    fn prog(&self) -> Arc<dyn Progression> {
+        self.zone
+            .iface::<dyn Progression>()
+            .expect("the rpg module provides it")
+    }
+
+    fn xp(&self, p: PlayerId) -> u64 {
+        self.prog().xp(&self.zone, p).expect("an arena with a pack")
+    }
+
+    fn money(&self, p: PlayerId) -> u32 {
+        items::money(&self.zone, p).expect("a wallet")
+    }
+
+    /// `p`'s `key` in the ledger, over every hull.
+    fn held(&self, p: PlayerId, key: &str) -> u16 {
+        items::accounts(&self.zone)
+            .and_then(|a| a.borrow().purse(p.0))
+            .map_or(0, |purse| {
+                purse.hulls.iter().filter_map(|h| h.get(key)).sum()
+            })
+    }
+
+    fn standing_of(&self, p: PlayerId, faction: &str) -> i64 {
+        let id = format!("{MINT}/{faction}");
+        let all = self.prog().standing(&self.zone, p).unwrap_or_default();
+        all.get(&id).copied().unwrap_or(0)
+    }
+
+    fn flags_of(&self, p: PlayerId) -> Vec<String> {
+        self.prog().flags(&self.zone, p, MINT).into_iter().collect()
+    }
+
+    fn points(&self, p: PlayerId) -> i32 {
+        self.zone
+            .iface::<dyn Stats>()
+            .expect("stats")
+            .get(&self.zone, p, stat::FLAG_POINTS)
+    }
+
+    /// `p` in the `mint` arena, its quests' starts dealt to them.
+    fn mint(&mut self, name: &str) -> (PlayerId, ArenaId) {
+        let p = self.join(name, false, "mint");
+        let a = self.arena_of(p);
+        self.tick(2);
+        self.got(p);
+        (p, a)
+    }
+}
+
+#[test]
+fn quest_experience_goes_to_the_rpg_layer_and_lasts_across_a_restart() {
+    let mut h = H::new();
+    let (p, a) = h.mint("coin-pilot");
+    assert_eq!(h.xp(p), 0);
+    h.start(a, p, "wages");
+    assert!(has(&h.chats(p), "Wages: complete."));
+    assert_eq!(h.xp(p), 40);
+    h.start(a, p, "wages");
+    assert_eq!(h.xp(p), 80);
+    let mut h = h.restart();
+    let (p, _) = h.mint("coin-pilot");
+    assert_eq!(h.xp(p), 80, "after a restart");
+}
+
+#[test]
+fn quest_credits_go_into_the_wallet_and_last_across_a_restart() {
+    let mut h = H::new();
+    let (p, a) = h.mint("coin-pilot");
+    let before = h.money(p);
+    h.start(a, p, "purse");
+    assert_eq!(h.money(p), before + 75);
+    let mut h = h.restart();
+    let (p, _) = h.mint("coin-pilot");
+    assert_eq!(h.money(p), before + 75, "after a restart");
+}
+
+#[test]
+fn quest_items_are_given_and_taken_in_the_ledger_and_last_across_a_restart() {
+    let mut h = H::new();
+    let (p, a) = h.mint("coin-pilot");
+    assert_eq!(h.held(p, "old_coin"), 0);
+    // the engine reads the ledger's items: no coins, no dues
+    h.start(a, p, "dues");
+    assert!(has(
+        &h.chats(p),
+        "Dues: not started: you don't meet its requirements."
+    ));
+    h.start(a, p, "coins");
+    assert_eq!(h.held(p, "old_coin"), 3);
+    let mut h = h.restart();
+    let (p, a) = h.mint("coin-pilot");
+    assert_eq!(h.held(p, "old_coin"), 3, "after a restart");
+    h.start(a, p, "dues");
+    assert!(has(&h.chats(p), "Dues: complete."));
+    assert_eq!(h.held(p, "old_coin"), 1);
+    // one coin left: the engine is given the ledger's count again
+    h.start(a, p, "dues");
+    assert!(has(
+        &h.chats(p),
+        "Dues: not started: you don't meet its requirements."
+    ));
+    assert_eq!(h.held(p, "old_coin"), 1);
+}
+
+#[test]
+fn quest_standing_is_kept_within_its_bounds_and_lasts_across_a_restart() {
+    let mut h = H::new();
+    let (p, a) = h.mint("coin-pilot");
+    h.start(a, p, "guild");
+    assert_eq!(h.standing_of(p, "guild"), 400);
+    h.start(a, p, "guild");
+    assert_eq!(h.standing_of(p, "guild"), 800);
+    h.start(a, p, "guild");
+    assert_eq!(h.standing_of(p, "guild"), 1000);
+    let mut h = h.restart();
+    let (p, _) = h.mint("coin-pilot");
+    assert_eq!(h.standing_of(p, "guild"), 1000, "after a restart");
+}
+
+#[test]
+fn a_quest_flag_lasts_across_a_restart_and_meets_another_quests_requirement() {
+    let mut h = H::new();
+    let (p, a) = h.mint("coin-pilot");
+    h.start(a, p, "gate");
+    assert!(has(
+        &h.chats(p),
+        "Gate: not started: you don't meet its requirements."
+    ));
+    h.start(a, p, "pass");
+    assert_eq!(h.flags_of(p), vec!["pass".to_owned()]);
+    let mut h = h.restart();
+    let (p, a) = h.mint("coin-pilot");
+    assert_eq!(h.flags_of(p), vec!["pass".to_owned()], "after a restart");
+    // the engine has it from the zone's records
+    h.start(a, p, "gate");
+    assert!(has(&h.chats(p), "Gate: complete."));
+}
+
+#[test]
+fn quest_loot_is_rolled_for_each_participant_and_paid_once() {
+    let mut h = H::new();
+    let (p, a) = h.mint("coin-pilot");
+    let (q, _) = h.mint("brass-pilot");
+    let (money, points) = (h.money(p), h.points(p));
+    h.start(a, p, "strongbox");
+    // the sure drops, each paid once; the coin never won isn't
+    assert_eq!(h.points(p), points + 30);
+    assert_eq!(h.money(p), money + 20);
+    assert_eq!(h.held(p, "old_coin"), 1);
+    // another player's start is theirs
+    assert_eq!(h.held(q, "old_coin"), 0);
+    h.start(a, q, "strongbox");
+    assert_eq!(h.held(q, "old_coin"), 1);
+    assert_eq!(h.held(p, "old_coin"), 1);
+    // scores are stored as a player leaves the arena
+    h.go(p, "harbour");
+    let mut h = h.restart();
+    let (p, _) = h.mint("coin-pilot");
+    assert_eq!(h.money(p), money + 20, "after a restart");
+    assert_eq!(h.held(p, "old_coin"), 1, "after a restart");
+    assert_eq!(h.points(p), points + 30, "after a restart");
+}
+
+#[test]
+fn a_participant_who_becomes_a_bot_earns_nothing() {
+    let mut h = H::new();
+    let (p, a) = h.mint("coin-pilot");
+    let money = h.money(p);
+    h.start(a, p, "shift");
+    h.zone
+        .players
+        .get_mut(p)
+        .expect("there")
+        .ext
+        .insert(BotMark);
+    h.tick(5 * 100 + 10);
+    assert!(has(&h.chats(p), "Shift: complete."));
+    // the layer keeps nothing for a bot
+    assert_eq!(h.prog().xp(&h.zone, p).unwrap_or(0), 0);
+    assert_eq!(h.money(p), money);
+}
+
+#[test]
+fn dialogue_conditions_and_quest_cmd_see_quest_rewards() {
+    let mut h = H::new();
+    let (p, a) = h.mint("coin-pilot");
+    h.talk(p, "Minter", "hi");
+    let said = h.privates(p);
+    h.talk(p, "Minter", "bye");
+    for locked in [
+        "1. Guild hall. (no standing)",
+        "2. Through the gate. (no pass)",
+        "3. Count the coins. (no coins)",
+    ] {
+        assert!(has(&said, locked), "{locked}: {said:?}");
+    }
+    for quest in ["guild", "pass", "coins"] {
+        h.start(a, p, quest);
+    }
+    h.talk(p, "Minter", "hi");
+    let said = h.privates(p);
+    h.talk(p, "Minter", "bye");
+    for open in [
+        "1. Guild hall.",
+        "2. Through the gate.",
+        "3. Count the coins.",
+    ] {
+        assert!(has(&said, open), "{open}: {said:?}");
+    }
+    // a running attempt is listed, its rewards still to come
+    h.start(a, p, "shift");
+    let listed = h.quest_cmd(p);
+    assert!(listed.iter().any(|l| l.contains("Shift")), "{listed:?}");
+}
+
+#[test]
+fn the_engine_is_given_what_the_ledger_kept_of_a_reward() {
+    let mut h = H::new();
+    let (p, a) = h.mint("coin-pilot");
+    // twelve coins given, nine kept: a hull holds at most nine
+    for _ in 0..4 {
+        h.start(a, p, "coins");
+    }
+    assert_eq!(h.held(p, "old_coin"), 9);
+    h.start(a, p, "vault");
+    assert!(has(
+        &h.chats(p),
+        "Vault: not started: you don't meet its requirements."
+    ));
+}
+
+#[test]
+fn without_the_rpg_layer_a_quest_flag_is_kept_by_the_engine() {
+    let mut h = H::without_rpg();
+    let (p, a) = h.mint("coin-pilot");
+    h.start(a, p, "pass");
+    assert!(has(&h.chats(p), "Pass: complete."));
+    // past the next ledger update
+    h.tick(150);
+    h.start(a, p, "gate");
+    assert!(has(&h.chats(p), "Gate: complete."));
+}
+
+#[test]
+fn the_engine_is_given_the_wallet_after_a_quest_pays_into_it() {
+    let mut h = H::new();
+    let (p, a) = h.mint("coin-pilot");
+    let money = h.money(p);
+    let sent = |h: &H| quest::sent_ledger(&h.zone, a, p).expect("a member")["credits"].clone();
+    assert_eq!(sent(&h), money);
+    h.start(a, p, "purse");
+    h.tick(2);
+    assert_eq!(sent(&h), money + 75);
+}
+
+#[test]
+fn a_participant_who_becomes_a_fake_player_earns_nothing() {
+    let mut h = H::new();
+    let (p, a) = h.mint("coin-pilot");
+    let money = h.money(p);
+    h.start(a, p, "shift");
+    h.zone.players.get_mut(p).expect("there").kind = ClientKind::Fake;
+    h.tick(5 * 100 + 10);
+    assert_eq!(h.prog().xp(&h.zone, p).unwrap_or(0), 0);
+    assert_eq!(h.money(p), money);
+}
+
+#[test]
+fn a_reward_is_not_given_to_another_player_holding_the_members_pid() {
+    let mut h = H::new();
+    let (p, a) = h.mint("coin-pilot");
+    let money = h.money(p);
+    h.start(a, p, "shift");
+    // the pid is another player's now, as one given back within the tick
+    h.zone.players.get_mut(p).expect("there").name = "brass-pilot".into();
+    h.tick(5 * 100 + 10);
+    assert_eq!(h.prog().xp(&h.zone, p).unwrap_or(0), 0);
+    assert_eq!(h.money(p), money);
 }
