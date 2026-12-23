@@ -269,7 +269,7 @@ fn run(loaded: bool, warm: usize, seconds: usize) -> Samples {
                 bytes[kind(&data)] += data.len() as u64;
                 bytes[5] += data.len() as u64;
             }
-            if !loaded || t < warm * HZ {
+            if t < warm * HZ {
                 continue;
             }
             for (k, &value) in bytes.iter().enumerate() {
@@ -344,6 +344,20 @@ fn report(rows: &[Vec<i64>]) {
             "total",
         ] {
             for p in ["p50", "max"] {
+                show(&format!("no pack {group} {kind} B/s {p}"), None);
+            }
+        }
+    }
+    for group in ["granted", "classic"] {
+        for kind in [
+            "position",
+            "weapon",
+            "SHIP_VISUAL",
+            "game-hud",
+            "other",
+            "total",
+        ] {
+            for p in ["p50", "max"] {
                 let target = if p == "max" { 0..=12000 } else { 3000..=6000 };
                 show(
                     &format!("{group} {kind} B/s {p}"),
@@ -373,7 +387,7 @@ fn npc_load() {
         let mut row = a.to_vec();
         row.extend(b);
         row.extend(b.iter().zip(a).map(|(b, a)| b - a));
-        for group in loaded.bytes {
+        for group in base.bytes.into_iter().chain(loaded.bytes) {
             for k in 0..6 {
                 let mut values: Vec<_> = group.iter().map(|b| b[k]).collect();
                 values.sort_unstable();

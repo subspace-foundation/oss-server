@@ -42,7 +42,9 @@ world and tap presence every tick.
 
 Bytes are server outbox payloads before transport overhead, including other
 players. Ten clients negotiate SHIP_VISUAL and game-hud and ten are classic.
-Each client's rolling 100-tick sums are pooled within its group. Packet kinds
+Each client's rolling 100-tick sums are pooled within its group, and the same
+pooling applies to the no-pack runs, which the report prints as `no pack`
+rows: what one player receives in an arena without the NPC pack. Packet kinds
 follow wire opcodes. Login and initial visual snapshots precede measurement.
 Percentiles use nearest rank. Each row summarizes three run statistics, with
 the largest as worst except for minimum throughput. Differences subtract
@@ -60,6 +62,7 @@ paired run statistics. Targets use decimal KB.
 | Granted max B/s | 19255 | 19255 | ≤ 12000 | Fail |
 | Classic p50 B/s | 16315 | 16315 | 3000–6000 | Fail |
 | Classic max B/s | 16333 | 16333 | ≤ 12000 | Fail |
+| No pack total B/s | 3515 | 3533 | reference | — |
 | Projectiles/s, min–max | 160–160 | 160–160 | ≤ 160 | Pass |
 | Empty world and tap | absent | absent | absent | Pass |
 | Empty NPC tick time | — | — | 0 | Missing counter |
@@ -70,18 +73,59 @@ paired run statistics. Targets use decimal KB.
 | Loaded | 124542 / 407958 / 742667 | 127542 / 416708 / 927333 |
 | Paired difference | 123542 / 400125 / 521417 | 126542 / 408374 / 703374 |
 
-Both median and worst runs gave the following per-player rates.
+Both median and worst runs gave the following per-player rates. The no-pack
+column is what the same clients receive in the paired runs without the NPC
+pack.
 
-| Payload B/s | Granted p50 / max | Classic p50 / max |
-|---|---:|---:|
-| Position | 10960 / 10960 | 10960 / 10960 |
-| Weapon | 5355 / 5355 | 5355 / 5355 |
-| SHIP_VISUAL | 0 / 0 | 0 / 0 |
-| game-hud | 2752 / 2922 | 0 / 0 |
-| Other | 0 / 18 | 0 / 18 |
+| Payload B/s | No pack p50 / max | Granted p50 / max | Classic p50 / max |
+|---|---:|---:|---:|
+| Position | 1520 / 1520 | 10960 / 10960 | 10960 / 10960 |
+| Weapon | 1995 / 1995 | 5355 / 5355 | 5355 / 5355 |
+| SHIP_VISUAL | 0 / 0 | 0 / 0 | 0 / 0 |
+| game-hud | 0 / 0 | 2752 / 2922 | 0 / 0 |
+| Other | 0 / 18 | 0 / 18 | 0 / 18 |
 
 Position traffic alone exceeds the p50 ceiling. Together with weapon packets
 it reaches 16315 B/s even for classic clients. The emit cap bounds projectiles
 but leaves position traffic and HUD updates outside that budget. Totals are
 computed per window before ranking, so individual percentiles need not add up.
 No production limits were changed.
+
+## Bandwidth (#428)
+
+Against the no-pack reference the pack adds 15553 B/s to a granted player and
+12800 B/s to a classic one: 9440 of position (the 54 fakes' 590 position
+packets a second at 16 B, against the 1520 B/s the players' own positions
+carry), 3360 of weapon (the cap's 160 emits a second at 21 B) and, for granted
+clients only, 2752 of game-hud.
+
+The three options the issue lists, evaluated against these numbers:
+
+- **Distance and prominence.** The fixture packs 50 NPCs and 20 clients into
+  some 400 by 400 pixels of a 1024 by 768 screen, and the measured position
+  traffic matches a full broadcast: range culling saves almost nothing in this
+  arena. It would bound arenas where NPCs are spread out, which this bench
+  does not measure.
+- **A per-arena position budget.** The one lever that bounds position traffic
+  in this fixture. With NPC positions at zero a player would still receive
+  9628 B/s granted and 6875 B/s classic: the baseline's 3515 B/s plus the emit
+  cap's 3360 B/s of weapons, plus game-hud's 2752 B/s. The 3000–6000 p50 band
+  is therefore unreachable for any configuration that saturates
+  EmitsPerArena = 160; the ≤ 12000 max band would leave a granted player 2372
+  B/s and a classic one 5125 B/s of NPC positions.
+- **The §8.3 defaults.** At MaxPerArena 24 and PositionHz 10 the arena holds
+  23 Flecks — the boss reserve keeps the last place — and no Keel: some 12400
+  B/s granted and 9600 classic, holding the measured per-fake and per-emit
+  rates and the game-hud rate. Both still miss the p50 band and granted still
+  misses the max band.
+
+So no setting of the defaults reaches the targets with this workload, and no
+change to this bench or its docs can: bounding the traffic needs a server-side
+change in the npc module — position rates scaled by distance and prominence,
+and NPC position packets counted against a per-arena budget like the emit
+budget — together with a decision on the emit cap or the targets themselves,
+which the p50 arithmetic above shows the fixture cannot meet as they stand.
+Until that lands the targets stand as recorded: a failed target is a finding.
+No new targets are recorded here, none having been agreed, and the no-pack
+rows above are the reference the "no NPC pack unchanged" criterion keeps:
+these packets must stay byte for byte what they are.
