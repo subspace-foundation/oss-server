@@ -1184,6 +1184,10 @@ fn c_rmgroup(zone: &mut Zone, inv: &Invocation<'_>) {
         return;
     };
     let old = g.group(zone, t);
+    // an owned arena's record gives it: ?rmgroup drops it only until the
+    // player next enters the arena, and writes nothing. A staff list line
+    // naming the same group goes for good.
+    let record = g.group_from_record(zone, t);
     g.remove_group(zone, t, &format!("removed by {by}"));
     let name = zone
         .players
@@ -1191,13 +1195,6 @@ fn c_rmgroup(zone: &mut Zone, inv: &Invocation<'_>) {
         .map(|p| p.name.clone())
         .unwrap_or_default();
     let left = other_groups(zone, t, super::capman::DEFAULT_GROUP);
-    // an owned arena's record gives these; ?rmgroup drops them only until
-    // the player next enters the arena, and writes nothing
-    let record = [
-        super::zonelink::arenas::OWNER_GROUP,
-        super::zonelink::arenas::COMOD_GROUP,
-    ]
-    .contains(&old.as_str());
     let did = if record {
         format!(
             "Dropped group {old} for {name} until they next enter the arena (the arena's record gives it)"
