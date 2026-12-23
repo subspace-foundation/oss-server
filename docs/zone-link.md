@@ -83,7 +83,7 @@ ones.
 | `arena_features` | smod | `install_arena_feature`, `remove_arena_feature` |
 | `arena_privacy` | smod | `set_arena_privacy` |
 | `arena_comods` | smod | `add_arena_comod`, `remove_arena_comod` |
-| `arena_scripts` | smod | the owner script ops, which this server doesn't offer yet |
+| `arena_scripts` | smod | `set_arena_script`, `remove_arena_script`, `set_arena_script_enabled`, `wipe_arena_script_data` (a co-mod never has it) |
 
 `zonelink_zone`, `zonelink_link`, `zonelink_features` and `zonelink_arenas`
 count **only in the zone-wide group**: a staff list line for one arena never
@@ -419,6 +419,15 @@ arena may also change its listed settings, its map and its level files
 and read their own arena's settings, map and level files as if they had
 `zonelink_arena` there. `set_arena_pack` is refused for now: owner packs are
 not offered yet. See [Owner writes](arenaown.md#owner-writes).
+
+With owner scripts turned on (`[Arenas] OwnerScripts = on` and `scripts`
+on `OwnerWrites`), the owner, and staff, may also keep up to 8 Lua scripts
+in an arena (`set_arena_script`, `remove_arena_script`,
+`set_arena_script_enabled`, `wipe_arena_script_data`); anyone with
+`arena_settings` there, co-mods included, reads them (`list_arena_scripts`,
+`get_arena_script`, `arena_script_log`). This server keeps and checks the
+scripts but does not run them yet, so every enabled one is `stopped`. See
+[Owner scripts](arenaown.md#owner-scripts).
 
 The owner, or staff, may also name co-moderators (`add_arena_comod`,
 `remove_arena_comod`), who change the arena's settings, feature settings and

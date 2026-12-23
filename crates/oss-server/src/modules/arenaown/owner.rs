@@ -12,7 +12,10 @@
 //!   files (the arena's own, then the owner's) and the owner pack (after
 //!   the arena's other optional packs);
 //! - `owner/`: the owner's map and level files; `owner/pending/` a map
-//!   waiting for the arena to empty.
+//!   waiting for the arena to empty;
+//! - `scripts.json` (zone-link 0.27.0): the arena's owner scripts, their
+//!   saved data and their log, written whole like `owner.json`; it is no
+//!   part of the configuration, so writing it reloads nothing.
 //!
 //! A write never touches `global.conf`. Its file is fetched, checked and
 //! written to a staging file off the game thread; on the game thread the
@@ -29,10 +32,12 @@ use serde_json::Value;
 use super::{ArenaOwn, World, write_durably};
 use crate::config::search::{LVL_SEARCH_PATH, is_valid_path};
 use crate::modules::zonelink::arenas::ArenaWorld;
+use crate::modules::zonelink::scripts::Scripts;
 use crate::modules::zonelink::writes::{Change, Content, FileInfo, OwnerWorld, PackInfo};
 use crate::zone::Zone;
 
 const STATE: &str = "owner.json";
+const SCRIPTS: &str = "scripts.json";
 const CONF: &str = "owner.conf";
 const INCLUDE: &str = "#include owner.conf";
 /// The owner's files, in the arena's folder.
@@ -166,6 +171,55 @@ pub fn load(dir: &Path) -> OwnerState {
             OwnerState::default()
         }),
     }
+}
+
+/// The arena's owner scripts, their data and log; none when the file is
+/// missing, or damaged (that is logged, and the next script write replaces
+/// it). Any other error reading it is an error, so a write never replaces
+/// scripts it couldn't read.
+pub fn load_scripts(dir: &Path) -> Result<Scripts, String> {
+    match std::fs::read(dir.join(SCRIPTS)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Scripts::default()),
+        Err(e) => Err(e.to_string()),
+        Ok(b) => Ok(serde_json::from_slice(&b).unwrap_or_else(|e| {
+            tracing::error!(target: "arenaown", file = %dir.join(SCRIPTS).display(), "the arena's owner scripts are damaged and left out: {e}");
+            Scripts::default()
+        })),
+    }
+}
+
+/// The owner scripts of the arena `name`, from its folder.
+pub fn scripts_of(zone: &Zone, name: &str) -> Result<Scripts, String> {
+    match arena_dir(zone, name) {
+        Some(d) => load_scripts(&d),
+        None => Ok(Scripts::default()),
+    }
+}
+
+/// Writes the arena's owner scripts whole, in the folder a write to it
+/// lands in.
+fn save_scripts(zone: &mut Zone, name: &str, s: &Scripts) -> Result<(), String> {
+    let dir = write_dir(zone, name).ok_or("the arena has no folder")?;
+    let json = serde_json::to_vec_pretty(s).map_err(|e| e.to_string())?;
+    write_durably(&dir.join(SCRIPTS), &json).map_err(|e| e.to_string())
+}
+
+/// `transfer_arena`'s part (zone-link 0.27.0): every owner script of the
+/// arena disabled, their data kept. An error (logged) refuses the transfer.
+pub fn disable_scripts(zone: &mut Zone, name: &str) -> Result<(), String> {
+    let r = scripts_of(zone, name).and_then(|mut s| {
+        if !s.scripts.iter().any(|x| x.enabled) {
+            return Ok(());
+        }
+        for x in &mut s.scripts {
+            x.enabled = false;
+        }
+        save_scripts(zone, name, &s)
+    });
+    if let Err(e) = &r {
+        tracing::error!(target: "arenaown", arena = %name, "can't disable the arena's owner scripts: {e}");
+    }
+    r
 }
 
 /// The zone's pack folder.
@@ -410,6 +464,9 @@ pub fn apply(
     change: &Change,
     staged: Option<&Path>,
 ) -> Result<(), String> {
+    if let Change::Scripts(s) = change {
+        return save_scripts(zone, name, s);
+    }
     let dir = write_dir(zone, name).ok_or("the arena has no folder")?;
     let base = place(zone, name).map_or_else(|| base_of(name), |(_, b)| b);
     let name = base.as_str();
@@ -470,6 +527,8 @@ pub fn apply(
             st.files.retain(|f| f.name != *file);
             drop_after.push(dir.join(FILES).join(file));
         }
+        // written above, without the configuration
+        Change::Scripts(_) => {}
         Change::Pack(None) => st.pack = None,
         Change::Pack(Some((p, _))) => {
             let to = pack_dir(zone)
@@ -627,6 +686,9 @@ impl ArenaWorld for Live<'_> {
     fn begin(&mut self, arena: &str, at: u64) {
         self.w.begin(arena, at);
     }
+    fn arena_live(&mut self, arena: &str) -> bool {
+        self.w.arena_live(arena)
+    }
 }
 
 impl OwnerWorld for Live<'_> {
@@ -646,6 +708,9 @@ impl OwnerWorld for Live<'_> {
         arena_dir(self.w.zone, arena)
             .map(|d| load(&d).settings)
             .unwrap_or_default()
+    }
+    fn scripts(&mut self, arena: &str) -> Result<Scripts, String> {
+        scripts_of(self.w.zone, arena)
     }
     fn apply(&mut self, arena: &str, change: &Change) -> Result<(), String> {
         let r = apply(self.w.zone, arena, change, self.staged.as_deref());

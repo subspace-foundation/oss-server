@@ -122,7 +122,10 @@ fn wanted(c: &Value) -> Value {
 /// 0.28.0 files list every op of the page, the owner script ops and
 /// `set_arena_npc_pack` included, which this server doesn't offer yet. So
 /// the runner compares a `zone_info` result with `my_rights` left out of
-/// its `ops`, wherever it stands in the result.
+/// its `ops`, wherever it stands in the result. Those cases also predate
+/// the owner scripts (zone-link 0.27.0), so the seven script ops are left
+/// out of `ops` too, and `owner_scripts` and `script_store_max_bytes` out
+/// of `arenas`.
 fn before_my_rights(v: &Value) -> Value {
     match v {
         Value::Object(o) => {
@@ -135,10 +138,24 @@ fn before_my_rights(v: &Value) -> Value {
                                 x.as_array()
                                     .into_iter()
                                     .flatten()
-                                    .filter(|op| op.as_str() != Some("my_rights"))
+                                    .filter(|op| {
+                                        op.as_str() != Some("my_rights")
+                                            && !op.as_str().is_some_and(|o| {
+                                                oss_server::modules::zonelink::writes::OPS
+                                                    .contains(&o)
+                                                    && o.contains("script")
+                                            })
+                                    })
                                     .cloned()
                                     .collect(),
                             )
+                        } else if info && k == "arenas" {
+                            let mut a = before_my_rights(x);
+                            if let Some(o) = a.as_object_mut() {
+                                o.remove("owner_scripts");
+                                o.remove("script_store_max_bytes");
+                            }
+                            a
                         } else {
                             before_my_rights(x)
                         };
