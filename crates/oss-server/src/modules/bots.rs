@@ -50,8 +50,8 @@
 //! default 127.0.0.1 and the first listening port). It logs in under the
 //! bot's name with a one-time pass the module made, handed to it in the
 //! [`PASS_ENV`] environment variable rather than on its command line (which
-//! any local user can list), and which the auth module takes once through
-//! [`check_login`], within `Bots:PassSeconds` (default 30),
+//! any local user can list), and which the core takes once through
+//! [`check_login`], before any auth module, within `Bots:PassSeconds` (default 30),
 //! and never as an authenticated login, so a bot has no staff group. While
 //! the bot exists every other login under its name is refused. Once in the
 //! arena the bot is held to the ship and team asked for. The behaviour is
@@ -1616,12 +1616,12 @@ fn sweep(zone: &mut Zone) -> bool {
     true
 }
 
-/// Checks a login under a bot's name. Every auth module calls this before
-/// its own checks (`auth_file`, `billing_ssc` and the core's default
-/// [`super::core::DefaultAuth`]), so it holds whichever one authenticates and
-/// wherever `bots` sits in the module list. There is no [`super::core::Auth`]
-/// wrapper: one layered over `auth_file` would hide it from the check that
-/// closes a zone accepting any login.
+/// Checks a login under a bot's name. The core calls this for every login
+/// after reserved names and bans and before the zone's [`super::core::Auth`],
+/// so it holds whichever auth module is loaded (or none) and wherever `bots`
+/// sits in the module list. There is no `Auth` wrapper: one layered over
+/// `auth_file` would hide it from the check that closes a zone accepting any
+/// login.
 ///
 /// `Some(result)` for a bot's name: the bot's one login on its pass, within
 /// `Bots:PassSeconds` (never authenticated, so a bot has no staff group), or
@@ -2043,7 +2043,7 @@ pub fn link_answer(
 }
 
 /// The `bots` module. Needs `extension` to receive anything. It may load
-/// before or after the auth module, which calls [`check_login`].
+/// before or after the auth module: the core calls [`check_login`].
 pub struct BotsModule;
 
 impl Module for BotsModule {

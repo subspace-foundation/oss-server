@@ -304,12 +304,6 @@ pub struct AuthFile;
 
 impl Auth for AuthFile {
     fn authenticate(&self, zone: &mut Zone, player: PlayerId, login: &LoginRequest) {
-        // A bot's name is the bots module's to decide (no wrapper over this
-        // module, so `close_open_login` holds whatever the module order).
-        if let Some(ad) = super::bots::check_login(zone, player, login) {
-            auth_done(zone, player, ad);
-            return;
-        }
         let name: String = login.name.chars().take(31).collect();
         // anything after '*' is a zone password, not the player's
         let pass = login

@@ -591,11 +591,6 @@ struct BillingAuth;
 
 impl Auth for BillingAuth {
     fn authenticate(&self, zone: &mut Zone, p: PlayerId, login: &LoginRequest) {
-        // A bot's name is the bots module's to decide; the biller never sees it.
-        if let Some(ad) = super::bots::check_login(zone, p, login) {
-            super::core::auth_done(zone, p, ad);
-            return;
-        }
         let lp = &login.packet;
         // The biller is sent the name as the client typed it, so that any
         // account a client could have made can log in. ASSS cleans the name

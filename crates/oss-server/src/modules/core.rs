@@ -764,9 +764,7 @@ pub struct DefaultAuth;
 
 impl Auth for DefaultAuth {
     fn authenticate(&self, zone: &mut Zone, player: PlayerId, login: &LoginRequest) {
-        let ad = super::bots::check_login(zone, player, login)
-            .unwrap_or_else(|| AuthData::ok(&login.name));
-        auth_done(zone, player, ad);
+        auth_done(zone, player, AuthData::ok(&login.name));
     }
 }
 
@@ -849,6 +847,15 @@ fn process_player_states(zone: &mut Zone) {
                     (Some(l), Some(g)) => g.check(zone, pid, l),
                     _ => None,
                 };
+                // A bot's name is the bots module's to decide, before any
+                // auth module and whichever one is loaded. Not a wrapper over
+                // the `Auth`: one would hide `auth_file` from its own check
+                // for a zone that accepts any login.
+                let refused = refused.or_else(|| {
+                    login
+                        .as_ref()
+                        .and_then(|l| super::bots::check_login(zone, pid, l))
+                });
                 match login {
                     Some(_) if refused.is_some() => {
                         if let Some(ad) = refused {

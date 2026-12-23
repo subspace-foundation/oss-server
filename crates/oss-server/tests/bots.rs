@@ -18,6 +18,7 @@ use oss_proto::ext::{self, Capabilities, Caps, Frame, Message, PackEntry, Via};
 use oss_proto::wire::FixedStr;
 
 use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::billing_ssc::{BillerConnector, BillerLink};
 use oss_server::modules::bots::{self, BotProcess, Launch, Launcher, PACK_ID};
 use oss_server::modules::core as core_mod;
 use oss_server::modules::directory;
@@ -152,6 +153,36 @@ impl H {
     fn bots_first(dir: &TempDir) -> Self {
         let mut modules = vec!["extension", "bots"];
         modules.extend(DEFAULT_MODULES);
+        Self::modules(dir, modules)
+    }
+
+    /// A zone whose authenticator is `billing_ssc`, with a biller that is
+    /// never reached, and `bots` before or after the auth modules.
+    fn billed(dir: &TempDir, bots_first: bool) -> Self {
+        let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
+        modules.push("billing_ssc");
+        if bots_first {
+            modules.splice(0..0, ["extension", "bots"]);
+        } else {
+            modules.extend(["extension", "bots"]);
+        }
+        let mut h = Self::modules(dir, modules);
+        h.zone.reg.provide::<dyn BillerConnector>(
+            oss_server::registry::Owner(9999),
+            oss_server::registry::Scope::Global,
+            Arc::new(NeverConnects),
+        );
+        h
+    }
+
+    /// A zone with no auth module at all (the core's default lets anyone in).
+    fn no_auth(dir: &TempDir) -> Self {
+        let mut modules: Vec<&str> = DEFAULT_MODULES
+            .iter()
+            .copied()
+            .filter(|m| *m != "auth_file")
+            .collect();
+        modules.extend(["extension", "bots"]);
         Self::modules(dir, modules)
     }
 
@@ -448,6 +479,51 @@ fn the_zone_password_holds_with_bots_before_auth_file() {
 #[test]
 fn the_zone_password_holds_with_bots_after_auth_file() {
     bot_logins_with_a_zone_password(false);
+}
+
+/// A biller that can never be reached, so the link stays down.
+struct NeverConnects;
+
+impl BillerConnector for NeverConnects {
+    fn connect(&self, _addr: std::net::SocketAddr) -> Option<Box<dyn BillerLink>> {
+        None
+    }
+}
+
+const BILLING: &str = "[Billing]\nIP = 127.0.0.1\nPort = 1850\nServerID = 5000\nGroupID = 1\n\
+ScoreID = 5000\nServerName = OSS Test Zone\nPassword = billpw\nRetryInterval = 5\n";
+
+/// A bot logs in once on its pass and nobody else under its name, in a zone
+/// the auth module `h` was built with decides every other login for.
+fn a_bot_and_only_the_bot_logs_in(mut h: H) {
+    let staff = h.join("staff-pilot", true);
+    h.add(staff, 3, Behaviour::Roam, 7, "Sparrow");
+    let (l, _) = h.started.get(0);
+    assert_eq!(
+        h.login("Sparrow", "a-guess"),
+        None,
+        "a guess at a bot's name"
+    );
+    let bot = h.bot_arrives(0);
+    assert!(bots::is_bot(&h.zone, bot));
+    let pl = h.zone.players.get(bot).expect("bot");
+    assert_eq!(pl.name, "Sparrow", "the bot's own name");
+    assert!(!pl.authenticated, "a bot is never an authenticated login");
+    assert_eq!(h.login("Sparrow", &l.password), None, "the pass works once");
+}
+
+#[test]
+fn with_a_biller_a_bot_logs_in_on_its_pass_whatever_the_module_order() {
+    for bots_first in [true, false] {
+        let dir = temp_zone_with(true, BILLING, "[Users]\n");
+        a_bot_and_only_the_bot_logs_in(H::billed(&dir, bots_first));
+    }
+}
+
+#[test]
+fn with_no_auth_module_a_bot_logs_in_on_its_pass() {
+    let dir = temp_zone_with(true, "", "[Users]\n");
+    a_bot_and_only_the_bot_logs_in(H::no_auth(&dir));
 }
 
 #[test]
