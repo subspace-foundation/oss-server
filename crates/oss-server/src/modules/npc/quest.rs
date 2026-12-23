@@ -16,8 +16,9 @@
 //! - **Players.** A player entering the arena is added with the ledger the
 //!   zone keeps for them (level, experience, flags and standing, through
 //!   [`Progression`](super::dialogue::Progression) and the dialogue's
-//!   session), which is sent again when it changes: at once after a
-//!   dialogue action, else within a second. Fake players and the zone's bots
+//!   session; money and items from the zone's ledger), which is sent again
+//!   when it changes: at once after a dialogue action or a quest reward,
+//!   else within a second. Fake players and the zone's bots
 //!   take no part. A player leaving is removed after the tick's step, once
 //!   its events are carried out, so what they did in that tick counts and
 //!   is stored; that last step has their position and life as they left.
@@ -134,8 +135,15 @@
 //!   to the place's point. A ball's `lvz` has no host call to draw an object
 //!   on a ball and is logged; `music` waits on a cue message (oss-core#153)
 //!   and is logged. `npc_state`, `npc_path` and `npc_attitude` have no host
-//!   call yet, and the ledger changes the engine reports are not applied:
-//!   each is logged at debug.
+//!   call yet, and each is logged at debug.
+//! - **Rewards.** The engine gives each participant their rewards and
+//!   reports each change; the host carries it out on their lasting records
+//!   (`reward`): experience (reason `quest`), flags and standing through
+//!   the RPG layer, credits into their wallet with a `REWARD` notice named
+//!   for the quest, items into their current hull (taken from it first),
+//!   and a won loot drop of points as `FlagPoints`. Loot is rolled for each
+//!   participant. Bots and fake players earn nothing. Titles, looks,
+//!   banners and records are logged at debug.
 //! - **Progress.** A player's tracker is their latest running quest, sent
 //!   as `HUD_QUEST` to players with a game HUD; others get its starts,
 //!   stages, goals, ends and the last minute of a time limit as messages.
@@ -152,6 +160,7 @@ use serde_json::{Value as J, json};
 use crate::arena::ArenaId;
 use crate::commands::{Invocation, Target};
 use crate::lua::hud::{self, Goal, Quest, QuestTimer, Style};
+use crate::lua::ledger::Store;
 use crate::net::SendFlags;
 use crate::player::{ClientKind, PlayerId};
 use crate::registry::{Owner, Scope};
@@ -160,9 +169,10 @@ use crate::zone::Zone;
 
 use super::super::arenaman::{ArenaAction, ArenaActionKind};
 use super::super::chat::{self, Chat};
+use super::super::stats::{Stats, stat};
 use super::super::watchdamage;
 use super::super::{anticheat, balls, bricks, flagcore, game, mapdata, objects, record};
-use super::super::{bots, extension, persist};
+use super::super::{bots, extension, items, persist};
 use super::dialogue;
 use super::encounter;
 use super::store;
@@ -1599,13 +1609,28 @@ impl ArenaQuests {
     }
 }
 
-/// The ledger fields the zone keeps for `p`.
+/// The ledger fields the zone keeps for `p`: their level, experience,
+/// flags and standing, their money, and their items (by catalogue key,
+/// summed over their hulls), which `items` conditions and `take_item` read.
 fn ledger(zone: &Zone, p: PlayerId, pack: &str) -> J {
     let prog = dialogue::progression(zone);
     let level = dialogue::level_with(prog.as_deref(), zone, p);
     let xp = prog.and_then(|g| g.xp(zone, p)).unwrap_or(0);
     let (flags, standing) = dialogue::ledger(zone, p, pack);
-    json!({ "level": level, "xp": xp, "flags": flags, "standing": standing })
+    let purse = items::accounts(zone).and_then(|a| a.borrow().purse(p.0));
+    let credits = purse.as_ref().map_or(0, |w| w.money);
+    let mut held: BTreeMap<String, i64> = BTreeMap::new();
+    for (k, c) in purse.iter().flat_map(|w| w.hulls.iter().flatten()) {
+        *held.entry(k.clone()).or_insert(0) += i64::from(*c);
+    }
+    json!({
+        "level": level,
+        "xp": xp,
+        "flags": flags,
+        "standing": standing,
+        "credits": credits,
+        "items": held,
+    })
 }
 
 /// Adds `p` to `q`'s engine, with what is stored of them; their
@@ -2216,10 +2241,125 @@ fn change(zone: &mut Zone, q: &mut ArenaQuests, row: &J) {
         }
         // world flags are the engine's own, for the arena's life
         "world" => {}
+        "xp" | "credits" | "item" | "standing" | "flag" | "loot" => reward(zone, q, ev, row),
         _ => {
             tracing::debug!(target: "npc", ev, "quest ledger change not applied yet");
         }
     }
+}
+
+/// Carries out the engine's reward `row` (an `ev` of `xp`, `credits`,
+/// `item`, `standing`, `flag` or `loot`) on the lasting records of the
+/// member it names: experience, flags and standing through the
+/// [`Progression`](dialogue::Progression), money and items through the
+/// zone's ledger. A `loot` row pays only a won drop of points: the engine
+/// follows a won drop of credits or an item with its own `credits` or
+/// `item` row. The engine has already changed its own copy; the changed
+/// field of the member's ledger goes to it again at its next step
+/// ([`refresh`]), even when the zone's value looks as it was last sent,
+/// so the engine holds what the zone kept.
+///
+/// Nothing goes to a pid that is no longer the member's, a fake player or
+/// one of the zone's bots (who never join, [`join`]). Without the RPG layer
+/// experience, flags and standing are logged at debug and kept only in the
+/// engine's copy, for as long as the member is in the arena.
+fn reward(zone: &mut Zone, q: &mut ArenaQuests, ev: &str, row: &J) {
+    let Some(pid) = row["pid"].as_i64() else {
+        return;
+    };
+    let Some(p) = q.whose(zone, pid).filter(|&p| {
+        zone.players
+            .get(p)
+            .is_some_and(|x| x.kind != ClientKind::Fake)
+            && !bots::is_bot(zone, p)
+    }) else {
+        return;
+    };
+    let amount = row["amount"].as_i64().unwrap_or(0);
+    let quest = row["quest"]
+        .as_str()
+        .map_or_else(String::new, |id| q.name(id).to_owned());
+    let prog = dialogue::progression(zone);
+    match ev {
+        "xp" if amount > 0 => match prog {
+            Some(prog) => prog.give_xp(zone, p, amount, "quest"),
+            None => {
+                tracing::debug!(target: "npc", pid = p.0, amount, "quest experience with no progression module")
+            }
+        },
+        "credits" if amount != 0 => {
+            let notice = items::Notice::new(oss_proto::ext::shop::reason::OBJECTIVE, quest);
+            let done = items::reward_wallets(zone, &[(p, amount, 0)], "npc quest", &notice);
+            if done.first().is_none_or(Option::is_none) {
+                tracing::warn!(target: "npc", pid = p.0, amount, "quest credits not given: no wallet");
+            }
+        }
+        "item" => {
+            let (Some(item), Some(count)) = (row["item"].as_str(), row["count"].as_i64()) else {
+                return;
+            };
+            if count != 0 {
+                dialogue::move_items(zone, p, item, count, "npc quest");
+            }
+        }
+        "standing" => {
+            let (Some(id), Some(value)) = (row["faction"].as_str(), row["value"].as_i64()) else {
+                return;
+            };
+            let Some((pack, faction)) = id.split_once('/') else {
+                return;
+            };
+            let Some(prog) = prog else {
+                tracing::debug!(target: "npc", pid = p.0, id, "quest standing with no progression module");
+                return;
+            };
+            // the layer is moved to where the engine put them
+            let kept = prog
+                .standing(zone, p)
+                .and_then(|s| s.get(id).copied())
+                .unwrap_or(0);
+            if !prog.add_standing(zone, p, pack, faction, value.saturating_sub(kept)) {
+                tracing::debug!(target: "npc", pid = p.0, id, "quest standing not kept by the progression module");
+            }
+        }
+        "flag" => {
+            let (Some(flag), Some(on)) = (row["flag"].as_str(), row["set"].as_bool()) else {
+                return;
+            };
+            match prog {
+                Some(prog) => prog.set_flag(zone, p, &q.pack, flag, on),
+                None => {
+                    tracing::debug!(target: "npc", pid = p.0, flag, "quest flag with no progression module")
+                }
+            }
+        }
+        "loot" if row["won"] == true && row["kind"] == "points" && amount > 0 => {
+            let Some(st) = zone.iface::<dyn Stats>() else {
+                return;
+            };
+            st.increment(
+                zone,
+                p,
+                stat::FLAG_POINTS,
+                i32::try_from(amount).unwrap_or(i32::MAX),
+            );
+            st.send_updates(zone, None);
+        }
+        _ => return,
+    }
+    // the engine counted the reward in its copy, which may not be what the
+    // zone kept (an item past what a hull holds, a wallet that refused):
+    // the field is sent again at the next step, even if it looks unchanged
+    let field = match ev {
+        "item" => "items",
+        "flag" => "flags",
+        "loot" => return,
+        other => other,
+    };
+    if let Some(sent) = q.players.get_mut(&pid).and_then(|m| m.sent.as_object_mut()) {
+        sent.remove(field);
+    }
+    refresh(zone, p);
 }
 
 fn staged(zone: &mut Zone, q: &mut ArenaQuests, row: &J) {
