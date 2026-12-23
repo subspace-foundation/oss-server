@@ -66,7 +66,10 @@ use oss_proto::Packet;
 use oss_proto::common::chat_type;
 use oss_proto::s2c::{PrizeReceive, ShipReset, WarpTo};
 
-use super::api::{BallView, FlagView, LargeSends, Out, PlayerInfo, Shared, Target};
+use super::api::{
+    BallView, FlagView, GroupFrom, LargeSends, Level, Out, PlayerInfo, RecordRole, Shared, Staff,
+    Standing, Target,
+};
 use super::engine::{Engine, Step};
 use super::hud;
 use super::ledger::{Access, Cap, PlayerStore, Store};
@@ -115,8 +118,9 @@ struct ZoneLua {
     dead: std::collections::HashSet<PlayerId>,
     /// The module running each arena's flags, and its flag game.
     flag_owner: HashMap<ArenaId, (String, Arc<dyn FlagGame>)>,
-    /// The module commands registered for each arena: module → name → help.
-    commands: HashMap<ArenaId, BTreeMap<String, BTreeMap<String, String>>>,
+    /// The module commands registered for each arena: module → name →
+    /// help and level (0.12.0; none: every player).
+    commands: HashMap<ArenaId, ModuleCommands>,
     /// The game HUD state for each arena and HUD pack.
     hud: HashMap<(ArenaId, String), hud::Feed<PlayerId>>,
     /// Each arena map's regions, with the map's region list they came from
@@ -522,6 +526,9 @@ fn ball_view(id: usize, b: &Ball) -> BallView {
     }
 }
 
+/// An arena's module commands: module → name → help and level.
+type ModuleCommands = BTreeMap<String, BTreeMap<String, (String, Option<Level>)>>;
+
 /// What every module of an arena sees of it, gathered once per dispatch.
 struct ArenaView {
     /// The zone runs matchmaking (0.8.0).
@@ -549,6 +556,61 @@ struct ArenaView {
     pstores: HashMap<String, Rc<RefCell<PlayerStore>>>,
     /// The zone's large sends.
     large: Rc<RefCell<LargeSends>>,
+    /// The players' staff standing in the arena (0.12.0).
+    staff: Staff,
+}
+
+/// `player`'s staff level in `arena` as a module there counts it, as
+/// capman has it ([`capman::level_now`](crate::modules::capman::level_now)),
+/// `default` when they are not in it.
+fn level_in(zone: &mut Zone, arena: ArenaId, player: PlayerId) -> Level {
+    if zone.players.get(player).and_then(|p| p.arena) != Some(arena) {
+        return Level::Default;
+    }
+    crate::modules::capman::level_now(zone, player)
+}
+
+/// A module's view of `players`' groups (lua-server-api 0.13.0): the ones
+/// capman counts for their capabilities in the arena they are in, so a
+/// session group (`?grplogin`, `?setgroup -t`) replaces the others, the
+/// staff list's entry is the one for the arena's base name, and an
+/// `active` record covers its arena's numbered copies, as in the game. The
+/// record's place counts on its own, so its grant and level stay under a
+/// session group.
+/// Their levels and capabilities are worked out only when the module asks,
+/// from the zone's group definitions as they stood for this call.
+fn staff_view(zone: &mut Zone, players: &[PlayerInfo]) -> Staff {
+    use crate::modules::capman::{self, Counted};
+    let mut staff = Staff::default();
+    for p in players {
+        let groups = capman::counted_groups_of(zone, PlayerId(p.pid))
+            .into_iter()
+            .map(|(g, c)| {
+                let from = match c {
+                    Counted::ZoneWide | Counted::Session => GroupFrom::Zone,
+                    Counted::Arena => GroupFrom::Arena,
+                    Counted::Owner => GroupFrom::Record(RecordRole::Owner),
+                    Counted::Comod => GroupFrom::Record(RecordRole::Comod),
+                };
+                (g, from)
+            })
+            .collect();
+        let record = capman::record_of(zone, PlayerId(p.pid), None);
+        staff
+            .players
+            .insert(p.pid, Standing::from_groups(groups, record));
+    }
+    let groupdef = zone.cfg.open(None, "groupdef.conf").ok();
+    let defs = groupdef.clone();
+    staff.group_has = Some(Rc::new(move |g: &str, cap: &str| {
+        defs.as_ref().is_some_and(|f| f.get(g, cap).is_some())
+    }));
+    staff.level_of = Some(Rc::new(move |g: &str| {
+        capman::level_by(g, &|cap| {
+            groupdef.as_ref().is_some_and(|f| f.get(g, cap).is_some())
+        })
+    }));
+    staff
 }
 
 /// The arena map's named regions, built once per map and kept in the
@@ -748,18 +810,21 @@ fn pstores(
     pstores
 }
 
-fn view(zone: &Zone, arena: ArenaId, except: Option<PlayerId>) -> ArenaView {
+fn view(zone: &mut Zone, arena: ArenaId, except: Option<PlayerId>) -> ArenaView {
     view_for(zone, arena, except, None)
 }
 
 /// [`view`], ready for `extra` too (a module starting or stopping, not in
 /// the arena's table).
 fn view_for(
-    zone: &Zone,
+    zone: &mut Zone,
     arena: ArenaId,
     except: Option<PlayerId>,
     extra: Option<&str>,
 ) -> ArenaView {
+    let players = players(zone, arena, except);
+    let staff = staff_view(zone, &players);
+    let zone = &*zone;
     let a = zone.arenas.get(arena);
     let flags = (0..flagcore::flag_count(zone, arena))
         .filter_map(|fid| flagcore::get_flag(zone, arena, fid).map(|f| flag_view(fid, &f)))
@@ -787,7 +852,6 @@ fn view_for(
         .filter(|(_, c)| c.arena.is_none() || c.arena == Some(arena))
         .map(|(n, _)| n.to_owned())
         .collect();
-    let players = players(zone, arena, except);
     let mut modules = running_names(zone, arena);
     if let Some(e) = extra.filter(|e| !modules.iter().any(|m| m == e)) {
         modules.push(e.to_owned());
@@ -832,6 +896,7 @@ fn view_for(
         flag_owner: with_zone(zone, |zl| zl.flag_owner.get(&arena).map(|o| o.0.clone())).flatten(),
         regions: regions(zone, arena),
         large: with_zone(zone, |zl| zl.large.clone()).unwrap_or_default(),
+        staff,
     }
 }
 
@@ -878,6 +943,7 @@ fn fill(name: &str, own: &BTreeMap<String, String>, sh: &mut Shared, v: &ArenaVi
     sh.here = v.here;
     sh.cap = cap(&v.cfg);
     sh.large = v.large.clone();
+    sh.staff = v.staff.clone();
     if let Some(ps) = v.pstores.get(name) {
         sh.pstore = ps.clone();
     }
@@ -1718,6 +1784,8 @@ fn game_action(zone: &mut Zone, arena: ArenaId, module: &str, out: Out) {
         }
         // registered by `settle`
         Out::CommandAdd(_) => {}
+        // answered as for a server command they may not run: nothing
+        Out::CommandDenied { .. } => {}
         Out::Print(_)
         | Out::HandlerError(_)
         | Out::Send { .. }
@@ -1756,10 +1824,21 @@ fn settle(zone: &mut Zone, arena: ArenaId) {
         if lost {
             zl.flag_owner.remove(&arena);
         }
-        let now: BTreeMap<String, BTreeMap<String, String>> = mods
+        let now: ModuleCommands = mods
             .map(|m| {
                 m.iter()
-                    .map(|(n, r)| (n.clone(), r.engine.commands()))
+                    .map(|(n, r)| {
+                        let list = r
+                            .engine
+                            .commands()
+                            .into_iter()
+                            .map(|(c, help)| {
+                                let level = r.engine.command_level(&c);
+                                (c, (help, level))
+                            })
+                            .collect::<BTreeMap<_, _>>();
+                        (n.clone(), list)
+                    })
                     .filter(|(_, c)| !c.is_empty())
                     .collect()
             })
@@ -1777,12 +1856,23 @@ fn settle(zone: &mut Zone, arena: ArenaId) {
     if let (Some(cmds), Some(me)) = (commands, owner(zone)) {
         zone.commands.remove_owner_in_arena(me, arena);
         for (module, list) in cmds {
-            for (name, help) in list {
+            for (name, (help, level)) in list {
                 let (m, n) = (module.clone(), name.clone());
                 let help = (!help.is_empty()).then_some(help.as_str());
-                zone.add_command(me, &name, Some(arena), help, move |z, inv| {
-                    run_command(z, inv, &m, &n);
+                // a levelled command is listed only to players at its level
+                let gate = level.map(|need| -> crate::commands::CommandGate {
+                    Arc::new(move |z: &mut Zone, p: PlayerId| level_in(z, arena, p) >= need)
                 });
+                zone.commands.add_gated(
+                    me,
+                    &name,
+                    Some(arena),
+                    help,
+                    Arc::new(move |z: &mut Zone, inv: &Invocation<'_>| {
+                        run_command(z, inv, &m, &n);
+                    }),
+                    gate,
+                );
             }
         }
     }

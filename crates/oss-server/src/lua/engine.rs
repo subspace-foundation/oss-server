@@ -237,6 +237,27 @@ impl Engine {
         if !self.is_running() || !self.script.api().commands().contains_key(name) {
             return Step::values(Vec::new(), Vec::new());
         }
+        // since 0.12.0: below the command's level, its function does not run
+        let pid = match &from {
+            Value::Object(m) => match m.get("pid") {
+                Some(Value::Number(n)) if (0.0..=f64::from(u16::MAX)).contains(n) => {
+                    Some(*n as u16)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(pid) = pid
+            && !self.script.api().may_use(name, pid)
+        {
+            return Step::values(
+                Vec::new(),
+                vec![Out::CommandDenied {
+                    to: pid,
+                    name: name.to_owned(),
+                }],
+            );
+        }
         let outcome = self.script.call_function(now_ms, |lua| {
             let f = super::game::command_fn(lua, name)?;
             let args = vec![from.to_lua(lua)?, Value::str(args).to_lua(lua)?];
@@ -260,6 +281,16 @@ impl Engine {
             self.script.api().commands()
         } else {
             BTreeMap::new()
+        }
+    }
+
+    /// The lowest level that may use the running version's command `name`,
+    /// when it was added with one above `default` (0.12.0).
+    pub fn command_level(&self, name: &str) -> Option<super::api::Level> {
+        if self.is_running() {
+            self.script.api().command_level(name)
+        } else {
+            None
         }
     }
 
