@@ -24,6 +24,28 @@
 //!   entering an arena with a pack the player is sent their standing on its
 //!   track with no gain. A player without the HUD is told of a level-up in a
 //!   chat message to them alone.
+//! - **Entry flag.** An arena whose config sets `[Rpg] EntryFlag` admits
+//!   only players holding that flag of its pack's progress (as a quest's
+//!   `set_flag` or a dialogue gives it). Anyone else is told "You can't
+//!   enter `arena` yet." (the arena's name) and sent back to the last arena
+//!   they were let into, or, if none (or it is this one), to a public
+//!   arena; they take no part in its quests meanwhile. Let in regardless:
+//!   - staff, by the staff levels of the groups that count for them there
+//!     (capman's `level_of`): a zone-wide group of `smod` level or above
+//!     (`smod`, `sysop`, `god`), or, for this arena, a group of `mod` level
+//!     or above from its staff-list line or its record (its owner and
+//!     co-moderators, `arenaowner` and `arenacomod`), so no one is locked
+//!     out of an arena they run. Groups for other arenas don't count, nor
+//!     does a zone-wide `mod`;
+//!   - fake players and bots, and a player whose progress couldn't be read;
+//!   - a player sent here by a refusal, whom this arena refuses too (warned:
+//!     sending them on could bounce them between the two for ever), as
+//!     long as that move is still their latest arena request: one they
+//!     make themselves before arriving is checked as usual;
+//!   - a player refused in a public arena with only a public arena to go
+//!     to, as with `EntryFlag` in the public arenas' config (warned).
+//!
+//!   The setting does nothing in an arena without an NPC pack.
 //! - **Nothing resets on its own.**
 //!
 //! **Enabling it.** The module is not loaded by default: a zone lists `rpg`
@@ -44,10 +66,12 @@ use crate::player::{ClientKind, PlayerId};
 use crate::registry::{Owner, Scope};
 use crate::zone::Zone;
 
-use super::super::arenaman::{ArenaAction, ArenaActionKind, GlobalConfChanged};
+use super::super::arenaman::{self, ArenaAction, ArenaActionKind, ArenaPlace, GlobalConfChanged};
+use super::super::capman::{self, Groups};
 use super::super::core::{Action, PlayerAction};
 use super::super::items;
 use super::super::stats::{Stats, stat};
+use super::super::zonelink::rights::Level;
 use super::super::{bots, chat, persist};
 use super::dialogue::{self, Progression};
 use super::limits;
@@ -320,6 +344,31 @@ fn on_global(zone: &mut Zone, _ev: &GlobalConfChanged) {
     }
 }
 
+/// The arena a player was last let into, where [`check_entry`] sends them
+/// back (a player extension).
+struct Admitted(String);
+
+/// The arena [`check_entry`] sent a player out of, until they enter
+/// another (a player extension): its quests take no part from them
+/// meanwhile ([`turned_away`]).
+struct Bouncing(ArenaId);
+
+/// [`check_entry`] sent the player away, and the arena they arrive in
+/// should let them in even if it refuses them too (a player extension).
+/// It counts only while the server's move is their latest arena request
+/// ([`arenaman::sent_by_server`]): one of their own since is checked as
+/// any other entry.
+struct Lenient;
+
+/// Whether `[Rpg] EntryFlag` is sending `p` out of `arena`: they are in it
+/// only until the move, and its quests take no part from them.
+pub fn turned_away(zone: &Zone, p: PlayerId, arena: ArenaId) -> bool {
+    zone.players
+        .get(p)
+        .and_then(|x| x.ext.get::<Bouncing>())
+        .is_some_and(|b| b.0 == arena)
+}
+
 fn on_player(zone: &mut Zone, ev: &PlayerAction) {
     match ev.action {
         Action::EnterArena => {
@@ -331,6 +380,7 @@ fn on_player(zone: &mut Zone, ev: &PlayerAction) {
                 }
             }
             refresh(zone, ev.player);
+            check_entry(zone, ev.player);
         }
         Action::Disconnect => {
             if let Some(r) = zone.res.get::<Rpg>() {
@@ -339,6 +389,121 @@ fn on_player(zone: &mut Zone, ev: &PlayerAction) {
         }
         _ => {}
     }
+}
+
+/// `[Rpg] EntryFlag`: sends `p` out of the arena they just entered when it
+/// sets a flag they don't hold in its pack's progress, as the module doc
+/// says, or lets them in and remembers it.
+fn check_entry(zone: &mut Zone, p: PlayerId) {
+    let Some(a) = zone.players.get(p).and_then(|x| x.arena) else {
+        return;
+    };
+    let lenient = zone.players.get_mut(p).is_some_and(|x| {
+        x.ext.remove::<Bouncing>();
+        x.ext.remove::<Lenient>().is_some()
+    }) && arenaman::sent_by_server(zone, p);
+    let Some((name, public)) = zone.arenas.get(a).map(|x| (x.name.clone(), x.is_public())) else {
+        return;
+    };
+    if admits(zone, p, a) {
+        admit(zone, p, name);
+        return;
+    }
+    if lenient {
+        tracing::warn!(target: "npc", arena = name, pid = p.0, "Rpg:EntryFlag: sent here by a refusal elsewhere and refused here too: let in");
+        admit(zone, p, name);
+        return;
+    }
+    let other = |b: &String| !b.eq_ignore_ascii_case(&name);
+    let back = zone
+        .players
+        .get(p)
+        .and_then(|x| x.ext.get::<Admitted>())
+        .map(|x| x.0.clone())
+        .filter(other)
+        .or_else(|| {
+            zone.iface::<dyn ArenaPlace>()
+                .and_then(|pl| pl.place(zone, p))
+                .or_else(|| zone.players.get(p).and_then(|x| x.connect_as.clone()))
+                .filter(other)
+                .or_else(|| Some("0".to_owned()).filter(other))
+        })
+        .filter(|b| !(public && is_public(b)));
+    let Some(back) = back else {
+        tracing::warn!(target: "npc", arena = name, pid = p.0, "Rpg:EntryFlag in a public arena with only a public arena to send them to: let in");
+        admit(zone, p, name);
+        return;
+    };
+    chat::message(zone, p, &format!("You can't enter {name} yet."));
+    if let Some(pl) = zone.players.get_mut(p) {
+        pl.ext.insert(Bouncing(a));
+    }
+    arenaman::send_to_arena(zone, p, &back, (0, 0));
+    if let Some(pl) = zone.players.get_mut(p) {
+        pl.ext.insert(Lenient);
+    }
+}
+
+/// Whether `arena` lets `p` in by its `[Rpg] EntryFlag`: none set, no pack,
+/// staff (`is_entry_staff`), a fake player or a bot, progress not read, or
+/// the flag held.
+fn admits(zone: &mut Zone, p: PlayerId, arena: ArenaId) -> bool {
+    let Some(flag) = zone.arenas.get(arena).and_then(|x| {
+        let f = x.cfg.get(SECTION, "EntryFlag")?.trim();
+        (!f.is_empty()).then(|| f.to_owned())
+    }) else {
+        return true;
+    };
+    // an arena without a pack has no progress to hold the flag
+    let Some(track) = track_in(zone, arena) else {
+        return true;
+    };
+    if is_entry_staff(zone, p) {
+        return true;
+    }
+    // `None`: a fake player or a bot
+    with_held(zone, p, |h| {
+        h.failed
+            || h.recs
+                .get(&track.key)
+                .is_some_and(|r| r.flags.contains(&flag))
+    })
+    .unwrap_or(true)
+}
+
+/// Whether `p` is staff `[Rpg] EntryFlag` lets in to the arena they are
+/// entering (see the module doc). The groups that count for them there are
+/// capman's, set on entering (only `default` until they are logged in with
+/// a password): their zone-wide group, and those this arena's staff-list
+/// line and record give them.
+fn is_entry_staff(zone: &mut Zone, p: PlayerId) -> bool {
+    let Some(name) = zone.players.get(p).map(|x| x.name.clone()) else {
+        return false;
+    };
+    let Some(mut here) = zone.iface::<dyn Groups>().map(|g| g.groups(zone, p)) else {
+        return false;
+    };
+    // the zone-wide group, if it counts: what is left is this arena's
+    let zone_wide = capman::zone_group_of(zone, &name);
+    let wide = here
+        .iter()
+        .position(|g| g.eq_ignore_ascii_case(&zone_wide))
+        .map(|i| here.remove(i));
+    if wide.is_some_and(|g| capman::level_of(zone, &g) >= Level::Smod) {
+        return true;
+    }
+    here.iter().any(|g| capman::level_of(zone, g) >= Level::Mod)
+}
+
+fn admit(zone: &mut Zone, p: PlayerId, name: String) {
+    if let Some(pl) = zone.players.get_mut(p) {
+        pl.ext.insert(Admitted(name));
+    }
+}
+
+/// A public arena's name: `0`, `1`, ...
+fn is_public(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Shows `p` their experience on the track of their arena, with no gain.

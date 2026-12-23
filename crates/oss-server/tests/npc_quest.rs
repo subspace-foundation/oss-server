@@ -537,6 +537,17 @@ id = "reach"
 goals = [ { id = "tow", on = "near", npc = "barge", radius = 60, text = "Reach the barge" } ]
 "#;
 
+/// A second of hauling, to run while the barge patrols.
+const HAUL: &str = r#"format = 1
+id = "haul"
+name = "Haul"
+repeat = "always"
+start = { on = "signal", name = "haul" }
+[[stage]]
+id = "s"
+goals = [ { id = "go", on = "elapsed", seconds = 1 } ]
+"#;
+
 /// A message and a banner each time a participant enters or leaves the
 /// shallows.
 const CHATTER: &str = r#"format = 1
@@ -950,6 +961,82 @@ id = "laurel"
 name = "Laurel"
 "#;
 
+/// The mint's places: the till, far from where players come in.
+const MINT_PLACES: &str = r#"[rect]
+till = { x = 9000, y = 9000, w = 200, h = 200 }
+"#;
+
+/// Solo (the default): the starter alone.
+const ERRAND: &str = r#"format = 1
+id = "errand"
+name = "Errand"
+repeat = "always"
+start = { on = "signal", name = "errand" }
+[[stage]]
+id = "s"
+goals = [ { id = "go", on = "elapsed", seconds = 1 } ]
+[rewards]
+on_complete = [ { do = "give_xp", amount = 10 } ]
+"#;
+
+/// A party of two: the starter and one teammate near them.
+const CREW: &str = r#"format = 1
+id = "crew"
+name = "Crew"
+repeat = "always"
+who = "party"
+party_max = 2
+join_range = 400
+start = { on = "signal", name = "crew" }
+[[stage]]
+id = "s"
+goals = [ { id = "go", on = "elapsed", seconds = 1 } ]
+[rewards]
+on_complete = [ { do = "give_xp", amount = 10 } ]
+"#;
+
+/// An event, ten minutes after the engine starts, at the till: whoever is
+/// there, and whoever comes while it runs (`nearby`, which only an event
+/// may have).
+const ROLL_CALL: &str = r#"format = 1
+id = "roll_call"
+name = "Till Muster"
+kind = "event"
+who = "nearby"
+join_range = 300
+start = { on = "schedule", every_s = 600, pick_region = ["till"] }
+[[stage]]
+id = "s"
+goals = [ { id = "go", on = "elapsed", seconds = 3 } ]
+[rewards]
+on_complete = [ { do = "give_xp", amount = 10 } ]
+"#;
+
+/// Everyone in the arena.
+const LEVY: &str = r#"format = 1
+id = "levy"
+name = "Levy"
+repeat = "always"
+who = "arena"
+start = { on = "signal", name = "levy" }
+[[stage]]
+id = "s"
+goals = [ { id = "go", on = "elapsed", seconds = 1 } ]
+[rewards]
+on_complete = [ { do = "give_xp", amount = 10 } ]
+"#;
+
+/// Two seconds alone, to fill the instance limit.
+const TALLY: &str = r#"format = 1
+id = "tally"
+name = "Tally"
+repeat = "always"
+start = { on = "signal", name = "tally" }
+[[stage]]
+id = "s"
+goals = [ { id = "go", on = "elapsed", seconds = 2 } ]
+"#;
+
 /// Options shown only with the `mint` rewards.
 const MINTER: &str = r#"format = 1
 id = "minter"
@@ -1141,6 +1228,26 @@ fn zone(npc: &str) -> TempDir {
         ("arenas/canal/arena.conf".into(), canal.into()),
         ("arenas/lock/arena.conf".into(), lock.into()),
         ("arenas/mint/arena.conf".into(), mint.into()),
+        (
+            "arenas/counter/arena.conf".into(),
+            format!("{mint}QuestQueue = 0\n").into_bytes(),
+        ),
+        (
+            "arenas/strongroom/arena.conf".into(),
+            format!("{mint}[Rpg]\nEntryFlag = pass\n").into_bytes(),
+        ),
+        (
+            "arenas/cellar/arena.conf".into(),
+            format!("{mint}[Rpg]\nEntryFlag = key\n").into_bytes(),
+        ),
+        (
+            "arenas/booth/arena.conf".into(),
+            format!("{mint}QuestQueue = -3\n").into_bytes(),
+        ),
+        (
+            "arenas/hall/arena.conf".into(),
+            format!("{mint}QuestQueue = 100\n").into_bytes(),
+        ),
         ("arenas/pier/arena.conf".into(), pier.into()),
         ("arenas/court/arena.conf".into(), court.into()),
         ("arenas/turf/arena.conf".into(), turf.into()),
@@ -1197,6 +1304,7 @@ fn zone(npc: &str) -> TempDir {
         (format!("{c}/npcs/barge.npc.toml"), BARGE.into()),
         (format!("{c}/places.toml"), CANAL_PLACES.into()),
         (format!("{c}/quests/towline.quest.toml"), TOWLINE.into()),
+        (format!("{c}/quests/haul.quest.toml"), HAUL.into()),
         (format!("{k}/npcs/barge.npc.toml"), BARGE.into()),
         (format!("{k}/places.toml"), LOCK_PLACES.into()),
         (format!("{k}/quests/lockgate.quest.toml"), LOCKGATE.into()),
@@ -1214,6 +1322,12 @@ fn zone(npc: &str) -> TempDir {
         (format!("{m}/quests/herald.quest.toml"), HERALD.into()),
         (format!("{m}/quests/regalia.quest.toml"), REGALIA.into()),
         (format!("{m}/quests/dash.quest.toml"), DASH.into()),
+        (format!("{m}/places.toml"), MINT_PLACES.into()),
+        (format!("{m}/quests/errand.quest.toml"), ERRAND.into()),
+        (format!("{m}/quests/crew.quest.toml"), CREW.into()),
+        (format!("{m}/quests/roll_call.quest.toml"), ROLL_CALL.into()),
+        (format!("{m}/quests/levy.quest.toml"), LEVY.into()),
+        (format!("{m}/quests/tally.quest.toml"), TALLY.into()),
         (format!("{m}/quests/strongbox.quest.toml"), STRONGBOX.into()),
         (format!("{m}/quests/shift.quest.toml"), SHIFT.into()),
         (format!("{m}/loot/strongbox.toml"), STRONGBOX_LOOT.into()),
@@ -4565,4 +4679,634 @@ fn both_kinds_of_banner_are_granted_with_titles_loaded_last() {
 #[test]
 fn both_kinds_of_banner_are_granted_with_banners_loaded_last() {
     both_kinds_of_banner("banners");
+}
+
+/// Far from where players come in, and from the till.
+const FAR: (i16, i16) = (12000, 12000);
+
+impl H {
+    fn freq(&self, p: PlayerId) -> u16 {
+        self.zone.players.get(p).expect("there").freq
+    }
+}
+
+#[test]
+fn a_solo_quest_credits_its_starter_alone() {
+    let mut h = H::new();
+    let (p, a) = h.mint("errand-runner");
+    let (q, _) = h.mint("errand-watcher");
+    h.start(a, p, "errand");
+    h.tick(150);
+    assert!(has(&h.chats(p), "Errand: complete."));
+    assert!(!has(&h.chats(q), "Errand: complete."));
+    assert_eq!((h.xp(p), h.xp(q)), (10, 0));
+}
+
+#[test]
+fn a_party_quest_credits_up_to_party_max_teammates_near_the_starter() {
+    let mut h = H::new();
+    let ps: Vec<(PlayerId, ArenaId)> = (0..8).map(|i| h.mint(&format!("crewman-{i}"))).collect();
+    let (p, a) = ps[0];
+    let (mates, others): (Vec<PlayerId>, Vec<PlayerId>) = ps[1..]
+        .iter()
+        .map(|&(x, _)| x)
+        .partition(|&x| h.freq(x) == h.freq(p));
+    assert!(
+        mates.len() >= 3 && !others.is_empty(),
+        "teams {mates:?} {others:?}"
+    );
+    // two teammates near, one far; another team near
+    let (near, far) = (&mates[..2], mates[2]);
+    for &x in mates[3..].iter().chain(&[far]) {
+        h.at(x, FAR);
+    }
+    h.start(a, p, "crew");
+    h.tick(150);
+    assert!(has(&h.chats(p), "Crew: complete."));
+    let credited: Vec<PlayerId> = near
+        .iter()
+        .copied()
+        .filter(|&x| has(&h.chats(x), "Crew: complete."))
+        .collect();
+    assert_eq!(credited.len(), 1, "party_max 2: the starter and one");
+    assert_eq!(h.xp(credited[0]), 10);
+    assert_eq!(h.xp(p), 10);
+    for &x in near.iter().filter(|&&x| x != credited[0]) {
+        assert_eq!(h.xp(x), 0, "past party_max");
+    }
+    assert_eq!(h.xp(far), 0, "out of join_range");
+    for &x in &others {
+        assert!(!has(&h.chats(x), "Crew: complete."), "another team");
+        assert_eq!(h.xp(x), 0);
+    }
+}
+
+#[test]
+fn a_nearby_event_credits_those_at_its_area_and_those_who_come_while_it_runs() {
+    let mut h = H::new();
+    let (q, _) = h.mint("muster-first");
+    let (p, _) = h.mint("muster-late");
+    let (r, _) = h.mint("muster-away");
+    h.at(q, (9100, 9100));
+    // the event starts ten minutes after the engine was built
+    h.tick(60_000);
+    assert!(has(&h.chats(q), "Till Muster: started."));
+    assert!(
+        !has(&h.chats(p), "Till Muster: started."),
+        "not near at the start"
+    );
+    // p comes while it runs; r never does
+    h.at(p, (9050, 9150));
+    h.tick(400);
+    assert!(has(&h.chats(q), "Till Muster: complete."));
+    assert!(
+        has(&h.chats(p), "Till Muster: complete."),
+        "joined while it ran"
+    );
+    assert!(!has(&h.chats(r), "Till Muster: complete."));
+    assert_eq!((h.xp(q), h.xp(p), h.xp(r)), (10, 10, 0));
+}
+
+#[test]
+fn an_arena_quest_credits_everyone_in_the_arena_but_its_bots() {
+    let mut h = H::new();
+    let (p, a) = h.mint("levy-caller");
+    let (q, _) = h.mint("levy-far");
+    h.at(q, FAR);
+    let b = h.login("levy-bot", false);
+    h.zone
+        .players
+        .get_mut(b)
+        .expect("there")
+        .ext
+        .insert(BotMark);
+    h.go(b, "mint");
+    h.got(b);
+    h.start(a, p, "levy");
+    h.tick(150);
+    assert!(has(&h.chats(p), "Levy: complete."));
+    assert!(has(&h.chats(q), "Levy: complete."), "far, but in the arena");
+    assert!(!has(&h.chats(b), "Levy: complete."), "a bot takes no part");
+    assert_eq!((h.xp(p), h.xp(q)), (10, 10));
+    assert_eq!(h.prog().xp(&h.zone, b), None, "a bot keeps no progress");
+}
+
+#[test]
+fn a_start_past_the_instance_limit_waits_and_begins_when_an_attempt_ends() {
+    let mut h = H::new();
+    let (p, a) = h.mint("tally-one");
+    let (q, _) = h.mint("tally-two");
+    let (r, _) = h.mint("tally-three");
+    h.start(a, p, "tally");
+    h.start(a, q, "tally");
+    assert_eq!(h.status(p).running, 2);
+    h.start(a, r, "tally");
+    let said = h.chats(r);
+    assert!(
+        !said.iter().any(|l| l.starts_with("Tally:")),
+        "queued, quietly: {said:?}"
+    );
+    assert_eq!(h.status(p).running, 2);
+    // the first two end after two seconds: r's begins then
+    h.tick(250);
+    assert!(has(&h.chats(p), "Tally: complete."));
+    let said = h.chats(r);
+    assert!(has(&said, "Tally: started."), "{said:?}");
+    assert!(!has(&said, "Tally: complete."));
+    h.tick(250);
+    assert!(has(&h.chats(r), "Tally: complete."));
+}
+
+#[test]
+fn with_quest_queue_0_a_start_past_the_instance_limit_is_refused() {
+    let mut h = H::new();
+    let p = h.join("counter-one", false, "counter");
+    let q = h.join("counter-two", false, "counter");
+    let r = h.join("counter-three", false, "counter");
+    let a = h.arena_of(p);
+    h.start(a, p, "tally");
+    h.start(a, q, "tally");
+    h.start(a, r, "tally");
+    assert!(has(
+        &h.chats(r),
+        "Tally: not started: too many are running."
+    ));
+    h.tick(500);
+    assert!(!has(&h.chats(r), "Tally: started."), "nothing waited");
+}
+
+#[test]
+fn entry_flag_sends_back_a_player_without_it_and_admits_one_with_it() {
+    let mut h = H::new();
+    let (p, a) = h.mint("vault-hopeful");
+    let back = h.go_refused(p, "strongroom");
+    assert_eq!(back, a, "sent back to the mint");
+    assert!(has(&h.chats(p), "You can't enter strongroom yet."));
+    // being sent out of the strongroom doesn't make it where they came from
+    let again = h.go_refused(p, "strongroom");
+    assert_eq!(again, a, "sent back to the mint again");
+    assert!(has(&h.chats(p), "You can't enter strongroom yet."));
+    // the pass flag, from a quest of the strongroom's pack
+    h.start(a, p, "pass");
+    assert!(h.flags_of(p).contains(&"pass".to_owned()));
+    let inside = h.go_refused(p, "strongroom");
+    let name = h.zone.arenas.get(inside).expect("arena").name.clone();
+    assert_eq!(name, "strongroom");
+    assert!(!has(&h.chats(p), "You can't enter strongroom yet."));
+    // after leaving, the mint again is where they came from
+    h.go(p, "mint");
+    assert_eq!(h.arena_of(p), a);
+}
+
+#[test]
+fn entry_flag_sends_a_player_entering_their_first_arena_to_a_public_one() {
+    let mut h = H::new();
+    let p = h.login("vault-newcomer", false);
+    let first = h.go_refused(p, "strongroom");
+    let name = h.zone.arenas.get(first).expect("arena").name.clone();
+    assert_eq!(name, "0");
+    assert!(has(&h.chats(p), "You can't enter strongroom yet."));
+    // the public arena is where they came from now: the strongroom sends
+    // them back there
+    let again = h.go_refused(p, "strongroom");
+    assert_eq!(again, first);
+}
+
+impl H {
+    fn arena_named(&self, name: &str) -> ArenaId {
+        self.zone.arenas.find(name).expect("the arena")
+    }
+
+    fn name_of(&self, a: ArenaId) -> String {
+        self.zone.arenas.get(a).expect("the arena").name.clone()
+    }
+
+    fn set_freq(&mut self, p: PlayerId, freq: i16) {
+        let mut buf = Vec::new();
+        c2s::SetFreq { freq }.encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(5);
+    }
+
+    fn re_read_conf(&mut self, arena: &str, extra: &str) {
+        let conf = self.dir.0.join(format!("arenas/{arena}/arena.conf"));
+        let mut text = std::fs::read_to_string(&conf).expect("the arena's config");
+        text.push_str(extra);
+        std::fs::write(&conf, text).expect("written");
+        oss_server::modules::arenaman::reload_config(&mut self.zone);
+        self.tick(2);
+    }
+}
+
+/// The zone of [`zone`], with `files` added (path, text).
+fn zone_with(files: &[(&str, String)]) -> H {
+    let dir = zone("");
+    for (path, text) in files {
+        let at = dir.0.join(path);
+        std::fs::create_dir_all(at.parent().expect("a folder")).expect("made");
+        std::fs::write(at, text).expect("written");
+    }
+    H::open(dir)
+}
+
+/// The mint's arena config, as `zone` writes it.
+fn mint_conf() -> String {
+    "[General]\nMap = quest.lvl\n[Modules]\nAttachModules = items\n\
+     [Npc]\nPacks = packs/mint.npcs\nSpawn1 = minter 8100 8100\n"
+        .to_owned()
+}
+
+#[test]
+fn queued_starts_begin_first_in_first_out() {
+    let mut h = H::new();
+    let (p, a) = h.mint("fifo-one");
+    let (q, _) = h.mint("fifo-two");
+    let (r, _) = h.mint("fifo-three");
+    let (s, _) = h.mint("fifo-four");
+    h.start(a, p, "tally");
+    h.tick(100);
+    h.start(a, q, "tally");
+    // r then s wait
+    h.start(a, r, "tally");
+    h.start(a, s, "tally");
+    assert_eq!(h.status(p).running, 2);
+    // p's ends first: r's begins, s still waits
+    h.tick(110);
+    assert!(has(&h.chats(p), "Tally: complete."));
+    assert!(has(&h.chats(r), "Tally: started."), "first in");
+    assert!(!has(&h.chats(s), "Tally: started."), "still waiting");
+    // then q's: s's begins
+    h.tick(100);
+    assert!(has(&h.chats(q), "Tally: complete."));
+    assert!(has(&h.chats(s), "Tally: started."));
+}
+
+#[test]
+fn a_queued_start_is_dropped_when_its_player_leaves_or_disconnects() {
+    let mut h = H::new();
+    let (p, a) = h.mint("drop-one");
+    let (q, _) = h.mint("drop-two");
+    let (r, _) = h.mint("drop-leaver");
+    let (d, _) = h.mint("drop-gone");
+    let (s, _) = h.mint("drop-waiter");
+    h.start(a, p, "tally");
+    h.start(a, q, "tally");
+    h.start(a, r, "tally");
+    h.start(a, d, "tally");
+    h.start(a, s, "tally");
+    // r goes to another arena and d disconnects while queued
+    h.go(r, "counter");
+    oss_server::modules::core::kick(&mut h.zone, d);
+    h.tick(5);
+    h.chats(r);
+    // both of the first end: of the queue only s is left to begin
+    h.tick(250);
+    assert!(has(&h.chats(s), "Tally: started."), "the next in line");
+    assert!(
+        !h.chats(r).iter().any(|l| l.starts_with("Tally:")),
+        "dropped"
+    );
+    assert_eq!(h.status(p).running, 1, "s's alone");
+}
+
+#[test]
+fn quest_queue_is_kept_within_0_to_64_and_warned_of() {
+    let mut h = H::new();
+    let w = h.warned(|h| {
+        h.join("bounds-low", false, "booth");
+    });
+    assert!(
+        w.iter()
+            .any(|l| l.contains("Npc:QuestQueue = -3 is outside 0-64; 0 used")),
+        "{w:?}"
+    );
+    let w = h.warned(|h| {
+        h.join("bounds-high", false, "hall");
+    });
+    assert!(
+        w.iter()
+            .any(|l| l.contains("Npc:QuestQueue = 100 is outside 0-64; 64 used")),
+        "{w:?}"
+    );
+    // below the range: none queue
+    let p = h.join("booth-one", false, "booth");
+    let q = h.join("booth-two", false, "booth");
+    let r = h.join("booth-three", false, "booth");
+    let a = h.arena_of(p);
+    h.start(a, p, "tally");
+    h.start(a, q, "tally");
+    h.start(a, r, "tally");
+    assert!(has(
+        &h.chats(r),
+        "Tally: not started: too many are running."
+    ));
+    // above it: 64 do, the 65th is refused
+    let ps: Vec<PlayerId> = (0..67)
+        .map(|i| h.join(&format!("hall-{i}"), false, "hall"))
+        .collect();
+    let a = h.arena_of(ps[0]);
+    for &x in &ps {
+        h.start(a, x, "tally");
+    }
+    let refused = |h: &mut H, x| has(&h.chats(x), "Tally: not started: too many are running.");
+    assert!(
+        ps[..66].iter().all(|&x| !refused(&mut h, x)),
+        "two running, 64 queued"
+    );
+    assert!(refused(&mut h, ps[66]), "past 64");
+}
+
+#[test]
+fn a_quest_queue_changed_in_the_config_applies_without_a_rebuild() {
+    let mut h = H::new();
+    let (p, a) = h.mint("conf-one");
+    let (q, _) = h.mint("conf-two");
+    let (r, _) = h.mint("conf-three");
+    h.start(a, p, "tally");
+    let w = h.warned(|h| h.re_read_conf("mint", "[Npc]\nQuestQueue = 0\n"));
+    assert!(
+        !w.iter().any(|l| l.contains("rebuilt")),
+        "no rebuild: {w:?}"
+    );
+    assert_eq!(h.status(p).running, 1, "the attempt runs on");
+    h.start(a, q, "tally");
+    h.start(a, r, "tally");
+    assert!(has(
+        &h.chats(r),
+        "Tally: not started: too many are running."
+    ));
+    // and back up
+    h.re_read_conf("mint", "[Npc]\nQuestQueue = 4\n");
+    h.chats(r);
+    h.start(a, r, "tally");
+    assert!(
+        !has(&h.chats(r), "Tally: not started: too many are running."),
+        "queued"
+    );
+    // lowered again: the start already queued is refused at the next step
+    h.re_read_conf("mint", "[Npc]\nQuestQueue = 0\n");
+    h.tick(2);
+    assert!(has(
+        &h.chats(r),
+        "Tally: not started: too many are running."
+    ));
+}
+
+#[test]
+fn a_party_is_matched_on_the_team_a_player_had_on_entering() {
+    // the engine takes a player's frequency only when they are added, so a
+    // team change after entering is not seen (oss-core#166): this pins
+    // today's behaviour
+    let mut h = H::new();
+    let ps: Vec<(PlayerId, ArenaId)> = (0..6).map(|i| h.mint(&format!("turncoat-{i}"))).collect();
+    let (p, a) = ps[0];
+    let pf = h.freq(p);
+    let mate = ps[1..]
+        .iter()
+        .map(|&(x, _)| x)
+        .find(|&x| h.freq(x) == pf)
+        .expect("a teammate");
+    for &(x, _) in &ps[1..] {
+        if x != mate {
+            h.at(x, FAR);
+        }
+    }
+    let other = if pf == 0 { 1 } else { 0 };
+    h.set_freq(mate, other);
+    assert_eq!(h.freq(mate), other as u16, "changed team");
+    h.start(a, p, "crew");
+    h.tick(150);
+    assert!(
+        has(&h.chats(mate), "Crew: complete."),
+        "matched on the old team"
+    );
+    assert_eq!(h.xp(mate), 10);
+}
+
+#[test]
+fn the_step_after_the_last_attempt_ends_has_the_centres_for_a_queued_start() {
+    let mut h = H::new();
+    let p = h.join("haul-one", false, "canal");
+    let q = h.join("haul-two", false, "canal");
+    let r = h.join("haul-three", false, "canal");
+    let a = h.arena_of(p);
+    // p's and q's in the same step, so they end in the same step
+    for x in [p, q] {
+        let pid = i64::from(x.0);
+        let quest = "haul".to_owned();
+        quest::fire(&mut h.zone, a, Trigger::StartQuest { pid, quest });
+    }
+    h.tick(2);
+    h.start(a, r, "haul");
+    assert_eq!(h.status(p).running, 2);
+    // to the step where both end
+    let mut n = 0;
+    while h.status(p).running > 0 {
+        h.tick(1);
+        n += 1;
+        assert!(n < 200, "they end");
+    }
+    // the next step begins r's, and sends where the barge is now
+    let fed = h.status(p).fed;
+    h.tick(1);
+    assert_eq!(h.status(p).running, 1, "r's began");
+    assert!(h.status(p).fed > fed, "the barge's place went with it");
+}
+
+#[test]
+fn entry_flag_keeps_a_refused_player_out_of_the_arenas_quests() {
+    let mut h = H::new();
+    let (p, _) = h.mint("vault-outsider");
+    let mut buf = Vec::new();
+    GoArena {
+        ship: 0,
+        x_res: 1024,
+        y_res: 768,
+        arena_type: -3,
+        arena: FixedStr::new(b"strongroom"),
+        ..Default::default()
+    }
+    .encode(&mut buf);
+    h.send(p, &buf);
+    let mut inside = 0;
+    for _ in 0..20 {
+        h.tick(1);
+        let Some(a) = h.zone.players.get(p).and_then(|x| x.arena) else {
+            continue;
+        };
+        if h.name_of(a) == "strongroom" {
+            inside += 1;
+            assert!(quest::sent_ledger(&h.zone, a, p).is_none(), "not joined");
+        }
+    }
+    assert!(inside > 0, "they were in it a while");
+    assert_eq!(h.name_of(h.arena_of(p)), "mint");
+    // one let in is joined, as usual
+    let k = h.login("vault-holder", false);
+    h.go(k, "mint");
+    h.got(k);
+    let pack = MINT;
+    let prog = h.prog();
+    prog.set_flag(&mut h.zone, k, pack, "pass", true);
+    h.go(k, "strongroom");
+    h.tick(5);
+    let s = h.arena_named("strongroom");
+    assert_eq!(h.arena_of(k), s);
+    assert!(quest::sent_ledger(&h.zone, s, k).is_some(), "joined");
+}
+
+#[test]
+fn entry_flag_lets_in_staff_by_level_for_the_arena_entered() {
+    // the owner and co-moderator by the staff list, standing in for an
+    // owned arena's record: capman counts both among the arena's groups
+    let staff = "[(global)]\nvault-sysop = sysop\nvault-sysop-2 = sysop\nvault-smod = smod\nvault-mod = mod\n\
+                 [strongroom]\nvault-owner = arenaowner\nvault-comod = arenacomod\n\
+                 vault-local = mod\n\
+                 [cellar]\nvault-elsewhere = arenaowner\n";
+    let mut h = zone_with(&[("conf/staff.conf", staff.to_owned())]);
+    let enter = |h: &mut H, name: &str, logged_in: bool| {
+        let (p, a) = h.mint(name);
+        // logged in with their password, as staff are
+        h.zone.players.get_mut(p).expect("there").authenticated = logged_in;
+        (h.go_refused(p, "strongroom") != a, p)
+    };
+    // zone-wide smod and above; this arena's owner, co-moderator and mod
+    for name in [
+        "vault-sysop",
+        "vault-smod",
+        "vault-owner",
+        "vault-comod",
+        "vault-local",
+    ] {
+        let (inside, p) = enter(&mut h, name, true);
+        assert!(inside, "{name} let in");
+        assert!(!has(&h.chats(p), "You can't enter strongroom yet."));
+    }
+    // a zone-wide mod, another arena's owner, a sysop not logged in with
+    // their password, and anyone else
+    for (name, logged_in) in [
+        ("vault-mod", true),
+        ("vault-elsewhere", true),
+        ("vault-sysop-2", false),
+        ("vault-visitor", true),
+    ] {
+        let (inside, p) = enter(&mut h, name, logged_in);
+        assert!(!inside, "{name} sent back");
+        assert!(has(&h.chats(p), "You can't enter strongroom yet."));
+    }
+}
+
+#[test]
+fn send_to_arena_marks_only_a_move_it_made() {
+    let mut h = H::new();
+    // connected, not logged in: no arena request is taken
+    let p = core_mod::new_connection(&mut h.zone, ClientKind::Vie, None).expect("slot");
+    oss_server::modules::arenaman::send_to_arena(&mut h.zone, p, "mint", (0, 0));
+    assert!(!oss_server::modules::arenaman::sent_by_server(&h.zone, p));
+    // one in the zone is moved, and marked
+    let (q, _) = h.mint("moved-on");
+    oss_server::modules::arenaman::send_to_arena(&mut h.zone, q, "counter", (0, 0));
+    assert!(oss_server::modules::arenaman::sent_by_server(&h.zone, q));
+}
+
+#[test]
+fn entry_flag_in_the_public_arenas_never_sends_a_player_between_them() {
+    let gated = format!("{}[Rpg]\nEntryFlag = pass\n", mint_conf());
+    let mut h = zone_with(&[("arenas/(public)/arena.conf", gated)]);
+    let p = h.login("public-newcomer", false);
+    let w = h.warned(|h| {
+        let a = h.go_refused(p, "0");
+        assert_eq!(h.name_of(a), "0");
+    });
+    assert!(w.iter().any(|l| l.contains("only a public arena")), "{w:?}");
+    let a = h.go_refused(p, "1");
+    assert_eq!(h.name_of(a), "1");
+    h.tick(300);
+    assert_eq!(h.name_of(h.arena_of(p)), "1", "settled");
+    assert!(!h.chats(p).iter().any(|l| l.starts_with("You can't enter")));
+}
+
+#[test]
+fn a_player_refused_into_a_gated_public_arena_is_let_in_there_not_bounced() {
+    let gated = format!("{}[Rpg]\nEntryFlag = pass\n", mint_conf());
+    let mut h = zone_with(&[("arenas/(public)/arena.conf", gated)]);
+    let p = h.login("public-bouncer", false);
+    let zero = h.go_refused(p, "0");
+    assert_eq!(h.name_of(zero), "0");
+    let w = h.warned(|h| {
+        let back = h.go_refused(p, "strongroom");
+        assert_eq!(back, zero, "sent back to 0, and let in there");
+    });
+    assert!(w.iter().any(|l| l.contains("refused here too")), "{w:?}");
+    h.tick(300);
+    assert_eq!(h.arena_of(p), zero, "settled");
+    let said = h.chats(p);
+    assert_eq!(
+        count(&said, "You can't enter strongroom yet."),
+        1,
+        "{said:?}"
+    );
+    assert!(!has(&said, "You can't enter 0 yet."), "{said:?}");
+}
+
+#[test]
+fn a_player_whose_flag_was_taken_is_let_back_into_the_arena_they_were_sent_to() {
+    let mut h = H::new();
+    let (p, _) = h.mint("vault-regular");
+    let prog = h.prog();
+    prog.set_flag(&mut h.zone, p, MINT, "pass", true);
+    let s = h.go_refused(p, "strongroom");
+    assert_eq!(h.name_of(s), "strongroom");
+    // the flag goes while they are in; the cellar wants another
+    prog.set_flag(&mut h.zone, p, MINT, "pass", false);
+    let back = h.go_refused(p, "cellar");
+    assert_eq!(back, s, "sent back to the strongroom and let in there");
+    h.tick(300);
+    assert_eq!(h.arena_of(p), s, "settled");
+    let said = h.chats(p);
+    assert_eq!(count(&said, "You can't enter cellar yet."), 1, "{said:?}");
+    assert!(!has(&said, "You can't enter strongroom yet."), "{said:?}");
+}
+
+#[test]
+fn entry_flag_refuses_a_player_who_asks_again_before_the_move_back_lands() {
+    let mut h = H::new();
+    let (p, a) = h.mint("vault-insistent");
+    let go = |h: &mut H, name: &str| {
+        let mut buf = Vec::new();
+        GoArena {
+            ship: 0,
+            x_res: 1024,
+            y_res: 768,
+            arena_type: -3,
+            arena: FixedStr::new(name.as_bytes()),
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        h.send(p, &buf);
+    };
+    go(&mut h, "strongroom");
+    // to the tick they are in it, refused, and on their way back
+    let mut n = 0;
+    while !h
+        .chats(p)
+        .iter()
+        .any(|l| l == "You can't enter strongroom yet.")
+    {
+        h.tick(1);
+        n += 1;
+        assert!(n < 50, "refused");
+    }
+    // they ask for it again before reaching the mint
+    go(&mut h, "strongroom");
+    h.tick(40);
+    assert_eq!(h.arena_of(p), a, "refused again, back in the mint");
+    assert!(
+        has(&h.chats(p), "You can't enter strongroom yet."),
+        "told again"
+    );
+    // and the strongroom wasn't remembered as let in: a refusal elsewhere
+    // doesn't send them there
+    let back = h.go_refused(p, "cellar");
+    assert_eq!(back, a);
 }
