@@ -11,6 +11,38 @@
 //! the map, only their owner changes), [`CARRY_ALL`] lets a player carry any
 //! number, and `n >= 2` lets a player carry `n - 1`. The mode is also forced
 //! into the arena's `Flag:CarryFlags` client setting.
+//!
+//! # Flags another module places
+//!
+//! [`spawn_flag`] lets another module (a quest's `spawn_flag` action) put a
+//! flag on the map of an arena that has no flag game. Flagcore then runs
+//! that flag itself, with no win and no game to end:
+//!
+//! - touching it takes it at once ([`FlagGain`], [`GainHow::Pickup`]);
+//! - a kill passes every flag the victim carried to the killer, as in
+//!   [`CARRY_ALL`] ([`FlagLost`] then [`FlagGain`], [`GainHow::Kill`]);
+//! - a drop, a ship or frequency change, or leaving the arena puts each flag
+//!   the player carried, neutral, on the nearest empty tile to where they
+//!   were that has no other flag and no no-flag-drops region ([`FlagLost`]
+//!   then [`FlagOnMap`]). A drop in a safe zone lands there too, as there is
+//!   no game to send it elsewhere. With no such tile within
+//!   64 tiles, the flag lands under the carrier and a warning is logged;
+//! - [`flag_reset`] takes every flag off its carrier ([`FlagLost`]) and off
+//!   the map, with no victory packet, no [`FlagReset`] and no end of the
+//!   stats game.
+//!
+//! An arena with a flag game attached owns every flag in it, so
+//! [`spawn_flag`] refuses there and changes nothing, also before the game
+//! has started and when its start failed. A game put in charge later with
+//! [`replace_game`] first takes these flags back as [`flag_reset`] does.
+//!
+//! With no flag game there is no carry mode, so flagcore forces nothing into
+//! the client settings: the clients use the arena's own `Flag:CarryFlags`
+//! and `Flag:FlagDropDelay`. `Flag:CarryFlags` should let flags be carried
+//! (1, or `n >= 2`) so the clients treat such a flag as one to pick up and
+//! carry; flagcore itself applies no carry limit to these flags. The
+//! clients time `Flag:FlagDropDelay` (0 = never) and send the drop when it
+//! runs out; flagcore places the flag then.
 
 use std::sync::Arc;
 
@@ -585,17 +617,141 @@ pub fn set_flag(zone: &mut Zone, a: ArenaId, fid: usize, mut nfi: FlagInfo) {
     }
 }
 
-/// Places flag `fid` on the map at `(x, y)` for `freq`, owned by another
-/// module (a quest's `spawn_flag`), in an arena that may have no flag game.
-/// The flag is taken and dropped by flagcore itself; the arena's own flag
-/// game, if it has one, is left in charge.
-pub fn spawn_flag(zone: &mut Zone, a: ArenaId, fid: usize, x: i16, y: i16, freq: i16) {
-    if data_ref(zone, a).is_none_or(|d| d.game.is_none())
-        && let Some(d) = data(zone, a)
-    {
-        d.standalone = true;
+/// Places flag `fid` on the map at tile `(x, y)` for `freq` (-1 neutral),
+/// owned by another module (a quest's `spawn_flag`), in an arena with no
+/// flag game. Returns whether it was placed.
+///
+/// It refuses, changing nothing, when the arena has a flag game attached
+/// (that game owns every flag there), when `fid` is not below [`MAX_FLAGS`],
+/// or when `(x, y)` is off the map. Placing a flag that is already out moves
+/// it, taking it from its carrier if one holds it.
+///
+/// See the module documentation for how such a flag is taken, dropped and
+/// reset, and how `Flag:CarryFlags` and `Flag:FlagDropDelay` apply.
+pub fn spawn_flag(zone: &mut Zone, a: ArenaId, fid: usize, x: i16, y: i16, freq: i16) -> bool {
+    if fid >= MAX_FLAGS || !(0..1024).contains(&x) || !(0..1024).contains(&y) {
+        return false;
     }
+    // a game in charge, or one the arena attaches that is not (yet) running
+    if zone.arenas.get(a).is_none()
+        || data_ref(zone, a).is_some_and(|d| d.game.is_some())
+        || zone.iface_in::<dyn FlagGame>(a).is_some()
+    {
+        return false;
+    }
+    let Some(d) = data(zone, a) else {
+        return false;
+    };
+    d.standalone = true;
     set_flag(zone, a, fid, FlagInfo::on_map(x, y, freq));
+    true
+}
+
+/// Whether `a`'s flags were placed by another module, with no flag game.
+fn standalone(zone: &Zone, a: ArenaId) -> bool {
+    data_ref(zone, a).is_some_and(|d| d.standalone && d.game.is_none())
+}
+
+/// Furthest a dropped standalone flag is moved, in tiles, to find a free one.
+const DROP_SEARCH: i32 = 64;
+
+/// The tile nearest `(x, y)` where flag `fid` may land: empty on the map,
+/// outside any no-flag-drops region, and with no other flag on it.
+fn drop_tile(zone: &Zone, a: ArenaId, fid: usize, x: i32, y: i32) -> (i32, i32) {
+    let map = super::mapdata::arena_map(zone, a);
+    let free = |tx: i32, ty: i32| {
+        let no_flags = map.is_some_and(|m| {
+            m.regions_at(tx, ty)
+                .any(|i| m.regions.get(i).is_some_and(|r| r.no_flag_drops))
+        });
+        let taken = data_ref(zone, a).is_some_and(|d| {
+            d.flags.iter().enumerate().any(|(j, f)| {
+                j != fid
+                    && f.state == FlagState::OnMap
+                    && i32::from(f.x) == tx
+                    && i32::from(f.y) == ty
+            })
+        });
+        !no_flags && !taken
+    };
+    let tile = |tx: i32, ty: i32| {
+        let (tx, ty) = (tx.clamp(0, 1023), ty.clamp(0, 1023));
+        let (tx, ty) = map.map_or((tx, ty), |m| m.find_empty_tile_near(tx, ty));
+        (tx.rem_euclid(1024), ty.rem_euclid(1024))
+    };
+    // square rings outward: the whole top and bottom rows, the two ends of
+    // the rows between
+    for r in 0..=DROP_SEARCH {
+        for dy in -r..=r {
+            let step = if dy.abs() == r { 1 } else { (2 * r).max(1) };
+            for dx in (-r..=r).step_by(step as usize) {
+                let (tx, ty) = tile(x + dx, y + dy);
+                if free(tx, ty) {
+                    return (tx, ty);
+                }
+            }
+        }
+    }
+    tracing::warn!(target: "flagcore", arena = a.0, fid, x, y, "no free tile to drop a flag on");
+    tile(x, y)
+}
+
+/// Puts standalone flag `fid`, which `carrier` just lost, on the nearest
+/// free tile to where they are, neutral.
+fn standalone_drop(zone: &mut Zone, a: ArenaId, fid: usize, carrier: PlayerId) {
+    let (px, py) = zone.players.get(carrier).map_or((512, 512), |p| {
+        (i32::from(p.pos.x) >> 4, i32::from(p.pos.y) >> 4)
+    });
+    let (x, y) = drop_tile(zone, a, fid, px, py);
+    set_flag(zone, a, fid, FlagInfo::on_map(x as i16, y as i16, -1));
+}
+
+/// [`flag_reset`] for an arena whose flags another module placed: every flag
+/// leaves its carrier (firing [`FlagLost`]) and the map. No game ended, so
+/// there is no victory packet, no [`FlagReset`] and no end of the stats game.
+fn standalone_reset(zone: &mut Zone, a: ArenaId) {
+    let Some(d) = data(zone, a) else { return };
+    let mut carried = Vec::new();
+    let mut on_map = Vec::new();
+    for (i, f) in d.flags.iter_mut().enumerate() {
+        match f.state {
+            FlagState::Carried => carried.extend(f.carrier.map(|c| (i, c))),
+            FlagState::OnMap => on_map.push(i),
+            FlagState::None => {}
+        }
+        *f = FlagInfo::default();
+    }
+    let mut carriers: Vec<PlayerId> = carried.iter().map(|&(_, c)| c).collect();
+    carriers.sort_by_key(|c| c.0);
+    carriers.dedup();
+    for c in carriers {
+        send_arena(zone, a, &FlagDrop { pid: c.0 as i16 });
+        if let Some(p) = zone.players.get_mut(c) {
+            p.flags_carried = 0;
+        }
+    }
+    for fid in on_map {
+        // fake a removal by moving it off the playable area
+        send_arena(
+            zone,
+            a,
+            &FlagLocation {
+                flag_id: fid as u16,
+                x: 0xFFFF,
+                y: 0xFFFF,
+                freq: 0xFFFF,
+            },
+        );
+    }
+    for (fid, player) in carried {
+        zone.fire(&FlagLost {
+            arena: a,
+            player,
+            fid,
+            reason: Cleanup::Other,
+        });
+    }
+    tracing::info!(target: "flagcore", arena = a.0, "standalone flags reset");
 }
 
 /// Drops every flag `player` carries and lets the game place them.
@@ -625,19 +781,21 @@ fn cleanup(zone: &mut Zone, a: ArenaId, player: PlayerId, reason: Cleanup) {
         if let Some(g) = &game {
             g.cleanup(zone, a, fid, reason, player, freq);
         } else {
-            // a flag owned by another module (a quest's `spawn_flag`): put
-            // it back on the map where the carrier stood
-            let (x, y) = zone.players.get(player).map_or((0, 0), |p| {
-                (i32::from(p.pos.x) >> 4, i32::from(p.pos.y) >> 4)
-            });
-            set_flag(zone, a, fid, FlagInfo::on_map(x as i16, y as i16, -1));
+            // a flag another module placed: back on the map near the carrier
+            standalone_drop(zone, a, fid, player);
         }
     }
 }
 
 /// ASSS `FlagReset`: ends the game (`freq` won `points`, or -1 for none).
+/// In an arena whose flags another module placed with [`spawn_flag`], it
+/// only takes every flag back: see the module documentation.
 pub fn flag_reset(zone: &mut Zone, a: ArenaId, freq: i16, points: i32) {
     if !active(zone, a) {
+        return;
+    }
+    if standalone(zone, a) {
+        standalone_reset(zone, a);
         return;
     }
     let mode = carry_mode(zone, a);
@@ -705,7 +863,7 @@ fn on_kill(zone: &mut Zone, k: &KillAnnounced) {
         Some(m) => m,
         // flags owned by another module (a quest's `spawn_flag`) are carried
         // like any others
-        None if data_ref(zone, a).is_some_and(|d| d.standalone) => CARRY_ALL,
+        None if standalone(zone, a) => CARRY_ALL,
         None => return,
     };
     if mode == CARRY_NONE {
