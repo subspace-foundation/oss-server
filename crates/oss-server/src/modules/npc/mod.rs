@@ -69,7 +69,7 @@ use crate::time::Ticks;
 use crate::zone::Zone;
 
 use super::arenaman::{ArenaAction, ArenaActionKind};
-use super::balls::{BallFire, BallPickup, Goal};
+use super::balls::{BallFire, BallLost, BallPickup, Goal};
 use super::core::{Action, PlayerAction};
 use super::fake::Fake;
 use super::flagcore::{FlagGain, FlagLost, FlagOnMap};
@@ -735,6 +735,7 @@ impl Module for NpcModule {
         zone.on::<Kill>(me, Scope::Global, on_kill);
         zone.on::<ShipFreqChange>(me, Scope::Global, on_ship_change);
         zone.on::<BallPickup>(me, Scope::Global, quest::on_ball_pickup);
+        zone.on::<BallLost>(me, Scope::Global, quest::on_ball_lost);
         zone.on::<BallFire>(me, Scope::Global, quest::on_ball_fire);
         zone.on::<Goal>(me, Scope::Global, quest::on_goal);
         zone.on::<FlagGain>(me, Scope::Global, quest::on_flag_gain);
