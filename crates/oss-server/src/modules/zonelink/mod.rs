@@ -44,6 +44,7 @@ pub mod live;
 pub mod ops;
 pub mod proto;
 pub mod rights;
+pub mod scripts;
 pub mod serve;
 pub mod store;
 pub mod writes;
