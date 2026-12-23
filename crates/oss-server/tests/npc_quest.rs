@@ -1401,7 +1401,8 @@ fn modules() -> Vec<&'static str> {
         "grants",
         "skins",
         "titles",
-        // the shipped modules.conf loads it: clients' damage reports
+        // opt-in (the shipped modules.conf leaves it out), and what carries
+        // the clients' damage reports that `hit_taken` needs
         "watchdamage",
     ]);
     m
@@ -1426,6 +1427,8 @@ enum Got {
     Private(String),
     Quest(Option<Quest>),
     Banner(Vec<u8>),
+    /// S2C `0x37`: report damage (true) or stop.
+    ReportDamage(bool),
 }
 
 impl H {
@@ -1493,10 +1496,21 @@ impl H {
 
     /// Logs in as `name`, with the HUD pack when `window`.
     fn login(&mut self, name: &str, window: bool) -> PlayerId {
-        let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
+        self.login_as(name, window, ClientKind::Vie)
+    }
+
+    /// Logs in as `name` on a client of `kind`, with the HUD pack when
+    /// `window`.
+    fn login_as(&mut self, name: &str, window: bool, kind: ClientKind) -> PlayerId {
+        let p = core_mod::new_connection(&mut self.zone, kind, None).expect("slot");
+        let continuum = kind == ClientKind::Continuum;
         let mut buf = Vec::new();
         Login {
-            kind: c2s::kind::LOGIN,
+            kind: if continuum {
+                c2s::kind::CONT_LOGIN
+            } else {
+                c2s::kind::LOGIN
+            },
             flags: 0,
             name: FixedStr::new(name.as_bytes()),
             password: FixedStr::new(b"x"),
@@ -1504,7 +1518,7 @@ impl H {
             connect_type: 4,
             timezone_bias: 0,
             unknown1: 0,
-            client_version: 134,
+            client_version: if continuum { 40 } else { 134 },
             field444: 444,
             bound_ip: 0,
             permission_id: 1,
@@ -1513,7 +1527,7 @@ impl H {
             redirect_id: 0,
             using_proxy: 0,
             unused: 0,
-            cont_id: None,
+            cont_id: continuum.then_some([0u8; 64]),
         }
         .encode(&mut buf);
         self.send(p, &buf);
@@ -1787,6 +1801,7 @@ impl H {
                         Got::Chat(text)
                     })
                 }
+                Some(&s2c::kind::TOGGLE_DAMAGE) => Some(Got::ReportDamage(d.get(1) == Some(&1))),
                 Some(&ext::TYPE) => match Frame::decode(&d, Via::DATAGRAM).ok()?.message {
                     ExtMessage::Data(b) => match hud::decode(&b) {
                         Ok(Message::Quest(q)) => Some(Got::Quest(q)),
@@ -5577,6 +5592,16 @@ impl H {
         all.get(&id).copied().unwrap_or(0)
     }
 
+    /// The chat lines among `got`.
+    fn lines(got: &[Got]) -> Vec<String> {
+        got.iter()
+            .filter_map(|g| match g {
+                Got::Chat(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// What the marshal says of the cargo to `p`.
     fn cargo_talk(&mut self, p: PlayerId) -> Vec<String> {
         self.at(p, AT_MARSHAL);
@@ -5638,8 +5663,18 @@ fn the_escort_meets_the_tug_sees_it_berthed_and_holds_the_dock() {
     assert_eq!(h.quest_state(p, "convoy").as_deref(), Some("active"));
     assert_eq!(h.npcs(p, "tug").len(), 1, "the tug is spawned");
     // not near it yet: the stage waits
-    h.at(p, OPEN);
+    h.tick(15);
+    h.got(p);
+    h.at(p, AT_MARSHAL);
     h.tick(100);
+    let shown = h.trackers(p);
+    assert!(
+        shown
+            .iter()
+            .flatten()
+            .all(|q| q.stage == b"Meet the tug at the slipway.".to_vec()),
+        "still meeting the tug: {shown:?}"
+    );
     assert_eq!(h.quest_state(p, "convoy").as_deref(), Some("active"));
     h.fly_convoy(p);
     assert_eq!(h.quest_state(p, "convoy").as_deref(), Some("done"));
@@ -5683,18 +5718,22 @@ fn the_gate_race_counts_the_gates_in_order_and_its_hidden_goal_shows_once_found(
     let mut h = H::new();
     let p = h.prove("gate-runner", false);
     h.ask_marshal(p, 1);
-    h.got(p);
+    // every line from the start on
+    let mut said = h.chats(p);
     // all three, backwards: only gate1 counts, as the first
     for at in [GATE3, OPEN, GATE2, OPEN, GATE1, OPEN] {
         h.at(p, at);
     }
-    assert!(!has(&h.chats(p), "Gauntlet: complete."), "out of order");
+    let backwards = h.chats(p);
+    assert!(!has(&backwards, "Gauntlet: complete."), "out of order");
+    said.extend(backwards);
     // then gate2 and gate3, in order
     for at in [GATE2, OPEN, GATE3] {
         h.at(p, at);
     }
     h.tick(5);
-    let said = h.chats(p);
+    said.extend(h.chats(p));
+    assert!(has(&said, "Gauntlet: started."), "{said:?}");
     assert!(has(&said, "Gauntlet: Gates flown: done."), "{said:?}");
     assert!(has(&said, "Gauntlet: complete."), "{said:?}");
     // the hidden goal was never mentioned
@@ -5731,15 +5770,24 @@ fn the_hud_lists_the_race_s_hidden_goal_without_its_text_until_it_is_found() {
 #[test]
 fn the_no_hit_run_is_done_untouched_and_failed_by_a_damage_report() {
     let mut h = H::new();
-    let p = h.prove("clean-flyer", true);
+    // a Continuum client: the one kind watchdamage asks for reports
+    let p = h.login_as("clean-flyer", false, ClientKind::Continuum);
+    h.go(p, "proving");
+    h.got(p);
     h.ask_marshal(p, 3);
     assert_eq!(h.quest_state(p, "clean").as_deref(), Some("active"));
+    assert!(
+        h.got(p).contains(&Got::ReportDamage(true)),
+        "asked to report"
+    );
     h.tick(520);
     assert_eq!(h.quest_state(p, "clean").as_deref(), Some("done"));
+    assert!(h.got(p).contains(&Got::ReportDamage(false)), "and to stop");
     assert_eq!(h.xp(p), 10);
     // again, and this time the client reports a hit
     let q = h.prove("clean-shooter", false);
     h.ask_marshal(p, 3);
+    assert!(h.got(p).contains(&Got::ReportDamage(true)));
     h.tick(100);
     h.report_hit(p, q);
     assert_eq!(h.quest_state(p, "clean").as_deref(), Some("failed"));
@@ -5829,18 +5877,25 @@ fn a_classic_client_completes_the_race_through_private_messages_alone() {
             .any(|l| l.contains("The proving ground is open.")),
         "{privates:?}"
     );
+    // everything they are sent from the start on
     h.talk(p, "Marshal", "1");
     h.talk(p, "Marshal", "bye");
-    let said = h.chats(p);
-    assert!(has(&said, "Gauntlet: started."), "{said:?}");
+    let mut got = h.got(p);
     h.fly_gauntlet(p);
-    let said = h.chats(p);
+    got.extend(h.got(p));
+    let said = H::lines(&got);
+    assert!(has(&said, "Gauntlet: started."), "{said:?}");
     assert!(has(&said, "Gauntlet: Gates flown: done."), "{said:?}");
     assert!(has(&said, "Gauntlet: complete."), "{said:?}");
     assert_eq!(h.xp(p), 15);
+    assert!(got.iter().all(|g| !matches!(g, Got::Quest(_))), "no HUD");
+    // a HUD client flying the same is sent the tracker
+    let w = h.prove("hud-racer", true);
+    h.ask_marshal(w, 1);
+    h.fly_gauntlet(w);
     assert!(
-        h.got(p).iter().all(|g| !matches!(g, Got::Quest(_))),
-        "no HUD"
+        h.got(w).iter().any(|g| matches!(g, Got::Quest(_))),
+        "the HUD's tracker"
     );
 }
 
@@ -5852,11 +5907,14 @@ fn a_classic_client_completes_the_escort_through_private_messages_alone() {
     h.talk(p, "Marshal", "hi");
     h.talk(p, "Marshal", "2");
     h.talk(p, "Marshal", "bye");
-    let said = h.chats(p);
-    assert!(has(&said, "Convoy: started."), "{said:?}");
+    // everything they are sent from the start on
+    let mut got = h.got(p);
     h.fly_convoy(p);
-    let said = h.chats(p);
+    got.extend(h.got(p));
+    assert!(got.iter().all(|g| !matches!(g, Got::Quest(_))), "no HUD");
+    let said = H::lines(&got);
     for line in [
+        "Convoy: started.",
         "Convoy: Reach the tug: done.",
         "Convoy: Tug berthed: done.",
         "Convoy: Dock held: done.",
@@ -5865,4 +5923,45 @@ fn a_classic_client_completes_the_escort_through_private_messages_alone() {
         assert!(has(&said, line), "{line}: {said:?}");
     }
     assert_eq!(h.xp(p), 20);
+}
+
+#[test]
+fn without_watchdamage_a_no_hit_quest_is_warned_of_and_staff_are_told() {
+    let staff = "[proving]\nproving-owner = arenaowner\n";
+    let line = "Quest warning: Clean Run can't be failed by a hit here: the watchdamage module isn't loaded.";
+    let open = |watchdamage: bool| {
+        let dir = zone("");
+        let at = dir.0.join("conf/staff.conf");
+        std::fs::write(at, staff).expect("written");
+        let mut m = modules();
+        if !watchdamage {
+            m.retain(|&x| x != "watchdamage");
+        }
+        H::open_with(dir, WALL, m)
+    };
+    let enter = |h: &mut H, name: &str| {
+        let p = h.login(name, false);
+        // logged in with their password, as staff are
+        h.zone.players.get_mut(p).expect("there").authenticated = true;
+        h.go(p, "proving");
+        p
+    };
+    let mut h = open(false);
+    let sink = Arc::new(Mutex::new(Vec::new()));
+    let sub = tracing_subscriber::registry().with(NpcWarn(Arc::clone(&sink)));
+    let owner = tracing::subscriber::with_default(sub, || enter(&mut h, "proving-owner"));
+    let warnings = sink.lock().map(|g| g.clone()).unwrap_or_default();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("the watchdamage module isn't loaded")),
+        "warned at load: {warnings:?}"
+    );
+    assert!(has(&h.chats(owner), line), "the owner is told");
+    let visitor = enter(&mut h, "proving-visitor");
+    assert!(!has(&h.chats(visitor), line), "others are not");
+    // with it loaded, nobody is told
+    let mut h = open(true);
+    let owner = enter(&mut h, "proving-owner");
+    assert!(!has(&h.chats(owner), line));
 }

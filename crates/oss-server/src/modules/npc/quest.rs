@@ -98,7 +98,11 @@
 //!   `hit_taken` comes from the client's own damage reports, over
 //!   `watchdamage`, while it is wanted (`watch`): a client that doesn't
 //!   report can pass a no-hit goal, and the server-side cross-check is
-//!   #432.
+//!   #432. `watchdamage` is opt-in (the shipped `modules.conf` leaves it
+//!   out), and without it no hit reaches a quest: where a pack's quests
+//!   read hits (a `hit_taken` trigger, or a condition on `hits_taken`) and
+//!   it isn't loaded, the engine's build warns, and the arena's staff
+//!   (as the `[Rpg] EntryFlag` judges them) are told on entering.
 //! - **Several NPCs of one id.** The engine keeps one health and one
 //!   position per pack NPC id (npc 0.12.0), and the host reports each NPC
 //!   of the id as the id: an `npc_hp` threshold on the id compares the
@@ -548,6 +552,9 @@ pub struct ArenaQuests {
     /// The place each dropped flag was put, by the carrier's pid, used as
     /// their position for the `flag_drop` trigger's `at`.
     drop_at: BTreeMap<i64, (i64, i64)>,
+    /// The quests that read hits while the watchdamage module isn't loaded,
+    /// by name: the arena's staff are told on entering.
+    unwatched: Vec<String>,
 }
 
 /// An arena's quest host as tests and staff see it.
@@ -1188,6 +1195,9 @@ struct Read {
     near_ids: BTreeSet<String>,
     /// Whether one of them can start with no trigger from the host.
     self_starts: bool,
+    /// The names of those a hit can fail or end: a `hit_taken` trigger, or
+    /// a condition on `hits_taken`.
+    no_hit: Vec<String>,
 }
 
 /// Whether `v` holds an action `do = "<what>"`, at any depth.
@@ -1198,6 +1208,24 @@ fn has_action(v: &toml::Value, what: &str) -> bool {
                 || t.values().any(|x| has_action(x, what))
         }
         toml::Value::Array(a) => a.iter().any(|x| has_action(x, what)),
+        _ => false,
+    }
+}
+
+/// Whether `v` has a `hit_taken` trigger or a condition reading
+/// `hits_taken`, at any depth: what only the client's damage reports feed.
+fn reads_hits(v: &toml::Value) -> bool {
+    match v {
+        toml::Value::Table(t) => {
+            t.get("on").and_then(toml::Value::as_str) == Some("hit_taken")
+                || ["if", "requires"].iter().any(|k| {
+                    t.get(*k)
+                        .and_then(toml::Value::as_str)
+                        .is_some_and(|c| c.contains("hits_taken"))
+                })
+                || t.values().any(reads_hits)
+        }
+        toml::Value::Array(a) => a.iter().any(reads_hits),
         _ => false,
     }
 }
@@ -1234,6 +1262,12 @@ fn read_quests(files: &BTreeMap<String, String>) -> Read {
             out.self_starts = true;
         }
         raises_signal |= has_action(&toml::Value::Table(t.clone()), "signal");
+        if reads_hits(&toml::Value::Table(t.clone())) {
+            out.no_hit.push(match text(&t, "name") {
+                n if n.is_empty() => id.clone(),
+                n => n,
+            });
+        }
         let mut stages = Vec::new();
         let mut all: Vec<&toml::Table> = start.into_iter().collect();
         for st in tables(t.get("stage")) {
@@ -1505,6 +1539,19 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
         tracing::debug!(target: "npc", arena = arena_name, "quest pack: {}", w.message);
     }
     let read = read_quests(&inp.pack.files);
+    // hits reach the engine only over watchdamage, which a zone loads by
+    // choice: without it a no-hit quest can't fail, so say so
+    let unwatched = if read.no_hit.is_empty() || zone.modules.is_loaded("watchdamage") {
+        Vec::new()
+    } else {
+        tracing::warn!(
+            target: "npc",
+            arena = arena_name,
+            quests = read.no_hit.join(", "),
+            "quests read hits, but the watchdamage module isn't loaded: a hit never reaches them"
+        );
+        read.no_hit.clone()
+    };
     let wants = Wants {
         all: false,
         idle: read.idle,
@@ -1541,6 +1588,7 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
         flag_warned: false,
         drops: BTreeMap::new(),
         drop_at: BTreeMap::new(),
+        unwatched,
         pack,
     };
     zone.res.get_or_default::<Feeds>().0.insert(arena, wants);
@@ -1741,6 +1789,16 @@ pub fn sent_ledger(zone: &Zone, arena: ArenaId, p: PlayerId) -> Option<J> {
     .flatten()
 }
 
+/// What the arena's staff are told on entering while `quests` read hits
+/// that never come.
+fn unwatched_line(quests: &[String]) -> String {
+    let list = quests.join(", ");
+    let line = format!(
+        "Quest warning: {list} can't be failed by a hit here: the watchdamage module isn't loaded."
+    );
+    String::from_utf8_lossy(&cut(&line, 200)).into_owned()
+}
+
 /// Adds `p` to `q`'s engine, with what is stored of them; their
 /// `enter_arena` goes at the next step.
 fn join(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, p: PlayerId) {
@@ -1758,6 +1816,12 @@ fn join(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, p: PlayerId) {
     {
         return;
     }
+    if !q.unwatched.is_empty() && super::rpg::is_arena_staff(zone, p) {
+        chat::message(zone, p, &unwatched_line(&q.unwatched));
+    }
+    let Some(pl) = zone.players.get(p) else {
+        return;
+    };
     let (name, ship, freq) = (pl.name.clone(), pl.ship, pl.freq);
     let key = store::player_key(&name);
     let pack = q.pack.clone();
