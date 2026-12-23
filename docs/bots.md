@@ -2,7 +2,7 @@
 
 The `bots` module lets staff add headless bots to an arena from the Bots pack's window: to fill a team that is short of players, to practise against, or to keep a quiet arena moving. It speaks the `bots` DATA messages of the subspace-extensions spec, version 0.4.0. Every bot is its own `oss-bot` process, a headless client from oss-client, logged in to this zone.
 
-It is not loaded by default. Add `bots` to `conf/modules.conf`, after the auth module (the module wraps it), and after `extension`.
+It is not loaded by default. Add `bots` to `conf/modules.conf`, after `extension`. It may sit before or after the auth module: `auth_file`, `billing_ssc` and the core's default each ask `bots` about a bot's name before their own checks.
 
 ## The pack
 

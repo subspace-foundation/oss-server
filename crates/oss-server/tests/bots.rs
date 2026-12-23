@@ -45,6 +45,15 @@ static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
 /// A zone whose default group has `managebots` when `staff` is true.
 fn temp_zone(staff: bool, bots_conf: &str) -> TempDir {
+    temp_zone_with(
+        staff,
+        bots_conf,
+        "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n[Users]\nkept-name = any\n",
+    )
+}
+
+/// [`temp_zone`] with `passwd` as its `passwd.conf`.
+fn temp_zone_with(staff: bool, bots_conf: &str, passwd: &str) -> TempDir {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -62,10 +71,7 @@ fn temp_zone(staff: bool, bots_conf: &str) -> TempDir {
     };
     let files: [(&str, &[u8]); 6] = [
         ("conf/global.conf", global.as_bytes()),
-        (
-            "conf/passwd.conf",
-            b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n[Users]\nkept-name = any\n",
-        ),
+        ("conf/passwd.conf", passwd.as_bytes()),
         ("conf/groupdef.conf", groupdef.as_bytes()),
         ("conf/staff.conf", b""),
         ("arenas/(default)/arena.conf", b"[Misc]\nA = 1\n"),
@@ -138,6 +144,18 @@ impl H {
         let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
         modules.extend(extra);
         modules.extend(["extension", "bots"]);
+        Self::modules(dir, modules)
+    }
+
+    /// A zone with `extension` and `bots` loaded before the default modules,
+    /// so before `auth_file`.
+    fn bots_first(dir: &TempDir) -> Self {
+        let mut modules = vec!["extension", "bots"];
+        modules.extend(DEFAULT_MODULES);
+        Self::modules(dir, modules)
+    }
+
+    fn modules(dir: &TempDir, modules: Vec<&str>) -> Self {
         let mut zone = ServerBuilder::new(&dir.0)
             .modules(modules)
             .build_zone()
@@ -391,6 +409,45 @@ fn a_player_without_the_right_may_list_but_not_change_bots() {
         ]
     );
     assert_eq!(h.started.len(), 0, "nothing was started");
+}
+
+/// With nothing configured in `passwd.conf`, the zone makes a zone password
+/// wherever `bots` sits in the module list: a guessed login is refused. A
+/// bot still logs in once on its pass, and nobody else under its name.
+fn bot_logins_with_a_zone_password(bots_first: bool) {
+    // staff-pilot is listed with no password, so the zone password is still
+    // made (a listed name doesn't close the door to unlisted ones)
+    let dir = temp_zone_with(true, "", "[Users]\nstaff-pilot = any\n");
+    let mut h = if bots_first {
+        H::bots_first(&dir)
+    } else {
+        H::new(&dir)
+    };
+    assert_eq!(h.login("someone", "a-guess"), None, "a guess is refused");
+
+    let staff = h.join("staff-pilot", true);
+    h.add(staff, 3, Behaviour::Roam, 7, "Sparrow");
+    let (l, _) = h.started.get(0);
+    assert_eq!(
+        h.login("Sparrow", "a-guess"),
+        None,
+        "a guess at a bot's name"
+    );
+    let bot = h.bot_arrives(0);
+    assert!(bots::is_bot(&h.zone, bot));
+    let pl = h.zone.players.get(bot).expect("bot");
+    assert!(!pl.authenticated, "a bot is never an authenticated login");
+    assert_eq!(h.login("Sparrow", &l.password), None, "the pass works once");
+}
+
+#[test]
+fn the_zone_password_holds_with_bots_before_auth_file() {
+    bot_logins_with_a_zone_password(true);
+}
+
+#[test]
+fn the_zone_password_holds_with_bots_after_auth_file() {
+    bot_logins_with_a_zone_password(false);
 }
 
 #[test]

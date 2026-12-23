@@ -764,7 +764,9 @@ pub struct DefaultAuth;
 
 impl Auth for DefaultAuth {
     fn authenticate(&self, zone: &mut Zone, player: PlayerId, login: &LoginRequest) {
-        auth_done(zone, player, AuthData::ok(&login.name));
+        let ad = super::bots::check_login(zone, player, login)
+            .unwrap_or_else(|| AuthData::ok(&login.name));
+        auth_done(zone, player, ad);
     }
 }
 
