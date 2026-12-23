@@ -1,0 +1,39 @@
+# 2 of 6 - Oil for the Lamp. Builds on 1 (the lamp is dry): the arena's ball
+# is the oil drum, spawned in the storehouse pen. Pick it up, carry it to the
+# lamp house found in 1, and fire it into the lamp: the lamp is goal tiles,
+# so the drum going in is a goal (`ball_goal`). The ball then goes back to
+# the storehouse.
+format = 1
+id = "oil_for_the_lamp"
+name = "Oil for the Lamp"
+requires = "quest:the_dark_lamp = done"
+start = { on = "signal", name = "oil_for_the_lamp" }
+
+[[stage]]
+id = "pick"
+text = "Fly over the oil drum, the ball in the storehouse pen (I9), to pick it up."
+goals = [
+  { id = "aboard", on = "ball_carry", text = "Oil drum aboard" },
+]
+next = "carry"
+
+[[stage]]
+id = "carry"
+text = "Carry the drum into the lamp house (L10) and fire it (Ctrl) into the lamp, the square inside. It fires itself after 12 s: if it gets away, fly over it again."
+goals = [
+  { id = "delivered", on = "ball_goal", text = "Oil in the lamp" },
+]
+next = "report"
+
+[[stage]]
+id = "report"
+text = "The lamp has oil. Fly back to the Keeper on the jetty (H11) and hail them: ?talk."
+goals = [
+  { id = "told", on = "talk", npc = "keeper", node = "s", text = "Keeper told" },
+]
+
+[rewards]
+on_complete = [
+  { do = "banner", text = "Hail the Keeper again for your next job" },
+  { do = "message", text = "Keeper: Oil in the lamp. Now the ships must find the channel. Hail me again." },
+]
