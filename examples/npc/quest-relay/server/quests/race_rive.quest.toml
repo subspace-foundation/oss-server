@@ -1,0 +1,75 @@
+# 5 of 6 - Race Rive. Builds on 1 and 4: places in order, against a rival
+# who moves. On the start line the quest spawns Rive, who waits 3 seconds and
+# then flies the race line through gates A, B and C to the finish. Pass the
+# gates in order, then cross the finish before he does. If he gets there
+# first, or the player goes down, he is taken away and the quest fails.
+format = 1
+id = "race_rive"
+name = "Race Rive"
+requires = "quest:clear_the_belt = done"
+start = { on = "signal", name = "race_rive" }
+
+[[stage]]
+id = "line"
+text = "Fly to the start line (J11), east of the depot. Its north and south edges are rocks: go in from its west or east end."
+goals = [
+  { id = "on_line", on = "enter", region = "pit", text = "On the start line" },
+]
+next = "gates"
+
+[[stage]]
+id = "gates"
+text = "Go! Through gate A (K11), gate B (L11) and gate C (L11), in that order."
+on_enter = [
+  { do = "spawn", npc = "rive", at = "pit", ref = "rival" },
+  { do = "banner", text = "Rive goes in 3 seconds!" },
+]
+rules = [
+  { on = "npc_arrive", npc = "@rival", at = "finish", do = [
+    { do = "despawn", npc = "@rival" },
+    { do = "fail", text = "Rive crossed the finish first. Hail Nyx to race again." },
+  ] },
+  { on = "death", do = [
+    { do = "despawn", npc = "@rival" },
+    { do = "fail", text = "You went down and Rive won. Hail Nyx to race again." },
+  ] },
+]
+goals = [
+  { id = "gates", on = "gate", gates = ["gate_a", "gate_b", "gate_c"], text = "Gates passed" },
+]
+next = "finish"
+
+[[stage]]
+id = "finish"
+text = "Now over the finish line (M11)!"
+rules = [
+  { on = "npc_arrive", npc = "@rival", at = "finish", do = [
+    { do = "despawn", npc = "@rival" },
+    { do = "fail", text = "Rive crossed the finish first. Hail Nyx to race again." },
+  ] },
+  { on = "death", do = [
+    { do = "despawn", npc = "@rival" },
+    { do = "fail", text = "You went down and Rive won. Hail Nyx to race again." },
+  ] },
+]
+goals = [
+  { id = "won", on = "enter", region = "finish", text = "Race won" },
+]
+next = "report"
+
+[[stage]]
+id = "report"
+text = "You beat Rive. Fly back to Nyx in the Cradle (H11) and hail them: ?talk."
+on_enter = [
+  { do = "despawn", npc = "@rival" },
+  { do = "message", text = "Rive: Fine. The run's yours, pilot." },
+]
+goals = [
+  { id = "told", on = "talk", npc = "nyx", node = "s", text = "Nyx told" },
+]
+
+[rewards]
+on_complete = [
+  { do = "banner", text = "Hail Nyx again for your next job" },
+  { do = "message", text = "Nyx: You beat Rive! One relay left, the far one. Hail me again." },
+]

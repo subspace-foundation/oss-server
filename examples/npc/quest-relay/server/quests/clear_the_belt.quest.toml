@@ -1,0 +1,46 @@
+# 4 of 6 - Clear the Belt. Builds on 1-3: the first fight. The quest spawns
+# its own three scrap drones in the debris field, so another player's fight
+# can't take them; they shoot back. Each goal is `npc_death` on a drone's
+# ref, so a drone sunk by anyone counts (`kill` credits the top damager). Going down fails it and takes the
+# drones away, and Nyx gives the job again.
+format = 1
+id = "clear_the_belt"
+name = "Clear the Belt"
+requires = "quest:relay_the_flag = done"
+start = { on = "signal", name = "clear_the_belt" }
+
+[[stage]]
+id = "hunt"
+text = "Sink the three scrap drones in the debris field (J9)."
+on_enter = [
+  { do = "spawn", npc = "scrap", at = "scrap_a", ref = "s1" },
+  { do = "spawn", npc = "scrap", at = "scrap_b", ref = "s2" },
+  { do = "spawn", npc = "scrap", at = "scrap_c", ref = "s3" },
+]
+rules = [
+  { on = "death", do = [
+    { do = "despawn", npc = "@s1" },
+    { do = "despawn", npc = "@s2" },
+    { do = "despawn", npc = "@s3" },
+    { do = "fail", text = "The drones got you. Hail Nyx to try again." },
+  ] },
+]
+goals = [
+  { id = "s1", on = "npc_death", npc = "@s1", text = "Drone sunk" },
+  { id = "s2", on = "npc_death", npc = "@s2", text = "Drone sunk" },
+  { id = "s3", on = "npc_death", npc = "@s3", text = "Drone sunk" },
+]
+next = "report"
+
+[[stage]]
+id = "report"
+text = "The lane is clear. Fly back to Nyx in the Cradle (H11) and hail them: ?talk."
+goals = [
+  { id = "told", on = "talk", npc = "nyx", node = "s", text = "Nyx told" },
+]
+
+[rewards]
+on_complete = [
+  { do = "banner", text = "Hail Nyx again for your next job" },
+  { do = "message", text = "Nyx: Lane's clear. Now Rive wants to race you for the run. Hail me again." },
+]
