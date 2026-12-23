@@ -747,6 +747,12 @@ pub trait ArenaWorld {
     ) {
         let _ = (arena, old, new);
     }
+    /// Since 0.27.0: `transfer_arena` disables every owner script of the
+    /// arena, keeping their data, so its new owner sees what they do
+    /// before any runs again.
+    fn disable_scripts(&mut self, arena: &str) {
+        let _ = arena;
+    }
 }
 
 // ---- answering ---------------------------------------------------------------
@@ -1366,6 +1372,7 @@ pub fn answer(
                 return fail("unknown_player", "This zone knows no player of that name.");
             }
             hand_over(book, now, &name, &to, &player);
+            world.disable_scripts(&name);
             record(book, &name)
         }
     };

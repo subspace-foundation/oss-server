@@ -380,7 +380,7 @@ Sources = https://subspacefoundation.com
 
 | Key | Meaning |
 |---|---|
-| `OwnerWrites` | Which kinds of write the zone takes, comma-separated: `settings`, `map`, `files`, `pack`, `bots`. Empty takes none. A kind not listed is refused for staff too, except `bots`: staff with `zonelink_arenas` manage bots from the site whatever it says ([the zone link](zone-link.md#bots)). |
+| `OwnerWrites` | Which kinds of write the zone takes, comma-separated: `settings`, `map`, `files`, `pack`, `bots`, `scripts` ([Owner scripts](#owner-scripts)). Empty takes none. A kind not listed is refused for staff too, except `bots`: staff with `zonelink_arenas` manage bots from the site whatever it says ([the zone link](zone-link.md#bots)). |
 | `OwnerSettings` | The settings owners may change, comma-separated, each `Section:Key int <min> <max>`, `Section:Key text <max>`, and since zone-link 0.14.0 `Section:Key bool` (`0` or `1`) or `Section:Key choice <a|b|c>` (2–32 options of `A–Z a–z 0–9 _ - .`, matched exactly) (for example `Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000, Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3`). Settings the link never sends (`[Modules]`, `General:Map`, `General:LevelFiles`, `General:ScoreGroup`, `General:NeedCap`, `Misc:LevelFiles`) and anything in `[Packs]` are ignored with a warning. |
 | `WritesPerMinute` | Writes begun for one arena in any 60 seconds, refused ones and staff ones included (0–65535). |
 | `FeaturesMax` | Most owner features one arena may have (0–64). |
@@ -462,7 +462,10 @@ In the arena's folder the zone keeps:
   owner's. Edits to
   it are lost at the next owner write; change `arena.conf` instead;
 - `owner/`: the owner's map and level files, and `owner/pending/` a new map
-  waiting for the arena to empty.
+  waiting for the arena to empty;
+- `scripts.json`: the arena's [owner scripts](#owner-scripts), their saved
+  data and their log. It is no part of the configuration, so a script op
+  reads nothing again.
 
 ### How a write is checked
 
@@ -573,6 +576,49 @@ signature is checked as for any install. Each arena holds at most
 Since zone-link 0.5.0, an owner's use of the old route (the feature ops of
 scope `features`) is refused with `owner_route_removed`. Staff use is
 unchanged.
+
+## Owner scripts
+
+Since zone-link 0.27.0 the owner of an active arena, and staff, may keep up
+to 8 Lua scripts in it from the site. They are off until the operator
+turns them on, in `conf/global.conf`:
+
+```ini
+[Arenas]
+OwnerWrites = settings, scripts
+OwnerScripts = on
+ScriptStoreMaxBytes = 65536
+```
+
+| Key | Meaning |
+|---|---|
+| `OwnerScripts` | `on` lets owners keep scripts, when `OwnerWrites` also names `scripts`; `off` (the default) doesn't. Case and spaces around it don't matter; any other value is `off`, with a warning. |
+| `ScriptStoreMaxBytes` | The most bytes of saved data one arena's scripts keep together (0–1048576). |
+
+The script ops are in scope `arenas`. `set_arena_script`,
+`remove_arena_script`, `set_arena_script_enabled` and
+`wipe_arena_script_data` are owner writes: checked and counted as the
+others ([How a write is checked](#how-a-write-is-checked)), each appending a
+`changed` event (the event never holds a script's source), and refused to
+co-moderators. `list_arena_scripts`, `get_arena_script` and
+`arena_script_log` only read, and anyone who may read the arena's content
+(co-moderators too) may use them in any state of its record.
+
+- A script's name is `game`, or 1–32 of `a–z 0–9 _ -` starting with a
+  letter, in any case. Its source is Lua text of at most 64 KiB; the zone
+  compiles it, without running it, before keeping it, and a source that
+  doesn't compile is refused with the line of its first error.
+- While owner scripts are off, no script is added, changed or enabled,
+  staff's included; an owner may still disable or remove scripts and wipe
+  the data.
+- `transfer_arena` disables every script of the arena, keeping its data, so
+  the new owner sees what they do before enabling them again.
+- `wipe_arena_script_data` takes the arena's name as `confirm`.
+
+This server keeps the scripts, their data and log in `scripts.json` ([Where
+it goes](#where-it-goes)) and answers the script ops, but does not run
+owner scripts yet: an enabled script is `stopped`, never `running`, and its
+log and data hold only what is there already.
 
 ## Known limits
 
