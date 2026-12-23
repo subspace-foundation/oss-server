@@ -1020,6 +1020,25 @@ fn a_bot_that_drops_out_is_told_to_the_arena() {
     assert!(h.started.asked(0), "how it ended is logged");
 }
 
+/// Unloading the module (`?rmmod bots`, the zone stopping) stops a program
+/// still in its grace period after its bot left, and logs how it ended:
+/// nothing would stop it once the module is gone.
+#[test]
+fn unloading_stops_a_program_in_its_grace_period() {
+    let dir = temp_zone(true, "");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.fly(staff, 0, 0);
+    h.add(staff, 1, Behaviour::Idle, 0, "Sparrow");
+    let sparrow = h.bot_arrives(0);
+    core_mod::kick(&mut h.zone, sparrow);
+    h.tick(20);
+    assert!(h.started.get(0).1.load(Ordering::SeqCst), "in its grace");
+    oss_server::module::unload(&mut h.zone, "bots").expect("unload");
+    assert!(!h.started.get(0).1.load(Ordering::SeqCst), "stopped");
+    assert!(h.started.asked(0), "how it ended is logged");
+}
+
 /// A program that logs out before it exits (oss-bot does on a socket
 /// error: it leaves the arena, disconnects, then exits) is not stopped at
 /// its leave: it ends on its own, and how it ended is logged.
