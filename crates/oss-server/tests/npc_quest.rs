@@ -581,6 +581,25 @@ id = "go"
 text = "Carry the crate."
 on_enter = [ { do = "spawn_ball", at = "moor", ref = "crate" } ]
 goals = [ { id = "carry", on = "ball_carry", ball = "@crate", text = "Crate carried" } ]
+rules = [ { on = "talk", npc = "warden", node = "t", do = [ { do = "fail" } ] } ]
+"#;
+
+/// Spawns one ball more than an arena holds.
+const CRATES: &str = r#"format = 1
+id = "crates"
+name = "Crate Pile"
+repeat = "always"
+start = { on = "signal", name = "crates" }
+[[stage]]
+id = "go"
+on_enter = [
+  { do = "spawn_ball", at = "moor" }, { do = "spawn_ball", at = "moor" },
+  { do = "spawn_ball", at = "moor" }, { do = "spawn_ball", at = "moor" },
+  { do = "spawn_ball", at = "moor" }, { do = "spawn_ball", at = "moor" },
+  { do = "spawn_ball", at = "moor" }, { do = "spawn_ball", at = "moor" },
+  { do = "spawn_ball", at = "moor" },
+]
+goals = [ { id = "never", on = "kill", npc = "skiff", count = 99 } ]
 "#;
 
 /// Spawns a flag at the mooring and is done when that flag is taken.
@@ -679,8 +698,9 @@ fn lvz() -> Vec<u8> {
 /// `lighthouse` runs `packs/lighthouse.npcs`, and `shoal` runs
 /// `packs/shoal.npcs`, and `yard` runs `packs/yard.npcs`, and `quay` runs
 /// the harbour pack with `quest.lvz` and a short brick time, `pitch` runs
-/// it with one ball of the zone's own, and `pier` with a warzone flag game
-/// of no flags. `npc` goes into the global `[Npc]` section.
+/// it with one ball of the zone's own, `court` with `points_goal`, `pier`
+/// with a warzone flag game of no flags, and `turf` with a turf game. `npc`
+/// goes into the global `[Npc]` section.
 fn zone(npc: &str) -> TempDir {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -713,6 +733,14 @@ fn zone(npc: &str) -> TempDir {
     );
     let pier = format!(
         "[General]\nMap = quest.lvl\n[Modules]\nAttachModules = fg_wz\n[Flag]\nFlagCount = 0\nCarryFlags = 1\n\
+         [Npc]\nPacks = packs/harbour.npcs\n{SPAWNS}"
+    );
+    let court = format!(
+        "[General]\nMap = quest.lvl\n[Modules]\nAttachModules = points_goal\n\
+         [Npc]\nPacks = packs/harbour.npcs\n{SPAWNS}"
+    );
+    let turf = format!(
+        "[General]\nMap = quest.lvl\n[Modules]\nAttachModules = fg_turf\n\
          [Npc]\nPacks = packs/harbour.npcs\n{SPAWNS}"
     );
     let h = "packs/harbour.npcs/server";
@@ -750,6 +778,8 @@ fn zone(npc: &str) -> TempDir {
         ("arenas/quay/arena.conf".into(), quay.into()),
         ("arenas/pitch/arena.conf".into(), pitch.into()),
         ("arenas/pier/arena.conf".into(), pier.into()),
+        ("arenas/court/arena.conf".into(), court.into()),
+        ("arenas/turf/arena.conf".into(), turf.into()),
         (format!("{h}/npcs/skiff.npc.toml"), SKIFF.into()),
         (format!("{h}/npcs/warden.npc.toml"), WARDEN.into()),
         (format!("{h}/npcs/bosun.npc.toml"), BOSUN.into()),
@@ -787,6 +817,7 @@ fn zone(npc: &str) -> TempDir {
         (format!("{h}/quests/flare.quest.toml"), FLARE.into()),
         (format!("{h}/quests/hi_lvz.quest.toml"), HI_LVZ.into()),
         (format!("{h}/quests/crate.quest.toml"), CRATE.into()),
+        (format!("{h}/quests/crates.quest.toml"), CRATES.into()),
         (format!("{h}/quests/standard.quest.toml"), STANDARD.into()),
         (format!("{h}/quests/gift.quest.toml"), GIFT.into()),
         (format!("{h}/quests/hop.quest.toml"), HOP.into()),
@@ -2717,44 +2748,60 @@ impl H {
         tracing::subscriber::with_default(sub, || f(self));
         sink.lock().map(|g| g.clone()).unwrap_or_default()
     }
+
+    /// The arena's balls, as `(state, x, y)`.
+    fn balls(&self, a: ArenaId) -> Vec<(BallState, i16, i16)> {
+        balls::balls(&self.zone, a)
+            .into_iter()
+            .map(|b| (b.state, b.x, b.y))
+            .collect()
+    }
+}
+
+/// A quest ball at rest at the mooring.
+const AT_MOOR: (BallState, i16, i16) = (BallState::OnMap, MOOR.0, MOOR.1);
+
+#[test]
+fn a_spawned_ball_picked_up_by_a_client_completes_a_ball_goal_and_goes_with_it() {
+    let mut h = H::new();
+    let p = h.join("crate-runner", false, "harbour");
+    let a = h.arena_of(p);
+    assert!(h.balls(a).is_empty(), "no balls of its own");
+    h.got(p);
+    h.start(a, p, "crate");
+    // the arena's ball count grows by the quest's ball, at the mooring, and
+    // every player is told where it is
+    assert_eq!(h.balls(a), vec![AT_MOOR]);
+    let seen = h.sent::<BallPosition>(p, s2c::kind::BALL);
+    assert!(
+        seen.iter().any(|b| b.ball_id == 0 && (b.x, b.y) == MOOR),
+        "{seen:?}"
+    );
+    h.pick_up(p, 0);
+    let said = h.chats(p);
+    assert!(has(&said, "Crate Run: Crate carried: done."), "{said:?}");
+    assert!(has(&said, "Crate Run: complete."), "{said:?}");
+    // the attempt over, the ball count shrinks back
+    assert!(h.balls(a).is_empty(), "{:?}", h.balls(a));
 }
 
 #[test]
-fn a_spawned_ball_carried_completes_a_ball_goal_and_the_zones_own_ball_does_not() {
+fn a_ball_the_quest_didnt_spawn_never_meets_a_goal_on_its_ref() {
     let mut h = H::new();
-    let p = h.join("crate-runner", false, "pitch");
+    let p = h.join("crate-runner", false, "harbour");
     let a = h.arena_of(p);
-    assert_eq!(balls::balls(&h.zone, a).len(), 1, "the arena's own ball");
-    h.got(p);
     h.start(a, p, "crate");
-    // the quest's ball takes a slot the arena's ball count grows by, at the
-    // mooring, and every player is told where it is
-    let all = balls::balls(&h.zone, a);
-    assert_eq!(all.len(), 2, "{all:?}");
-    assert_eq!(
-        (all[1].state, all[1].x, all[1].y),
-        (BallState::OnMap, MOOR.0, MOOR.1)
-    );
-    let seen = h.sent::<BallPosition>(p, s2c::kind::BALL);
-    assert!(
-        seen.iter().any(|b| b.ball_id == 1 && (b.x, b.y) == MOOR),
-        "{seen:?}"
-    );
-    // carrying the arena's own ball (the zone's ball 0, as the engine's
-    // index 0 is the quest's) doesn't meet a goal on the quest's
     h.pick_up(p, 0);
-    let said = h.chats(p);
-    assert!(
-        !said.iter().any(|l| l.contains("Crate carried")),
-        "{said:?}"
+    assert_eq!(
+        h.status(p).running,
+        0,
+        "the first attempt (index 0) is done"
     );
-    assert_eq!(h.status(p).running, 1);
-    // carrying the quest's does
-    h.zone.fire(&BallFire {
-        arena: a,
-        player: p,
-        ball: 0,
-    });
+    // the second attempt's ball is the engine's index 1, in the zone's
+    // slot 0: the zone's ball 1 is not it
+    h.start(a, p, "crate");
+    assert_eq!(h.balls(a), vec![AT_MOOR]);
+    h.got(p);
     h.zone.fire(&BallPickup {
         arena: a,
         player: p,
@@ -2762,33 +2809,165 @@ fn a_spawned_ball_carried_completes_a_ball_goal_and_the_zones_own_ball_does_not(
     });
     h.tick(5);
     let said = h.chats(p);
-    assert!(has(&said, "Crate Run: Crate carried: done."), "{said:?}");
-    assert!(has(&said, "Crate Run: complete."), "{said:?}");
+    assert!(
+        !said.iter().any(|l| l.contains("Crate carried")),
+        "{said:?}"
+    );
+    assert_eq!(h.status(p).running, 1);
+    h.pick_up(p, 0);
+    assert_eq!(h.status(p).running, 0, "its own ball counts");
 }
 
 #[test]
-fn a_spawned_ball_picked_up_by_a_client_counts_and_its_slot_is_used_again() {
+fn a_free_quest_ball_slot_stays_out_of_play_through_a_reset_game() {
+    let mut h = H::new();
+    let p = h.join("crate-runner", false, "harbour");
+    let q = h.join("crate-keeper", false, "harbour");
+    let a = h.arena_of(p);
+    h.start(a, p, "crate");
+    h.start(a, q, "crate");
+    assert_eq!(h.balls(a), vec![AT_MOOR, AT_MOOR]);
+    // the first attempt ends: its slot, below a live one, is held off the
+    // map, out of play
+    h.pick_up(p, 0);
+    assert_eq!(h.status(p).running, 1);
+    let held = h.balls(a);
+    assert_eq!(held.len(), 2, "{held:?}");
+    assert_eq!(held[0].0, BallState::None, "{held:?}");
+    // a reset game (a win, or ?resetgame) sets every ball waiting: the free
+    // slot is held again and the live quest ball goes back to its place,
+    // and neither becomes a game ball when the reset's delay is over
+    balls::end_game(&mut h.zone, a);
+    h.tick(2);
+    assert_eq!(h.balls(a)[0].0, BallState::None);
+    assert_eq!(h.balls(a)[1], AT_MOOR);
+    h.tick(3500);
+    assert_eq!(h.balls(a)[0].0, BallState::None);
+    assert_eq!(h.balls(a)[1], AT_MOOR);
+    // a client can't take the held one
+    h.pick_up(q, 0);
+    assert_eq!(h.status(q).running, 1);
+    // the second ends: every quest slot goes
+    h.pick_up(q, 1);
+    assert_eq!(h.status(q).running, 0);
+    assert!(h.balls(a).is_empty(), "{:?}", h.balls(a));
+}
+
+#[test]
+fn a_quest_ball_the_zone_takes_away_is_put_back() {
     let mut h = H::new();
     let p = h.join("crate-runner", false, "harbour");
     let a = h.arena_of(p);
-    assert!(balls::balls(&h.zone, a).is_empty(), "no balls of its own");
-    h.got(p);
     h.start(a, p, "crate");
-    assert_eq!(balls::balls(&h.zone, a).len(), 1);
+    // a ball count set lower (a config reload, ?ballcount)
+    balls::set_ball_count(&mut h.zone, a, 0);
+    h.tick(2);
+    assert_eq!(h.balls(a), vec![AT_MOOR], "put back");
+    assert_eq!(h.status(p).running, 1);
     h.pick_up(p, 0);
-    let said = h.chats(p);
-    assert!(has(&said, "Crate Run: complete."), "{said:?}");
-    // the attempt over, its ball is taken off the map
-    let all = balls::balls(&h.zone, a);
-    assert_eq!((all[0].x, all[0].y), (30000, 30000), "{all:?}");
-    // the next attempt's ball takes that slot: the count doesn't grow
+    assert_eq!(h.status(p).running, 0, "and still the quest's ball");
+}
+
+#[test]
+fn a_quest_ball_scored_goes_back_where_it_was_spawned() {
+    let mut h = H::new();
+    let p = h.join("crate-kicker", false, "harbour");
+    let a = h.arena_of(p);
+    h.start(a, p, "crates");
+    h.pick_up(p, 0);
+    let mut buf = Vec::new();
+    c2s::ShootBall {
+        ball_id: 0,
+        x: 9000,
+        y: 9000,
+        x_speed: 0,
+        y_speed: 0,
+        pid: i16::try_from(p.0).expect("a pid"),
+        time: u32::try_from(h.t).expect("a time"),
+    }
+    .encode(&mut buf);
+    h.send(p, &buf);
+    let mut buf = Vec::new();
+    c2s::Goal {
+        ball_id: 0,
+        x: 562,
+        y: 562,
+    }
+    .encode(&mut buf);
+    h.send(p, &buf);
+    // the zone puts a scored ball back somewhere as a game ball; the host
+    // puts the quest's back at the mooring
+    h.tick(2);
+    assert_eq!(h.balls(a)[0], AT_MOOR);
+}
+
+#[test]
+fn quest_balls_go_when_an_attempt_fails_is_left_or_its_engine_is_rebuilt_or_unloaded() {
+    let mut h = H::new();
+    let p = h.join("crate-runner", false, "harbour");
+    let a = h.arena_of(p);
+    // failed: the warden's report
     h.start(a, p, "crate");
-    let all = balls::balls(&h.zone, a);
-    assert_eq!(all.len(), 1, "{all:?}");
-    assert_eq!(
-        (all[0].state, all[0].x, all[0].y),
-        (BallState::OnMap, MOOR.0, MOOR.1)
+    assert_eq!(h.balls(a).len(), 1);
+    h.talk(p, "Warden", "hi");
+    h.talk(p, "Warden", "5");
+    assert_eq!(h.status(p).running, 0, "failed");
+    assert!(h.balls(a).is_empty(), "after a fail: {:?}", h.balls(a));
+    // left
+    h.start(a, p, "crate");
+    assert_eq!(h.balls(a).len(), 1);
+    quest::leave(&mut h.zone, a, p);
+    h.tick(1);
+    assert!(h.balls(a).is_empty(), "after leaving: {:?}", h.balls(a));
+    quest::enter(&mut h.zone, a, p);
+    h.tick(2);
+    // rebuilt
+    h.start(a, p, "crate");
+    assert_eq!(h.balls(a).len(), 1);
+    quest::drop_arena(&mut h.zone, a);
+    quest::build(&mut h.zone, a);
+    h.tick(2);
+    assert!(h.balls(a).is_empty(), "after a rebuild: {:?}", h.balls(a));
+    // unloaded
+    h.start(a, p, "crate");
+    assert_eq!(h.balls(a).len(), 1);
+    quest::unregister(&mut h.zone);
+    assert!(h.balls(a).is_empty(), "after an unload: {:?}", h.balls(a));
+}
+
+#[test]
+fn an_arena_holds_at_most_max_quest_balls() {
+    let mut h = H::new();
+    let p = h.join("crate-hoarder", false, "harbour");
+    let a = h.arena_of(p);
+    let warnings = h.warned(|h| h.start(a, p, "crates"));
+    assert_eq!(h.balls(a).len(), quest::MAX_QUEST_BALLS);
+    assert!(
+        warnings.iter().any(|w| w.contains("MAX_QUEST_BALLS")),
+        "{warnings:?}"
     );
+}
+
+#[test]
+fn a_spawn_ball_where_a_goal_game_runs_warns_once_and_places_nothing() {
+    for arena in ["pitch", "court"] {
+        let mut h = H::new();
+        let p = h.join("crate-runner", false, arena);
+        let q = h.join("crate-keeper", false, arena);
+        let a = h.arena_of(p);
+        let before = h.balls(a).len();
+        let warnings = h.warned(|h| {
+            h.start(a, p, "crate");
+            h.start(a, q, "crate");
+        });
+        assert_eq!(h.status(p).running, 2);
+        let goal_game: Vec<&String> = warnings
+            .iter()
+            .filter(|w| w.contains("goal game"))
+            .collect();
+        assert_eq!(goal_game.len(), 1, "{arena}: warned once: {warnings:?}");
+        assert_eq!(h.balls(a).len(), before, "{arena}: nothing placed");
+    }
 }
 
 #[test]
@@ -2826,6 +3005,21 @@ fn a_spawn_flag_with_no_flag_game_warns_once_and_its_ref_names_no_flag() {
 }
 
 #[test]
+fn a_spawn_flag_in_a_turf_game_warns_and_places_nothing() {
+    let mut h = H::new();
+    let p = h.join("flag-bearer", false, "turf");
+    let a = h.arena_of(p);
+    assert_eq!(flagcore::carry_mode(&h.zone, a), Some(flagcore::CARRY_NONE));
+    let before = flagcore::flag_count(&h.zone, a);
+    let warnings = h.warned(|h| h.start(a, p, "standard"));
+    assert!(
+        warnings.iter().any(|w| w.contains("no flag game")),
+        "{warnings:?}"
+    );
+    assert_eq!(flagcore::flag_count(&h.zone, a), before, "nothing placed");
+}
+
+#[test]
 fn a_spawn_flag_in_a_flag_game_is_placed_counts_and_goes_with_the_attempt() {
     let mut h = H::new();
     let p = h.join("flag-bearer", false, "pier");
@@ -2856,11 +3050,33 @@ fn a_spawn_flag_in_a_flag_game_is_placed_counts_and_goes_with_the_attempt() {
     assert!(has(&said, "Standard: complete."), "{said:?}");
     let f = flagcore::get_flag(&h.zone, a, 0).expect("flag 0");
     assert_eq!(f.state, FlagState::None, "taken off with the attempt");
-    // the next attempt's flag takes that slot
+    // the next attempt's flag takes that slot, also after a rebuild
+    quest::drop_arena(&mut h.zone, a);
+    quest::build(&mut h.zone, a);
+    h.tick(2);
     h.start(a, p, "standard");
     assert_eq!(flagcore::flag_count(&h.zone, a), 1);
     let f = flagcore::get_flag(&h.zone, a, 0).expect("flag 0");
     assert_eq!(f.state, FlagState::OnMap);
+}
+
+#[test]
+fn a_quest_flag_a_flag_reset_takes_off_is_put_back() {
+    let mut h = H::new();
+    let p = h.join("flag-bearer", false, "pier");
+    let a = h.arena_of(p);
+    h.start(a, p, "standard");
+    flagcore::flag_reset(&mut h.zone, a, -1, 0);
+    let f = flagcore::get_flag(&h.zone, a, 0).expect("flag 0");
+    assert_eq!(f.state, FlagState::None, "the reset took it");
+    h.tick(2);
+    let f = flagcore::get_flag(&h.zone, a, 0).expect("flag 0");
+    assert_eq!(
+        (f.state, f.x, f.y),
+        (FlagState::OnMap, MOOR_TILE.0, MOOR_TILE.1),
+        "put back"
+    );
+    assert_eq!(h.status(p).running, 1);
 }
 
 #[test]
