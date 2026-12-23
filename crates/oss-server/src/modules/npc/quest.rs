@@ -107,20 +107,21 @@
 //!   it isn't loaded, the engine's build warns, and the arena's staff
 //!   (as the `[Rpg] EntryFlag` judges them) are told on entering while it
 //!   stays out (read then, so `?rmmod` and `?insmod` count at once).
-//! - **Several NPCs of one id.** The engine keeps one health and one
-//!   position per pack NPC id (npc 0.12.0), and the host reports each NPC
-//!   of the id as the id: an `npc_hp` threshold on the id compares the
-//!   health last reported, of whichever NPC of the id it was, so it can
-//!   cross back and forth as different NPCs of the id are hit; and a
-//!   `near` on the id centres on the position of the id last sent: a
-//!   `near` NPC's spawn or move, or the move before a death while deaths
-//!   are sent, so a centre can stay on a dead NPC's place while the
-//!   others of the id stand still. That move before a death is an
-//!   `npc_move` like any other: whatever reads the id's position from
-//!   `npc_move` reports sees it at the death spot (today `near`; no quest
-//!   trigger fires on a move). The spec leaves all this to the host
-//!   (subspace-extensions#307). A quest's own spawn, named by `@<ref>`,
-//!   is one NPC and has neither.
+//! - **Several NPCs of one id.** The host gives each NPC of a pack id its
+//!   own `instance` number (npc 0.20.0) on every `npc_move`, `npc_hp`,
+//!   `kill` and `npc_death` it reports, so the engine keeps them apart:
+//!   an `npc_hp` threshold on the id reads the lowest health among the
+//!   living ones, a `near` on the id is near any living one, and each
+//!   death counts once. Numbers come from a counter per id in the arena's
+//!   engine, one after another from 0, and each spawn (a respawn too)
+//!   takes the next: the engine keeps dead numbers as merged ranges, which
+//!   stay one range only while numbers are given in order. A number is
+//!   taken at the NPC's first report after its spawn, and let go at its
+//!   death. Past 2147483647, the largest the spec allows, the counter
+//!   starts again at 0; an old number given again is a new NPC to the
+//!   engine, as a move brings a dead instance back afresh. `npc_state` and
+//!   `npc_phase` name the id alone, as the spec has them. A quest's own
+//!   spawn, named by `@<ref>`, is one NPC and needs no number.
 //! - **Actions.** `spawn` and `spawn_group` spawn into the arena's world at
 //!   the place or pixels given, within the zone's NPC limits as the
 //!   engine's own spawns are (one with no room is refused, logged). A
@@ -342,8 +343,8 @@ enum In {
     Move(ArenaId, usize, Npc, i64, i64),
     /// NPC `n`'s health, as a fraction.
     Hp(ArenaId, usize, Npc, f64),
-    /// NPC `n` died where it was, killed by a player or not.
-    Died(ArenaId, usize, Npc, Option<PlayerId>, Option<(i64, i64)>),
+    /// NPC `n` died, killed by a player or not.
+    Died(ArenaId, usize, Npc, Option<PlayerId>),
     /// A new NPC at index `n`.
     Fresh(ArenaId, usize),
     /// A player's ledger changed.
@@ -557,7 +558,12 @@ pub struct ArenaQuests {
     placed: BTreeMap<usize, (i64, i64)>,
     /// Where each NPC a `near` centres on is, by its id, if it moved since
     /// the engine was last told: sent with the step's next triggers.
-    centres: BTreeMap<usize, (String, (i64, i64))>,
+    centres: BTreeMap<usize, (Npc, (i64, i64))>,
+    /// The instance number of each pack NPC the engine has been told of
+    /// since its spawn, by NPC index (npc 0.20.0).
+    instances: BTreeMap<usize, u32>,
+    /// Each pack NPC id's next instance number.
+    next_instance: BTreeMap<String, u32>,
     /// Whether a quest of the pack can start with no trigger from the host
     /// (see the module doc): then `centres` go every step.
     self_starts: bool,
@@ -1031,7 +1037,6 @@ pub fn on_world_event(
     };
     let at = (ev.get("x").as_int(), ev.get("y").as_int());
     if ev.ev == "spawn" {
-        let fresh = w.has("npc_hp") || w.has("npc_arrive") || !w.near_ids.is_empty();
         // where a pack NPC a `near` centres on is, from the start: one that
         // never moves is sent no other position while no quest runs
         let placed = match (ev.get("id").as_str(), at) {
@@ -1042,9 +1047,8 @@ pub fn on_world_event(
             }
             _ => None,
         };
-        if fresh {
-            push(zone, In::Fresh(arena, n));
-        }
+        // every spawn says so: a new NPC takes a new instance number
+        push(zone, In::Fresh(arena, n));
         if let Some(e) = placed {
             push(zone, e);
         }
@@ -1090,16 +1094,9 @@ pub fn on_world_event(
 /// it is sent while either is wanted. A death with no player killer is an
 /// `npc_death`. One death is never sent as both.
 ///
-/// The engine holds an NPC id dead after a death until a move, or health
-/// above 0, brings it back (npc 0.13.0), while a pack may have several
-/// NPCs of one id. So the death of an NPC of a pack id, while it is sent,
-/// follows the NPC's move to where it died, which brings the id back if
-/// it was held dead: every NPC of the id that dies counts, once. A pack
-/// NPC's position is known from its spawn on, so the move is always
-/// there; its absence is only defended against. The host keeps no copy
-/// of which ids the engine holds dead, which could drift from it (the
-/// engine reads health in millionths, so a health above 0 but below half
-/// a millionth leaves the id dead).
+/// An NPC of a pack id dies under its own instance number (npc 0.20.0),
+/// which no other NPC of the id has, so every NPC of the id that dies
+/// counts, once, and the others stay alive to `npc_hp` and `near`.
 ///
 /// The player a `kill` is credited to is the one who did the NPC the most
 /// damage, the same player its experience goes to (the world's death,
@@ -1124,8 +1121,7 @@ pub fn npc_died(
         .get::<Feeds>()
         .is_some_and(|f| f.0.contains_key(&arena))
     {
-        let at = st.at.get(&n).map(|(_, at)| *at);
-        push(zone, In::Died(arena, n, npc, to, at));
+        push(zone, In::Died(arena, n, npc, to));
     }
 }
 
@@ -1658,6 +1654,8 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
         hp: BTreeMap::new(),
         placed: BTreeMap::new(),
         centres: BTreeMap::new(),
+        instances: BTreeMap::new(),
+        next_instance: BTreeMap::new(),
         self_starts: read.self_starts,
         drained: false,
         texts: (0, BTreeMap::new()),
@@ -2077,6 +2075,7 @@ pub fn tick(zone: &mut Zone) {
             }
             In::Move(a, n, npc, x, y) => {
                 if let Some(q) = all.get_mut(&a) {
+                    let npc = numbered(q, n, npc);
                     moved(q, n, npc, (x, y), fires.entry(a).or_default());
                 }
             }
@@ -2084,16 +2083,20 @@ pub fn tick(zone: &mut Zone) {
                 if let Some(q) = all.get_mut(&a)
                     && q.hp.insert(n, hp) != Some(hp)
                 {
+                    let npc = numbered(q, n, npc);
                     fires.entry(a).or_default().push(Trigger::NpcHp { npc, hp });
                 }
             }
-            In::Died(a, n, npc, by, at) => {
+            In::Died(a, n, npc, by) => {
                 if let Some(q) = all.get_mut(&a) {
-                    died(q, n, npc, by, at, fires.entry(a).or_default());
+                    let npc = numbered(q, n, npc);
+                    q.instances.remove(&n);
+                    died(q, n, npc, by, fires.entry(a).or_default());
                 }
             }
             In::Fresh(a, n) => {
                 if let Some(q) = all.get_mut(&a) {
+                    q.instances.remove(&n);
                     q.hp.remove(&n);
                     q.placed.remove(&n);
                     q.centres.remove(&n);
@@ -2193,31 +2196,25 @@ fn within((x, y): (i64, i64), (cx, cy): (i64, i64), r: i64) -> bool {
     dx * dx + dy * dy <= i128::from(r) * i128::from(r)
 }
 
-/// NPC `n`, `npc` to the quests, died at `at`, killed by `by` or not
+/// NPC `n`, `npc` to the quests, died, killed by `by` or not
 /// ([`npc_died`]): its health 0 while the quests read health, then its
-/// death while it is wanted, after a move to `at` for an NPC of a pack id.
-fn died(
-    q: &mut ArenaQuests,
-    n: usize,
-    npc: Npc,
-    by: Option<PlayerId>,
-    at: Option<(i64, i64)>,
-    fires: &mut Vec<Trigger>,
-) {
+/// death while it is wanted, or while a `near` or an `npc_hp` reads its
+/// pack id.
+fn died(q: &mut ArenaQuests, n: usize, npc: Npc, by: Option<PlayerId>, fires: &mut Vec<Trigger>) {
     q.placed.remove(&n);
     q.centres.remove(&n);
     if q.wants.has("npc_hp") && q.hp.insert(n, 0.0) != Some(0.0) {
         let npc = npc.clone();
         fires.push(Trigger::NpcHp { npc, hp: 0.0 });
     }
-    // a kill is also the NPC's death (npc 0.12.0)
-    let wanted = q.wants.has("npc_death") || (by.is_some() && q.wants.has("kill"));
+    // a kill is also the NPC's death (npc 0.12.0); and the death of a pack
+    // NPC whose id a `near` or an `npc_hp` reads goes too, so its instance
+    // stops counting there (npc 0.20.0)
+    let reads = matches!(&npc, Npc::Instance { id, .. }
+        if q.wants.near_ids.contains(id) || q.wants.hp_ids.contains(id));
+    let wanted = q.wants.has("npc_death") || (by.is_some() && q.wants.has("kill")) || reads;
     if !wanted {
         return;
-    }
-    if let (Npc::Id(_), Some((x, y))) = (&npc, at) {
-        let npc = npc.clone();
-        fires.push(Trigger::NpcMove { npc, x, y });
     }
     fires.push(match by {
         Some(p) => Trigger::Kill {
@@ -2257,7 +2254,8 @@ fn moved(q: &mut ArenaQuests, n: usize, npc: Npc, at: (i64, i64), fires: &mut Ve
             }
         }
     }
-    let near = matches!(&npc, Npc::Id(id) if q.wants.near_ids.contains(id));
+    let near = matches!(&npc, Npc::Id(id) | Npc::Instance { id, .. }
+        if q.wants.near_ids.contains(id));
     if q.wants.has("npc_move") {
         if near {
             q.placed.insert(n, at);
@@ -2268,22 +2266,45 @@ fn moved(q: &mut ArenaQuests, n: usize, npc: Npc, at: (i64, i64), fires: &mut Ve
             x: at.0,
             y: at.1,
         });
-    } else if near && let Npc::Id(id) = npc {
+    } else if near {
         if q.placed.get(&n) == Some(&at) {
             q.centres.remove(&n);
         } else {
-            q.centres.insert(n, (id, at));
+            q.centres.insert(n, (npc, at));
         }
     }
+}
+
+/// The largest instance number the spec allows (npc 0.20.0).
+const MAX_INSTANCE: u32 = 2_147_483_647;
+
+/// NPC `n`, `npc` to the quests, with its instance number if it is a pack
+/// NPC: the one it took since its spawn, else the next of its id's
+/// counter, one after another from 0 (see the module doc).
+fn numbered(q: &mut ArenaQuests, n: usize, npc: Npc) -> Npc {
+    let Npc::Id(id) = npc else {
+        return npc;
+    };
+    let instance = match q.instances.get(&n) {
+        Some(&k) => k,
+        None => {
+            let next = q.next_instance.entry(id.clone()).or_insert(0);
+            let k = *next;
+            *next = if k >= MAX_INSTANCE { 0 } else { k + 1 };
+            q.instances.insert(n, k);
+            k
+        }
+    };
+    Npc::Instance { id, instance }
 }
 
 /// Sends the engine where each NPC a `near` centres on is now, of those
 /// that moved since it was last told.
 fn send_centres(q: &mut ArenaQuests, fired: &mut Vec<Trigger>) {
-    for (n, (id, at)) in std::mem::take(&mut q.centres) {
+    for (n, (npc, at)) in std::mem::take(&mut q.centres) {
         if q.placed.insert(n, at) != Some(at) {
             fired.push(Trigger::NpcMove {
-                npc: Npc::Id(id),
+                npc,
                 x: at.0,
                 y: at.1,
             });

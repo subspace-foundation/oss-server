@@ -7,6 +7,16 @@ notes on GitHub cover what is listed under its version here.
 
 ### Added
 
+- **Quests tell several NPCs of one pack id apart** (oss-server#515,
+  npc 0.20.0). The quest host gives each spawned NPC of a pack id its own
+  instance number, so an `npc_hp` on the id reads the lowest health among
+  the living ones, a `near` on the id is near any living one, and each
+  death counts once. Before, the NPCs of an id were one NPC to the quests:
+  a health threshold could cross back and forth as different ones were
+  hit, and a `near` centred on whichever was reported last. Numbers run
+  one after another from 0 for each id in an arena, a respawn taking the
+  next. The death of a pack NPC whose id a `near` or an `npc_hp` reads
+  reaches the quests even while no quest runs.
 - **Lua modules see staff levels** (oss-server#489, oss-server#502,
   lua-server-api 0.13.0 "Staff levels"). `player.level(pid)` and
   `player.has(pid, cap)` answer from the groups the game counts for the
