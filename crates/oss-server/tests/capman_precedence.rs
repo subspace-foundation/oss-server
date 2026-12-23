@@ -601,6 +601,10 @@ fn the_record_grant_ends_on_transfer_and_on_suspension() {
     assert!(t.may("Handy", "duel", "arena_scripts"), "the new owner's");
     let handy = t.join("Handy", "duel");
     assert!(t.has(handy, "arena_scripts"));
+    // a transfer clears the co-moderators: the new owner names one again
+    assert!(!t.may("Taryn", "duel", "arena_controls"), "cleared");
+    t.comod("b_handy", "duel", "Taryn");
+    assert!(t.may("Taryn", "duel", "arena_controls"), "named again");
     t.ok(
         "b_op",
         "suspend_arena",

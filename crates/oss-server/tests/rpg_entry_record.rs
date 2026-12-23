@@ -3,6 +3,9 @@
 //! staff there, let in and told what its quests lack, and anyone else
 //! without the flag is sent back. A session group (`?grplogin`) taken before
 //! entering doesn't hide the record: entering works the groups out again.
+//! One taken inside the arena stays until they leave, and the quest host
+//! adds the players in an arena again when its world is rebuilt: the record
+//! still makes them staff then.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -251,6 +254,17 @@ impl T {
         (self.arena(p) == "vault", self.texts(p))
     }
 
+    /// The vault's config read again with an engine limit changed: its
+    /// world and quests are built again, and the players in it added again,
+    /// with no entering.
+    fn rebuild_vault(&mut self) {
+        let mut conf = VAULT.to_vec();
+        conf.extend_from_slice(b"[Npc]\nMaxPerArena = 20\n");
+        write(&self.dir, "arenas/vault/arena.conf", &conf);
+        oss_server::modules::arenaman::reload_config(&mut self.zone);
+        self.tick(20);
+    }
+
     /// `p` logs in to the session group `guest`.
     fn guest(&mut self, p: PlayerId) {
         self.chat(p, "?grplogin guest welcome");
@@ -278,6 +292,21 @@ fn the_records_owner_and_co_moderator_are_let_in_and_told_as_staff() {
         );
         assert!(said.iter().any(|l| l == UNWATCHED), "{name}: {said:?}");
     }
+}
+
+#[test]
+fn a_session_group_taken_inside_leaves_the_owner_staff_through_a_rebuild() {
+    let mut t = T::new();
+    let owen = t.join("owen");
+    let (inside, said) = t.enter(owen);
+    assert!(inside && said.iter().any(|l| l == UNWATCHED), "{said:?}");
+    t.guest(owen);
+    t.texts(owen);
+    t.rebuild_vault();
+    assert_eq!(t.arena(owen), "vault");
+    assert_eq!(t.group(owen), "guest", "still under it");
+    let said = t.texts(owen);
+    assert!(said.iter().any(|l| l == UNWATCHED), "{said:?}");
 }
 
 #[test]
