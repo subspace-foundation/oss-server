@@ -631,6 +631,68 @@ end)";
     );
 }
 
+/// lua-server-api 0.12.0 in the zone: `player.level` and `player.has` read
+/// capman's groups, and a command with a level runs, and is listed in
+/// command discovery, only for players at that level or above.
+#[test]
+fn a_levelled_module_command_is_for_staff_only() {
+    let src = "\
+command.add('call', 'Calls the match', function(p)
+  server.message(p.pid, 'called ' .. player.level(p.pid) .. ' ' .. tostring(player.has(p.pid, 'cmd_warn')))
+end, 'mod')
+command.add('ping', '', function(p)
+  server.message(p.pid, 'pong ' .. player.level(p.pid) .. ' ' .. tostring(player.has(p.pid, 'cmd_warn')))
+end)";
+    let dir = temp_zone("staff", &[("staff", src)]);
+    std::fs::write(
+        dir.0.join("conf/groupdef.conf"),
+        "[default]\ncmd_call = 1\ncmd_ping = 1\n[mod]\ncmd_call = 1\ncmd_ping = 1\ncmd_warn = 1\n",
+    )
+    .expect("write");
+    // a staff group counts only for a name that logged in with its password
+    let hash = oss_server::modules::auth_file::hash_password("beta-tester", "x");
+    std::fs::write(
+        dir.0.join("conf/passwd.conf"),
+        format!(
+            "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n[users]\nbeta-tester = {hash}\n"
+        ),
+    )
+    .expect("write");
+    std::fs::write(
+        dir.0.join("conf/staff.conf"),
+        "[(global)]\nbeta-tester = mod\n",
+    )
+    .expect("write");
+    let mut h = H::new(&dir);
+    let a = h.join("alpha-tester", false);
+    let b = h.join("beta-tester", false);
+    h.take(a);
+    h.take(b);
+
+    h.chat(a, "?ping");
+    assert_eq!(h.texts(a), vec!["pong default false".to_owned()]);
+    h.chat(b, "?ping");
+    assert_eq!(h.texts(b), vec!["pong mod true".to_owned()]);
+
+    h.chat(a, "?call");
+    let texts = h.texts(a);
+    assert!(!texts.iter().any(|t| t.starts_with("called")), "{texts:?}");
+    h.chat(b, "?call");
+    assert_eq!(h.texts(b), vec!["called mod true".to_owned()]);
+
+    let listed = |h: &mut H, p| -> Vec<String> {
+        oss_server::modules::cmdlist::list_for(&mut h.zone, p)
+            .into_iter()
+            .map(|c| c.name)
+            .collect()
+    };
+    let for_a = listed(&mut h, a);
+    assert!(for_a.contains(&"ping".to_owned()), "{for_a:?}");
+    assert!(!for_a.contains(&"call".to_owned()), "{for_a:?}");
+    let for_b = listed(&mut h, b);
+    assert!(for_b.contains(&"call".to_owned()), "{for_b:?}");
+}
+
 #[test]
 fn a_module_command_goes_when_a_reload_drops_it() {
     let dir = temp_zone(

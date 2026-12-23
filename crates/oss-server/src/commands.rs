@@ -43,6 +43,10 @@ pub struct Invocation<'a> {
 /// A command handler.
 pub type CommandFn = Arc<dyn Fn(&mut Zone, &Invocation<'_>) + Send + Sync>;
 
+/// Whether a player may see a command in command discovery, beyond the
+/// `cmd_`/`privcmd_` capabilities (a Lua module's command `level`).
+pub type CommandGate = Arc<dyn Fn(&mut Zone, PlayerId) -> bool + Send + Sync>;
+
 /// What a command's help says about it, in the fields of command discovery
 /// (spec page `commands`): read from the ASSS-style help text a module gives
 /// when registering it ([`CommandInfo::from_help`]).
@@ -127,6 +131,8 @@ pub struct Command {
     pub help: Option<Arc<str>>,
     /// The help, read into command discovery's fields.
     pub info: Arc<CommandInfo>,
+    /// Who command discovery lists it to, when not everyone it allows.
+    pub gate: Option<CommandGate>,
 }
 
 /// All registered commands.
@@ -147,6 +153,20 @@ impl Commands {
         help: Option<&str>,
         handler: CommandFn,
     ) {
+        self.add_gated(owner, name, arena, help, handler, None);
+    }
+
+    /// [`add`](Self::add), listed in command discovery only to the players
+    /// `gate` passes (when given).
+    pub fn add_gated(
+        &mut self,
+        owner: Owner,
+        name: &str,
+        arena: Option<ArenaId>,
+        help: Option<&str>,
+        handler: CommandFn,
+        gate: Option<CommandGate>,
+    ) {
         self.map
             .entry(name.to_ascii_lowercase())
             .or_default()
@@ -156,6 +176,7 @@ impl Commands {
                 handler,
                 help: help.map(Arc::from),
                 info: Arc::new(CommandInfo::from_help(help)),
+                gate,
             });
         self.generation += 1;
     }
