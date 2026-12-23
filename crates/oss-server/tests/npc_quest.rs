@@ -1196,8 +1196,19 @@ impl H {
 
     /// Opens the zone in `dir` with the host's wall clock at `wall`.
     fn open_at(dir: TempDir, wall: i64) -> Self {
+        Self::open_with(dir, wall, modules())
+    }
+
+    /// A zone without the RPG layer.
+    fn without_rpg() -> Self {
+        let mut m = modules();
+        m.retain(|&x| x != "rpg");
+        Self::open_with(zone(""), WALL, m)
+    }
+
+    fn open_with(dir: TempDir, wall: i64, modules: Vec<&'static str>) -> Self {
         let mut zone = ServerBuilder::new(&dir.0)
-            .modules(modules())
+            .modules(modules)
             .build_zone()
             .expect("zone");
         zone.res.insert(quest::WallClock(wall));
@@ -4029,10 +4040,13 @@ fn quest_loot_is_rolled_for_each_participant_and_paid_once() {
     h.start(a, q, "strongbox");
     assert_eq!(h.held(q, "old_coin"), 1);
     assert_eq!(h.held(p, "old_coin"), 1);
+    // scores are stored as a player leaves the arena
+    h.go(p, "harbour");
     let mut h = h.restart();
     let (p, _) = h.mint("coin-pilot");
     assert_eq!(h.money(p), money + 20, "after a restart");
     assert_eq!(h.held(p, "old_coin"), 1, "after a restart");
+    assert_eq!(h.points(p), points + 30, "after a restart");
 }
 
 #[test]
@@ -4101,4 +4115,53 @@ fn the_engine_is_given_what_the_ledger_kept_of_a_reward() {
         &h.chats(p),
         "Vault: not started: you don't meet its requirements."
     ));
+}
+
+#[test]
+fn without_the_rpg_layer_a_quest_flag_is_kept_by_the_engine() {
+    let mut h = H::without_rpg();
+    let (p, a) = h.mint("coin-pilot");
+    h.start(a, p, "pass");
+    assert!(has(&h.chats(p), "Pass: complete."));
+    // past the next ledger update
+    h.tick(150);
+    h.start(a, p, "gate");
+    assert!(has(&h.chats(p), "Gate: complete."));
+}
+
+#[test]
+fn the_engine_is_given_the_wallet_after_a_quest_pays_into_it() {
+    let mut h = H::new();
+    let (p, a) = h.mint("coin-pilot");
+    let money = h.money(p);
+    let sent = |h: &H| quest::sent_ledger(&h.zone, a, p).expect("a member")["credits"].clone();
+    assert_eq!(sent(&h), money);
+    h.start(a, p, "purse");
+    h.tick(2);
+    assert_eq!(sent(&h), money + 75);
+}
+
+#[test]
+fn a_participant_who_becomes_a_fake_player_earns_nothing() {
+    let mut h = H::new();
+    let (p, a) = h.mint("coin-pilot");
+    let money = h.money(p);
+    h.start(a, p, "shift");
+    h.zone.players.get_mut(p).expect("there").kind = ClientKind::Fake;
+    h.tick(5 * 100 + 10);
+    assert_eq!(h.prog().xp(&h.zone, p).unwrap_or(0), 0);
+    assert_eq!(h.money(p), money);
+}
+
+#[test]
+fn a_reward_is_not_given_to_another_player_holding_the_members_pid() {
+    let mut h = H::new();
+    let (p, a) = h.mint("coin-pilot");
+    let money = h.money(p);
+    h.start(a, p, "shift");
+    // the pid is another player's now, as one given back within the tick
+    h.zone.players.get_mut(p).expect("there").name = "brass-pilot".into();
+    h.tick(5 * 100 + 10);
+    assert_eq!(h.prog().xp(&h.zone, p).unwrap_or(0), 0);
+    assert_eq!(h.money(p), money);
 }
