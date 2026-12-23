@@ -1,10 +1,68 @@
+# 4 of 6 - Hold the Depot. Builds on 3: fight from a place instead of
+# chasing. Hold the walled depot for 15 seconds while raiders come at its
+# door, two at once and one more after 6 seconds. Three hits taken, or going
+# down, loses it; the raiders are taken away and the Foreman gives the job
+# again. Hits come from the client's damage reports (the watchdamage module).
 format = 1
 id = "hold"
 name = "Hold the Depot"
-requires = "quest:beacons = done"
+requires = "quest:clear = done"
 start = { on = "signal", name = "hold" }
+
+[[stage]]
+id = "go"
+text = "Fly into the depot (K9) through its south door."
+goals = [
+  { id = "inside", on = "enter", region = "depot", text = "In the depot" },
+]
+next = "hold"
+
 [[stage]]
 id = "hold"
-text = "Hold the depot for three seconds without being hit."
-rules = [ { on = "hit_taken", do = [ { do = "fail", text = "You were hit." } ] } ]
-goals = [ { id = "held", on = "hold", region = "depot", seconds = 3, text = "Depot held" } ]
+text = "Hold the depot for 15 seconds. Raiders are coming; three hits and they take it."
+on_enter = [
+  { do = "message", text = "Foreman: Here they come!" },
+  { do = "spawn", npc = "raider", at = "depot_raid_a", ref = "r1" },
+  { do = "spawn", npc = "raider", at = "depot_raid_b", ref = "r2" },
+  { do = "timer", name = "wave", s = 6 },
+]
+rules = [
+  { on = "timer", name = "wave", do = [
+    { do = "spawn", npc = "raider", at = "depot_raid_a", ref = "r3" },
+    { do = "message", text = "Another raider at the depot door!" },
+  ] },
+  { on = "hit_taken", if = "hits_taken >= 3", do = [
+    { do = "despawn", npc = "@r1" },
+    { do = "despawn", npc = "@r2" },
+    { do = "despawn", npc = "@r3" },
+    { do = "fail", text = "Three hits: the raiders took the depot. Hail the Foreman to try again." },
+  ] },
+  { on = "death", do = [
+    { do = "despawn", npc = "@r1" },
+    { do = "despawn", npc = "@r2" },
+    { do = "despawn", npc = "@r3" },
+    { do = "fail", text = "The raiders got you. Hail the Foreman to try again." },
+  ] },
+]
+goals = [
+  { id = "held", on = "hold", region = "depot", seconds = 15, text = "Depot held" },
+]
+next = "report"
+
+[[stage]]
+id = "report"
+text = "The depot is safe. Fly back to the Foreman in the Colony yard (I11) and hail them: ?talk."
+on_enter = [
+  { do = "despawn", npc = "@r1" },
+  { do = "despawn", npc = "@r2" },
+  { do = "despawn", npc = "@r3" },
+  { do = "message", text = "The raiders fall back from the depot." },
+]
+goals = [
+  { id = "told", on = "talk", npc = "foreman", node = "s", text = "Foreman told" },
+]
+
+[rewards]
+on_complete = [
+  { do = "message", text = "Foreman: The depot's ours. Time to send a hauler. Hail me again." },
+]

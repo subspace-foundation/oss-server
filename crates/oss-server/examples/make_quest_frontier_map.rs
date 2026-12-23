@@ -1,21 +1,25 @@
-//! Generates the `quest-frontier` example pack's map, `frontier.lvl`.
+//! Generates the `quest-frontier` example pack's map, the Frontier road.
 //!
-//! Run from the repository root:
+//! Run from the repository root, naming where the map goes:
 //!
 //! ```text
-//! cargo run --example make_quest_frontier_map
+//! cargo run --example make_quest_frontier_map -- <zone>/arenas/frontier/frontier.lvl
 //! ```
 //!
-//! An invented map for the Frontier quest line (`examples/npc/quest-frontier`):
-//! a walled field in the middle of the grid, with a supply route running west
-//! to east from the Colony to the Frontier. The route passes three beacons,
-//! each a named eLVL region with a visible post at its centre, and a depot
-//! that sits just north of the route, drawn as a small building, all named
-//! eLVL regions the quests read. Two short "gate" walls flank the route at
-//! the third beacon, the bricks the raiders threw across the road. It has no
-//! tileset (clients draw their default tiles). The output is deterministic, so
-//! re-running this produces the same file byte for byte.
+//! A walled field in the middle of the grid with one supply road across it,
+//! west to east. Every place a quest names is an eLVL region **and**
+//! something a player can see on the screen and on the radar: the Colony's
+//! walled yard where players spawn, three beacons that are each a pair of
+//! posts across the road, the gate wall at Beacon Three that splits the
+//! field in two (its gap is what a quest bricks shut), the walled depot north
+//! of the road, and the walled Frontier mine at the east end. It has no
+//! tileset (clients draw their default tiles).
+//!
+//! The output is deterministic: the same bytes on every run.
+//! `tests/example_quest_frontier.rs` builds it in memory, checks that, and
+//! plays the quest line on it.
 
+use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
@@ -26,111 +30,135 @@ const WALL: u8 = 1;
 /// The walled field: tiles `FIELD_X` and `FIELD_Y`, walls included.
 const FIELD_X: RangeInclusive<u16> = 420..=604;
 const FIELD_Y: RangeInclusive<u16> = 440..=564;
+/// The rows the road's openings leave free: the Colony's and the Frontier's
+/// doors.
+const DOOR: RangeInclusive<u16> = 508..=516;
+/// The gate wall at Beacon Three: column `GATE_X`, from the field's north
+/// wall to its south wall, except the road's gap `GATE_GAP`.
+pub const GATE_X: u16 = 543;
+/// The road's gap in the gate wall, the rows a quest bricks shut.
+pub const GATE_GAP: RangeInclusive<u16> = 506..=518;
 
-/// A named rectangle of tiles, `x` and `y` inclusive. Every place a quest
-/// uses is one of these labels on the map.
-#[derive(Debug, Clone)]
+/// A named rectangle of tiles, `x` and `y` inclusive.
 pub struct Area(
     pub &'static str,
     pub RangeInclusive<u16>,
     pub RangeInclusive<u16>,
 );
 
-/// The places the quests name, west to east along the route, plus the depot.
+/// Every named region of the field, west to east along the road, then the
+/// depot.
 pub const AREAS: &[Area] = &[
-    // where the player starts and the supply run leaves from
+    // the Colony's yard: where players spawn and the Foreman stands
     Area("colony", 430..=446, 500..=524),
-    // the three beacons the quests send the player through
+    // the three beacons, each between two posts across the road
     Area("beacon_1", 468..=482, 500..=524),
     Area("beacon_2", 506..=520, 500..=524),
     Area("beacon_3", 544..=558, 500..=524),
-    // the mining colony at the far edge of the map
+    // the mine at the far end of the road
     Area("frontier", 582..=598, 500..=524),
-    // the supply depot, just north of Beacon Two
-    Area("depot", 500..=528, 444..=458),
+    // the supply depot, a walled compound north of the road
+    Area("depot", 500..=528, 446..=458),
 ];
 
-/// 2×2 cover blocks off the route, at their top-left tiles.
-const COVER: &[(u16, u16)] = &[(424, 444), (452, 452), (470, 472), (600, 548), (586, 456)];
-
-/// The gate walls that flank the route at Beacon Three, one tile thick.
-/// The gap between them is the open road the quests send the player through.
-const GATE_X: u16 = 543;
-const GATE_NORTH: RangeInclusive<u16> = 484..=496;
-const GATE_SOUTH: RangeInclusive<u16> = 528..=540;
-
-/// The beacon posts: a short post at each beacon's centre, standing on the
-/// route's north edge (tile `x`, top `y`), so the player can see the beacons.
-const BEACON_POSTS: &[(u16, u16)] = &[(475, 500), (513, 500), (551, 500)];
-/// How tall each beacon post is, in tiles.
-const POST_H: u16 = 4;
-/// The depot building, a small block at the depot's centre (top-left tile).
-const DEPOT: (u16, u16) = (512, 450);
-
-/// The pixel centre of area `name`, as the quest host resolves a place.
-pub fn centre(name: &str) -> (i16, i16) {
-    let a = AREAS
+/// The area named `name`.
+pub fn area(name: &str) -> &'static Area {
+    AREAS
         .iter()
         .find(|a| a.0 == name)
-        .expect("an area of the map");
-    let mid = |r: &RangeInclusive<u16>| (*r.start() as i64 + *r.end() as i64) / 2;
-    ((mid(&a.1) * 16 + 8) as i16, (mid(&a.2) * 16 + 8) as i16)
+        .expect("one of the field's areas")
+}
+
+/// 2×2 rocks off the road, at their top-left tiles: cover in the fights.
+const COVER: &[(u16, u16)] = &[(452, 452), (470, 472), (586, 456), (600, 548), (490, 540)];
+
+/// The map's walls, as tiles.
+pub fn walls() -> BTreeSet<(u16, u16)> {
+    let mut w = BTreeSet::new();
+    for x in FIELD_X {
+        w.insert((x, *FIELD_Y.start()));
+        w.insert((x, *FIELD_Y.end()));
+    }
+    for y in FIELD_Y {
+        w.insert((*FIELD_X.start(), y));
+        w.insert((*FIELD_X.end(), y));
+    }
+    // a yard one tile outside an area, its door where the road runs through
+    let yard = |w: &mut BTreeSet<(u16, u16)>, name: &str, door_east: bool| {
+        let Area(_, x, y) = area(name);
+        let (x0, x1, y0, y1) = (x.start() - 1, x.end() + 1, y.start() - 1, y.end() + 1);
+        for tx in x0..=x1 {
+            w.insert((tx, y0));
+            w.insert((tx, y1));
+        }
+        for ty in y0..=y1 {
+            let door = DOOR.contains(&ty);
+            if !(door && !door_east) {
+                w.insert((x0, ty));
+            }
+            if !(door && door_east) {
+                w.insert((x1, ty));
+            }
+        }
+    };
+    yard(&mut w, "colony", true);
+    yard(&mut w, "frontier", false);
+    // the beacons: a post four tiles long at each edge of the beacon, across
+    // the road, so the road runs between them
+    for name in ["beacon_1", "beacon_2", "beacon_3"] {
+        let Area(_, x, y) = area(name);
+        let mid = (x.start() + x.end()) / 2;
+        for dy in 0..4 {
+            w.insert((mid, y.start() + dy));
+            w.insert((mid, y.end() - dy));
+        }
+    }
+    // the gate wall at Beacon Three, north wall to south wall but the gap
+    for y in FIELD_Y {
+        if !GATE_GAP.contains(&y) {
+            w.insert((GATE_X, y));
+        }
+    }
+    // the depot: walls one tile outside it, its door to the south
+    {
+        let Area(_, x, y) = area("depot");
+        let (x0, x1, y0, y1) = (x.start() - 1, x.end() + 1, y.start() - 1, y.end() + 1);
+        for tx in x0..=x1 {
+            w.insert((tx, y0));
+            if !(510..=518).contains(&tx) {
+                w.insert((tx, y1));
+            }
+        }
+        for ty in y0..=y1 {
+            w.insert((x0, ty));
+            w.insert((x1, ty));
+        }
+    }
+    for &(x, y) in COVER {
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            w.insert((x + dx, y + dy));
+        }
+    }
+    w
 }
 
 /// The map.
 pub fn level() -> Level {
-    let mut tiles = Vec::new();
-    let mut wall = |x: u16, y: u16| tiles.push(TileEntry { x, y, tile: WALL });
-    for i in FIELD_X {
-        wall(i, *FIELD_Y.start());
-        wall(i, *FIELD_Y.end());
-    }
-    for i in FIELD_Y {
-        wall(*FIELD_X.start(), i);
-        wall(*FIELD_X.end(), i);
-    }
-    for &(x, y) in COVER {
-        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-            wall(x + dx, y + dy);
-        }
-    }
-    for y in GATE_NORTH.chain(GATE_SOUTH) {
-        wall(GATE_X, y);
-    }
-    for &(x, y) in BEACON_POSTS {
-        for dy in 0..POST_H {
-            wall(x, y + dy);
-        }
-    }
-    for (dx, dy) in [
-        (0, 0),
-        (1, 0),
-        (2, 0),
-        (3, 0),
-        (0, 1),
-        (1, 1),
-        (2, 1),
-        (3, 1),
-        (0, 2),
-        (1, 2),
-        (2, 2),
-        (3, 2),
-    ] {
-        wall(DEPOT.0 + dx, DEPOT.1 + dy);
-    }
-
-    let square = |name: String, x: RangeInclusive<u16>, y: RangeInclusive<u16>| {
-        let mut b = RegionBitmap::new();
-        for tx in x {
-            for ty in y.clone() {
-                b.set(u32::from(tx), u32::from(ty), true);
-            }
-        }
-        Chunk::Region(Region::new(name, &b))
-    };
+    let tiles = walls()
+        .into_iter()
+        .map(|(x, y)| TileEntry { x, y, tile: WALL })
+        .collect();
     let chunks: Vec<Chunk> = AREAS
         .iter()
-        .map(|Area(name, x, y)| square((*name).to_owned(), x.clone(), y.clone()))
+        .map(|Area(name, x, y)| {
+            let mut b = RegionBitmap::new();
+            for tx in x.clone() {
+                for ty in y.clone() {
+                    b.set(u32::from(tx), u32::from(ty), true);
+                }
+            }
+            Chunk::Region(Region::new((*name).to_owned(), &b))
+        })
         .collect();
     Level {
         tiles,
@@ -142,12 +170,20 @@ pub fn level() -> Level {
     }
 }
 
+/// The field's region names, as the pack's places are checked against them.
+pub fn region_names() -> BTreeSet<String> {
+    AREAS.iter().map(|a| a.0.to_owned()).collect()
+}
+
 #[allow(dead_code)]
 fn main() {
-    let out: PathBuf = ["zone", "arenas", "frontier", "frontier.lvl"]
-        .iter()
-        .collect();
-    std::fs::create_dir_all(out.parent().expect("parent")).expect("mkdir");
+    let Some(out) = std::env::args().nth(1).map(PathBuf::from) else {
+        eprintln!("usage: make_quest_frontier_map <path of the .lvl to write>");
+        std::process::exit(2);
+    };
+    if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).expect("mkdir");
+    }
     std::fs::write(&out, level().to_bytes()).expect("write the map");
     println!("wrote {}", out.display());
 }

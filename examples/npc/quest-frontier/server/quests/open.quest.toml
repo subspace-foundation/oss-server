@@ -1,24 +1,47 @@
+# 6 of 6 - Open the Frontier. The line's end: the quest spawns the raider
+# chief in the Frontier mine. Break him, then fly into the mine and report.
+# Going down fails it and takes him away; the Foreman gives the job again.
 format = 1
 id = "open"
 name = "Open the Frontier"
-requires = "quest:hold = done"
+requires = "quest:supply = done"
 start = { on = "signal", name = "open" }
+
 [[stage]]
 id = "breach"
-text = "Break the last raider and reach the Frontier."
+text = "Break the raider chief in the Frontier mine (L11)."
 on_enter = [
-  { do = "spawn", npc = "raider", at = "frontier", ref = "boss" },
-  { do = "banner", text = "The last raider holds the Frontier!" },
+  { do = "spawn", npc = "chief", at = "frontier", ref = "chief" },
+  { do = "banner", text = "The raider chief holds the Frontier!" },
+]
+rules = [
+  { on = "death", do = [
+    { do = "despawn", npc = "@chief" },
+    { do = "fail", text = "The chief got you. Hail the Foreman to try again." },
+  ] },
 ]
 goals = [
-  { id = "down", on = "kill", npc = "@boss", text = "Raider broken" },
+  { id = "down", on = "kill", npc = "@chief", text = "Chief broken" },
+]
+next = "enter"
+
+[[stage]]
+id = "enter"
+text = "The chief is broken. Fly into the Frontier mine (L11) through its west door."
+goals = [
   { id = "in", on = "enter", region = "frontier", text = "Frontier reached" },
 ]
-next = "restore"
+next = "report"
+
 [[stage]]
-id = "restore"
-text = "The supply line is open."
-on_enter = [
-  { do = "message", text = "The supply line is open. The Frontier's mines light up again. Well done, runner." },
-  { do = "complete" },
+id = "report"
+text = "The mine is open. Fly back to the Foreman in the Colony yard (I11) and hail them: ?talk."
+goals = [
+  { id = "told", on = "talk", npc = "foreman", node = "s", text = "Foreman told" },
+]
+
+[rewards]
+on_complete = [
+  { do = "banner", text = "The Frontier road is open", to = "arena" },
+  { do = "message", text = "Foreman: The road is open and the mine is working again. The Colony won't go dry. Thank you, runner.", to = "arena" },
 ]

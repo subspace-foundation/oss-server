@@ -1,91 +1,146 @@
-# Quest Frontier
+# Quest Frontier: the road to the mine
 
-An example NPC/quest pack for a single arena: the mining colony on the edge
-of the map has been cut off, and one runner restores its supply line to the
-Frontier. It is one arena, one generated map, and a quest line of six quests
-that tell one story. Each quest unlocks the next and builds on what the one
-before taught.
-
-The story fits SubSpace: ships fly it, flags and balls are at home in the
-arena, prizes and bricks are on the map, and the NPCs talk.
+An example NPC pack: one arena, one generated map, and six quests that tell
+one story in order. Each quest is taken from the Foreman and ends by coming
+back to the Foreman; each unlocks the next. It needs no Lua and no HUD pack:
+a classic client plays the whole line in private messages.
 
 ## The story
 
-The Colony sits at the west edge of the field and the Frontier mines at the
-east, joined by a single supply route that runs through three beacons and
-past a depot. Raiders have cut the line and bricked up the gates. You are the
-runner the Foreman sends to open it again, one task at a time.
-
-Every place a quest names is drawn on the map: each beacon is a post beside
-the road and the depot is a small building, so they are easy to find as you
-fly.
+The Colony at the west end of the field lives on what comes down the road
+from the Frontier mine at the east end. Raiders have cut the road. The
+Foreman, in the Colony's yard where you spawn, sends you out to open it
+again, one job at a time.
 
 | # | Quest | What you do | What it teaches |
-|---|-------|-------------|-----------------|
-| 1 | Report for Duty | Talk to the Foreman, then fly east to **Beacon One** | Starting a quest from dialogue; reading its goal; flying to a named place |
-| 2 | The Supply Run | A hauler drone sets off from the Colony; follow it to the **Frontier** | Watching an NPC travel, and `npc_arrive` |
-| 3 | Clear the Route | Sink two raiders on the road | Combat, and a `kill` goal with a count |
-| 4 | Light the Beacons | Fly through **Beacon Two** and **Beacon Three** | A quest with two goals at once |
-| 5 | Hold the Depot | Hold the **depot** for three seconds without being hit | Staying in a place, and the no-hit rule |
-| 6 | Open the Frontier | Break the last raider and enter the **Frontier** | A quest-spawned foe, a closing stage, and the ending |
+|---|---|---|---|
+| 1 | Report for Duty | Fly to Beacon One (J11), then report back | Taking a job, finding a place, reporting |
+| 2 | Light the Beacons | Fly through Beacon Two (K11); that opens the bricked gate; then fly through Beacon Three (K11) | Places in order, and bricks |
+| 3 | Clear the Road | Sink the two raiders the quest puts on the road; they shoot back | Fighting NPCs |
+| 4 | Hold the Depot | Hold the walled depot (K9) for 15 s while raiders come at its door; three hits lose it | Holding ground, and taking hits |
+| 5 | The Supply Run | A hauler rolls from the yard to the mine (L11); raiders wait for it at Beacon Three: sink them before it gets there | Escorting an NPC, against the clock |
+| 6 | Open the Frontier | Break the raider chief in the mine, then fly into it | A tougher foe, and the ending |
 
-Every place a quest names — the Colony, the three Beacons, the depot and the
-Frontier — is a labelled region on the map. The hauler's route is a path in
-the pack.
+Every job ends with "fly back to the Foreman and hail them": that is when
+the Foreman moves the story on and opens the next job.
 
-## Files
+## Talking to the Foreman
 
+Fly up to the Foreman in the yard. When you come near, the Foreman says how
+to talk: type `?talk`, or send the Foreman a private message
+(`:Foreman:hi`). The Foreman answers in private messages with numbered
+options; answer with a number, and `0` or `bye` to leave. Jobs you can't
+take yet are shown `(locked)`. A game HUD that reads NPC dialogue shows the
+same thing in its dialogue window. `?quest` lists your running quest and
+what it asks of you now.
+
+## Finding the places
+
+The squares in brackets, such as (K9), are the squares of the grid the
+radar and the map show: a letter for the column, a number for the row.
+Every place is drawn on the map, not only named. The road runs straight
+east from the yard:
+
+- **the Colony** (I11): a walled yard at the west end with a door to the
+  east, where you spawn beside the Foreman;
+- **Beacon One** (J11), **Beacon Two** (K11) and **Beacon Three** (K11):
+  each a pair of posts across the road, one north of it and one south; fly
+  between them;
+- **the gate** at Beacon Three: a wall from the north edge of the field to
+  the south edge, open only where the road goes through, just west of
+  Beacon Three;
+- **the depot** (K9): a walled compound north of Beacon Two, its door on
+  the side facing the road;
+- **the Frontier** (L11): the walled mine at the east end, with a door to
+  the west.
+
+## Install
+
+From the repository root, with a zone in `myzone` (the first line writes
+the bundled zone there; skip it for a zone you already have):
+
+```sh
+cargo run --release -p oss-server -- --init-zone myzone
+mkdir -p myzone/packs/quest-frontier.npcs myzone/arenas/frontier
+cp -R examples/npc/quest-frontier/server myzone/packs/quest-frontier.npcs/
+cp examples/npc/quest-frontier/arena.conf myzone/arenas/frontier/arena.conf
+cargo run -p oss-server --example make_quest_frontier_map -- myzone/arenas/frontier/frontier.lvl
+printf 'npc\nrpg\nwatchdamage\n' >> myzone/conf/modules.conf
+cargo run --release -p oss-server -- --zone myzone
 ```
-server/
-  places.toml        the hauler's route
-  npcs/
-    foreman.npc.toml the quest giver, with dialogue
-    hauler.npc.toml  the supply drone
-    raider.npc.toml  the raiders, and the final one
-  quests/
-    report.quest.toml   (1) Report for Duty
-    supply.quest.toml   (2) The Supply Run
-    clear.quest.toml    (3) Clear the Route
-    beacons.quest.toml  (4) Light the Beacons
-    hold.quest.toml     (5) Hold the Depot
-    open.quest.toml     (6) Open the Frontier
+
+On its first start the zone prints a zone password (it also keeps it in
+`myzone/conf/passwd.conf` as `ZonePassword`). Log in to `127.0.0.1:5000`
+with any name and that password, then type `?go frontier`.
+
+What each step is for:
+
+- **The modules.** `npc` runs NPCs and quests (it needs `fake`, which the
+  bundled zone loads), `rpg` keeps players' levels and experience, and
+  `watchdamage` passes on the hits a client reports, which "Hold the Depot"
+  counts. Each goes on its own line of `conf/modules.conf`. A zone that
+  already loads one doesn't need it twice.
+- **`arena.conf`** includes `arenas/(default)/arena.conf`, so the arena has
+  the usual ships and weapons, and then sets what the line needs: the map,
+  a spawn in the Colony's yard for every team, the pack, and the Foreman's
+  spawn line. Every other NPC is spawned by the quest that needs it.
+- **The map** is generated rather than shipped. The generator writes the
+  same bytes every time.
+
+## What is here
+
+```text
+arena.conf                     the arena, to copy to arenas/frontier/
+server/places.toml             points and paths the quests use
+server/npcs/foreman.npc.toml   the Foreman, who gives every job
+server/npcs/raider.npc.toml    the raiders of quests 3, 4 and 5
+server/npcs/hauler.npc.toml    the hauler of quest 5
+server/npcs/chief.npc.toml     the raider chief of quest 6
+server/quests/*.quest.toml     the six quests
+README.md                      this file
 ```
 
-## Install and play
+The map's generator is
+`crates/oss-server/examples/make_quest_frontier_map.rs`. Its regions are
+`colony`, `beacon_1`, `beacon_2`, `beacon_3`, `frontier` and `depot`; a
+pack's place names are checked against the arena map's regions, and
+`places.toml` adds the points and paths: where each quest's raiders wait,
+the gate's gap that quest 2 bricks shut, and the hauler's road.
 
-1. Generate the map. From the repository root:
+## How it is built
 
-   ```text
-   cargo run --example make_quest_frontier_map
-   ```
+- **One way in.** Every quest starts from the Foreman's dialogue
+  (`start_quest`) and is gated by `requires = "quest:<previous> = done"`;
+  the Foreman's option for it shows `(locked)` until then.
+- **Reporting back.** Each quest's last stage is a `talk` goal on the
+  Foreman's first node, so hailing the Foreman ends it, and the Foreman's
+  reply moves the story on.
+- **Nothing shared.** The raiders, the hauler and the chief are spawned by
+  the quest that needs them, with a `ref`, so two players never fight over
+  one foe and a quest can't be left with nothing to do. A quest that fails
+  despawns what it spawned, so the next try starts clean. A failed quest
+  can be taken again.
+- **Something in the way.** The raiders and the chief chase and shoot. The
+  depot's raiders come in two waves, and a `hit_taken` rule fails the hold
+  at the third hit (`hits_taken >= 3`). The hauler rolls its road once
+  (`patrol`); a stage-scoped `npc_arrive` rule fails the run if it reaches
+  Beacon Three while the ambush is still alive.
+- **Bricks.** Quest 2 bricks the gate's gap (`bricks` on a path place) and
+  lifts the bricks when Beacon Two is lit (`clear_bricks`).
 
-   This writes `zone/arenas/frontier/frontier.lvl`.
+Only actions the server carries out are used: `spawn`, `despawn`,
+`message`, `banner`, `bricks`, `clear_bricks` and `timer`.
 
-2. Put the pack where the zone's `[Npc] Packs` looks for it, for example:
+## The test
 
-   ```text
-   cp -R examples/npc/quest-frontier zone/packs/quest-frontier.npcs
-   ```
-
-   (the pack is the folder that holds `server/`; the `.npcs` suffix is the
-   zone's convention for NPC packs).
-
-3. Add an arena that runs it. A minimal `zone/arenas/frontier/arena.conf`:
-
-   ```text
-   [General]
-   Map = frontier.lvl
-   [Npc]
-   Packs = packs/quest-frontier.npcs
-   Spawn1 = foreman 7016 8200
-   Spawn2 = raider 7700 8200
-   Spawn3 = raider 8300 8200
-   Spawn4 = raider 8900 8200
-   ```
-
-4. Fly in, talk to the Foreman, and pick "Report for duty." Each quest is
-   locked until the one before it is done; the Foreman's list shows which is
-   next. `?quest` lists what is running and what it asks of you now.
-
-The map is deterministic: re-running the generator produces the same file
-byte for byte.
+`crates/oss-server/tests/example_quest_frontier.rs` installs a zone by the
+steps above (the bundled zone, the modules, the pack, `arena.conf` and the
+map), checks the README still lists exactly those steps, and plays the line
+on it as a classic client: every quest is taken and reported through the
+Foreman's dialogue, and after each quest the next is offered and the ones
+after it are still refused. It also checks the pack against its map with no
+problem at all, that the generator is deterministic, that every place named
+is a region or a place and none sits in a wall, that the grid squares in the
+texts are right, that the raiders shoot back and a death fails their quest
+cleanly, that the third reported hit loses the depot, and that the ambush
+takes the hauler when it is left alone.

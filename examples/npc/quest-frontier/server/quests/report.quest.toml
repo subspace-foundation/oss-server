@@ -1,8 +1,27 @@
+# 1 of 6 - Report for Duty. Teaches the loop every quest of the line
+# follows: take the job from the Foreman, fly to a named place, come back
+# and report. Beacon One is a pair of posts across the road, on the map.
 format = 1
 id = "report"
 name = "Report for Duty"
 start = { on = "signal", name = "report" }
+
 [[stage]]
 id = "reach"
-text = "Reach Beacon One, east of the Colony."
-goals = [ { id = "one", on = "enter", region = "beacon_1", text = "At Beacon One" } ]
+text = "Fly out of the yard's east door to Beacon One (J11), between the two posts."
+goals = [
+  { id = "one", on = "enter", region = "beacon_1", text = "At Beacon One" },
+]
+next = "report"
+
+[[stage]]
+id = "report"
+text = "Fly back to the Foreman in the Colony yard (I11) and hail them: ?talk."
+goals = [
+  { id = "told", on = "talk", npc = "foreman", node = "s", text = "Foreman told" },
+]
+
+[rewards]
+on_complete = [
+  { do = "message", text = "Foreman: Good, you know the road. Hail me again for the next job." },
+]
