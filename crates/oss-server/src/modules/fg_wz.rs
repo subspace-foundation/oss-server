@@ -192,7 +192,11 @@ fn circular_random(rng: &mut Prng, cx: i32, cy: i32, radius: i32) -> (i32, i32) 
 }
 
 /// Places flag `fid` near `(cx, cy)`, avoiding walls and other flags, falling
-/// back to the spawn center (ASSS `spawn_flag`).
+/// back to the spawn center (ASSS `spawn_flag`). A drop near a carrier
+/// (`near_carrier`) also takes only a tile the carrier's ship can reach from
+/// `(cx, cy)` ([`flagcore::reachable_tiles`]), so it never lands beyond a
+/// wall; ASSS has no such check, and with no wall in the way the draws are
+/// ASSS's.
 #[allow(clippy::too_many_arguments)]
 fn spawn_flag(
     zone: &mut Zone,
@@ -203,9 +207,14 @@ fn spawn_flag(
     r: i32,
     freq: i16,
     fallback: bool,
+    near_carrier: bool,
 ) {
     let current = wz(zone, a).map_or(0, |w| w.current);
     let map = super::mapdata::arena_map(zone, a).cloned();
+    // every try draws within r + 29 of the centre (plus a tile for the
+    // empty-tile search)
+    let reach: Option<std::collections::HashSet<(i32, i32)>> =
+        near_carrier.then(|| flagcore::reachable_tiles(zone, a, (cx, cy), r + 31).collect());
     let mut placed = None;
     for tries in 0..30 {
         let mut rng = std::mem::take(zone.res.get_or_default::<Prng>());
@@ -226,7 +235,8 @@ fn spawn_flag(
             m.regions_at(x, y)
                 .any(|i| m.regions.get(i).is_some_and(|r| r.no_flag_drops))
         });
-        if !clash && !no_flags {
+        let beyond = reach.as_ref().is_some_and(|s| !s.contains(&(x, y)));
+        if !clash && !no_flags && !beyond {
             placed = Some((x, y));
             break;
         }
@@ -238,7 +248,9 @@ fn spawn_flag(
         None if fallback => {
             tracing::warn!(target: "fg_wz", arena = a.0, cx, cy, r, "failed to place a flag, falling back to center");
             if let Some(s) = wz(zone, a).map(|w| w.sets.clone()) {
-                spawn_flag(zone, a, fid, s.spawn_x, s.spawn_y, s.spawn_r, freq, false);
+                spawn_flag(
+                    zone, a, fid, s.spawn_x, s.spawn_y, s.spawn_r, freq, false, false,
+                );
             }
         }
         None => {
@@ -309,6 +321,7 @@ fn spawn_timer(zone: &mut Zone, a: ArenaId) -> bool {
                 r,
                 f.freq,
                 true,
+                !sets.neut_center,
             );
         } else {
             spawn_flag(
@@ -320,6 +333,7 @@ fn spawn_timer(zone: &mut Zone, a: ArenaId) -> bool {
                 sets.spawn_r,
                 -1,
                 true,
+                false,
             );
         }
     }
@@ -433,31 +447,32 @@ impl FlagGame for Warzone {
             .map_or((s.spawn_x, s.spawn_y), |p| {
                 (i32::from(p.pos.x) >> 4, i32::from(p.pos.y) >> 4)
             });
+        // the centre and radius, and whether that is near the carrier
         let at = |center: bool| {
             if center {
-                (s.spawn_x, s.spawn_y, s.spawn_r)
+                (s.spawn_x, s.spawn_y, s.spawn_r, false)
             } else {
-                (px, py, s.drop_r)
+                (px, py, s.drop_r, true)
             }
         };
         let owner = |owned: bool| if owned { freq } else { -1 };
         match reason {
             Cleanup::Dropped | Cleanup::KillCantCarry | Cleanup::KillFake => {
-                let (x, y, r) = at(s.drop_center);
-                spawn_flag(zone, arena, fid, x, y, r, owner(s.drop_owned), true);
+                let (x, y, r, near) = at(s.drop_center);
+                spawn_flag(zone, arena, fid, x, y, r, owner(s.drop_owned), true, near);
             }
             Cleanup::InSafe => {
-                let (x, y, r) = at(s.safe_center);
-                spawn_flag(zone, arena, fid, x, y, r, owner(s.safe_owned), true);
+                let (x, y, r, near) = at(s.safe_center);
+                spawn_flag(zone, arena, fid, x, y, r, owner(s.safe_owned), true, near);
             }
             Cleanup::KillTk => {
                 if !s.friendly_transfer {
-                    let (x, y, r) = at(s.tk_center);
-                    spawn_flag(zone, arena, fid, x, y, r, owner(s.tk_owned), true);
+                    let (x, y, r, near) = at(s.tk_center);
+                    spawn_flag(zone, arena, fid, x, y, r, owner(s.tk_owned), true, near);
                 }
             }
             Cleanup::ShipChange | Cleanup::FreqChange | Cleanup::LeftArena | Cleanup::Other => {
-                let (x, y, _) = at(s.neut_center);
+                let (x, y, _, _) = at(s.neut_center);
                 neut_flag(zone, arena, fid, x, y, owner(s.neut_owned));
             }
             Cleanup::KillNormal => {}
