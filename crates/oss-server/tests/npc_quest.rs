@@ -1765,13 +1765,18 @@ impl H {
 
     /// `p` types `?quest`.
     fn quest_cmd(&mut self, p: PlayerId) -> Vec<String> {
+        self.typed(p, "?quest")
+    }
+
+    /// `p` types `text` in public chat; the lines they are sent.
+    fn typed(&mut self, p: PlayerId, text: &str) -> Vec<String> {
         self.got(p);
         let mut buf = Vec::new();
         c2s::C2SChat(ChatBody {
             kind: chat_type::PUBLIC,
             sound: 0,
             pid: -1,
-            text: b"?quest".to_vec(),
+            text: text.as_bytes().to_vec(),
         })
         .encode(&mut buf);
         self.send(p, &buf);
@@ -5662,18 +5667,14 @@ fn the_escort_meets_the_tug_sees_it_berthed_and_holds_the_dock() {
     h.ask_marshal(p, 2);
     assert_eq!(h.quest_state(p, "convoy").as_deref(), Some("active"));
     assert_eq!(h.npcs(p, "tug").len(), 1, "the tug is spawned");
-    // not near it yet: the stage waits
-    h.tick(15);
-    h.got(p);
-    h.at(p, AT_MARSHAL);
+    // not near it yet: the stage waits, and the tracker sent since the
+    // quest's start, the last of them, still names it
     h.tick(100);
-    let shown = h.trackers(p);
-    assert!(
-        shown
-            .iter()
-            .flatten()
-            .all(|q| q.stage == b"Meet the tug at the slipway.".to_vec()),
-        "still meeting the tug: {shown:?}"
+    let last = h.trackers(p).pop().flatten().expect("a tracker");
+    assert_eq!(
+        String::from_utf8_lossy(&last.stage),
+        "Meet the tug at the slipway.",
+        "still meeting the tug"
     );
     assert_eq!(h.quest_state(p, "convoy").as_deref(), Some("active"));
     h.fly_convoy(p);
@@ -5928,7 +5929,7 @@ fn a_classic_client_completes_the_escort_through_private_messages_alone() {
 #[test]
 fn without_watchdamage_a_no_hit_quest_is_warned_of_and_staff_are_told() {
     let staff = "[proving]\nproving-owner = arenaowner\n";
-    let line = "Quest warning: Clean Run can't be failed by a hit here: the watchdamage module isn't loaded.";
+    let line = "Quest warning: the watchdamage module isn't loaded, so hits don't reach these quests: Clean Run.";
     let open = |watchdamage: bool| {
         let dir = zone("");
         let at = dir.0.join("conf/staff.conf");
@@ -5964,4 +5965,35 @@ fn without_watchdamage_a_no_hit_quest_is_warned_of_and_staff_are_told() {
     let mut h = open(true);
     let owner = enter(&mut h, "proving-owner");
     assert!(!has(&h.chats(owner), line));
+}
+
+#[test]
+fn staff_are_told_once_watchdamage_is_removed_and_not_once_it_is_back() {
+    // the check is made on entering, so ?rmmod and ?insmod count at once
+    let line = "Quest warning: the watchdamage module isn't loaded, so hits don't reach these quests: Clean Run.";
+    let dir = zone("");
+    let staff = "[(global)]\nproving-sysop = sysop\n[proving]\nowner-1 = arenaowner\n\
+                 owner-2 = arenaowner\nowner-3 = arenaowner\n";
+    std::fs::write(dir.0.join("conf/staff.conf"), staff).expect("written");
+    let groups =
+        "[default]\n#include groupdef.dir/default\n[sysop]\ncmd_rmmod = 1\ncmd_insmod = 1\n";
+    std::fs::write(dir.0.join("conf/groupdef.conf"), groups).expect("written");
+    let mut h = H::open_with(dir, WALL, modules());
+    let enter = |h: &mut H, name: &str| {
+        let p = h.login(name, false);
+        h.zone.players.get_mut(p).expect("there").authenticated = true;
+        h.go(p, "proving");
+        (p, h.chats(p))
+    };
+    let (sysop, _) = enter(&mut h, "proving-sysop");
+    let (_, told) = enter(&mut h, "owner-1");
+    assert!(!has(&told, line), "loaded: {told:?}");
+    h.typed(sysop, "?rmmod watchdamage");
+    assert!(!h.zone.modules.is_loaded("watchdamage"), "removed");
+    let (_, told) = enter(&mut h, "owner-2");
+    assert!(has(&told, line), "removed: {told:?}");
+    h.typed(sysop, "?insmod watchdamage");
+    assert!(h.zone.modules.is_loaded("watchdamage"), "back");
+    let (_, told) = enter(&mut h, "owner-3");
+    assert!(!has(&told, line), "back: {told:?}");
 }

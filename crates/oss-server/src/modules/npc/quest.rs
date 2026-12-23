@@ -102,7 +102,8 @@
 //!   out), and without it no hit reaches a quest: where a pack's quests
 //!   read hits (a `hit_taken` trigger, or a condition on `hits_taken`) and
 //!   it isn't loaded, the engine's build warns, and the arena's staff
-//!   (as the `[Rpg] EntryFlag` judges them) are told on entering.
+//!   (as the `[Rpg] EntryFlag` judges them) are told on entering while it
+//!   stays out (read then, so `?rmmod` and `?insmod` count at once).
 //! - **Several NPCs of one id.** The engine keeps one health and one
 //!   position per pack NPC id (npc 0.12.0), and the host reports each NPC
 //!   of the id as the id: an `npc_hp` threshold on the id compares the
@@ -552,9 +553,9 @@ pub struct ArenaQuests {
     /// The place each dropped flag was put, by the carrier's pid, used as
     /// their position for the `flag_drop` trigger's `at`.
     drop_at: BTreeMap<i64, (i64, i64)>,
-    /// The quests that read hits while the watchdamage module isn't loaded,
-    /// by name: the arena's staff are told on entering.
-    unwatched: Vec<String>,
+    /// The quests that read hits, by name: while the watchdamage module
+    /// isn't loaded, the arena's staff are told on entering.
+    no_hit: Vec<String>,
 }
 
 /// An arena's quest host as tests and staff see it.
@@ -1540,18 +1541,17 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
     }
     let read = read_quests(&inp.pack.files);
     // hits reach the engine only over watchdamage, which a zone loads by
-    // choice: without it a no-hit quest can't fail, so say so
-    let unwatched = if read.no_hit.is_empty() || zone.modules.is_loaded("watchdamage") {
-        Vec::new()
-    } else {
+    // choice: without it they never reach these quests, so say so (and the
+    // arena's staff are told on entering while it stays out: see `join`)
+    if !read.no_hit.is_empty() && !zone.modules.is_loaded("watchdamage") {
         tracing::warn!(
             target: "npc",
             arena = arena_name,
             quests = read.no_hit.join(", "),
             "quests read hits, but the watchdamage module isn't loaded: a hit never reaches them"
         );
-        read.no_hit.clone()
-    };
+    }
+    let no_hit = read.no_hit.clone();
     let wants = Wants {
         all: false,
         idle: read.idle,
@@ -1588,7 +1588,7 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
         flag_warned: false,
         drops: BTreeMap::new(),
         drop_at: BTreeMap::new(),
-        unwatched,
+        no_hit,
         pack,
     };
     zone.res.get_or_default::<Feeds>().0.insert(arena, wants);
@@ -1792,9 +1792,10 @@ pub fn sent_ledger(zone: &Zone, arena: ArenaId, p: PlayerId) -> Option<J> {
 /// What the arena's staff are told on entering while `quests` read hits
 /// that never come.
 fn unwatched_line(quests: &[String]) -> String {
-    let list = quests.join(", ");
+    // the names last, so a long list is what the cut shortens
     let line = format!(
-        "Quest warning: {list} can't be failed by a hit here: the watchdamage module isn't loaded."
+        "Quest warning: the watchdamage module isn't loaded, so hits don't reach these quests: {}.",
+        quests.join(", ")
     );
     String::from_utf8_lossy(&cut(&line, 200)).into_owned()
 }
@@ -1816,8 +1817,12 @@ fn join(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, p: PlayerId) {
     {
         return;
     }
-    if !q.unwatched.is_empty() && super::rpg::is_arena_staff(zone, p) {
-        chat::message(zone, p, &unwatched_line(&q.unwatched));
+    // read now, so a ?rmmod or ?insmod of watchdamage counts from then on
+    if !q.no_hit.is_empty()
+        && !zone.modules.is_loaded("watchdamage")
+        && super::rpg::is_arena_staff(zone, p)
+    {
+        chat::message(zone, p, &unwatched_line(&q.no_hit));
     }
     let Some(pl) = zone.players.get(p) else {
         return;
@@ -3925,5 +3930,18 @@ mod tests {
         ] {
             assert!(self_starts(&[("a", talk, ""), ("b", start, "")]), "{start}");
         }
+    }
+
+    #[test]
+    fn a_long_list_of_unwatched_quests_keeps_the_reason() {
+        let names: Vec<String> = (0..40).map(|i| format!("Quest number {i}")).collect();
+        let line = unwatched_line(&names);
+        assert!(line.len() <= 200, "{line}");
+        assert!(
+            line.starts_with(
+                "Quest warning: the watchdamage module isn't loaded, so hits don't reach these quests: Quest number 0"
+            ),
+            "{line}"
+        );
     }
 }
