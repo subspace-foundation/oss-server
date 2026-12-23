@@ -497,7 +497,9 @@ fn only_a_player_who_outranks_every_group_of_theirs_may_change_their_groups() {
     t.command(boss, taryn, "rmgroup");
     let said = t.texts(boss).join("\n");
     assert!(
-        said.contains("Removed group arenaowner from Taryn"),
+        said.contains(
+            "Dropped group arenaowner for Taryn until they next enter the arena (the arena's record gives it)"
+        ),
         "{said}"
     );
     assert!(said.contains("still count: g, l"), "{said}");

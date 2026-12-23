@@ -1191,11 +1191,25 @@ fn c_rmgroup(zone: &mut Zone, inv: &Invocation<'_>) {
         .map(|p| p.name.clone())
         .unwrap_or_default();
     let left = other_groups(zone, t, super::capman::DEFAULT_GROUP);
+    // an owned arena's record gives these; ?rmgroup drops them only until
+    // the player next enters the arena, and writes nothing
+    let record = [
+        super::zonelink::arenas::OWNER_GROUP,
+        super::zonelink::arenas::COMOD_GROUP,
+    ]
+    .contains(&old.as_str());
+    let did = if record {
+        format!(
+            "Dropped group {old} for {name} until they next enter the arena (the arena's record gives it)"
+        )
+    } else {
+        format!("Removed group {old} from {name}")
+    };
     let text = if left.is_empty() {
-        format!("Removed group {old} from {name}; they are in group default.")
+        format!("{did}; they are in group default.")
     } else {
         format!(
-            "Removed group {old} from {name}; their other groups still count: {}.",
+            "{did}; their other groups still count: {}.",
             left.join(", ")
         )
     };

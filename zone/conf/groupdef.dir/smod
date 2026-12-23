@@ -77,3 +77,12 @@ cmd_giveexp
 privcmd_giveexp
 cmd_setmoney
 privcmd_setmoney
+
+; zone-link 0.28.0 arena capabilities, smod level (with the mod ones): also
+; upload its map, files and packs, add features from the zone's list, set
+; its privacy, name co-moderators and keep scripts, over the zone link
+arena_upload
+arena_features
+arena_privacy
+arena_comods
+arena_scripts

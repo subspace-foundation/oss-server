@@ -677,6 +677,14 @@ pub trait ArenaWorld {
     fn binding(&mut self, id: &str) -> Option<String>;
     /// Whether `player`'s global group has `cap`.
     fn has_global_cap(&mut self, player: &str, cap: &str) -> bool;
+    /// Since zone-link 0.28.0: whether any of `player`'s groups that count
+    /// in `arena` (lower case) has `cap`: the zone-wide group, the staff
+    /// list's group for the arena, and an `active` record's group there.
+    /// A world that knows no arena groups answers with the global group.
+    fn has_arena_cap(&mut self, player: &str, arena: &str, cap: &str) -> bool {
+        let _ = arena;
+        self.has_global_cap(player, cap)
+    }
     /// Every arena that exists (a configuration folder or running), lower case.
     fn arenas(&mut self) -> Vec<String>;
     /// Whether `arena` (lower case) exists: a configuration folder for it,
@@ -949,10 +957,11 @@ pub fn answer(
         return fail("forbidden", "Only the zone's staff may do that.");
     }
     if matches!(op, "add_arena_comod" | "remove_arena_comod") {
-        let r = &book.records[&name];
+        // since 0.28.0 `arena_comods` in the arena's scope (the owner's
+        // record grant, or a group there), or zone-wide `zonelink_arenas`;
+        // a co-mod may still remove themself
         let named = a.player.as_deref().unwrap_or_default();
-        let may = r.owner == player
-            || world.has_global_cap(&player, CAP_ARENAS)
+        let may = super::rights::allows(world, book, op, &name, &player)
             || (op == "remove_arena_comod" && named.trim().eq_ignore_ascii_case(&player));
         if !may {
             return fail(

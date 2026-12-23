@@ -7,6 +7,34 @@ notes on GitHub cover what is listed under its version here.
 
 ### Changed
 
+- **Staff use the owner ops over the zone link at their level**
+  (oss-server#487, zone-link 0.28.0 "Staff levels"). Each owner op needs an
+  arena capability in that arena's scope instead of being the owner, a
+  co-mod or `zonelink_arenas` staff. The example zone's `groupdef.dir` gives
+  `arena_settings`, `arena_bots` and `arena_controls` to `mod`, and also
+  `arena_upload`, `arena_features`, `arena_privacy`, `arena_comods` and
+  `arena_scripts` to `smod`; `arenacomod` has the mod set and `arenaowner`
+  the smod set. Owners and co-mods keep what they had; zone mods and smods,
+  and staff the staff list names for one arena, can now change that arena's
+  settings, bots and controls (smods also its map, files, features, privacy
+  and co-mods) from the site. See
+  [docs/zone-link.md](docs/zone-link.md#who-may-use-the-link).
+  - A zone with its own `groupdef.conf` adds those capabilities to its
+    staff groups to get the same; without them only owners, co-mods and
+    `zonelink_arenas` staff use the owner ops, as before.
+  - `zonelink_zone`, `zonelink_link`, `zonelink_features` and
+    `zonelink_arenas` count only in the zone-wide group: a staff list line
+    for one arena that gives one of them no longer counts.
+  - `set_bots` no longer needs `bots` in `OwnerWrites` for a player whose
+    zone-wide group has `arena_bots`.
+  - New read op `my_rights` tells the site what the player may do. It
+    reports each group with a staff level: give a group of your own a
+    `higher_than_<group>` line for the built-in group just below it
+    (`higher_than_default` for a mod-level group, `higher_than_mod` for an
+    smod-level one), or it is reported as `default`.
+  - In an arena, a player with no `[(global)]` line now counts the `default`
+    group as their zone-wide group alongside an arena line.
+
 - **Groups in an arena add up instead of replacing each other** (oss-server#483,
   zone-link 0.28.0 "Staff levels"). In an arena, a player's zone-wide group
   (`staff.conf` `[(global)]`), the staff list's group for that arena

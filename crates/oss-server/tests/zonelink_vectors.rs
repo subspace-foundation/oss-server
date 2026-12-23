@@ -8,6 +8,7 @@ use oss_server::modules::zonelink::botops::{
 use oss_server::modules::zonelink::controls::{self, Controls};
 use oss_server::modules::zonelink::ops::{self, ArenaSummary, FileData, MapFile, ZoneView};
 use oss_server::modules::zonelink::proto::{self, ErrorObj, Frame, Software};
+use oss_server::modules::zonelink::rights::{self, Level, Rights};
 use oss_server::modules::zonelink::writes::{
     self, Begun, Change, Content, FileInfo, OwnerPolicy, OwnerWorld, PackInfo,
 };
@@ -28,6 +29,7 @@ fn load(name: &str) -> Vec<Value> {
         "adopt" => include_str!("vectors/extensions/zone-link/adopt.json"),
         "limits" => include_str!("vectors/extensions/zone-link/limits.json"),
         "zone-arenas" => include_str!("vectors/extensions/zone-link/zone-arenas.json"),
+        "staff-levels" => include_str!("vectors/extensions/zone-link/staff-levels.json"),
         _ => include_str!("vectors/extensions/zone-link/answer.json"),
     };
     let v: Value = serde_json::from_str(text).expect("json");
@@ -42,15 +44,51 @@ fn unhex(s: &str) -> Vec<u8> {
         .collect()
 }
 
+/// `zone_info`'s `ops` without `my_rights`. The vendored `zone_info` cases
+/// are from zone-link versions before 0.28.0, which had no `my_rights`; the
+/// 0.28.0 files list every op of the page, the owner script ops and
+/// `set_arena_npc_pack` included, which this server doesn't offer yet. So
+/// the runner compares a `zone_info` result with `my_rights` left out of
+/// its `ops`, wherever it stands in the result.
+fn before_my_rights(v: &Value) -> Value {
+    match v {
+        Value::Object(o) => {
+            let info = o.contains_key("protocol") && o["ops"].is_array();
+            Value::Object(
+                o.iter()
+                    .map(|(k, x)| {
+                        let x = if info && k == "ops" {
+                            Value::Array(
+                                x.as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter(|op| op.as_str() != Some("my_rights"))
+                                    .cloned()
+                                    .collect(),
+                            )
+                        } else {
+                            before_my_rights(x)
+                        };
+                        (k.clone(), x)
+                    })
+                    .collect(),
+            )
+        }
+        Value::Array(a) => Value::Array(a.iter().map(before_my_rights).collect()),
+        other => other.clone(),
+    }
+}
+
 /// Whether `got` is what case `c` expects.
 fn matches(c: &Value, got: &Result<Value, &str>) -> bool {
     match (&c["expect"]["ok"], &c["expect"]["error"]) {
         (Value::Null, Value::String(e)) => got.as_ref().err() == Some(&e.as_str()),
-        (ok, _) => got.as_ref().ok() == Some(ok),
+        (ok, _) => got.as_ref().ok().map(before_my_rights).as_ref() == Some(ok),
     }
 }
 
 fn check(c: &Value, got: Result<Value, &str>) {
+    let got = got.map(|v| before_my_rights(&v));
     let id = c["id"].as_str().unwrap_or("?");
     match (&c["expect"]["ok"], &c["expect"]["error"]) {
         (Value::Null, Value::String(e)) => {
@@ -228,6 +266,9 @@ impl ArenaWorld for Model<'_> {
     fn has_global_cap(&mut self, player: &str, cap: &str) -> bool {
         self.has_cap(player, None, cap)
     }
+    fn has_arena_cap(&mut self, player: &str, arena: &str, cap: &str) -> bool {
+        self.has_cap(player, Some(arena), cap)
+    }
     fn arenas(&mut self) -> Vec<String> {
         self.0["zone"]["arenas"]
             .as_array()
@@ -334,13 +375,20 @@ impl ZoneView for Model<'_> {
         })
     }
     fn has_cap(&mut self, player: &str, arena: Option<&str>, cap: &str) -> bool {
+        // zone-link 0.28.0: in an arena a capability holds when the global
+        // group or the arena's has it, the zone-wide-only ones from the
+        // global group alone
         let g = &self.0["groups"][player.to_ascii_lowercase()];
-        let caps = match arena {
-            Some(a) if !g["arenas"][a].is_null() => &g["arenas"][a],
-            _ => &g["global"],
+        let has = |v: &Value| {
+            v.as_array()
+                .is_some_and(|c| c.iter().any(|x| x.as_str() == Some(cap)))
         };
-        caps.as_array()
-            .is_some_and(|c| c.iter().any(|x| x.as_str() == Some(cap)))
+        has(&g["global"])
+            || arena.is_some_and(|a| !rights::ZONE_ONLY.contains(&cap) && has(&g["arenas"][a]))
+    }
+    fn rights(&mut self, player: &str) -> Value {
+        let b = book(self.0);
+        rights::rights(&mut Defs(self.0), &b, player)
     }
     fn settings(&mut self, arena: &str) -> Vec<(String, String, String)> {
         self.arena(arena).expect("arena")["settings"]
@@ -478,6 +526,9 @@ impl ArenaWorld for OwnerModel<'_> {
     }
     fn has_global_cap(&mut self, player: &str, cap: &str) -> bool {
         self.m.has_global_cap(player, cap)
+    }
+    fn has_arena_cap(&mut self, player: &str, arena: &str, cap: &str) -> bool {
+        self.m.has_arena_cap(player, arena, cap)
     }
     fn arenas(&mut self) -> Vec<String> {
         ArenaWorld::arenas(&mut self.m)
@@ -855,6 +906,9 @@ impl ArenaWorld for BotModel<'_> {
     }
     fn has_global_cap(&mut self, player: &str, cap: &str) -> bool {
         self.m.has_global_cap(player, cap)
+    }
+    fn has_arena_cap(&mut self, player: &str, arena: &str, cap: &str) -> bool {
+        self.m.has_arena_cap(player, arena, cap)
     }
     fn arenas(&mut self) -> Vec<String> {
         ArenaWorld::arenas(&mut self.m)
@@ -1271,4 +1325,95 @@ fn arena_control_vectors() {
         failed.len(),
         failed.join("\n")
     );
+}
+
+/// A `my_rights` case's groups (zone-link 0.28.0): `group_defs` and the
+/// binding's player's `staff`, as the `rights` harness op takes them.
+struct Defs<'a>(&'a Value);
+
+impl Rights for Defs<'_> {
+    fn zone_group(&mut self, _player: &str) -> String {
+        self.0["staff"]["global"]
+            .as_str()
+            .unwrap_or("default")
+            .to_owned()
+    }
+    fn staff_group(&mut self, _player: &str, arena: &str) -> Option<String> {
+        self.0["staff"]["arenas"][arena].as_str().map(str::to_owned)
+    }
+    fn staff_arenas(&mut self, _player: &str) -> Vec<String> {
+        self.0["staff"]["arenas"]
+            .as_object()
+            .map(|a| a.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+    fn group_has(&mut self, group: &str, cap: &str) -> bool {
+        self.0["group_defs"][group]["capabilities"]
+            .as_array()
+            .is_some_and(|c| c.iter().any(|x| x.as_str() == Some(cap)))
+    }
+    fn level(&mut self, group: &str) -> Level {
+        match group {
+            rights::OWNER_GROUP => Level::Smod,
+            rights::COMOD_GROUP => Level::Mod,
+            _ => self.0["group_defs"][group]["level"]
+                .as_str()
+                .and_then(Level::parse)
+                .unwrap_or(Level::Default),
+        }
+    }
+}
+
+/// zone-link 0.28.0 staff levels: the `answer` cases of `staff-levels.json`
+/// (its `rights` and `may` cases run in `zonelink_staff_levels`, and the
+/// one with a features store in `zonelink_features_vectors`):
+/// `my_rights`, and owner ops that staff use at their level in an arena
+/// or zone-wide. `set_arena_script` waits for the owner script ops.
+#[test]
+fn staff_level_answer_vectors() {
+    let cases = load("staff-levels");
+    assert_eq!(cases.len(), 996);
+    let mut ran = 0;
+    let mut failed = Vec::new();
+    for c in cases
+        .iter()
+        .filter(|c| c["op"] == "answer" && c["input"].get("server").is_none())
+    {
+        let i = &c["input"];
+        let op = i["request"]["op"].as_str().unwrap_or_default();
+        let got = match op {
+            "my_rights" => {
+                let (id, op, binding, args) = req(i);
+                let scopes: Vec<String> =
+                    serde_json::from_value(i["scopes"].clone()).expect("scopes");
+                let software: Software =
+                    serde_json::from_value(i["zone"]["software"].clone()).expect("software");
+                let mut res = ops::answer(
+                    &mut Model(i),
+                    &software,
+                    &scopes,
+                    0,
+                    &id,
+                    &op,
+                    &binding,
+                    &args,
+                );
+                blank(&mut res);
+                serde_json::to_value(res).expect("value")
+            }
+            "set_arena_map" | "set_arena_settings" => owner_answer(i),
+            "add_arena_comod" => arena_answer(i),
+            "set_arena_privacy" => control_answer(i),
+            "set_bots" => bots_answer(i),
+            // the owner script ops are not implemented yet
+            "set_arena_script" => continue,
+            other => panic!("no harness for {other}"),
+        };
+        ran += 1;
+        if !matches(c, &Ok(got.clone())) {
+            failed.push(format!("{}: got {got}", c["id"]));
+        }
+    }
+    assert_eq!(ran, 11);
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

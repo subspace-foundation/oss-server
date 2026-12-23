@@ -17,7 +17,7 @@ use std::io::Read;
 
 use serde_json::{Map, Value, json};
 
-use super::arenas::{self, ArenaWorld, Book, CAP_ARENAS, Event, Kind, SCOPE, State};
+use super::arenas::{self, ArenaWorld, Book, Event, Kind, SCOPE, State};
 use super::proto::{ErrorObj, Frame};
 
 /// The owner writes and `arena_content`, in the order of the spec's headings.
@@ -1243,17 +1243,12 @@ pub fn begin_feature(
         Some(arenas::Target::Record(r)) => Some(r),
         Some(arenas::Target::Zone) => None,
     };
-    // since 0.10.0 a co-moderator of an active record changes feature
-    // settings as the owner does
-    let owner = record.is_some_and(|r| {
-        r.owner == player || (op == "set_arena_feature_settings" && r.comod_active(&player))
-    });
-    let features = world.has_global_cap(&player, crate::modules::features::CAP_FEATURES);
-    let may = if op == "remove_arena_feature" {
-        owner || features || world.has_global_cap(&player, CAP_ARENAS)
-    } else {
-        (owner || features) && listed && list.contains(&begun.id)
-    };
+    // since 0.28.0 `arena_features` (`arena_settings` for
+    // `set_arena_feature_settings`) in the arena's scope, with the record
+    // grants, or zone-wide `zonelink_features` (or `zonelink_arenas` to
+    // remove); installing and configuring also need a listed feature
+    let may = super::rights::allows(world, book, op, &name, &player)
+        && (op == "remove_arena_feature" || (listed && list.contains(&begun.id)));
     if !may {
         return Err(fail(
             "forbidden",
@@ -1467,8 +1462,8 @@ pub fn finish(
         ) {
             return fail(err("wrong_state", "The arena got a record meanwhile."));
         }
-        if !world.has_global_cap(&plan.player, CAP_ARENAS) {
-            return fail(err("forbidden", "Only staff may change a zone arena."));
+        if !super::rights::allows(world, book, &plan.op, &plan.arena, &plan.player) {
+            return fail(err("forbidden", "You may no longer change this arena."));
         }
     } else if book
         .records
@@ -1477,15 +1472,9 @@ pub fn finish(
     {
         return fail(err("wrong_state", "The arena stopped being active."));
     }
-    // the arena may have been transferred, or the co-moderator removed,
-    // while this write fetched
-    if !plan.zone
-        && book
-            .records
-            .get(&plan.arena)
-            .is_some_and(|r| r.owner != plan.player && !r.comod_active(&plan.player))
-        && !world.has_global_cap(&plan.player, CAP_ARENAS)
-    {
+    // the arena may have been transferred, the co-moderator removed, or
+    // the player's groups changed, while this write fetched
+    if !plan.zone && !super::rights::allows(world, book, &plan.op, &plan.arena, &plan.player) {
         return fail(err(
             "forbidden",
             "The arena changed owner while the write was fetched.",
@@ -1618,10 +1607,12 @@ pub fn finish(
 
 // ---- the settings checks site and game share -------------------------------
 
-/// Authorizing steps 5 and 7 for an arena op: the arena has a record, and
-/// the player is its owner, staff (`zonelink_arenas`), or for [`COMOD_OPS`]
-/// an active co-moderator; or since 0.25.0 it is a zone arena (`None`),
-/// which only staff may use. A write's kind must be one the zone allows.
+/// Authorizing steps 5 and 7 for an arena op: the arena has a record, or
+/// since 0.25.0 it is a zone arena (`None`); and since 0.28.0 the player
+/// has the op's capability in the arena's scope, with the record grants
+/// (an owner has the `smod` ones, an active co-moderator the `mod` ones:
+/// [`COMOD_OPS`]), or zone-wide `zonelink_arenas`. A write's kind must be
+/// one the zone allows.
 fn authorize<'b>(
     book: &'b Book,
     world: &mut dyn OwnerWorld,
@@ -1636,16 +1627,11 @@ fn authorize<'b>(
             "No arena of that name has a record or exists.",
         ));
     };
-    let staff = world.has_global_cap(player, CAP_ARENAS);
     let record = match target {
         arenas::Target::Record(r) => Some(r),
         arenas::Target::Zone => None,
     };
-    // since 0.10.0 a co-moderator of an active record changes its settings
-    // and reads its content as the owner does, and nothing else
-    let mine = record
-        .is_some_and(|r| r.owner == player || (COMOD_OPS.contains(&op) && r.comod_active(player)));
-    if !mine && !staff {
+    if !super::rights::allows(world, book, op, name, player) {
         return Err(err(
             "forbidden",
             "Only the arena's owner or staff may do that.",
@@ -1816,8 +1802,11 @@ fn log_change(
 }
 
 /// Whether `player` (lower case) may write the owner settings of the arena
-/// `name` (lower case): the record's owner, an active co-moderator or
-/// staff, in a zone that allows settings writes. A write checks more.
+/// `name` (lower case), which has a record: `set_arena_settings`' rule
+/// (`authorize`), so the record's owner, an active co-moderator, since
+/// zone-link 0.28.0 anyone with `arena_settings` in the arena's scope, or
+/// staff with zone-wide `zonelink_arenas`, in a zone that allows settings
+/// writes. A write checks more.
 pub fn may_set_settings(
     book: &Book,
     world: &mut dyn OwnerWorld,

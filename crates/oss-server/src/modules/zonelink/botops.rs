@@ -800,12 +800,15 @@ pub fn answer(
     if !world.arenas().contains(&name) {
         return fail("not_found", "No arena of that name exists.");
     }
-    let owner = book
-        .records
-        .get(&name)
-        .is_some_and(|r| r.state == State::Active && (r.owner == player || r.is_comod(&player)));
-    let staff = world.has_global_cap(&player, CAP_ARENAS);
-    let may = staff || (owner && (op == "list_bots" || policy.writes.contains(&OWNER_KIND)));
+    // since 0.28.0 `arena_bots` in the arena's scope (an `active`
+    // record's grant included), or zone-wide `zonelink_arenas`; `set_bots`
+    // also needs `bots` on `OwnerWrites`, unless the zone-wide group has
+    // `arena_bots` or `zonelink_arenas`
+    let switch = op == "list_bots"
+        || policy.writes.contains(&OWNER_KIND)
+        || world.has_global_cap(&player, CAP_ARENAS)
+        || world.has_global_cap(&player, "arena_bots");
+    let may = super::rights::allows(world, book, op, &name, &player) && switch;
     if !may {
         return fail("forbidden", "Only the arena's owner or staff may do that.");
     }
