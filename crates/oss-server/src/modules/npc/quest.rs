@@ -94,7 +94,12 @@
 //!   place given, in an arena with no goal game (no balls of its own, and
 //!   no `points_goal`): there the quests' balls are the arena's only balls,
 //!   in slots the host adds to its ball count, so no score counts them. In
-//!   an arena with a goal game it places nothing and warns once.
+//!   an arena with a goal game, with a ball the quests don't hold in play
+//!   (a staff `?ballcount`), or with a game being played back, it places
+//!   nothing and warns once. If the ball count is raised past what the host
+//!   left it at, or the arena takes on a goal game, while quest balls are
+//!   out, the quests let go of them and leave every ball to the zone; while
+//!   a game is played back they are left as the playback has them.
 //!   `spawn_flag` puts a flag there in an arena whose flag game carries
 //!   flags; in one with no flag game, or a turf game, it places nothing and
 //!   warns once, so its `@ref` names no flag. A flag game counts a quest
@@ -143,7 +148,7 @@ use crate::zone::Zone;
 use super::super::arenaman::{ArenaAction, ArenaActionKind};
 use super::super::chat::{self, Chat};
 use super::super::watchdamage;
-use super::super::{anticheat, balls, bricks, flagcore, game, mapdata, objects};
+use super::super::{anticheat, balls, bricks, flagcore, game, mapdata, objects, record};
 use super::super::{bots, extension, persist};
 use super::dialogue;
 use super::encounter;
@@ -447,7 +452,10 @@ pub struct ArenaQuests {
     /// Quest balls scored, put back where they were spawned at the next
     /// step: the zone puts a scored ball back as a game ball.
     rehome: BTreeSet<usize>,
-    /// A `spawn_ball` in an arena with a goal game was warned of.
+    /// The ball count the host last left the arena at, while it holds
+    /// quest balls: a count above it was set by someone else.
+    ball_count: Option<usize>,
+    /// A `spawn_ball` the arena's balls kept out was warned of.
     ball_warned: bool,
     /// A `spawn_flag` with no flag game to carry it was warned of.
     flag_warned: bool,
@@ -1403,6 +1411,7 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
         balls: BTreeMap::new(),
         flags: BTreeMap::new(),
         rehome: BTreeSet::new(),
+        ball_count: None,
         ball_warned: false,
         flag_warned: false,
         drops: BTreeMap::new(),
@@ -2852,9 +2861,14 @@ fn spawn_ball(
     let Some(inst) = inst else {
         return;
     };
-    if goal_game(zone, arena) {
+    let all = balls::balls(zone, arena);
+    let foreign = all
+        .iter()
+        .enumerate()
+        .any(|(b, ball)| ball.state != balls::BallState::None && !q.balls.contains_key(&b));
+    if goal_game(zone, arena) || foreign || record::playing_back(zone, arena) {
         if !std::mem::replace(&mut q.ball_warned, true) {
-            tracing::warn!(target: "npc", arena = arena.0, "quest spawn_ball: the arena runs a goal game; nothing placed");
+            tracing::warn!(target: "npc", arena = arena.0, "quest spawn_ball: the arena's balls are in another game; nothing placed");
         }
         return;
     }
@@ -2905,9 +2919,22 @@ fn place_home(zone: &mut Zone, arena: ArenaId, bid: usize, (x, y): (i16, i16)) {
 /// away, and a free slot below a live one held off the map, not to be
 /// picked up or respawned by the zone.
 fn heal_balls(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests) {
+    if record::playing_back(zone, arena) {
+        return;
+    }
     let base = own_balls(zone, arena);
-    let need = q.balls.keys().next_back().map_or(0, |b| b + 1);
     let mut all = balls::balls(zone, arena);
+    if !q.balls.is_empty()
+        && (goal_game(zone, arena) || q.ball_count.is_some_and(|n| all.len() > n))
+    {
+        // someone else has the arena's balls now: they keep every one
+        tracing::warn!(target: "npc", arena = arena.0, "quest balls let go: the arena's ball count or goal game changed");
+        q.balls.clear();
+        q.rehome.clear();
+        q.ball_count = None;
+        return;
+    }
+    let need = q.balls.keys().next_back().map_or(0, |b| b + 1);
     // a slot the count grows by again was taken away, and comes back as a
     // game ball somewhere else
     let had = all.len();
@@ -2935,6 +2962,7 @@ fn heal_balls(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests) {
     if len < all.len() {
         balls::set_ball_count(zone, arena, len);
     }
+    q.ball_count = (!q.balls.is_empty()).then_some(len);
     for (bid, b) in all.iter().enumerate().take(len).skip(base) {
         if !q.balls.contains_key(&bid) && b.state != balls::BallState::None {
             // off the playable area, as a ball count shrinking takes one,

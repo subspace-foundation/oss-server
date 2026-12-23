@@ -2743,9 +2743,17 @@ impl H {
 
     /// The warnings the quest host logs while `f` runs.
     fn warned(&mut self, f: impl FnOnce(&mut Self)) -> Vec<String> {
+        // one subscriber for the whole run, not one per test: a warning first
+        // met on a thread with no subscriber would be cached as never wanted
+        static GLOBAL: std::sync::Once = std::sync::Once::new();
+        GLOBAL.call_once(|| {
+            let sub = tracing_subscriber::registry().with(ThreadWarn);
+            tracing::subscriber::set_global_default(sub).expect("the only global subscriber");
+        });
         let sink = Arc::new(Mutex::new(Vec::new()));
-        let sub = tracing_subscriber::registry().with(NpcWarn(Arc::clone(&sink)));
-        tracing::subscriber::with_default(sub, || f(self));
+        THREAD_WARN.with(|s| *s.borrow_mut() = Some(NpcWarn(Arc::clone(&sink))));
+        f(self);
+        THREAD_WARN.with(|s| *s.borrow_mut() = None);
         sink.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
@@ -2755,6 +2763,25 @@ impl H {
             .into_iter()
             .map(|b| (b.state, b.x, b.y))
             .collect()
+    }
+}
+
+thread_local! {
+    /// Where [`H::warned`] collects this thread's `npc` warnings.
+    static THREAD_WARN: std::cell::RefCell<Option<NpcWarn>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Hands each `npc` warning to the collector of the thread it was logged on.
+struct ThreadWarn;
+
+impl<S: tracing::Subscriber> Layer<S> for ThreadWarn {
+    fn on_event(&self, ev: &tracing::Event<'_>, cx: Context<'_, S>) {
+        THREAD_WARN.with(|s| {
+            if let Some(w) = s.borrow().as_ref() {
+                w.on_event(ev, cx);
+            }
+        });
     }
 }
 
@@ -2963,7 +2990,7 @@ fn a_spawn_ball_where_a_goal_game_runs_warns_once_and_places_nothing() {
         assert_eq!(h.status(p).running, 2);
         let goal_game: Vec<&String> = warnings
             .iter()
-            .filter(|w| w.contains("goal game"))
+            .filter(|w| w.contains("another game"))
             .collect();
         assert_eq!(goal_game.len(), 1, "{arena}: warned once: {warnings:?}");
         assert_eq!(h.balls(a).len(), before, "{arena}: nothing placed");
@@ -3126,4 +3153,99 @@ fn a_sound_action_reaches_its_participants_or_the_arena() {
     h.start(a, p, "chime");
     assert_eq!(h.sounds(p), vec![7, 9]);
     assert_eq!(h.sounds(q), vec![9], "the arena's only");
+}
+
+#[test]
+fn a_spawn_ball_with_a_game_ball_out_warns_once_and_takes_none() {
+    let mut h = H::new();
+    let p = h.join("crate-runner", false, "harbour");
+    let q = h.join("crate-keeper", false, "harbour");
+    let a = h.arena_of(p);
+    // staff put balls out where the arena has none of its own (?ballcount 3)
+    balls::set_ball_count(&mut h.zone, a, 3);
+    h.tick(2);
+    let before = h.balls(a);
+    assert_eq!(before.len(), 3);
+    let warnings = h.warned(|h| {
+        h.start(a, p, "crate");
+        h.start(a, q, "crate");
+    });
+    assert_eq!(h.status(p).running, 2);
+    let kept_out: Vec<&String> = warnings
+        .iter()
+        .filter(|w| w.contains("another game"))
+        .collect();
+    assert_eq!(kept_out.len(), 1, "warned once: {warnings:?}");
+    // the game's balls are left as they were, all three
+    h.tick(2);
+    assert_eq!(h.balls(a), before, "no ball taken or moved");
+    // and none of them is the quest's ball
+    h.pick_up(p, 0);
+    assert_eq!(h.status(p).running, 2, "no goal met");
+}
+
+#[test]
+fn a_ball_count_raised_while_a_quest_ball_is_out_is_left_to_the_zone() {
+    let mut h = H::new();
+    let p = h.join("crate-runner", false, "harbour");
+    let a = h.arena_of(p);
+    h.start(a, p, "crate");
+    assert_eq!(h.balls(a), vec![AT_MOOR]);
+    let warnings = h.warned(|h| {
+        // ?ballcount 3 while the quest's ball is out
+        balls::set_ball_count(&mut h.zone, a, 3);
+        h.tick(2);
+    });
+    assert!(
+        warnings.iter().any(|w| w.contains("let go")),
+        "{warnings:?}"
+    );
+    // the staff's count stands, through later steps too
+    h.tick(100);
+    assert_eq!(h.balls(a).len(), 3, "{:?}", h.balls(a));
+    // the quest let go of its ball: picking it up meets no goal
+    h.pick_up(p, 0);
+    assert_eq!(h.status(p).running, 1);
+    // and the attempt's end takes no ball away
+    h.talk(p, "Warden", "hi");
+    h.talk(p, "Warden", "5");
+    assert_eq!(h.status(p).running, 0, "failed");
+    h.tick(2);
+    assert_eq!(h.balls(a).len(), 3, "{:?}", h.balls(a));
+}
+
+#[test]
+fn a_reload_giving_the_arena_balls_while_a_quest_ball_is_out_leaves_it_a_game_ball() {
+    let mut h = H::new();
+    let p = h.join("crate-runner", false, "harbour");
+    let a = h.arena_of(p);
+    h.start(a, p, "crate");
+    assert_eq!(h.balls(a), vec![AT_MOOR]);
+    // the arena's config now gives it a ball of its own, and is re-read
+    let conf = h.dir.0.join("arenas/harbour/arena.conf");
+    let mut text = std::fs::read_to_string(&conf).expect("the arena's config");
+    text.push_str("\n[Soccer]\nBallCount = 1\n");
+    std::fs::write(&conf, text).expect("written");
+    let warnings = h.warned(|h| {
+        oss_server::modules::arenaman::reload_config(&mut h.zone);
+        h.tick(2);
+    });
+    assert!(
+        warnings.iter().any(|w| w.contains("let go")),
+        "{warnings:?}"
+    );
+    assert_eq!(h.balls(a).len(), 1);
+    // a reset game respawns it as the game's ball, not at the mooring
+    balls::end_game(&mut h.zone, a);
+    h.tick(3500);
+    let now = h.balls(a);
+    assert_eq!(now.len(), 1, "{now:?}");
+    assert_eq!(now[0].0, BallState::OnMap, "{now:?}");
+    assert_ne!(now[0], AT_MOOR, "not pulled back: {now:?}");
+    // the attempt's end leaves it
+    h.talk(p, "Warden", "hi");
+    h.talk(p, "Warden", "5");
+    assert_eq!(h.status(p).running, 0, "failed");
+    h.tick(2);
+    assert_eq!(h.balls(a).len(), 1, "{:?}", h.balls(a));
 }

@@ -149,6 +149,15 @@ fn now(zone: &Zone) -> u64 {
     zone.now().0
 }
 
+/// Whether a game is being played back in `a`, which holds the arena's
+/// balls at none until it ends.
+pub fn playing_back(zone: &Zone, a: ArenaId) -> bool {
+    zone.arenas
+        .get(a)
+        .and_then(|x| x.ext.get::<State>())
+        .is_some_and(|s| matches!(s, State::Playing(_)))
+}
+
 fn map_checksum(zone: &Zone, a: ArenaId) -> u32 {
     super::mapdata::arena_map(zone, a).map_or(MODMAN_MAGIC, |m| m.checksum(MODMAN_MAGIC))
 }
