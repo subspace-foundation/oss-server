@@ -1,10 +1,9 @@
 //! `webstatus` on a running server: real sockets on loopback, chat said by
 //! chat-protocol clients, read back over HTTP.
 
-use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use oss_server::config::MemSource;
 use oss_server::runtime::{RunningServer, ServerBuilder};
@@ -111,32 +110,6 @@ fn chat_addr(server: &RunningServer) -> SocketAddr {
     rx.recv_timeout(Duration::from_secs(5))
         .expect("zone")
         .expect("chat is listening")
-}
-
-/// Puts a zone secret and its bindings on the zone, so chat tokens can be
-/// checked without running the whole zone-link.
-fn seed_tokens(server: &RunningServer, secret: [u8; 32], bindings: BTreeMap<String, String>) {
-    let (tx, rx) = std::sync::mpsc::channel();
-    assert!(
-        server.handle().run(move |z| {
-            z.res
-                .insert(oss_server::modules::webstatus::TokenSeed { secret, bindings });
-            let _ = tx.send(());
-        }),
-        "the zone handle refused the seed"
-    );
-    rx.recv_timeout(Duration::from_secs(5)).expect("seed");
-}
-
-fn unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-}
-
-fn chat_token(secret: &[u8; 32], binding: &str, name: &str, expiry: u64, nonce: u8) -> String {
-    oss_server::modules::webstatus::make_chat_token(secret, binding, name, expiry, &[nonce; 8])
 }
 
 /// Polls `path` until `ok` holds (the zone handles chat on its own thread).
@@ -554,120 +527,297 @@ fn guessing_and_idling_are_cut_short() {
     assert!(server.stop().is_some());
 }
 
-// ---- chat tokens: a site account talks without the zone password -------------
+// ---- chat tokens: a site account logs in as its bound name (zone-link 0.26.0) --
 
-#[test]
-fn a_site_account_can_talk_with_a_chat_token() {
-    let server = start(BRIDGE, true);
-    let web = server.webstatus_addr().expect("webstatus is on");
-    let chat = chat_addr(&server);
-    let host = "zone.example.org";
-    let page = Some("https://zone.example.org");
+use oss_server::modules::zonelink::chat_token;
 
-    let secret: [u8; 32] = [0x5a; 32];
-    seed_tokens(
-        &server,
-        secret,
-        [("b1".to_owned(), "carol".to_owned())].into(),
-    );
-    let now = unix_secs();
-    let good = chat_token(&secret, "b1", "carol", now + 300, 1);
+/// An invented zone secret.
+const SECRET: [u8; 32] = [
+    0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98, 0xa9, 0xba, 0xcb, 0xdc, 0xed, 0xfe, 0x0f,
+    0x1e, 0x2d, 0x3c, 0x4b, 0x5a, 0x69, 0x78, 0x87, 0x96, 0xa5, 0xb4, 0xc3, 0xd2, 0xe1, 0xf0, 0x01,
+];
+const PAGE: Option<&str> = Some("https://zone.example.org");
+const HOST: &str = "zone.example.org";
+const TOKENS: &str = "[Net]\nChatListen = 127.0.0.1:0\nChatMessageDelay = 0\n\
+                      [WebStatus]\nListen = 127.0.0.1:0\nChatBridge = 1\nChatClients = 20\n\
+                      ChatClientsPerIp = 20\n\
+                      [ZoneLink]\nSite = ws://127.0.0.1:9/link\nChatTokens = 1\n";
+const BAD: &str = "LOGINBAD:incorrect password";
 
-    // the token logs the page in as the bound name, and it can talk
-    let mut bob = Chatter::new(chat, "bob", "");
-    let mut ws = ws_open(web, page, host, Some("198.51.100.40")).expect("upgrade");
-    ws_send(&mut ws, &format!("LOGIN:1;web:carol:{good}"));
-    assert_eq!(ws_wait(&mut ws, "LOGIN"), "LOGINOK:carol");
-    ws_send(&mut ws, "GO:");
-    ws_wait(&mut ws, "INARENA:");
-    bob.wait("ENTERING:carol");
-    ws_send(&mut ws, "SEND:PUB:hello from the site");
-    bob.wait("MSG:PUB:carol:hello from the site");
-    // the zone saw the browser's address before the login, so IP bans hold
+/// A zone with a real zone password (`pw`, which [`Chatter`] uses), and
+/// these `[Users]` lines.
+fn passwd_with(users: &str) -> String {
+    format!("[General]\nAllowUnknown = yes\nZonePassword = pw\n[Users]\n{users}")
+}
+
+/// A `[Users]` line giving `name` its own password, `right`.
+fn listed(name: &str) -> String {
+    format!(
+        "{name} = {}\n",
+        oss_server::modules::auth_file::hash_password(name, "right")
+    )
+}
+
+/// Starts a zone with `zonelink` and `webstatus`; with `early`, both load
+/// right after `core`, before `auth_file`.
+fn start_linkable(global: &str, passwd: &str, early: bool) -> RunningServer {
+    let src = MemSource::new([
+        ("conf/global.conf", global),
+        ("conf/passwd.conf", passwd),
+        ("conf/groupdef.conf", "[default]\ncmd_go = 1\n"),
+        ("conf/staff.conf", ""),
+        ("arenas/(default)/arena.conf", "[Team]\nDesiredTeams = 2\n"),
+    ]);
+    let mut modules: Vec<String> = oss_server::modules::DEFAULT_MODULES
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    modules.push("chatnet".into());
+    let at = if early { 1 } else { modules.len() };
+    modules.insert(at, "webstatus".into());
+    modules.insert(at, "zonelink".into());
+    ServerBuilder::with_source(src)
+        .modules(modules)
+        .bind(([127, 0, 0, 1], 0).into())
+        .start()
+        .expect("server")
+}
+
+fn on_zone<T: Send + 'static>(
+    server: &RunningServer,
+    f: impl FnOnce(&mut oss_server::zone::Zone) -> T + Send + 'static,
+) -> T {
     let (tx, rx) = std::sync::mpsc::channel();
     server.handle().run(move |z| {
-        let p = z.players.iter().find(|p| p.name == "carol");
-        let _ = tx.send(p.and_then(|p| p.addr).map(|a| a.ip()));
+        let _ = tx.send(f(z));
     });
-    assert_eq!(
-        rx.recv_timeout(Duration::from_secs(5)).expect("zone"),
-        Some(std::net::IpAddr::from([198, 51, 100, 40]))
-    );
+    rx.recv_timeout(Duration::from_secs(5)).expect("zone")
+}
 
-    // a password login still works for another name
-    let mut pw = ws_open(web, page, host, Some("198.51.100.41")).expect("upgrade");
-    ws_send(&mut pw, "LOGIN:1;web:dave:pw");
-    assert_eq!(ws_wait(&mut pw, "LOGIN"), "LOGINOK:dave");
-    drop(pw);
+/// Links the zone with [`SECRET`] and these bindings (as a site would have),
+/// and sets when the zone's token state started.
+fn link(server: &RunningServer, bindings: &[(&str, &str)], started: u64) {
+    let bindings: std::collections::BTreeMap<String, String> = bindings
+        .iter()
+        .map(|(b, n)| ((*b).to_owned(), (*n).to_owned()))
+        .collect();
+    on_zone(server, move |z| {
+        let l = z
+            .res
+            .get::<oss_server::modules::zonelink::ZoneLink>()
+            .expect("zonelink");
+        l.shared.lock().expect("shared").stored =
+            Some(oss_server::modules::zonelink::store::Stored {
+                site: "ws://127.0.0.1:9/link".into(),
+                zone_id: "z_test".into(),
+                secret: SECRET.iter().map(|b| format!("{b:02x}")).collect(),
+                bindings,
+            });
+        z.res.insert(chat_token::ChatTokens::new(started));
+    });
+}
 
-    // the token is single-use: a replay is refused
-    let mut replay = ws_open(web, page, host, Some("198.51.100.42")).expect("upgrade");
-    ws_send(&mut replay, &format!("LOGIN:1;web:carol:{good}"));
-    assert_eq!(
-        ws_wait(&mut replay, "LOGIN"),
-        "LOGINBAD:chat token already used"
-    );
-    drop(replay);
+/// A fresh token for `binding` as `name`, good for `secs` from now.
+fn token(binding: &str, name: &str, secs: i64) -> String {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nonce = format!("{n:032x}");
+    let expires = (chat_token::now_secs() as i64 + secs) as u64;
+    chat_token::make(&SECRET, binding, name, expires, &nonce)
+}
 
-    // an expired token is refused
-    let mut stale = ws_open(web, page, host, Some("198.51.100.43")).expect("upgrade");
-    let expired = chat_token(&secret, "b1", "carol", now - 1, 2);
-    ws_send(&mut stale, &format!("LOGIN:1;web:carol:{expired}"));
-    assert_eq!(ws_wait(&mut stale, "LOGIN"), "LOGINBAD:chat token expired");
-    drop(stale);
+/// The zone's answer to a login from a new socket at `ip`.
+fn try_login(web: SocketAddr, ip: &str, name: &str, password: &str) -> (TcpStream, String) {
+    let mut ws = ws_open(web, PAGE, HOST, Some(ip)).expect("upgrade");
+    ws_send(&mut ws, &format!("LOGIN:1;web:{name}:{password}"));
+    let answer = ws_wait(&mut ws, "LOGIN");
+    (ws, answer)
+}
 
-    // a token for carol names a player the account is not bound to when it is
-    // used to log in as someone else
-    let mut impostor = ws_open(web, page, host, Some("198.51.100.44")).expect("upgrade");
-    let for_carol = chat_token(&secret, "b1", "carol", now + 300, 3);
-    ws_send(&mut impostor, &format!("LOGIN:1;web:mallory:{for_carol}"));
-    assert_eq!(
-        ws_wait(&mut impostor, "LOGIN"),
-        "LOGINBAD:chat token is not for this name"
-    );
-    drop(impostor);
+/// How many players named `name` are on, and whether any is authenticated.
+fn named(server: &RunningServer, name: &'static str) -> (usize, bool) {
+    on_zone(server, move |z| {
+        let on: Vec<bool> = z
+            .players
+            .iter()
+            .filter(|p| p.name.eq_ignore_ascii_case(name))
+            .map(|p| p.authenticated)
+            .collect();
+        (on.len(), on.iter().any(|a| *a))
+    })
+}
 
-    drop((ws, bob));
+/// Waits until `ws` is closed by the zone.
+fn closed(ws: &mut TcpStream, what: &str) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while ws_recv(ws).is_some() {
+        assert!(Instant::now() < end, "{what} was not closed");
+    }
+}
+
+#[test]
+fn a_chat_token_logs_in_as_the_bound_name() {
+    let server = start_linkable(TOKENS, &passwd_with(&listed("Nova")), false);
+    let web = server.webstatus_addr().expect("webstatus is on");
+    let chat = chat_addr(&server);
+    link(&server, &[("b_nova", "Nova")], 0);
+    let mut bob = Chatter::new(chat, "bob", "");
+
+    // the login's name may be in another case than the binding's
+    let tok = token("b_nova", "Nova", 30);
+    let (mut ws, answer) = try_login(web, "198.51.100.40", "nova", &tok);
+    assert_eq!(answer, "LOGINOK:nova");
+    ws_send(&mut ws, "GO:");
+    ws_wait(&mut ws, "INARENA:");
+    ws_send(&mut ws, "SEND:PUB:hello from the site");
+    bob.wait("MSG:PUB:nova:hello from the site");
+    // a token login is not a verified password: no staff group
+    assert_eq!(named(&server, "Nova"), (1, false));
+
+    // the same token again is a wrong password, and changes nothing
+    let (_, again) = try_login(web, "198.51.100.41", "Nova", &tok);
+    assert_eq!(again, BAD);
+    assert_eq!(named(&server, "Nova"), (1, false));
+
+    // a new token logs in again and replaces the first connection, like any second login
+    let (mut ws2, answer) = try_login(web, "198.51.100.42", "Nova", &token("b_nova", "Nova", 30));
+    assert_eq!(answer, "LOGINOK:Nova");
+    closed(&mut ws, "the first connection");
+    assert_eq!(named(&server, "Nova"), (1, false));
+
+    // Nova's own password still works, and is authenticated
+    let (_ws3, answer) = try_login(web, "198.51.100.43", "Nova", "right");
+    assert_eq!(answer, "LOGINOK:Nova");
+    closed(&mut ws2, "the token connection");
+    let end = Instant::now() + Duration::from_secs(5);
+    while named(&server, "Nova") != (1, true) {
+        assert!(
+            Instant::now() < end,
+            "Nova did not log in with the password"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(bob);
     assert!(server.stop().is_some());
 }
 
 #[test]
-fn a_banned_name_is_refused_for_a_chat_token() {
-    let server = start(BRIDGE, true);
+fn a_bad_chat_token_is_a_wrong_password() {
+    let users = format!("{}{}", listed("Nova"), listed("Vega"));
+    let server = start_linkable(TOKENS, &passwd_with(&users), false);
     let web = server.webstatus_addr().expect("webstatus is on");
-    let host = "zone.example.org";
-    let page = Some("https://zone.example.org");
+    link(&server, &[("b_nova", "Nova"), ("b_vega", "Vega")], 0);
 
-    let secret: [u8; 32] = [0x5a; 32];
-    seed_tokens(
-        &server,
-        secret,
-        [("b1".to_owned(), "carol".to_owned())].into(),
+    let good = token("b_nova", "Nova", 30);
+    let mut tampered = good.clone();
+    let last = if good.ends_with('0') { "1" } else { "0" };
+    tampered.replace_range(good.len() - 1.., last);
+    let other_secret = chat_token::make(
+        &[9u8; 32],
+        "b_nova",
+        "Nova",
+        chat_token::now_secs() + 30,
+        "000000000000000000000000000000ff",
     );
-    let (tx, rx) = std::sync::mpsc::channel();
-    assert!(server.handle().run(move |z| {
-        let _ = tx.send(oss_server::modules::bans::add(
+    let cases: [(&str, &str, String); 7] = [
+        ("tampered", "Nova", tampered),
+        ("another secret", "Nova", other_secret),
+        ("expired", "Nova", token("b_nova", "Nova", -1)),
+        ("too far ahead", "Nova", token("b_nova", "Nova", 3600)),
+        (
+            "another name's binding",
+            "Vega",
+            token("b_nova", "Vega", 30),
+        ),
+        ("unknown binding", "Nova", token("b_zz", "Nova", 30)),
+        ("not a token", "Nova", "zlc1.b_nova.1.2.3".into()),
+    ];
+    for (i, (what, name, tok)) in cases.iter().enumerate() {
+        let (_, answer) = try_login(web, &format!("198.51.100.{}", 50 + i), name, tok);
+        assert_eq!(answer, BAD, "{what}");
+    }
+    assert_eq!(named(&server, "Nova"), (0, false));
+    assert_eq!(named(&server, "Vega"), (0, false));
+
+    // a refused token counts as a wrong password: the third closes the socket
+    let mut ws = ws_open(web, PAGE, HOST, Some("198.51.100.70")).expect("upgrade");
+    for _ in 0..3 {
+        ws_send(
+            &mut ws,
+            &format!("LOGIN:1;web:Nova:{}", token("b_nova", "Nova", -1)),
+        );
+        assert_eq!(ws_wait(&mut ws, "LOGIN"), BAD);
+    }
+    assert_eq!(ws_recv(&mut ws), None);
+
+    // a zone that started less than a minute ago takes no token: one from
+    // before a restart could otherwise be used again
+    link(&server, &[("b_nova", "Nova")], chat_token::now_secs() - 10);
+    let (_, answer) = try_login(web, "198.51.100.71", "Nova", &token("b_nova", "Nova", 30));
+    assert_eq!(answer, BAD);
+    assert!(server.stop().is_some());
+}
+
+#[test]
+fn chat_tokens_are_off_unless_switched_on() {
+    let server = start_linkable(
+        &TOKENS.replace("ChatTokens = 1\n", ""),
+        &passwd_with(&listed("Nova")),
+        false,
+    );
+    let web = server.webstatus_addr().expect("webstatus is on");
+    link(&server, &[("b_nova", "Nova")], 0);
+    // the token is only a (wrong) password
+    let (_, answer) = try_login(web, "198.51.100.80", "Nova", &token("b_nova", "Nova", 30));
+    assert_eq!(answer, BAD);
+    assert_eq!(named(&server, "Nova"), (0, false));
+    assert!(server.stop().is_some());
+}
+
+#[test]
+fn a_chat_token_meets_locks_and_bans() {
+    let users = format!("Nova = lock\n{}", listed("Vega"));
+    let server = start_linkable(TOKENS, &passwd_with(&users), false);
+    let web = server.webstatus_addr().expect("webstatus is on");
+    link(&server, &[("b_nova", "Nova"), ("b_vega", "Vega")], 0);
+
+    // a locked name stays locked
+    let (_, answer) = try_login(web, "198.51.100.90", "Nova", &token("b_nova", "Nova", 30));
+    assert_eq!(answer, "LOGINBAD:no permission");
+
+    // a banned address is refused, token or not
+    let banned = on_zone(&server, |z| {
+        oss_server::modules::bans::add(
             z,
             &oss_server::modules::bans::Ban {
                 id: 0,
-                name: Some("carol".into()),
-                ip: None,
+                name: None,
+                ip: Some("203.0.113.66".into()),
                 machine_id: None,
                 key: None,
                 expires: None,
-                reason: "testing".into(),
+                reason: "test".into(),
                 by: "test".into(),
             },
-        ));
-    }));
-    rx.recv_timeout(Duration::from_secs(5)).expect("ban");
+        )
+    });
+    assert!(banned.is_some());
+    let (_, answer) = try_login(web, "203.0.113.66", "Vega", &token("b_vega", "Vega", 30));
+    assert!(answer.starts_with("LOGINBAD:"), "{answer}");
+    assert_eq!(named(&server, "Vega"), (0, false));
+    // a token from another address logs in: only the ban refused the first
+    let (_, answer) = try_login(web, "203.0.113.67", "Vega", &token("b_vega", "Vega", 30));
+    assert_eq!(answer, "LOGINOK:Vega");
+    assert!(server.stop().is_some());
+}
 
-    let token = chat_token(&secret, "b1", "carol", unix_secs() + 300, 1);
-    let mut ws = ws_open(web, page, host, Some("198.51.100.50")).expect("upgrade");
-    ws_send(&mut ws, &format!("LOGIN:1;web:carol:{token}"));
-    let line = ws_wait(&mut ws, "LOGIN");
-    assert!(line.starts_with("LOGINBAD:"), "{line}");
-    assert!(line.contains("banned"), "{line}");
-    drop(ws);
+#[test]
+fn the_zone_password_holds_whatever_the_module_order() {
+    // nothing configured, and webstatus and zonelink load before auth_file:
+    // the zone still makes a zone password, so a guess is refused
+    let server = start_linkable(TOKENS, "", true);
+    let web = server.webstatus_addr().expect("webstatus is on");
+    let (_, answer) = try_login(web, "198.51.100.95", "someone", "guess");
+    assert_eq!(answer, BAD);
     assert!(server.stop().is_some());
 }

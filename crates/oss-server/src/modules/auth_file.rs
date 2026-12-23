@@ -318,9 +318,15 @@ impl Auth for AuthFile {
         }
         let mut ad = AuthData::ok(&name);
         let file = passwd(zone);
+        // A ticket from a good chat token (zone-link "Chat tokens", via the
+        // webstatus bridge) stands in for the password check and nothing
+        // else: a locked name stays locked. It is never `authenticated`, so
+        // it gets no staff group.
+        let ticket = super::zonelink::chat_token::take_ticket(zone, &name, &login.password);
         match file.as_ref().and_then(|f| f.get("users", &name)) {
             Some("lock") => ad.code = auth_code::NO_PERMISSION,
             Some("any") => ad.code = auth_code::OK,
+            Some(_) if ticket => {}
             Some(stored) => {
                 if stored == hash {
                     ad.authenticated = true;
@@ -328,6 +334,9 @@ impl Auth for AuthFile {
                     ad.code = auth_code::BAD_PASSWORD;
                 }
             }
+            // a binding needs a verified password, so its name is listed;
+            // a ticket for an unlisted name is never registered or let in
+            None if ticket => ad.code = auth_code::BAD_PASSWORD,
             None => {
                 let allow = file
                     .as_ref()

@@ -293,6 +293,14 @@ Taking someone out of a group takes effect on their next request.
 
 Keep passwords and tokens out of arena configuration: `get_settings` sends it.
 
+### Chat from the site
+
+With `ChatTokens = 1` in `[ZoneLink]` (default 0), a page on the site can
+log a signed-in account in to the zone's chat as its bound name, with a
+short-lived chat token instead of the password (zone-link 0.26.0). It goes
+through the `webstatus` chat bridge; see
+[Logging in from a site account](webstatus.md#logging-in-from-a-site-account).
+
 ### Join links
 
 If players can play the zone from a web page, set where in `global.conf`:
