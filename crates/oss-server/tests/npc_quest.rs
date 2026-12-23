@@ -34,7 +34,7 @@ use oss_server::modules::core as core_mod;
 use oss_server::modules::flagcore::{
     self, Cleanup, FlagGain, FlagLost, FlagOnMap, FlagState, GainHow,
 };
-use oss_server::modules::game::{Attach, GreenPickup};
+use oss_server::modules::game::{Attach, GreenPickup, KillAnnounced};
 use oss_server::modules::npc::dialogue::Progression;
 use oss_server::modules::npc::quest;
 use oss_server::modules::stats::{Stats, stat};
@@ -911,7 +911,7 @@ on_complete = [
 ]
 "#;
 
-/// A banner of a banner pack, by its reference.
+/// A banner of the `regalia.banners` banner pack, by its reference.
 const REGALIA: &str = r#"format = 1
 id = "regalia"
 name = "Regalia"
@@ -921,7 +921,7 @@ start = { on = "signal", name = "regalia" }
 id = "s"
 on_enter = [ { do = "complete" } ]
 [rewards]
-on_complete = [ { do = "grant_banner", banner = "regalia/laurel" } ]
+on_complete = [ { do = "grant_banner", banner = "regalia.banners/laurel" } ]
 "#;
 
 /// Starts only for a champion.
@@ -3416,14 +3416,17 @@ fn a_spawn_flag_with_no_flag_game_is_placed_by_the_zone_and_goes_with_the_attemp
     });
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(h.status(p).running, 2);
-    // a flag each, placed as the zone's own, held by no game
+    // a flag each, placed by the zone and held by the quests
     for fid in [0, 1] {
         let f = flagcore::get_flag(&h.zone, a, fid).expect("placed");
         assert_eq!(
             (f.state, f.x, f.y),
             (FlagState::OnMap, MOOR_TILE.0, MOOR_TILE.1)
         );
-        assert!(!flagcore::is_held(&h.zone, a, fid));
+        assert!(
+            flagcore::is_held(&h.zone, a, fid),
+            "held apart from any game"
+        );
     }
     // the first attempt's flag is its `@standard`, not the other's
     h.got(p);
@@ -4418,18 +4421,148 @@ fn a_quest_grant_no_pack_registered_is_not_given_and_a_bot_gets_none() {
 }
 
 #[test]
-fn a_banner_packs_banner_is_granted_as_the_banner_kind_names_it() {
+fn an_npc_that_kills_a_quest_flags_carrier_does_not_carry_it_off() {
     let mut h = H::new();
-    // the banner kind's module, standing in for a banner pack's `regalia/laurel`
-    let kind = grants::Kind {
-        owner: oss_server::registry::Owner(901),
-        find: |_, text| (text == "regalia/laurel").then_some(41),
-        describe: |_, id| (id == 41).then(|| "regalia/laurel".to_owned()),
-        changed: |_, _, _, _| {},
-    };
-    grants::register_kind(&mut h.zone, "banner", kind).expect("registered");
+    let p = h.join("flag-bearer", false, "harbour");
+    let r = h.join("flag-thief", false, "harbour");
+    let q = h.join("flag-wrecker", false, "harbour");
+    let a = h.arena_of(p);
+    h.start(a, p, "standard");
+    assert!(
+        flagcore::is_held(&h.zone, a, 0),
+        "held with no flag game too"
+    );
+    // someone outside the attempt has it: the attempt runs on
+    flagcore::set_flag(&mut h.zone, a, 0, flagcore::FlagInfo::carried(r));
+    h.tick(2);
+    assert_eq!(h.status(p).running, 1);
+    // the killer is an NPC's body
+    h.zone.players.get_mut(q).expect("there").kind = ClientKind::Fake;
+    h.zone.fire(&KillAnnounced {
+        arena: a,
+        killer: q,
+        killed: r,
+        points: 0,
+        flags: 0,
+        green: 0,
+    });
+    h.tick(2);
+    let f = flagcore::get_flag(&h.zone, a, 0).expect("flag 0");
+    assert_ne!(f.carrier, Some(q), "not the NPC's");
+    assert_eq!(f.state, FlagState::OnMap, "dropped on the map");
+    assert_eq!(h.status(p).running, 1);
+}
+
+/// The banner pack of the banner tests: one banner, `laurel`, two frames.
+const BANNER_PACK: &str = "regalia.banners";
+const BANNER_PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 24, 0, 0, 0, 8, 8, 3, 0,
+    0, 0, 212, 127, 207, 81, 0, 0, 0, 9, 80, 76, 84, 69, 0, 0, 0, 0, 0, 0, 0, 0, 0, 131, 99, 233,
+    192, 0, 0, 0, 18, 73, 68, 65, 84, 120, 156, 99, 96, 68, 2, 76, 72, 128, 97, 104, 73, 0, 0, 111,
+    8, 1, 33, 95, 237, 235, 225, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+impl H {
+    /// A zone with the `regalia.banners` banner pack installed and the
+    /// `mint` pack's rewards registered, with `last` of `banners` and
+    /// `titles` (both register the `banner` grant kind) loaded last.
+    fn with_banners(last: &'static str) -> Self {
+        let dir = zone("");
+        let conf = dir.0.join("conf/global.conf");
+        let global = std::fs::read_to_string(&conf).expect("global.conf");
+        let from = format!("Optional = {HUD_PACK} 1.0.0\n");
+        assert!(global.contains(&from));
+        let global = global.replace(
+            &from,
+            &format!(
+                "Optional = {HUD_PACK} 1.0.0, {BANNER_PACK} 1.0.0\n[Banners]\nPacks = {BANNER_PACK}\n"
+            ),
+        );
+        std::fs::write(&conf, global).expect("global.conf");
+        let zip = pack_archive::build_archive(
+            BANNER_PACK,
+            "1.0.0",
+            "cosmetic = true\n[[banner]]\nid = 1\nkey = \"laurel\"\nname = \"Laurel\"\n\
+             frames = \"assets/laurel.png\"\nhold = 12\n",
+            &[("assets/laurel.png", BANNER_PNG)],
+        );
+        std::fs::write(dir.0.join(format!("packs/{BANNER_PACK}-1.0.0.zip")), zip).expect("zip");
+        let mut m = modules();
+        assert!(m.contains(&"banners") && m.contains(&"titles"));
+        // grants before both, as a zone loads it: a kind needs it
+        m.retain(|&x| x != "grants" && x != last);
+        let at = m.iter().position(|&x| x == "persist").expect("persist");
+        m.insert(at + 1, "grants");
+        m.push(last);
+        let mut h = Self::open_with(dir, WALL, m);
+        packrewards::register_pack_rewards(&mut h.zone, MINT, MINT_REWARDS).expect("registered");
+        h
+    }
+
+    /// The banner `p` wears, as the banners module keeps it: 0 their own,
+    /// else a banner pack banner's id; `None` before any choice.
+    fn worn(&self, p: PlayerId) -> Option<i64> {
+        let name = self.zone.players.get(p).expect("there").name.clone();
+        persist::with_db(&self.zone, |db| {
+            db.query_row(
+                "SELECT choice FROM banner_choices WHERE name = ?1",
+                [&name],
+                |r| r.get::<_, i64>(0),
+            )
+            .ok()
+        })
+        .expect("persist")
+    }
+}
+
+/// A rewards.toml banner and a banner pack's, granted and given the engine,
+/// whichever of `banners` and `titles` loaded `last`.
+fn both_kinds_of_banner(last: &'static str) {
+    let mut h = H::with_banners(last);
     let (p, a) = h.mint("coin-pilot");
+    let reward = u32::from(packrewards::id(&h.zone, MINT, "banner", "laurel").expect("reward"));
+    let packed = grants::find(&h.zone, "banner", "regalia.banners/laurel").expect("banner pack");
+    assert_ne!(reward, packed);
+    assert_eq!(
+        grants::find(&h.zone, "banner", "Laurel"),
+        Some(packed),
+        "{last}"
+    );
+    // the reward's banner is kept, not worn: the player's choice of banner
+    // (none made yet) is left alone
+    assert_eq!(h.worn(p), None, "{last}");
+    h.start(a, p, "crown");
+    assert!(has(&h.chats(p), "Crown: complete."), "{last}");
+    assert_eq!(grants::held(&h.zone, p, "banner"), vec![reward], "{last}");
+    assert_eq!(h.worn(p), None, "{last}: the choice changed");
+    // the banner pack's is worn, being the first
     h.start(a, p, "regalia");
-    assert!(has(&h.chats(p), "Regalia: complete."));
-    assert_eq!(grants::held(&h.zone, p, "banner"), vec![41]);
+    assert!(has(&h.chats(p), "Regalia: complete."), "{last}");
+    let mut held = grants::held(&h.zone, p, "banner");
+    held.sort_unstable();
+    let mut want = vec![reward, packed];
+    want.sort_unstable();
+    assert_eq!(held, want, "{last}");
+    assert_eq!(h.worn(p), Some(i64::from(packed)), "{last}");
+    // the engine is given both, as it names them
+    h.tick(150);
+    let sent = npc::quest::sent_ledger(&h.zone, a, p).expect("in the engine");
+    let mut banners: Vec<&str> = sent["banners"]
+        .as_array()
+        .expect("banners")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    banners.sort_unstable();
+    assert_eq!(banners, ["laurel", "regalia.banners/laurel"], "{last}");
+}
+
+#[test]
+fn both_kinds_of_banner_are_granted_with_titles_loaded_last() {
+    both_kinds_of_banner("titles");
+}
+
+#[test]
+fn both_kinds_of_banner_are_granted_with_banners_loaded_last() {
+    both_kinds_of_banner("banners");
 }

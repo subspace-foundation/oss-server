@@ -154,12 +154,15 @@
 //!   `grant_banner` is given by name through the zone's grants, so it
 //!   lasts: the item is the pack's own id among the rewards its
 //!   `rewards.toml` registered ([`packrewards`]).
-//!   A banner of a banner pack the quest pack uses (`<banner pack>/<key>`)
-//!   is found as the banners module names it; one the zone doesn't know is
-//!   logged at debug. A `record` keeps the member's time to
+//!   A banner of a banner pack the quest pack uses comes by its reference
+//!   (`<banner pack>/<key>`) and is found as the banner kind names it; a
+//!   bare key is the quest pack's own reward. One the zone doesn't know is
+//!   logged at debug. The engine is given the titles, looks and banners
+//!   the player holds, banner packs' by reference. A `record` keeps the member's time to
 //!   finish on its board when it beats their best: one best time a board,
-//!   per player and pack, kept with their quest state, given the engine
-//!   when they enter.
+//!   per player and pack, kept with their quest state by the host, which
+//!   compares each time with the stored best (the engine's own record
+//!   starts empty each time a player enters).
 //! - **Progress.** A player's tracker is their latest running quest, sent
 //!   as `HUD_QUEST` to players with a game HUD; others get its starts,
 //!   stages, goals, ends and the last minute of a time limit as messages.
@@ -188,7 +191,7 @@ use super::super::chat::{self, Chat};
 use super::super::stats::{Stats, stat};
 use super::super::watchdamage;
 use super::super::{anticheat, balls, bricks, flagcore, game, mapdata, objects, record};
-use super::super::{bots, extension, grants, items, packrewards, persist};
+use super::super::{banners, bots, extension, grants, items, packrewards, persist};
 use super::dialogue;
 use super::encounter;
 use super::store;
@@ -1664,7 +1667,14 @@ fn ledger(zone: &Zone, p: PlayerId, pack: &str) -> J {
         let held: Vec<String> = grants::held(zone, p, kind)
             .into_iter()
             .filter_map(|id| {
-                let key = packrewards::key(zone, kind, id)?;
+                let Some(key) = packrewards::key(zone, kind, id) else {
+                    // a banner pack's banner, by its reference, as the
+                    // engine names it
+                    return (kind == "banner")
+                        .then(|| banners::reference(zone, id))
+                        .flatten()
+                        .map(str::to_owned);
+                };
                 let local = key
                     .strip_prefix(pack)
                     .and_then(|k| k.strip_prefix(':'))
@@ -1742,13 +1752,14 @@ fn join(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, p: PlayerId) {
     data["name"] = json!(&name);
     data["freq"] = json!(freq);
     data["quests"] = json!(quests);
+    // the host keeps them: the engine's `add_player` starts every run with
+    // none, so its `record` row's `best` is that run's
     let records: BTreeMap<String, i64> = stored["records"]
         .as_object()
         .into_iter()
         .flatten()
         .filter_map(|(k, v)| Some((k.clone(), v.as_i64().filter(|&ms| ms >= 0)?)))
         .collect();
-    data["records"] = json!(records);
     if !ship.is_spec() {
         data["ship"] = json!(i64::from(ship.0.min(7)) + 1);
     }
@@ -2470,9 +2481,11 @@ fn earner(zone: &Zone, q: &ArenaQuests, pid: i64) -> Option<PlayerId> {
 /// (`skin`) or banner, by name through the zone's grants (`?grants`), so it
 /// lasts. The item is the pack's local id, looked up in the rewards the
 /// pack registered (its `rewards.toml`); `<pack>:<id>` names another
-/// pack's. A banner of a banner pack the quest pack uses
-/// (`<banner pack>/<key>`) is found as the banner kind's module names it
-/// (`grants::find`). An item the zone doesn't know is logged at debug.
+/// pack's. A banner of a banner pack the quest pack uses comes as its
+/// reference (`<banner pack>/<key>`: the engine names it so when the pack
+/// `uses` a banner pack) and is found as the banner kind names it
+/// (`grants::find`); a bare banner key is always the quest pack's own
+/// reward. An item the zone doesn't know is logged at debug.
 /// Either way the engine is then given the
 /// member's grants again (`ledger`): it holds what the zone gave, so a
 /// `title:` condition never passes on a grant the zone didn't make.
@@ -2525,8 +2538,8 @@ fn give(zone: &mut Zone, pack: &str, p: PlayerId, name: &str, kind: &str, item: 
 /// Keeps the member's time on the engine's `record` row's board when it
 /// beats the one stored (or none is): their best time on each board of the
 /// pack, in milliseconds, kept with their quest state (`npc_quest_state`),
-/// so it holds across arenas and restarts and the engine is given it when
-/// they enter.
+/// so it holds across arenas and restarts. The engine's `best` is ignored:
+/// its records start empty each time a player enters.
 fn record(zone: &mut Zone, q: &mut ArenaQuests, row: &J) {
     let (Some(pid), Some(board), Some(ms)) = (
         row["pid"].as_i64(),
@@ -3486,16 +3499,16 @@ fn spawn_flag(
     q.flags.insert(fid, Held { inst, index, home });
 }
 
-/// Places quest flag `fid` neutral on the map at tile `home`: in an arena
-/// whose flag game carries flags, held apart from the game
-/// (`flagcore::hold_flag`, so the game doesn't count or reset it) and set
-/// there; in one with no flag game, through `flagcore::spawn_flag`. Whether
-/// it is out.
+/// Places quest flag `fid` neutral on the map at tile `home`, held apart
+/// from any flag game (`flagcore::hold_flag`): the game doesn't count or
+/// reset it, and an NPC that kills its carrier doesn't carry it off. In an
+/// arena whose flag game carries flags it is set there; in one with no flag
+/// game, placed with `flagcore::spawn_flag`. Whether it is out.
 fn place_flag(zone: &mut Zone, arena: ArenaId, fid: usize, home: (i16, i16)) -> bool {
+    if !flagcore::hold_flag(zone, arena, fid) {
+        return false;
+    }
     if flag_game(zone, arena) {
-        if !flagcore::hold_flag(zone, arena, fid) {
-            return false;
-        }
         flagcore::set_flag(
             zone,
             arena,
