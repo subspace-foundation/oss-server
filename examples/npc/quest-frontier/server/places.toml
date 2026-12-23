@@ -1,0 +1,22 @@
+# The places of the Frontier road the map's regions don't give, in pixels.
+# The regions (colony, beacon_1, beacon_2, beacon_3, frontier and depot) come
+# from the map; these are points and paths, each on an open tile.
+
+[point]
+# on the road between Beacon Two and the gate, where the raiders of "Clear
+# the Road" sit
+road_a = [8520, 8088]
+road_b = [8520, 8312]
+# outside the depot, where the raiders of "Hold the Depot" come from
+depot_raid_a = [8232, 7624]
+depot_raid_b = [8584, 7528]
+# inside Beacon Three, where the ambush of "The Supply Run" waits
+ambush_a = [8824, 8136]
+ambush_b = [8824, 8264]
+
+[path]
+# the gap in the gate wall at Beacon Three, which "Light the Beacons" bricks
+gate = [[8696, 8096], [8696, 8303]]
+# the supply road, from the Colony to the Frontier mine, through every
+# beacon and the gate's gap
+route = [[7016, 8200], [9448, 8200]]

@@ -1,0 +1,81 @@
+# 5 of 6 - The Supply Run. Builds on 2-4: the road, the fight and the
+# clock together. The quest spawns a hauler in the yard, which rolls the
+# road to the Frontier. When it passes Beacon One, two raiders wait for it at
+# Beacon Three: sink both before the hauler gets there, or they take it.
+# Then see it into the mine. Losing it, or going down, takes the hauler and
+# the raiders away and the Foreman gives the job again.
+format = 1
+id = "supply"
+name = "The Supply Run"
+requires = "quest:hold = done"
+start = { on = "signal", name = "supply" }
+
+[[stage]]
+id = "roll"
+text = "The hauler leaves the yard soon. Ride with it to Beacon One (J11)."
+on_enter = [
+  { do = "spawn", npc = "hauler", at = "colony", ref = "haul" },
+  { do = "message", text = "Foreman: Hauler's loading. It rolls in a few seconds." },
+]
+rules = [
+  { on = "death", do = [
+    { do = "despawn", npc = "@haul" },
+    { do = "fail", text = "You went down and the hauler turned back. Hail the Foreman to try again." },
+  ] },
+]
+goals = [
+  { id = "one", on = "npc_arrive", npc = "@haul", at = "beacon_1", text = "Hauler at Beacon One" },
+]
+next = "ambush"
+
+[[stage]]
+id = "ambush"
+text = "Raiders at Beacon Three (K11)! Sink both before the hauler gets there."
+on_enter = [
+  { do = "spawn", npc = "raider", at = "ambush_a", ref = "a1" },
+  { do = "spawn", npc = "raider", at = "ambush_b", ref = "a2" },
+  { do = "banner", text = "Ambush at Beacon Three!" },
+]
+rules = [
+  { on = "npc_arrive", npc = "@haul", at = "beacon_3", do = [
+    { do = "despawn", npc = "@haul" },
+    { do = "despawn", npc = "@a1" },
+    { do = "despawn", npc = "@a2" },
+    { do = "fail", text = "The raiders took the hauler at Beacon Three. Hail the Foreman to try again." },
+  ] },
+  { on = "death", do = [
+    { do = "despawn", npc = "@haul" },
+    { do = "despawn", npc = "@a1" },
+    { do = "despawn", npc = "@a2" },
+    { do = "fail", text = "You went down and the raiders took the hauler. Hail the Foreman to try again." },
+  ] },
+]
+goals = [
+  { id = "first", on = "npc_death", npc = "@a1", text = "Raider sunk" },
+  { id = "second", on = "npc_death", npc = "@a2", text = "Raider sunk" },
+]
+next = "deliver"
+
+[[stage]]
+id = "deliver"
+text = "The way is clear. See the hauler into the Frontier mine (L11)."
+goals = [
+  { id = "in", on = "npc_arrive", npc = "@haul", at = "frontier", text = "Hauler at the Frontier" },
+]
+next = "report"
+
+[[stage]]
+id = "report"
+text = "The supplies are through. Fly back to the Foreman in the Colony yard (I11) and hail them: ?talk."
+on_enter = [
+  { do = "despawn", npc = "@haul" },
+]
+goals = [
+  { id = "told", on = "talk", npc = "foreman", node = "s", text = "Foreman told" },
+]
+
+[rewards]
+on_complete = [
+  { do = "banner", text = "Hail the Foreman again for your next job" },
+  { do = "message", text = "Foreman: Supplies through! But their chief still holds the mine. Hail me again." },
+]
