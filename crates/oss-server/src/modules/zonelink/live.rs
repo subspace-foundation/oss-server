@@ -254,11 +254,12 @@ impl ZoneView for LiveZone<'_> {
                 cm.has_capability_by_name(self.zone, player, cap)
             }
             Some(a) => {
-                // the record's group only in its own arena, not in
-                // numbered copies of it
-                let base = self
-                    .files(a)
-                    .map_or_else(|| crate::arena::basename(a), |f| f.basename);
+                // zone-link 0.28.1: the staff list's entry for the arena's
+                // base name (`duel` for `duel2`, `(public)` for `0`),
+                // whether or not it runs or has a folder of its own; the
+                // record's group only in its own arena, not in numbered
+                // copies of it
+                let base = crate::arena::basename(a);
                 cm.has_link_capability(self.zone, player, &base, a, cap)
             }
         }

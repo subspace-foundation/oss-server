@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "zone-link",
-  "spec_version": "0.28.0",
+  "spec_version": "0.28.1",
   "description": "Staff levels and scopes (0.28.0): rights and my_rights, step 7 of Authorizing a request for every op by capability, and staff cases replayed with arena capabilities.",
   "cases": [
     {
@@ -33070,7 +33070,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -33245,7 +33245,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -33420,7 +33420,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -33595,7 +33595,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -33770,7 +33770,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -33952,7 +33952,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -34130,7 +34130,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -34309,7 +34309,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -34485,7 +34485,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -34661,7 +34661,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -34837,7 +34837,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -35012,7 +35012,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -35188,7 +35188,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -35363,7 +35363,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -35540,7 +35540,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -35716,7 +35716,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -35893,7 +35893,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -36070,7 +36070,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -36246,7 +36246,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -36422,7 +36422,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -36599,7 +36599,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -36775,7 +36775,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -36950,7 +36950,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -37126,7 +37126,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -37302,7 +37302,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -37477,7 +37477,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -37654,7 +37654,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -37829,7 +37829,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -38009,7 +38009,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -38185,7 +38185,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -38361,7 +38361,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -38536,7 +38536,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -38712,7 +38712,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -38888,7 +38888,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -39063,7 +39063,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -39238,7 +39238,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -39413,7 +39413,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -39588,7 +39588,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -39770,7 +39770,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -39948,7 +39948,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -40127,7 +40127,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -40303,7 +40303,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -40479,7 +40479,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -40655,7 +40655,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -40830,7 +40830,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -41006,7 +41006,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -41181,7 +41181,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -41358,7 +41358,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -41534,7 +41534,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -41711,7 +41711,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -41888,7 +41888,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -42064,7 +42064,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -42240,7 +42240,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -42417,7 +42417,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -42593,7 +42593,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -42768,7 +42768,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -42944,7 +42944,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -43120,7 +43120,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -43295,7 +43295,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -43472,7 +43472,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -43647,7 +43647,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -43827,7 +43827,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -44003,7 +44003,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -44179,7 +44179,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -44354,7 +44354,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -44530,7 +44530,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -105953,7 +105953,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -106128,7 +106128,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -106303,7 +106303,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -106478,7 +106478,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -106653,7 +106653,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -106835,7 +106835,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -107013,7 +107013,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -107192,7 +107192,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -107368,7 +107368,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -107544,7 +107544,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -107720,7 +107720,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -107895,7 +107895,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -108071,7 +108071,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -108246,7 +108246,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -108423,7 +108423,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -108599,7 +108599,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -108776,7 +108776,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -108953,7 +108953,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -109129,7 +109129,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -109305,7 +109305,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -109482,7 +109482,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -109658,7 +109658,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -109833,7 +109833,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -110009,7 +110009,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -110185,7 +110185,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -110360,7 +110360,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -110537,7 +110537,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -110712,7 +110712,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -110892,7 +110892,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -111067,7 +111067,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -111242,7 +111242,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -111417,7 +111417,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -111592,7 +111592,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -111774,7 +111774,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -111952,7 +111952,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -112131,7 +112131,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -112307,7 +112307,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -112483,7 +112483,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -112659,7 +112659,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -112834,7 +112834,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -113010,7 +113010,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -113185,7 +113185,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -113362,7 +113362,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -113538,7 +113538,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -113715,7 +113715,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -113892,7 +113892,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -114068,7 +114068,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -114244,7 +114244,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -114421,7 +114421,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -114597,7 +114597,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -114772,7 +114772,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -114948,7 +114948,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -115124,7 +115124,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -115299,7 +115299,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -115476,7 +115476,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -115651,7 +115651,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -152697,7 +152697,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -152879,7 +152879,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -153057,7 +153057,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -153236,7 +153236,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -153412,7 +153412,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -153588,7 +153588,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -153764,7 +153764,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -153941,7 +153941,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -154117,7 +154117,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -154294,7 +154294,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -154471,7 +154471,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -154647,7 +154647,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -154823,7 +154823,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -155000,7 +155000,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -155176,7 +155176,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -155351,7 +155351,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -155527,7 +155527,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -155703,7 +155703,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -155878,7 +155878,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -156055,7 +156055,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -163357,7 +163357,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -167307,7 +167307,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -167482,7 +167482,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -167658,7 +167658,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -167831,7 +167831,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -168004,7 +168004,7 @@
           "global": null,
           "arenas": {
             "skyhall": "smod",
-            "0": "smod"
+            "(public)": "smod"
           }
         },
         "records": [
@@ -169207,7 +169207,7 @@
           "global": null,
           "arenas": {
             "skyhall": "mod",
-            "0": "mod"
+            "(public)": "mod"
           }
         },
         "records": [
@@ -169271,6 +169271,1264 @@
         },
         "owner_may": "none",
         "owner_list": []
+      },
+      "expect": {
+        "ok": {
+          "answer": "forbidden"
+        }
+      }
+    },
+    {
+      "id": "rights-staff-base-names",
+      "description": "my_rights names a staff list entry by the base name it covers: duel and (public) are listed; the entry duel2, under a copy's own name, never counts and is not listed.",
+      "section": "scopes",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {
+            "duel": "smod",
+            "duel2": "sysop",
+            "(public)": "mod"
+          }
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "copy keeper"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "default",
+            "level": "default",
+            "capabilities": []
+          },
+          "arenas": [
+            {
+              "arena": "(public)",
+              "group": "mod",
+              "level": "mod",
+              "from": "staff",
+              "record": null,
+              "capabilities": [
+                "arena_bots",
+                "arena_controls",
+                "arena_settings"
+              ]
+            },
+            {
+              "arena": "duel",
+              "group": "smod",
+              "level": "smod",
+              "from": "staff",
+              "record": null,
+              "capabilities": [
+                "arena_bots",
+                "arena_comods",
+                "arena_controls",
+                "arena_features",
+                "arena_privacy",
+                "arena_scripts",
+                "arena_settings",
+                "arena_upload"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "may-base-copy-keeper-get-settings-duel2",
+      "description": "A staff list smod for duel and mod for the public arenas, get_settings on duel2: allowed, since the entry duel covers its copy duel2.",
+      "section": "scopes",
+      "op": "may",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {
+            "duel": "smod",
+            "duel2": "sysop",
+            "(public)": "mod"
+          }
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "copy keeper",
+        "op": "get_settings",
+        "args": {
+          "arena": "duel2"
+        },
+        "policy": {
+          "owner_writes": "settings, map, files, pack, bots, npcs, scripts",
+          "owner_controls": "privacy, restart, messages",
+          "owner_scripts": "on"
+        },
+        "owner_may": "listed",
+        "owner_list": [
+          "example.flag-duel"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "answer": "allowed"
+        }
+      }
+    },
+    {
+      "id": "may-base-copy-keeper-set-arena-map-duel2",
+      "description": "A staff list smod for duel and mod for the public arenas, set_arena_map on duel2: allowed, since the duel entry's smod reaches duel2, not the ignored duel2 entry's sysop.",
+      "section": "scopes",
+      "op": "may",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {
+            "duel": "smod",
+            "duel2": "sysop",
+            "(public)": "mod"
+          }
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "copy keeper",
+        "op": "set_arena_map",
+        "args": {
+          "name": "duel2",
+          "url": "https://subspacefoundation.com/m.lvl",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "size": 4
+        },
+        "policy": {
+          "owner_writes": "settings, map, files, pack, bots, npcs, scripts",
+          "owner_controls": "privacy, restart, messages",
+          "owner_scripts": "on"
+        },
+        "owner_may": "listed",
+        "owner_list": [
+          "example.flag-duel"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "answer": "allowed"
+        }
+      }
+    },
+    {
+      "id": "may-base-copy-keeper-get-settings-1",
+      "description": "A staff list smod for duel and mod for the public arenas, get_settings on 1: allowed, since public arena 1 takes the (public) entry.",
+      "section": "scopes",
+      "op": "may",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {
+            "duel": "smod",
+            "duel2": "sysop",
+            "(public)": "mod"
+          }
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "copy keeper",
+        "op": "get_settings",
+        "args": {
+          "arena": "1"
+        },
+        "policy": {
+          "owner_writes": "settings, map, files, pack, bots, npcs, scripts",
+          "owner_controls": "privacy, restart, messages",
+          "owner_scripts": "on"
+        },
+        "owner_may": "listed",
+        "owner_list": [
+          "example.flag-duel"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "answer": "allowed"
+        }
+      }
+    },
+    {
+      "id": "may-base-copy-keeper-set-arena-map-1",
+      "description": "A staff list smod for duel and mod for the public arenas, set_arena_map on 1: forbidden, since the (public) entry is mod, below arena_upload.",
+      "section": "scopes",
+      "op": "may",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {
+            "duel": "smod",
+            "duel2": "sysop",
+            "(public)": "mod"
+          }
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "copy keeper",
+        "op": "set_arena_map",
+        "args": {
+          "name": "1",
+          "url": "https://subspacefoundation.com/m.lvl",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "size": 4
+        },
+        "policy": {
+          "owner_writes": "settings, map, files, pack, bots, npcs, scripts",
+          "owner_controls": "privacy, restart, messages",
+          "owner_scripts": "on"
+        },
+        "owner_may": "listed",
+        "owner_list": [
+          "example.flag-duel"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "answer": "forbidden"
+        }
+      }
+    },
+    {
+      "id": "may-base-copy-only-get-settings-duel2",
+      "description": "A player whose staff list entries are under a copy's own name and a public arena's number, get_settings on duel2: forbidden, since an entry under the copy's own name never counts.",
+      "section": "scopes",
+      "op": "may",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {
+            "duel2": "smod",
+            "1": "mod"
+          }
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "copy only",
+        "op": "get_settings",
+        "args": {
+          "arena": "duel2"
+        },
+        "policy": {
+          "owner_writes": "settings, map, files, pack, bots, npcs, scripts",
+          "owner_controls": "privacy, restart, messages",
+          "owner_scripts": "on"
+        },
+        "owner_may": "listed",
+        "owner_list": [
+          "example.flag-duel"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "answer": "forbidden"
+        }
+      }
+    },
+    {
+      "id": "may-base-copy-only-get-settings-1",
+      "description": "A player whose staff list entries are under a copy's own name and a public arena's number, get_settings on 1: forbidden, since an entry under a public arena's number never counts.",
+      "section": "scopes",
+      "op": "may",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {
+            "duel2": "smod",
+            "1": "mod"
+          }
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "copy only",
+        "op": "get_settings",
+        "args": {
+          "arena": "1"
+        },
+        "policy": {
+          "owner_writes": "settings, map, files, pack, bots, npcs, scripts",
+          "owner_controls": "privacy, restart, messages",
+          "owner_scripts": "on"
+        },
+        "owner_may": "listed",
+        "owner_list": [
+          "example.flag-duel"
+        ]
       },
       "expect": {
         "ok": {

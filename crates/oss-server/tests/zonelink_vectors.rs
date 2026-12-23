@@ -1328,7 +1328,9 @@ fn arena_control_vectors() {
 }
 
 /// A `my_rights` case's groups (zone-link 0.28.0): `group_defs` and the
-/// binding's player's `staff`, as the `rights` harness op takes them.
+/// binding's player's `staff`, as the `rights` harness op takes them. As the
+/// live zone (0.28.1), the staff list's entry is the one for the arena's base
+/// name, and one under a name that is not its own base name never counts.
 struct Defs<'a>(&'a Value);
 
 impl Rights for Defs<'_> {
@@ -1339,12 +1341,20 @@ impl Rights for Defs<'_> {
             .to_owned()
     }
     fn staff_group(&mut self, _player: &str, arena: &str) -> Option<String> {
-        self.0["staff"]["arenas"][arena].as_str().map(str::to_owned)
+        let base = oss_server::arena::basename(arena);
+        self.0["staff"]["arenas"][base.as_str()]
+            .as_str()
+            .map(str::to_owned)
     }
     fn staff_arenas(&mut self, _player: &str) -> Vec<String> {
         self.0["staff"]["arenas"]
             .as_object()
-            .map(|a| a.keys().cloned().collect())
+            .map(|a| {
+                a.keys()
+                    .filter(|k| oss_server::arena::basename(k) == **k)
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default()
     }
     fn group_has(&mut self, group: &str, cap: &str) -> bool {
@@ -1372,7 +1382,7 @@ impl Rights for Defs<'_> {
 #[test]
 fn staff_level_answer_vectors() {
     let cases = load("staff-levels");
-    assert_eq!(cases.len(), 996);
+    assert_eq!(cases.len(), 1003);
     let mut ran = 0;
     let mut failed = Vec::new();
     for c in cases

@@ -1,4 +1,5 @@
-//! zone-link 0.28.0 staff levels and scopes: the `rights` and `may` harness
+//! zone-link 0.28.0 staff levels and scopes (0.28.1: staff list entries by
+//! base name): the `rights` and `may` harness
 //! ops of `staff-levels.json` against [`zonelink::rights`]. Its `answer`
 //! cases run in `zonelink_vectors`.
 
@@ -24,13 +25,23 @@ impl Rights for Model<'_> {
             .unwrap_or("default")
             .to_owned()
     }
+    // zone-link 0.28.1, as the live zone: the entry for the arena's base
+    // name; an entry under a name that is not its own base name never counts
     fn staff_group(&mut self, _player: &str, arena: &str) -> Option<String> {
-        self.0["staff"]["arenas"][arena].as_str().map(str::to_owned)
+        let base = oss_server::arena::basename(arena);
+        self.0["staff"]["arenas"][base.as_str()]
+            .as_str()
+            .map(str::to_owned)
     }
     fn staff_arenas(&mut self, _player: &str) -> Vec<String> {
         self.0["staff"]["arenas"]
             .as_object()
-            .map(|a| a.keys().cloned().collect())
+            .map(|a| {
+                a.keys()
+                    .filter(|k| oss_server::arena::basename(k) == **k)
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default()
     }
     fn group_has(&mut self, group: &str, cap: &str) -> bool {
@@ -105,7 +116,7 @@ fn run(c: &Value) -> Value {
 #[test]
 fn staff_level_rights_and_may_vectors() {
     let cases = load();
-    assert_eq!(cases.len(), 996);
+    assert_eq!(cases.len(), 1003);
     let mut failed = Vec::new();
     let mut ran = 0;
     for c in cases.iter().filter(|c| c["op"] != "answer") {
@@ -120,7 +131,7 @@ fn staff_level_rights_and_may_vectors() {
             ));
         }
     }
-    assert_eq!(ran, 983);
+    assert_eq!(ran, 990);
     assert!(
         failed.is_empty(),
         "{} of {ran} failed:\n{}",
