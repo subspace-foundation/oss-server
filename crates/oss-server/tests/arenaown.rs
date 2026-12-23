@@ -457,9 +457,10 @@ fn an_owner_has_their_group_in_their_arena_only() {
     );
     let cm = t.zone.iface::<dyn Capabilities>().expect("capman");
     assert!(!cm.has_capability_by_name(&mut t.zone, "Alice", "cmd_owner_thing"));
-    // the staff list's group in that arena comes first
+    // the staff list's group in that arena adds to the record's, and hides
+    // nothing (zone-link 0.28.0, oss-server#483)
     assert!(t.may("Helpful", "helper", "cmd_mod_thing"));
-    assert!(!t.may("Helpful", "helper", "cmd_owner_thing"));
+    assert!(t.may("Helpful", "helper", "cmd_owner_thing"));
     // a suspended owner has no group there
     t.ok(
         "b_op",
