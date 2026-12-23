@@ -99,6 +99,25 @@ impl Event for BallFire {
     }
 }
 
+/// A carrier lost ball `ball` without throwing it: they died, changed ship
+/// or team, or left the arena. Fired just before the [`BallFire`] that
+/// drops it, so a listener can tell that drop from a throw.
+#[derive(Debug, Clone, Copy)]
+pub struct BallLost {
+    /// Arena.
+    pub arena: ArenaId,
+    /// The carrier who lost it.
+    pub player: PlayerId,
+    /// Ball id.
+    pub ball: usize,
+}
+
+impl Event for BallLost {
+    fn arena(&self) -> Option<ArenaId> {
+        Some(self.arena)
+    }
+}
+
 /// ASSS `CB_GOAL`.
 #[derive(Debug, Clone, Copy)]
 pub struct Goal {
@@ -359,6 +378,11 @@ fn cleanup_after(zone: &mut Zone, a: ArenaId, p: PlayerId, neut: bool) {
             }
             b.time = now;
             send_ball(zone, a, bid);
+            zone.fire(&BallLost {
+                arena: a,
+                player: p,
+                ball: bid,
+            });
             zone.fire(&BallFire {
                 arena: a,
                 player: p,

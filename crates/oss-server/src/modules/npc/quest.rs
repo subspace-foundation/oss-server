@@ -161,8 +161,9 @@
 //!   the engine's life, for the arena's next quest flag, and given back to
 //!   the game (`flagcore::release_flag`). A ball or flag the
 //!   quests didn't spawn reaches the engine under an index no spawn is
-//!   given ([`UNSPAWNED`]), so a goal on a `@ref` counts only the one it
-//!   names.
+//!   given ([`ARENA_BALL`] plus its id, npc 0.19.0), so a goal on a `@ref`
+//!   counts only the one it names, and the engine follows the carrier of a
+//!   zone ball as of a quest's.
 //! - **Other world actions.** `prize` gives each
 //!   participant in a ship the prize, as a purchase does; `warp` sends them
 //!   to the place's point. A ball's `lvz` has no host call to draw an object
@@ -558,6 +559,9 @@ pub struct ArenaQuests {
     /// The place each dropped flag was put, by the carrier's pid, used as
     /// their position for the `flag_drop` trigger's `at`.
     drop_at: BTreeMap<i64, (i64, i64)>,
+    /// Zone balls whose carrier just lost them, from `BallLost`: the next
+    /// `BallFire` for each is no `ball_drop`.
+    lost: BTreeSet<usize>,
     /// The quests that read hits, by name: while the watchdamage module
     /// isn't loaded, the arena's staff are told on entering.
     no_hit: Vec<String>,
@@ -740,13 +744,14 @@ fn prize_name(n: i16) -> Option<&'static str> {
 }
 
 /// Where the indices of the balls and flags the quests didn't spawn start:
-/// the zone's id plus this. The engine gives its spawns indices from 0 up,
-/// one each, so none reaches it, and a goal on a `@ref` never counts a ball
-/// or flag the quest didn't make. A goal naming no ball or flag counts any.
-pub const UNSPAWNED: usize = 1 << 30;
+/// the zone's id plus this (npc 0.19.0's arena balls). The engine gives its
+/// spawns indices from 0 up, one each, so none reaches it, and a goal on a
+/// `@ref` never counts a ball or flag the quest didn't make. A goal naming
+/// no ball or flag counts any.
+pub use oss_npc::quest::ARENA_BALL;
 
 /// The quest engine's ball index for the zone's ball `ball`: the index of
-/// the quest ball `spawn_ball` made there, else [`UNSPAWNED`] plus its id.
+/// the quest ball `spawn_ball` made there, else [`ARENA_BALL`] plus its id.
 fn ball_index(zone: &Zone, arena: ArenaId, ball: usize) -> usize {
     super::with(zone, |n| {
         n.quests
@@ -754,7 +759,7 @@ fn ball_index(zone: &Zone, arena: ArenaId, ball: usize) -> usize {
             .and_then(|q| q.balls.get(&ball).map(|h| h.index))
     })
     .flatten()
-    .unwrap_or(UNSPAWNED.saturating_add(ball))
+    .unwrap_or(ARENA_BALL.saturating_add(ball))
 }
 
 /// The quest engine's flag index for the zone's flag `fid`, as
@@ -766,7 +771,7 @@ fn flag_index(zone: &Zone, arena: ArenaId, fid: usize) -> usize {
             .and_then(|q| q.flags.get(&fid).map(|h| h.index))
     })
     .flatten()
-    .unwrap_or(UNSPAWNED.saturating_add(fid))
+    .unwrap_or(ARENA_BALL.saturating_add(fid))
 }
 
 /// `BallPickup`: the zone's ball `ev.ball` was picked up: `ball_carry`.
@@ -781,8 +786,30 @@ pub fn on_ball_pickup(zone: &mut Zone, ev: &balls::BallPickup) {
     );
 }
 
-/// `BallFire`: the zone's ball `ev.ball` was thrown or dropped: `ball_drop`.
+/// `BallLost`: the zone's ball `ev.ball` left a carrier who died, changed
+/// ship or team, or left: the [`balls::BallFire`] that follows is no
+/// `ball_drop` (npc 0.19.0, as for `flag_drop`). The engine ends that carry
+/// on the `death`, `ship_change`, `freq_change` or `leave_arena` it is fed.
+pub fn on_ball_lost(zone: &mut Zone, ev: &balls::BallLost) {
+    super::with(zone, |n| {
+        if let Some(q) = n.quests.get_mut(&ev.arena) {
+            q.lost.insert(ev.ball);
+        }
+    });
+}
+
+/// `BallFire`: the zone's ball `ev.ball` was thrown or dropped: `ball_drop`,
+/// unless its carrier lost it ([`on_ball_lost`]).
 pub fn on_ball_fire(zone: &mut Zone, ev: &balls::BallFire) {
+    let lost = super::with(zone, |n| {
+        n.quests
+            .get_mut(&ev.arena)
+            .is_some_and(|q| q.lost.remove(&ev.ball))
+    })
+    .unwrap_or(false);
+    if lost {
+        return;
+    }
     fire(
         zone,
         ev.arena,
@@ -794,7 +821,7 @@ pub fn on_ball_fire(zone: &mut Zone, ev: &balls::BallFire) {
 }
 
 /// `Goal`: the zone's ball `ev.ball` scored: `ball_goal`, at the pixel
-/// centre of the goal tile (npc 0.18.0), which a `ball_goal`'s `at` is
+/// centre of the goal tile (npc 0.18.1), which a `ball_goal`'s `at` is
 /// matched on. A quest ball scored is put back where it was spawned at the
 /// next step.
 pub fn on_goal(zone: &mut Zone, ev: &balls::Goal) {
@@ -1606,6 +1633,7 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
         flag_warned: false,
         drops: BTreeMap::new(),
         drop_at: BTreeMap::new(),
+        lost: BTreeSet::new(),
         no_hit,
         pack,
     };

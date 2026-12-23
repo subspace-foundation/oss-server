@@ -29,6 +29,12 @@ notes on GitHub cover what is listed under its version here.
 
 ### Fixed
 
+- **Quests: a lost ball is no `ball_drop`** (oss-server#512, npc 0.19.0).
+  A ball carrier who dies, changes ship or team, or leaves the arena no
+  longer meets a `ball_drop` goal: only a thrown or dropped ball does, as
+  for `flag_drop`. Quests now follow the arena's own balls: their
+  carriers count for `ball_carry` with `to`, a `sustain` and `carried`,
+  and losing one, or switching to spectating, ends the carry.
 - **A recycled arena keeps its bots, and a bot that goes says why**
   (oss-server#499, oss-server#506). `?recyclearena` and an owner's restart
   no longer stop every bot in the arena: the bots stay and enter it again.
