@@ -495,6 +495,12 @@ fn is_entry_staff(zone: &mut Zone, p: PlayerId) -> bool {
     here.iter().any(|g| capman::level_of(zone, g) >= Level::Mod)
 }
 
+/// Whether `p` is staff for the arena they are in, as the entry flag
+/// judges it: the quest host tells them what the arena's quests lack.
+pub(super) fn is_arena_staff(zone: &mut Zone, p: PlayerId) -> bool {
+    is_entry_staff(zone, p)
+}
+
 fn admit(zone: &mut Zone, p: PlayerId, name: String) {
     if let Some(pl) = zone.players.get_mut(p) {
         pl.ext.insert(Admitted(name));
