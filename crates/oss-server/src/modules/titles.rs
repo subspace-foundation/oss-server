@@ -1,5 +1,6 @@
 //! Pack titles and storage-only banner grants.
 use super::{
+    banners,
     chat::message,
     core::{Action, PlayerAction},
     grants::{self, Kind},
@@ -109,12 +110,14 @@ impl Module for TitlesModule {
                 find: if kind == KIND {
                     |z, s| packrewards::find(z, KIND, s)
                 } else {
-                    |z, s| packrewards::find(z, BANNER, s)
+                    // as the banners module's own, so the kind is one
+                    // whichever loads last
+                    banners::kind_find
                 },
                 describe: if kind == KIND {
                     |z, i| packrewards::describe(z, KIND, i)
                 } else {
-                    |z, i| packrewards::describe(z, BANNER, i)
+                    banners::kind_describe
                 },
                 changed: if kind == KIND {
                     |z, p, i, given| {
@@ -123,7 +126,7 @@ impl Module for TitlesModule {
                         }
                     }
                 } else {
-                    |_, _, _, _| {}
+                    banners::kind_changed
                 },
             };
             grants::register_kind(zone, kind, k).map_err(|_| ModuleError::Failed {

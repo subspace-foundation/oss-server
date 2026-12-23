@@ -114,19 +114,22 @@
 //!   left it at, or the arena takes on a goal game, while quest balls are
 //!   out, the quests let go of them and leave every ball to the zone; while
 //!   a game is played back they are left as the playback has them.
-//!   `spawn_flag` puts a flag there in an arena whose flag game carries
-//!   flags; in one with no flag game, or a turf game, it places nothing and
-//!   warns once, so its `@ref` names no flag. A flag game counts a quest
-//!   flag as one of its own (its owners, its carry limit, its win).
+//!   `spawn_flag` puts a flag there. In an arena whose flag game carries
+//!   flags it is held apart from the game (`flagcore::hold_flag`): the game
+//!   leaves it out of its counts, its carry limit, its win and its resets.
+//!   In one with no flag game it is placed with `flagcore::spawn_flag`, and
+//!   taken, dropped and reset as such flags are. In a turf game it places
+//!   nothing and warns once, so its `@ref` names no flag.
 //!   An arena holds at most [`MAX_QUEST_BALLS`] quest balls and
 //!   [`MAX_QUEST_FLAGS`] quest flags at once; more are refused (warned).
 //!   Each ball or flag is the attempt's. While the attempt runs, one the
 //!   zone takes away (a reset game, a goal, a ball count set lower, a flag
-//!   game's reset) is put back where it was spawned at the next step. When
+//!   taken off the map) is put back where it was spawned at the next step. When
 //!   the attempt ends it is taken off the map: the ball count shrinks back
 //!   while its last slots are free, a free slot below a live one is held off
 //!   the map where no client can take it, and a flag's slot is kept, beyond
-//!   the engine's life, for the arena's next quest flag. A ball or flag the
+//!   the engine's life, for the arena's next quest flag, and given back to
+//!   the game (`flagcore::release_flag`). A ball or flag the
 //!   quests didn't spawn reaches the engine under an index no spawn is
 //!   given ([`UNSPAWNED`]), so a goal on a `@ref` counts only the one it
 //!   names.
@@ -146,8 +149,20 @@
 //!   given the zone's values again, so an item the catalogue doesn't have
 //!   (or past what a hull holds) is gone from the engine too; without the
 //!   RPG layer, experience, flags and standing, and without the items
-//!   module money and items, are kept only in the engine's copy. Titles,
-//!   looks, banners and records are logged at debug.
+//!   module money and items, are kept only in the engine's copy.
+//! - **Titles, looks, banners and records.** A `title`, `look` or
+//!   `grant_banner` is given by name through the zone's grants, so it
+//!   lasts: the item is the pack's own id among the rewards its
+//!   `rewards.toml` registered ([`packrewards`]).
+//!   A banner of a banner pack the quest pack uses comes by its reference
+//!   (`<banner pack>/<key>`) and is found as the banner kind names it; a
+//!   bare key is the quest pack's own reward. One the zone doesn't know is
+//!   logged at debug. The engine is given the titles, looks and banners
+//!   the player holds, banner packs' by reference. A `record` keeps the member's time to
+//!   finish on its board when it beats their best: one best time a board,
+//!   per player and pack, kept with their quest state by the host, which
+//!   compares each time with the stored best (the engine's own record
+//!   starts empty each time a player enters).
 //! - **Progress.** A player's tracker is their latest running quest, sent
 //!   as `HUD_QUEST` to players with a game HUD; others get its starts,
 //!   stages, goals, ends and the last minute of a time limit as messages.
@@ -176,7 +191,7 @@ use super::super::chat::{self, Chat};
 use super::super::stats::{Stats, stat};
 use super::super::watchdamage;
 use super::super::{anticheat, balls, bricks, flagcore, game, mapdata, objects, record};
-use super::super::{bots, extension, items, persist};
+use super::super::{banners, bots, extension, grants, items, packrewards, persist};
 use super::dialogue;
 use super::encounter;
 use super::store;
@@ -403,6 +418,8 @@ struct Member {
     readable: bool,
     /// Their quest states.
     quests: BTreeMap<String, String>,
+    /// Their best time on each of the pack's record boards, in ms.
+    records: BTreeMap<String, i64>,
     /// The ledger fields last given the engine.
     sent: J,
     /// Dead to the NPCs since a `death` trigger.
@@ -482,6 +499,8 @@ pub struct ArenaQuests {
     texts: (u64, BTreeMap<Option<BTreeSet<i64>>, u32>),
     /// [`PURE_KINDS`] triggers given the engine.
     fed: u64,
+    /// Ledger updates given the engine (`set_player_data`).
+    sends: u64,
     /// The quest balls `spawn_ball` made, by the zone's ball id.
     balls: BTreeMap<usize, Held>,
     /// The quest flags `spawn_flag` made, by the zone's flag id.
@@ -514,6 +533,9 @@ pub struct Status {
     pub subscribed: Vec<&'static str>,
     /// [`PURE_KINDS`] triggers fed so far.
     pub fed: u64,
+    /// Ledger updates given the engine so far, after the ones players
+    /// entered with.
+    pub ledger_sends: u64,
 }
 
 /// The ids of the quests among a pack's files.
@@ -536,6 +558,7 @@ pub fn status(zone: &Zone, arena: ArenaId) -> Option<Status> {
             running: running(q),
             subscribed: PURE_KINDS.into_iter().filter(|k| q.wants.has(k)).collect(),
             fed: q.fed,
+            ledger_sends: q.sends,
         })
     })
     .flatten()
@@ -1084,7 +1107,12 @@ fn save(zone: &mut Zone, pack: &str, m: &Member, run: Option<J>) {
     if !m.readable {
         return;
     }
-    let data = json!({ "run": run.unwrap_or_else(|| json!({})), "quests": m.quests }).to_string();
+    let data = json!({
+        "run": run.unwrap_or_else(|| json!({})),
+        "quests": m.quests,
+        "records": m.records,
+    })
+    .to_string();
     if let Some(Err(e)) = db(zone, |db| store::save_quest_state(db, &m.key, pack, &data)) {
         tracing::warn!(target: "npc", player = m.key, pack, "quest state not stored: {e}");
     }
@@ -1475,6 +1503,7 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
         self_starts: read.self_starts,
         texts: (0, BTreeMap::new()),
         fed: 0,
+        sends: 0,
         balls: BTreeMap::new(),
         flags: BTreeMap::new(),
         rehome: BTreeSet::new(),
@@ -1613,16 +1642,49 @@ impl ArenaQuests {
     }
 }
 
+/// The engine's ledger fields of the grants, and the grant kind of each.
+const GRANTS: [(&str, &str); 3] = [
+    ("titles", "title"),
+    ("looks", "skin"),
+    ("banners", "banner"),
+];
+
 /// The ledger fields the zone keeps for `p`: their level, experience,
-/// flags and standing and, where the items module runs, their money and
-/// their items (by catalogue key, summed over their hulls), which `items`
-/// conditions and `take_item` read.
+/// flags and standing; their titles, looks and banners, as a quest names
+/// them (a pack reward by its local id, or `<pack>:<id>` for another
+/// pack's; a banner pack's banner by its reference, `<banner pack>/<key>`),
+/// which `title:` conditions read; and, where the items module runs, their
+/// money and their items (by catalogue key, summed over their hulls), which
+/// `items` conditions and `take_item` read.
 fn ledger(zone: &Zone, p: PlayerId, pack: &str) -> J {
     let prog = dialogue::progression(zone);
     let level = dialogue::level_with(prog.as_deref(), zone, p);
     let xp = prog.and_then(|g| g.xp(zone, p)).unwrap_or(0);
     let (flags, standing) = dialogue::ledger(zone, p, pack);
     let mut out = json!({ "level": level, "xp": xp, "flags": flags, "standing": standing });
+    // what the zone's grants hold of the pack rewards, by the ids a quest
+    // names them with: the pack's own local id, another pack's with it
+    for (field, kind) in GRANTS {
+        let held: Vec<String> = grants::held(zone, p, kind)
+            .into_iter()
+            .filter_map(|id| {
+                let Some(key) = packrewards::key(zone, kind, id) else {
+                    // a banner pack's banner, by its reference, as the
+                    // engine names it
+                    return (kind == "banner")
+                        .then(|| banners::reference(zone, id))
+                        .flatten()
+                        .map(str::to_owned);
+                };
+                let local = key
+                    .strip_prefix(pack)
+                    .and_then(|k| k.strip_prefix(':'))
+                    .unwrap_or(key);
+                Some(local.to_owned())
+            })
+            .collect();
+        out[field] = json!(held);
+    }
     // without the items module the engine keeps its own
     if let Some(acc) = items::accounts(zone) {
         let purse = acc.borrow().purse(p.0);
@@ -1637,7 +1699,10 @@ fn ledger(zone: &Zone, p: PlayerId, pack: &str) -> J {
 }
 
 /// What `arena`'s quest engine was last given of `p`'s ledger, while they
-/// are in it: for tests and debugging.
+/// are in it.
+///
+/// Public for the integration tests only.
+#[doc(hidden)]
 pub fn sent_ledger(zone: &Zone, arena: ArenaId, p: PlayerId) -> Option<J> {
     super::with(zone, |n| {
         let m = n.quests.get(&arena)?.players.get(&i64::from(p.0))?;
@@ -1688,6 +1753,14 @@ fn join(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, p: PlayerId) {
     data["name"] = json!(&name);
     data["freq"] = json!(freq);
     data["quests"] = json!(quests);
+    // the host keeps them: the engine's `add_player` starts every run with
+    // none, so its `record` row's `best` is that run's
+    let records: BTreeMap<String, i64> = stored["records"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| Some((k.clone(), v.as_i64().filter(|&ms| ms >= 0)?)))
+        .collect();
     if !ship.is_spec() {
         data["ship"] = json!(i64::from(ship.0.min(7)) + 1);
     }
@@ -1712,6 +1785,7 @@ fn join(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, p: PlayerId) {
             key,
             readable,
             quests,
+            records,
             sent,
             dead: false,
             shown: None,
@@ -1743,6 +1817,7 @@ fn update(zone: &Zone, q: &mut ArenaQuests, pid: i64) {
     }
     if !changed.is_empty() {
         q.engine.set_player_data(pid, &J::Object(changed));
+        q.sends += 1;
         m.sent = now;
     }
 }
@@ -2255,6 +2330,8 @@ fn change(zone: &mut Zone, q: &mut ArenaQuests, row: &J) {
         // world flags are the engine's own, for the arena's life
         "world" => {}
         "xp" | "credits" | "item" | "standing" | "flag" | "loot" => reward(zone, q, ev, row),
+        "grant" => grant(zone, q, row),
+        "record" => record(zone, q, row),
         _ => {
             tracing::debug!(target: "npc", ev, "quest ledger change not applied yet");
         }
@@ -2284,12 +2361,7 @@ fn reward(zone: &mut Zone, q: &mut ArenaQuests, ev: &str, row: &J) {
     let Some(pid) = row["pid"].as_i64() else {
         return;
     };
-    let Some(p) = q.whose(zone, pid).filter(|&p| {
-        zone.players
-            .get(p)
-            .is_some_and(|x| x.kind != ClientKind::Fake)
-            && !bots::is_bot(zone, p)
-    }) else {
+    let Some(p) = earner(zone, q, pid) else {
         return;
     };
     let amount = row["amount"].as_i64().unwrap_or(0);
@@ -2308,13 +2380,15 @@ fn reward(zone: &mut Zone, q: &mut ArenaQuests, ev: &str, row: &J) {
             }
         },
         "credits" if amount != 0 => {
+            if items::accounts(zone).is_none() {
+                // kept only in the engine's copy, as experience is
+                tracing::debug!(target: "npc", pid = p.0, amount, "quest credits with no items module");
+                return;
+            }
             let notice = items::Notice::new(oss_proto::ext::shop::reason::OBJECTIVE, quest);
             let done = items::reward_wallets(zone, &[(p, amount, 0)], "npc quest", &notice);
             if done.first().is_none_or(Option::is_none) {
                 tracing::warn!(target: "npc", pid = p.0, amount, "quest credits not given: no wallet");
-            }
-            if items::accounts(zone).is_none() {
-                return;
             }
         }
         "item" => {
@@ -2391,6 +2465,104 @@ fn reward(zone: &mut Zone, q: &mut ArenaQuests, ev: &str, row: &J) {
         sent.remove(field);
     }
     refresh(zone, p);
+}
+
+/// The zone's player of member `pid` who may earn: the pid still theirs,
+/// not a fake player, not one of the zone's bots.
+fn earner(zone: &Zone, q: &ArenaQuests, pid: i64) -> Option<PlayerId> {
+    q.whose(zone, pid).filter(|&p| {
+        zone.players
+            .get(p)
+            .is_some_and(|x| x.kind != ClientKind::Fake)
+            && !bots::is_bot(zone, p)
+    })
+}
+
+/// Gives the member the engine's `grant` row names its title, look
+/// (`skin`) or banner, by name through the zone's grants (`?grants`), so it
+/// lasts. The item is the pack's local id, looked up in the rewards the
+/// pack registered (its `rewards.toml`); `<pack>:<id>` names another
+/// pack's. A banner of a banner pack the quest pack uses comes as its
+/// reference (`<banner pack>/<key>`: the engine names it so when the pack
+/// `uses` a banner pack) and is found as the banner kind names it
+/// (`grants::find`); a bare banner key is always the quest pack's own
+/// reward. An item the zone doesn't know is logged at debug.
+/// Either way the engine is then given the
+/// member's grants again (`ledger`): it holds what the zone gave, so a
+/// `title:` condition never passes on a grant the zone didn't make.
+fn grant(zone: &mut Zone, q: &mut ArenaQuests, row: &J) {
+    let (Some(pid), Some(kind), Some(item)) = (
+        row["pid"].as_i64(),
+        row["kind"].as_str(),
+        row["item"].as_str(),
+    ) else {
+        return;
+    };
+    let Some(p) = earner(zone, q, pid) else {
+        return;
+    };
+    let name = q
+        .players
+        .get(&pid)
+        .map(|m| m.name.clone())
+        .unwrap_or_default();
+    give(zone, &q.pack, p, &name, kind, item);
+    // the engine is given what the zone holds, given or not, as for the
+    // other rewards: a grant the zone couldn't give is gone from it too
+    if let Some((field, _)) = GRANTS.iter().find(|(_, k)| *k == kind)
+        && let Some(sent) = q.players.get_mut(&pid).and_then(|m| m.sent.as_object_mut())
+    {
+        sent.remove(*field);
+    }
+    refresh(zone, p);
+}
+
+/// Gives player `p` (`name`) grant `item` of `kind` from quest pack `pack`,
+/// as [`grant`] describes.
+fn give(zone: &mut Zone, pack: &str, p: PlayerId, name: &str, kind: &str, item: &str) {
+    let id = if item.contains('/') {
+        // a banner pack's banner, as the kind's own module names it
+        grants::find(zone, kind, item)
+    } else {
+        let (pack, local) = item.split_once(':').unwrap_or((pack, item));
+        packrewards::id(zone, pack, kind, local).map(u32::from)
+    };
+    let Some(id) = id else {
+        tracing::debug!(target: "npc", pid = p.0, kind, item, "quest grant of an item the zone doesn't know");
+        return;
+    };
+    if let Err(e) = grants::grant(zone, kind, name, id, "npc", "quest reward") {
+        tracing::warn!(target: "npc", pid = p.0, kind, item, ?e, "quest grant not given");
+    }
+}
+
+/// Keeps the member's time on the engine's `record` row's board when it
+/// beats the one stored (or none is): their best time on each board of the
+/// pack, in milliseconds, kept with their quest state (`npc_quest_state`),
+/// so it holds across arenas and restarts. The engine's `best` is ignored:
+/// its records start empty each time a player enters.
+fn record(zone: &mut Zone, q: &mut ArenaQuests, row: &J) {
+    let (Some(pid), Some(board), Some(ms)) = (
+        row["pid"].as_i64(),
+        row["board"].as_str(),
+        row["ms"].as_i64(),
+    ) else {
+        return;
+    };
+    if earner(zone, q, pid).is_none() || ms < 0 {
+        return;
+    }
+    let Some(m) = q.players.get_mut(&pid) else {
+        return;
+    };
+    if m.records.get(board).is_some_and(|&best| best <= ms) {
+        return;
+    }
+    m.records.insert(board.to_owned(), ms);
+    let run = q.engine.run_state(pid);
+    if let Some(m) = q.players.get(&pid) {
+        save(zone, &q.pack, m, run);
+    }
 }
 
 fn staged(zone: &mut Zone, q: &mut ArenaQuests, row: &J) {
@@ -3267,9 +3439,9 @@ fn flag_game(zone: &Zone, arena: ArenaId) -> bool {
     flagcore::carry_mode(zone, arena).is_some_and(|m| m != flagcore::CARRY_NONE)
 }
 
-/// Puts a flag for attempt `inst` on the map at `at`, as quest flag `index`,
-/// in an arena whose flag game carries flags: in a slot a quest flag gave
-/// back, else the next after the arena's flags. In one with no such game it
+/// Puts a flag for attempt `inst` on the map at `at`, as quest flag `index`
+/// ([`place_flag`]): in a slot a quest flag gave back, else the next after
+/// the arena's flags. In a turf game, whose flags are never carried, it
 /// places nothing and warns, once an engine, so no flag is ever reported as
 /// `index`.
 fn spawn_flag(
@@ -3283,9 +3455,9 @@ fn spawn_flag(
     let Some(inst) = inst else {
         return;
     };
-    if !flag_game(zone, arena) {
+    if flagcore::carry_mode(zone, arena) == Some(flagcore::CARRY_NONE) {
         if !std::mem::replace(&mut q.flag_warned, true) {
-            tracing::warn!(target: "npc", arena = arena.0, "quest spawn_flag: the arena has no flag game that carries flags; nothing placed");
+            tracing::warn!(target: "npc", arena = arena.0, "quest spawn_flag: no flag game that carries flags (a turf game); nothing placed");
         }
         return;
     }
@@ -3315,14 +3487,9 @@ fn spawn_flag(
         return;
     }
     let home = (map_tile(x), map_tile(y));
-    flagcore::set_flag(
-        zone,
-        arena,
-        fid,
-        flagcore::FlagInfo::on_map(home.0, home.1, -1),
-    );
-    if flagcore::get_flag(zone, arena, fid).is_none_or(|f| f.state != flagcore::FlagState::OnMap) {
-        tracing::warn!(target: "npc", fid, "quest spawn_flag refused by the flag game");
+    if !place_flag(zone, arena, fid, home) {
+        tracing::warn!(target: "npc", fid, "quest spawn_flag refused by the zone's flags");
+        flagcore::release_flag(zone, arena, fid);
         return;
     }
     if let Some(k) = zone.res.get_mut::<KeptFlags>()
@@ -3333,18 +3500,36 @@ fn spawn_flag(
     q.flags.insert(fid, Held { inst, index, home });
 }
 
+/// Places quest flag `fid` neutral on the map at tile `home`, held apart
+/// from any flag game (`flagcore::hold_flag`): the game doesn't count or
+/// reset it, and an NPC that kills its carrier doesn't carry it off. In an
+/// arena whose flag game carries flags it is set there; in one with no flag
+/// game, placed with `flagcore::spawn_flag`. Whether it is out.
+fn place_flag(zone: &mut Zone, arena: ArenaId, fid: usize, home: (i16, i16)) -> bool {
+    if !flagcore::hold_flag(zone, arena, fid) {
+        return false;
+    }
+    if flag_game(zone, arena) {
+        flagcore::set_flag(
+            zone,
+            arena,
+            fid,
+            flagcore::FlagInfo::on_map(home.0, home.1, -1),
+        );
+        flagcore::get_flag(zone, arena, fid).is_some_and(|f| f.state == flagcore::FlagState::OnMap)
+    } else {
+        flagcore::spawn_flag(zone, arena, fid, home.0, home.1, -1)
+    }
+}
+
 /// Puts back where it was spawned each of `q`'s quest flags the zone took
 /// off the map (a flag game's reset, or a carrier's flag neutered).
 fn heal_flags(zone: &mut Zone, arena: ArenaId, q: &ArenaQuests) {
-    if !flag_game(zone, arena) {
-        return;
-    }
     for (&fid, h) in &q.flags {
         if flagcore::get_flag(zone, arena, fid)
             .is_some_and(|f| f.state == flagcore::FlagState::None)
         {
-            let (x, y) = h.home;
-            flagcore::set_flag(zone, arena, fid, flagcore::FlagInfo::on_map(x, y, -1));
+            place_flag(zone, arena, fid, h.home);
         }
     }
 }
@@ -3376,6 +3561,8 @@ fn release_inst(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, inst: usiz
             };
             flagcore::set_flag(zone, arena, fid, none);
         }
+        // off the map first: a flag still out when released is the game's
+        flagcore::release_flag(zone, arena, fid);
         zone.res
             .get_or_default::<KeptFlags>()
             .0
