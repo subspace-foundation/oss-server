@@ -29,7 +29,10 @@
 //! - **Participation.** A quest's or event's `who` says who takes part, as
 //!   the engine decides it: `solo` (a quest's default) the player who
 //!   started it; `party` them and, up to `party_max`, players on their team
-//!   within `join_range` pixels of them; `nearby` (an event's default, and
+//!   within `join_range` pixels of them (their team as it is when the
+//!   attempt starts: every frequency change is fed as `freq_change`; a
+//!   starter on the arena's spectator frequency takes part alone, npc
+//!   0.17.0); `nearby` (an event's default, and
 //!   only an event's) the players in or within `join_range` of its area (all
 //!   players when it has none), and any who come near while it runs;
 //!   `arena` everyone in the arena. Only participants are told of its
@@ -337,6 +340,8 @@ enum In {
     Refresh(PlayerId),
     /// The arena's `[Npc] QuestQueue` changed: this many starts queue.
     QueueLimit(ArenaId, usize),
+    /// The arena's spectator frequency, read again when its settings change.
+    SpecFreq(ArenaId, i64),
 }
 
 #[derive(Default)]
@@ -635,6 +640,7 @@ fn kind(t: &Trigger) -> &'static str {
         Trigger::Death { .. } => "death",
         Trigger::Kill { .. } => "kill",
         Trigger::ShipChange { .. } => "ship_change",
+        Trigger::FreqChange { .. } => "freq_change",
         Trigger::Respawn { .. } => "respawn",
         Trigger::EnterArena { .. } => "enter_arena",
         Trigger::LeaveArena { .. } => "leave_arena",
@@ -665,7 +671,9 @@ fn kind(t: &Trigger) -> &'static str {
 /// `npc_death` is wanted (a kill is also the NPC's death, npc 0.12.0).
 pub fn fire(zone: &mut Zone, arena: ArenaId, t: Trigger) {
     let k = kind(&t);
-    if k == "start_quest" || wants(zone, arena, k) {
+    // a freq_change is no quest's trigger, but what parties match on
+    // (npc 0.17.0), so it always goes
+    if k == "start_quest" || k == "freq_change" || wants(zone, arena, k) {
         push(zone, In::Fire(arena, t));
     }
 }
@@ -1536,6 +1544,7 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
     };
     engine.set_clock(now);
     engine.set_queue_limit(queue_limit(zone, arena));
+    engine.set_spec_freq(spec_freq(zone, arena));
     for w in &engine.warnings {
         tracing::debug!(target: "npc", arena = arena_name, "quest pack: {}", w.message);
     }
@@ -1792,12 +1801,18 @@ pub fn sent_ledger(zone: &Zone, arena: ArenaId, p: PlayerId) -> Option<J> {
 /// What the arena's staff are told on entering while `quests` read hits
 /// that never come.
 fn unwatched_line(quests: &[String]) -> String {
-    // the names last, so a long list is what the cut shortens
+    // the names last, so a long list is what the cut shortens, and a cut
+    // list ends in "…"
     let line = format!(
         "Quest warning: the watchdamage module isn't loaded, so hits don't reach these quests: {}.",
         quests.join(", ")
     );
-    String::from_utf8_lossy(&cut(&line, 200)).into_owned()
+    if line.len() <= 200 {
+        return line;
+    }
+    let mut kept = String::from_utf8_lossy(&cut(&line, 200 - '…'.len_utf8())).into_owned();
+    kept.push('…');
+    kept
 }
 
 /// Adds `p` to `q`'s engine, with what is stored of them; their
@@ -1958,6 +1973,11 @@ pub fn tick(zone: &mut Zone) {
             In::QueueLimit(a, limit) => {
                 if let Some(q) = all.get_mut(&a) {
                     q.engine.set_queue_limit(limit);
+                }
+            }
+            In::SpecFreq(a, freq) => {
+                if let Some(q) = all.get_mut(&a) {
+                    q.engine.set_spec_freq(freq);
                 }
             }
             In::Leave(a, p, last) => {
@@ -3386,6 +3406,18 @@ pub const QUEST_QUEUE: usize = 8;
 pub fn conf_changed(zone: &mut Zone, arena: ArenaId) {
     let limit = queue_limit(zone, arena);
     push(zone, In::QueueLimit(arena, limit));
+    let freq = spec_freq(zone, arena);
+    push(zone, In::SpecFreq(arena, freq));
+}
+
+/// `arena`'s spectator frequency, as the zone uses it (`Team:SpectatorFrequency`,
+/// read by the arena manager): no one on it is a party mate (npc 0.17.0).
+fn spec_freq(zone: &Zone, arena: ArenaId) -> i64 {
+    i64::from(
+        zone.arenas
+            .get(arena)
+            .map_or(8025, super::super::arenaman::spec_freq),
+    )
 }
 
 /// `arena`'s `[Npc] QuestQueue`: 0 to 64, default [`QUEST_QUEUE`].
@@ -3937,6 +3969,11 @@ mod tests {
         let names: Vec<String> = (0..40).map(|i| format!("Quest number {i}")).collect();
         let line = unwatched_line(&names);
         assert!(line.len() <= 200, "{line}");
+        assert!(
+            line.ends_with('…'),
+            "a cut list ends in an ellipsis: {line}"
+        );
+        assert!(!unwatched_line(&names[..1]).ends_with('…'));
         assert!(
             line.starts_with(
                 "Quest warning: the watchdamage module isn't loaded, so hits don't reach these quests: Quest number 0"

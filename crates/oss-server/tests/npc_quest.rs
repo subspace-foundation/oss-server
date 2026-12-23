@@ -5111,10 +5111,9 @@ fn a_quest_queue_changed_in_the_config_applies_without_a_rebuild() {
 }
 
 #[test]
-fn a_party_is_matched_on_the_team_a_player_had_on_entering() {
-    // the engine takes a player's frequency only when they are added, so a
-    // team change after entering is not seen (oss-core#166): this pins
-    // today's behaviour
+fn a_party_is_matched_on_the_team_a_player_has_when_it_starts() {
+    // npc 0.17.0: a team change after entering is fed to the engine
+    // (oss-core#166), so the teammate who left is not picked
     let mut h = H::new();
     let ps: Vec<(PlayerId, ArenaId)> = (0..6).map(|i| h.mint(&format!("turncoat-{i}"))).collect();
     let (p, a) = ps[0];
@@ -5134,11 +5133,70 @@ fn a_party_is_matched_on_the_team_a_player_had_on_entering() {
     assert_eq!(h.freq(mate), other as u16, "changed team");
     h.start(a, p, "crew");
     h.tick(150);
+    assert!(has(&h.chats(p), "Crew: complete."), "the starter's run");
+    assert!(
+        !has(&h.chats(mate), "Crew: complete."),
+        "not matched on the old team"
+    );
+    assert_eq!(h.xp(mate), 0);
+    // and back on the starter's team, they are picked again
+    h.set_freq(mate, pf as i16);
+    h.start(a, p, "crew");
+    h.tick(150);
     assert!(
         has(&h.chats(mate), "Crew: complete."),
-        "matched on the old team"
+        "matched on the team now"
     );
     assert_eq!(h.xp(mate), 10);
+}
+
+#[test]
+fn a_spectating_starter_takes_part_alone() {
+    // npc 0.17.0: a spectator is never a party mate, on the zone's
+    // spectator frequency (the default, 8025)
+    let mut h = H::new();
+    let (p, a) = h.mint("watcher-1");
+    let (mate, _) = h.mint("watcher-2");
+    h.ship(p, 8);
+    h.ship(mate, 8);
+    assert_eq!((h.freq(p), h.freq(mate)), (8025, 8025), "both spectating");
+    h.start(a, p, "crew");
+    h.tick(150);
+    assert!(has(&h.chats(p), "Crew: complete."));
+    assert!(!has(&h.chats(mate), "Crew: complete."), "not picked");
+    assert_eq!(h.xp(mate), 0);
+}
+
+#[test]
+fn the_arena_spectator_frequency_is_the_one_its_settings_give() {
+    // npc 0.17.0: Team:SpectatorFrequency, as the zone reads it when the
+    // arena is made; frequency 8025 is then a team like any other
+    let mut h = H::new();
+    // before the arena is made
+    let conf = h.dir.0.join("arenas/mint/arena.conf");
+    let mut text = std::fs::read_to_string(&conf).expect("the arena's config");
+    text.push_str("[Team]\nSpectatorFrequency = 7\n");
+    std::fs::write(&conf, text).expect("written");
+    let (p, a) = h.mint("seven-1");
+    let (mate, _) = h.mint("seven-2");
+    h.ship(p, 8);
+    h.ship(mate, 8);
+    assert_eq!((h.freq(p), h.freq(mate)), (7, 7), "both spectating on 7");
+    h.start(a, p, "crew");
+    h.tick(150);
+    assert!(!has(&h.chats(mate), "Crew: complete."), "a spectator on 7");
+    // a team on 8025
+    h.ship(p, 0);
+    h.ship(mate, 0);
+    h.set_freq(p, 8025);
+    h.set_freq(mate, 8025);
+    assert_eq!((h.freq(p), h.freq(mate)), (8025, 8025));
+    h.start(a, p, "crew");
+    h.tick(150);
+    assert!(
+        has(&h.chats(mate), "Crew: complete."),
+        "8025 is a team here"
+    );
 }
 
 #[test]
