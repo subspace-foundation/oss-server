@@ -21,7 +21,7 @@ id = "plant"
 text = "Race to the channel shoal, the ring of rocks (K12). The flag drops by itself after 15 seconds: be inside the ring."
 rules = [
   { on = "flag_drop", if = "not in:channel_shoal", do = [
-    { do = "message", text = "The colour fell short. That flag is your team's now and can't be retaken: take the other. With both down, wait 10 s for them to go back to the galley." },
+    { do = "message", text = "The colour fell short. That flag is your team's now and can't be retaken: take the other. Once your team owns both, they go back to the galley after 10 s." },
   ] },
 ]
 goals = [

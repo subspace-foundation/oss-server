@@ -26,8 +26,9 @@ the Keeper again** to take the next job; a banner reminds you.
 
 Two things the arena does by itself: a carried ball fires itself after 12
 seconds (fly over it again, or fire it ahead and follow it), and a dropped
-flag belongs to your team, so you can't take it again: take the other one,
-or with both down wait 10 seconds for them to go back to the galley.
+flag belongs to your team, so you can't take it again: take the other one.
+Once your team owns both flags, they go back to the galley after 10
+seconds. To fire a ball you carry, press your gun key (Ctrl).
 
 ## Talking to the Keeper
 

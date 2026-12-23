@@ -19,7 +19,7 @@ next = "carry"
 
 [[stage]]
 id = "carry"
-text = "Carry the drum into the lamp house (L10) and fire it into the lamp, the square inside. It fires itself after 12 s: if it gets away, fly over it again."
+text = "Carry the drum into the lamp house (L10) and fire it (Ctrl) into the lamp, the square inside. It fires itself after 12 s: if it gets away, fly over it again."
 goals = [
   { id = "delivered", on = "ball_goal", text = "Oil in the lamp" },
 ]
