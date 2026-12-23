@@ -911,6 +911,18 @@ on_complete = [
 ]
 "#;
 
+/// Starts only for a champion.
+const HERALD: &str = r#"format = 1
+id = "herald"
+name = "Herald"
+repeat = "always"
+requires = "title:champion"
+start = { on = "signal", name = "herald" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "complete" } ]
+"#;
+
 /// The `mint` pack's rewards, as its `rewards.toml` registers them.
 const MINT_REWARDS: &str = r#"
 [[titles]]
@@ -1186,6 +1198,7 @@ fn zone(npc: &str) -> TempDir {
         (format!("{m}/quests/vault.quest.toml"), VAULT.into()),
         (format!("{m}/quests/sprint.quest.toml"), SPRINT.into()),
         (format!("{m}/quests/crown.quest.toml"), CROWN.into()),
+        (format!("{m}/quests/herald.quest.toml"), HERALD.into()),
         (format!("{m}/quests/dash.quest.toml"), DASH.into()),
         (format!("{m}/quests/strongbox.quest.toml"), STRONGBOX.into()),
         (format!("{m}/quests/shift.quest.toml"), SHIFT.into()),
@@ -4347,7 +4360,7 @@ fn a_quests_title_look_and_banner_are_granted_by_name_and_last_across_a_restart(
     }
     let mut h = h.restart();
     packrewards::register_pack_rewards(&mut h.zone, MINT, MINT_REWARDS).expect("registered");
-    let (p, _) = h.mint("coin-pilot");
+    let (p, a) = h.mint("coin-pilot");
     for &(kind, id) in &ids {
         assert_eq!(
             grants::held(&h.zone, p, kind),
@@ -4355,6 +4368,9 @@ fn a_quests_title_look_and_banner_are_granted_by_name_and_last_across_a_restart(
             "{kind} after a restart"
         );
     }
+    // the engine is given the title the zone holds
+    h.start(a, p, "herald");
+    assert!(has(&h.chats(p), "Herald: complete."));
 }
 
 #[test]
@@ -4366,6 +4382,12 @@ fn a_quest_grant_no_pack_registered_is_not_given_and_a_bot_gets_none() {
     for kind in ["title", "skin", "banner"] {
         assert!(grants::held(&h.zone, p, kind).is_empty(), "{kind}");
     }
+    // the engine counted the title, but the zone gave none: it is told so
+    h.start(a, p, "herald");
+    assert!(has(
+        &h.chats(p),
+        "Herald: not started: you don't meet its requirements."
+    ));
     packrewards::register_pack_rewards(&mut h.zone, MINT, MINT_REWARDS).expect("registered");
     let q = h.join("brass-pilot", false, "mint");
     h.tick(2);

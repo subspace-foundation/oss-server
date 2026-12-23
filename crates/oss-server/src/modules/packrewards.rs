@@ -56,6 +56,14 @@ pub fn id(zone: &Zone, pack: &str, kind: &str, local: &str) -> Option<u16> {
     rewards(zone, kind).find(|r| r.key == key).map(|r| r.id)
 }
 
+/// The `<pack>:<local id>` of grant or inventory number `id` of `kind`, while
+/// its pack is installed: the reverse of [`id`].
+pub fn key<'a>(zone: &'a Zone, kind: &'a str, id: u32) -> Option<&'a str> {
+    rewards(zone, kind)
+        .find(|r| u32::from(r.id) == id)
+        .map(|r| r.key.as_str())
+}
+
 pub(super) fn find(zone: &Zone, kind: &str, text: &str) -> Option<u32> {
     let text = text.trim();
     rewards(zone, kind)
@@ -243,4 +251,40 @@ pub(super) fn reserved_ids(zone: &Zone, kind: &str) -> Result<HashSet<u16>, Stri
     })
     .ok_or("load persist first")?
     .map_err(|e| format!("reading reserved {kind} ids: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_names_an_installed_number_and_id_finds_it_again() {
+        let cfg = crate::config::ConfigManager::new(crate::config::MemSource::new([(
+            "conf/global.conf",
+            "",
+        )]))
+        .expect("cfg");
+        let mut zone = Zone::new(cfg, crate::module::ModuleCatalog::default());
+        let reward = |kind, key: &str, id| Reward {
+            kind,
+            key: key.into(),
+            name: key.into(),
+            id,
+        };
+        zone.res.get_or_default::<Packs>().0.insert(
+            "example.quest".into(),
+            vec![
+                reward("title", "example.quest:win", 9),
+                reward("banner", "example.quest:win", 4),
+            ],
+        );
+        assert_eq!(key(&zone, "title", 9), Some("example.quest:win"));
+        assert_eq!(key(&zone, "banner", 4), Some("example.quest:win"));
+        // another kind's number, or one no pack has
+        assert_eq!(key(&zone, "title", 4), None);
+        assert_eq!(key(&zone, "skin", 9), None);
+        assert_eq!(id(&zone, "example.quest", "title", "win"), Some(9));
+        zone.res.get_mut::<Packs>().expect("packs").0.clear();
+        assert_eq!(key(&zone, "title", 9), None, "its pack gone");
+    }
 }
