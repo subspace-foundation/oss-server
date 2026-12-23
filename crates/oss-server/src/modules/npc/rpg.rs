@@ -27,11 +27,19 @@
 //! - **Entry flag.** An arena whose config sets `[Rpg] EntryFlag` admits
 //!   only players holding that flag of its pack's progress (as a quest's
 //!   `set_flag` or a dialogue gives it). Anyone else is told "You can't
-//!   enter `arena` yet." (the arena's name) and sent back to the arena they
-//!   came from, or, on entering their first arena (or coming back from the
-//!   same one), to a public one. Fake players and bots are let in, as is a
-//!   player whose progress couldn't be read; the setting does nothing in an
-//!   arena without an NPC pack.
+//!   enter `arena` yet." (the arena's name) and sent back to the last arena
+//!   they were let into, or, if none (or it is this one), to a public
+//!   arena; they take no part in its quests meanwhile. Let in regardless:
+//!   - the zone's `sysop` and `smod` groups, and the arena's owner and
+//!     co-moderators (`arenaowner`, `arenacomod`), so no one is locked out
+//!     of an arena they run;
+//!   - fake players and bots, and a player whose progress couldn't be read;
+//!   - a player sent here by a refusal, whom this arena refuses too (warned:
+//!     sending them on could bounce them between the two for ever);
+//!   - a player refused in a public arena with only a public arena to go
+//!     to, as with `EntryFlag` in the public arenas' config (warned).
+//!
+//!   The setting does nothing in an arena without an NPC pack.
 //! - **Nothing resets on its own.**
 //!
 //! **Enabling it.** The module is not loaded by default: a zone lists `rpg`
@@ -53,9 +61,11 @@ use crate::registry::{Owner, Scope};
 use crate::zone::Zone;
 
 use super::super::arenaman::{self, ArenaAction, ArenaActionKind, ArenaPlace, GlobalConfChanged};
+use super::super::capman::Groups;
 use super::super::core::{Action, PlayerAction};
 use super::super::items;
 use super::super::stats::{Stats, stat};
+use super::super::zonelink::arenas::{COMOD_GROUP, OWNER_GROUP};
 use super::super::{bots, chat, persist};
 use super::dialogue::{self, Progression};
 use super::limits;
@@ -328,10 +338,28 @@ fn on_global(zone: &mut Zone, _ev: &GlobalConfChanged) {
     }
 }
 
-/// The arena a player last left, where [`check_entry`] sends them back
-/// (a player extension). Each entry follows a leave, which sets it, so it
-/// is never the arena a player was just sent out of.
-struct Came(String);
+/// The arena a player was last let into, where [`check_entry`] sends them
+/// back (a player extension).
+struct Admitted(String);
+
+/// The arena [`check_entry`] sent a player out of, until they enter
+/// another (a player extension): a refusal there lets them in instead of
+/// sending them on, and the quests of the arena they were sent out of take
+/// no part from them meanwhile ([`turned_away`]).
+struct Bouncing(ArenaId);
+
+/// Groups `[Rpg] EntryFlag` never keeps out: the zone's top staff, and an
+/// arena's owner and co-moderators there.
+const ENTRY_STAFF: [&str; 4] = ["sysop", "smod", OWNER_GROUP, COMOD_GROUP];
+
+/// Whether `[Rpg] EntryFlag` is sending `p` out of `arena`: they are in it
+/// only until the move, and its quests take no part from them.
+pub fn turned_away(zone: &Zone, p: PlayerId, arena: ArenaId) -> bool {
+    zone.players
+        .get(p)
+        .and_then(|x| x.ext.get::<Bouncing>())
+        .is_some_and(|b| b.0 == arena)
+}
 
 fn on_player(zone: &mut Zone, ev: &PlayerAction) {
     match ev.action {
@@ -346,17 +374,6 @@ fn on_player(zone: &mut Zone, ev: &PlayerAction) {
             refresh(zone, ev.player);
             check_entry(zone, ev.player);
         }
-        Action::LeaveArena => {
-            let name = ev
-                .arena
-                .and_then(|a| zone.arenas.get(a))
-                .map(|a| a.name.clone());
-            if let Some(pl) = zone.players.get_mut(ev.player)
-                && let Some(name) = name
-            {
-                pl.ext.insert(Came(name));
-            }
-        }
         Action::Disconnect => {
             if let Some(r) = zone.res.get::<Rpg>() {
                 lock(r).remove(&ev.player);
@@ -367,51 +384,98 @@ fn on_player(zone: &mut Zone, ev: &PlayerAction) {
 }
 
 /// `[Rpg] EntryFlag`: sends `p` out of the arena they just entered when it
-/// sets a flag they don't hold in its pack's progress, back to the arena
-/// they came from, else to a public one.
+/// sets a flag they don't hold in its pack's progress, as the module doc
+/// says, or lets them in and remembers it.
 fn check_entry(zone: &mut Zone, p: PlayerId) {
     let Some(a) = zone.players.get(p).and_then(|x| x.arena) else {
         return;
     };
-    let Some((flag, name)) = zone.arenas.get(a).and_then(|ar| {
-        let flag = ar.cfg.get(SECTION, "EntryFlag")?.trim();
-        (!flag.is_empty()).then(|| (flag.to_owned(), ar.name.clone()))
-    }) else {
+    let bounced = zone
+        .players
+        .get_mut(p)
+        .and_then(|x| x.ext.remove::<Bouncing>())
+        .is_some();
+    let Some((name, public)) = zone.arenas.get(a).map(|x| (x.name.clone(), x.is_public())) else {
         return;
+    };
+    if admits(zone, p, a) {
+        admit(zone, p, name);
+        return;
+    }
+    if bounced {
+        tracing::warn!(target: "npc", arena = name, pid = p.0, "Rpg:EntryFlag: sent here by a refusal elsewhere and refused here too: let in");
+        admit(zone, p, name);
+        return;
+    }
+    let other = |b: &String| !b.eq_ignore_ascii_case(&name);
+    let back = zone
+        .players
+        .get(p)
+        .and_then(|x| x.ext.get::<Admitted>())
+        .map(|x| x.0.clone())
+        .filter(other)
+        .or_else(|| {
+            zone.iface::<dyn ArenaPlace>()
+                .and_then(|pl| pl.place(zone, p))
+                .or_else(|| zone.players.get(p).and_then(|x| x.connect_as.clone()))
+                .filter(other)
+                .or_else(|| Some("0".to_owned()).filter(other))
+        })
+        .filter(|b| !(public && is_public(b)));
+    let Some(back) = back else {
+        tracing::warn!(target: "npc", arena = name, pid = p.0, "Rpg:EntryFlag in a public arena with only a public arena to send them to: let in");
+        admit(zone, p, name);
+        return;
+    };
+    chat::message(zone, p, &format!("You can't enter {name} yet."));
+    if let Some(pl) = zone.players.get_mut(p) {
+        pl.ext.insert(Bouncing(a));
+    }
+    arenaman::send_to_arena(zone, p, &back, (0, 0));
+}
+
+/// Whether `arena` lets `p` in by its `[Rpg] EntryFlag`: none set, no pack,
+/// staff ([`ENTRY_STAFF`]), a fake player or a bot, progress not read, or
+/// the flag held.
+fn admits(zone: &mut Zone, p: PlayerId, arena: ArenaId) -> bool {
+    let Some(flag) = zone.arenas.get(arena).and_then(|x| {
+        let f = x.cfg.get(SECTION, "EntryFlag")?.trim();
+        (!f.is_empty()).then(|| f.to_owned())
+    }) else {
+        return true;
     };
     // an arena without a pack has no progress to hold the flag
-    let Some(track) = track_in(zone, a) else {
-        return;
+    let Some(track) = track_in(zone, arena) else {
+        return true;
     };
-    // `None`: a fake player or a bot, let in; a failed read lets them in too
-    let holds = with_held(zone, p, |h| {
+    // the groups that count for them here, the arena's own among them, as
+    // capman set them on entering
+    if zone.iface::<dyn Groups>().is_some_and(|g| {
+        g.groups(zone, p)
+            .iter()
+            .any(|x| ENTRY_STAFF.iter().any(|s| x.eq_ignore_ascii_case(s)))
+    }) {
+        return true;
+    }
+    // `None`: a fake player or a bot
+    with_held(zone, p, |h| {
         h.failed
             || h.recs
                 .get(&track.key)
                 .is_some_and(|r| r.flags.contains(&flag))
-    });
-    if holds != Some(false) {
-        return;
+    })
+    .unwrap_or(true)
+}
+
+fn admit(zone: &mut Zone, p: PlayerId, name: String) {
+    if let Some(pl) = zone.players.get_mut(p) {
+        pl.ext.insert(Admitted(name));
     }
-    let came = zone
-        .players
-        .get(p)
-        .and_then(|x| x.ext.get::<Came>())
-        .map(|c| c.0.clone())
-        .filter(|c| !c.eq_ignore_ascii_case(&name));
-    let back = came.or_else(|| {
-        zone.iface::<dyn ArenaPlace>()
-            .and_then(|pl| pl.place(zone, p))
-            .or_else(|| zone.players.get(p).and_then(|x| x.connect_as.clone()))
-            .filter(|b| !b.eq_ignore_ascii_case(&name))
-            .or_else(|| (name != "0").then(|| "0".to_owned()))
-    });
-    let Some(back) = back else {
-        tracing::warn!(target: "npc", arena = name, "Rpg:EntryFlag set in the public arena, with nowhere to send players back: ignored");
-        return;
-    };
-    chat::message(zone, p, &format!("You can't enter {name} yet."));
-    arenaman::send_to_arena(zone, p, &back, (0, 0));
+}
+
+/// A public arena's name: `0`, `1`, ...
+fn is_public(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Shows `p` their experience on the track of their arena, with no gain.

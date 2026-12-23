@@ -451,6 +451,8 @@ fn sync(zone: &mut Zone, arena: ArenaId, created: bool) {
     })
     .unwrap_or(false);
     if !created && !rebuild {
+        // a rebuild sets it anew
+        quest::conf_changed(zone, arena);
         return;
     }
     if !created && !packs.is_empty() {

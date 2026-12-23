@@ -35,13 +35,16 @@
 //!   `arena` everyone in the arena. Only participants are told of its
 //!   progress and earn its rewards. Fake players and bots are never
 //!   participants. A player's team is the one they had on entering the
-//!   arena: the engine takes no later change.
+//!   arena: the engine takes no later change, so one who changed team or
+//!   went into spectator mode since is still matched on their old team
+//!   (oss-core#166).
 //! - **Instance limit and queue.** The engine runs at most two attempts of
 //!   a quest at once. A start past that waits in the arena's queue, first in
 //!   first out, up to `[Npc] QuestQueue` starts (default [`QUEST_QUEUE`]),
 //!   and begins in the first step with room, as if started then. A start
 //!   that finds the queue full (any, with 0) is refused, as "too many are
-//!   running". A queued start
+//!   running". A change to the setting applies from the next step,
+//!   to starts after it. A queued start
 //!   says nothing until it begins; one by a player who leaves is dropped.
 //! - **What lasts.** Each player's repeat state (cooldowns, daily repeats,
 //!   daily experience) and quest states are kept by name, not pid, in the
@@ -72,8 +75,9 @@
 //!   start a quest with none (`self_starts`: a start on `enter` or `leave`,
 //!   which the engine finds from positions, a schedule, a world flag, a
 //!   signal one of the pack's quests raises, or any start the host doesn't
-//!   feed). So a quest always has the centres in the step it starts, as
-//!   the engine reads `near` then. Only an arena whose quests all start on
+//!   feed), and in the step after the last attempt running ended, where a
+//!   start the queue held begins. So a quest always has the centres in the
+//!   step it starts, as the engine reads `near` then. Only an arena whose quests all start on
 //!   what the host feeds (dialogue, `start_quest`, a death, ...) skips the
 //!   moves of a patrolling NPC while nothing runs: `near` can't start a
 //!   quest.
@@ -325,6 +329,8 @@ enum In {
     Fresh(ArenaId, usize),
     /// A player's ledger changed.
     Refresh(PlayerId),
+    /// The arena's `[Npc] QuestQueue` changed: this many starts queue.
+    QueueLimit(ArenaId, usize),
 }
 
 #[derive(Default)]
@@ -509,6 +515,9 @@ pub struct ArenaQuests {
     /// Whether a quest of the pack can start with no trigger from the host
     /// (see the module doc): then `centres` go every step.
     self_starts: bool,
+    /// Whether the last step ended the last attempt running: a start
+    /// waiting in the queue may begin in the next, so `centres` go then.
+    drained: bool,
     /// The whole second of the last quest text, and how many each audience
     /// was sent in it ([`TEXTS_PER_SECOND`]): `None` the arena, else the
     /// participants they went to, by their pids, so an attempt failed and
@@ -1519,6 +1528,7 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
         placed: BTreeMap::new(),
         centres: BTreeMap::new(),
         self_starts: read.self_starts,
+        drained: false,
         texts: (0, BTreeMap::new()),
         fed: 0,
         sends: 0,
@@ -1741,7 +1751,10 @@ fn join(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, p: PlayerId) {
     let Some(pl) = zone.players.get(p).filter(|x| x.arena == Some(arena)) else {
         return;
     };
-    if pl.kind == ClientKind::Fake || bots::is_bot(zone, p) {
+    if pl.kind == ClientKind::Fake
+        || bots::is_bot(zone, p)
+        || super::rpg::turned_away(zone, p, arena)
+    {
         return;
     }
     let (name, ship, freq) = (pl.name.clone(), pl.ship, pl.freq);
@@ -1872,6 +1885,11 @@ pub fn tick(zone: &mut Zone) {
     for e in inbox {
         match e {
             In::Join(a, p) => joins.push((a, p)),
+            In::QueueLimit(a, limit) => {
+                if let Some(q) = all.get_mut(&a) {
+                    q.engine.set_queue_limit(limit);
+                }
+            }
             In::Leave(a, p, last) => {
                 let pid = i64::from(p.0);
                 if let Some(q) = all.get_mut(&a)
@@ -2129,9 +2147,10 @@ fn step(
         .chain(fired)
         .collect();
     // the `near` centres, in any step a quest may start in (one with a
-    // trigger, or any where the engine starts quests by itself) and in
+    // trigger, any where the engine starts quests by itself, or the one
+    // after the last attempt ended, where a queued start begins) and in
     // every step while something runs
-    if !q.centres.is_empty() && (q.wants.all || q.self_starts || !fired.is_empty()) {
+    if !q.centres.is_empty() && (q.wants.all || q.self_starts || q.drained || !fired.is_empty()) {
         send_centres(q, &mut fired);
     }
     // a player's position and life, always; a leaver's as they left
@@ -2189,7 +2208,9 @@ fn step(
     if !q.flags.is_empty() {
         heal_flags(zone, arena, q);
     }
+    let ran = q.wants.all;
     q.wants.all = running(q) > 0;
+    q.drained = ran && !q.wants.all;
     // damage watching follows hit_taken: on for each member while wanted
     // (a quest or event runs, or one starts on it), off once it isn't
     let hit = q.wants.has("hit_taken");
@@ -3289,6 +3310,13 @@ pub const MAX_QUEST_FLAGS: usize = 8;
 /// The starts an arena queues past the instance limit by default
 /// (`[Npc] QuestQueue`).
 pub const QUEST_QUEUE: usize = 8;
+
+/// `arena`'s config changed: its engine, if it has one, queues as many
+/// starts as its `[Npc] QuestQueue` now says, from the next quest tick.
+pub fn conf_changed(zone: &mut Zone, arena: ArenaId) {
+    let limit = queue_limit(zone, arena);
+    push(zone, In::QueueLimit(arena, limit));
+}
 
 /// `arena`'s `[Npc] QuestQueue`: 0 to 64, default [`QUEST_QUEUE`].
 fn queue_limit(zone: &Zone, arena: ArenaId) -> usize {
