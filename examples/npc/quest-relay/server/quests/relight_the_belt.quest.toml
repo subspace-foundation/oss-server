@@ -1,0 +1,49 @@
+# 6 of 6 - Relight the Belt. The line's end: the far relay, guarded. The
+# quest spawns two scrap drones at Relay Delta; sink both, then fly into
+# Delta's ring and report. Going down fails it and takes the drones away.
+format = 1
+id = "relight_the_belt"
+name = "Relight the Belt"
+requires = "quest:race_rive = done"
+start = { on = "signal", name = "relight_the_belt" }
+
+[[stage]]
+id = "guards"
+text = "Sink the two drones guarding Relay Delta (M10)."
+on_enter = [
+  { do = "spawn", npc = "scrap", at = "delta_a", ref = "g1" },
+  { do = "spawn", npc = "scrap", at = "delta_b", ref = "g2" },
+]
+rules = [
+  { on = "death", do = [
+    { do = "despawn", npc = "@g1" },
+    { do = "despawn", npc = "@g2" },
+    { do = "fail", text = "The guards got you. Hail Nyx to try again." },
+  ] },
+]
+goals = [
+  { id = "first", on = "npc_death", npc = "@g1", text = "Guard sunk" },
+  { id = "second", on = "npc_death", npc = "@g2", text = "Guard sunk" },
+]
+next = "light"
+
+[[stage]]
+id = "light"
+text = "Delta is free. Fly into its ring (M10) to light it."
+goals = [
+  { id = "delta", on = "enter", region = "relay_delta", text = "Relay Delta lit" },
+]
+next = "report"
+
+[[stage]]
+id = "report"
+text = "The Belt is lit. Fly back to Nyx in the Cradle (H11) and hail them: ?talk."
+goals = [
+  { id = "told", on = "talk", npc = "nyx", node = "s", text = "Nyx told" },
+]
+
+[rewards]
+on_complete = [
+  { do = "banner", text = "The Belt Relay is lit again", to = "arena" },
+  { do = "message", text = "Nyx: Every relay is lit and the lanes are safe again. Thank you, pilot.", to = "arena" },
+]
