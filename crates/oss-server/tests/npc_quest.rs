@@ -160,6 +160,18 @@ stair = [[9000, 9000], [10600, 10600]]
 ramp = [[9000, 9400], [10600, 11000]]
 "#;
 
+/// The canal: the barge's lane alone.
+const CANAL_PLACES: &str = r#"[path]
+lane = [[8100, 8600], [8600, 8600]]
+"#;
+
+/// The lock: the barge's lane, and a gate around where it starts.
+const LOCK_PLACES: &str = r#"[rect]
+gate = { x = 8050, y = 8550, w = 100, h = 100 }
+[path]
+lane = [[8100, 8600], [8600, 8600]]
+"#;
+
 const LIGHTHOUSE_PLACES: &str = r#"[rect]
 pier_box = { x = 8560, y = 8560, w = 80, h = 80 }
 [point]
@@ -488,6 +500,28 @@ on_enter = [ { do = "message", text = "Hail." } ]
 goals = [ { id = "never", on = "kill", npc = "buoy", count = 99 } ]
 "#;
 
+/// Started by coming into the gate, done by coming near the barge.
+const LOCKGATE: &str = r#"format = 1
+id = "lockgate"
+name = "Lock Gate"
+repeat = "always"
+start = { on = "enter", region = "gate" }
+[[stage]]
+id = "reach"
+goals = [ { id = "tow", on = "near", npc = "barge", radius = 60, text = "Reach the barge" } ]
+"#;
+
+/// A message to its participants, and failed at once.
+const SQUALL: &str = r#"format = 1
+id = "squall"
+name = "Squall"
+repeat = "always"
+start = { on = "signal", name = "squall" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "message", text = "Squall." }, { do = "fail" } ]
+"#;
+
 /// Done by coming near the barge on its lane.
 const TOWLINE: &str = r#"format = 1
 id = "towline"
@@ -762,8 +796,11 @@ fn lvz() -> Vec<u8> {
 /// the harbour pack with `quest.lvz` and a short brick time, `pitch` runs
 /// it with one ball of the zone's own, `court` with `points_goal`, `pier`
 /// with a warzone flag game of no flags, `turf` with a turf game, and
-/// `slip` with the shortest brick time (`BrickTime = 0`). `npc` goes into
-/// the global `[Npc]` section.
+/// `slip` with the shortest brick time (`BrickTime = 0`). `canal` runs
+/// `packs/canal.npcs` (a patrolling barge, quests started only by the
+/// host's triggers) and `lock` `packs/lock.npcs` (the barge, and a quest
+/// the engine starts on entering a region). `npc` goes into the global
+/// `[Npc]` section.
 fn zone(npc: &str) -> TempDir {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -782,6 +819,10 @@ fn zone(npc: &str) -> TempDir {
     let reef = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/harbour.npcs\n";
     let lighthouse = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/lighthouse.npcs\n\
         Spawn1 = keeper 8100 8100\nSpawn2 = barge 8100 8600\n";
+    let canal = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/canal.npcs\n\
+        Spawn1 = barge 8100 8600\n";
+    let lock = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/lock.npcs\n\
+        Spawn1 = barge 8100 8600\n";
     let shoal = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/shoal.npcs\n\
         Spawn1 = buoy 8300 8300\nSpawn2 = spar 8600 8300\nSpawn3 = spar 8650 8300\n";
     let yard = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/yard.npcs\n\
@@ -812,6 +853,8 @@ fn zone(npc: &str) -> TempDir {
     let h = "packs/harbour.npcs/server";
     let l = "packs/lighthouse.npcs/server";
     let s = "packs/shoal.npcs/server";
+    let c = "packs/canal.npcs/server";
+    let k = "packs/lock.npcs/server";
     let y = "packs/yard.npcs/server";
     let b = "packs/broken.npcs/server";
     let files: Vec<(String, Vec<u8>)> = vec![
@@ -844,6 +887,8 @@ fn zone(npc: &str) -> TempDir {
         ("arenas/quay/arena.conf".into(), quay.into()),
         ("arenas/pitch/arena.conf".into(), pitch.into()),
         ("arenas/slip/arena.conf".into(), slip.into()),
+        ("arenas/canal/arena.conf".into(), canal.into()),
+        ("arenas/lock/arena.conf".into(), lock.into()),
         ("arenas/pier/arena.conf".into(), pier.into()),
         ("arenas/court/arena.conf".into(), court.into()),
         ("arenas/turf/arena.conf".into(), turf.into()),
@@ -897,7 +942,12 @@ fn zone(npc: &str) -> TempDir {
         (format!("{l}/places.toml"), LIGHTHOUSE_PLACES.into()),
         (format!("{l}/quests/ferry.quest.toml"), FERRY.into()),
         (format!("{l}/quests/watch.quest.toml"), WATCH.into()),
-        (format!("{l}/quests/towline.quest.toml"), TOWLINE.into()),
+        (format!("{c}/npcs/barge.npc.toml"), BARGE.into()),
+        (format!("{c}/places.toml"), CANAL_PLACES.into()),
+        (format!("{c}/quests/towline.quest.toml"), TOWLINE.into()),
+        (format!("{k}/npcs/barge.npc.toml"), BARGE.into()),
+        (format!("{k}/places.toml"), LOCK_PLACES.into()),
+        (format!("{k}/quests/lockgate.quest.toml"), LOCKGATE.into()),
         (format!("{s}/npcs/buoy.npc.toml"), BUOY.into()),
         (format!("{s}/places.toml"), SHOAL_PLACES.into()),
         (format!("{s}/npcs/spar.npc.toml"), SPAR.into()),
@@ -905,6 +955,7 @@ fn zone(npc: &str) -> TempDir {
         (format!("{s}/quests/wreck.quest.toml"), WRECK.into()),
         (format!("{s}/quests/chatter.quest.toml"), CHATTER.into()),
         (format!("{s}/quests/hail.quest.toml"), HAIL.into()),
+        (format!("{s}/quests/squall.quest.toml"), SQUALL.into()),
         (format!("{y}/npcs/hulk.npc.toml"), HULK.into()),
         (format!("{y}/quests/salvage.quest.toml"), SALVAGE.into()),
         (format!("{y}/quests/gauge.quest.toml"), GAUGE.into()),
@@ -3353,7 +3404,7 @@ impl H {
 #[test]
 fn a_moving_near_npc_is_not_sent_while_idle_and_a_starting_quest_has_where_it_is() {
     let mut h = H::new();
-    let p = h.join("tow-hand", false, "lighthouse");
+    let p = h.join("tow-hand", false, "canal");
     let a = h.arena_of(p);
     let barge = h.npcs(p, "barge")[0];
     let home = h.npc_at(p, barge);
@@ -3582,4 +3633,56 @@ fn a_ball_count_raised_in_the_tick_the_last_quest_ball_goes_is_left_to_the_zone(
     assert_eq!(h.status(p).running, 0, "failed");
     h.tick(2);
     assert_eq!(h.balls(a).len(), 3, "{:?}", h.balls(a));
+}
+
+#[test]
+fn a_near_quest_the_engine_starts_on_entering_has_where_a_moving_npc_is() {
+    let mut h = H::new();
+    let p = h.join("lock-keeper", false, "lock");
+    let barge = h.npcs(p, "barge")[0];
+    let home = h.npc_at(p, barge);
+    // the engine starts this pack's quest by itself, so the barge's moves
+    // go every step, also while nothing runs
+    let fed = h.status(p).fed;
+    h.tick(100);
+    assert!(h.status(p).fed > fed, "sent while idle");
+    let now = h.npc_at(p, barge);
+    assert!((now.0 - home.0).abs() > 150, "it moved: {home:?} {now:?}");
+    // into the gate, where the barge started: the engine starts the quest
+    // in that step, and its near centres on where the barge is now
+    h.got(p);
+    h.at(p, home);
+    let said = h.chats(p);
+    assert!(has(&said, "Lock Gate: started."), "{said:?}");
+    assert!(
+        said.iter().all(|l| !l.contains("done")),
+        "not near: {said:?}"
+    );
+    let now = h.npc_at(p, barge);
+    h.at(p, now);
+    let said = h.chats(p);
+    assert!(has(&said, "Lock Gate: Reach the barge: done."), "{said:?}");
+}
+
+#[test]
+fn an_attempt_failed_and_started_again_shares_its_players_text_budget() {
+    let mut h = H::new();
+    let p = h.join("storm-chaser", false, "shoal");
+    let a = h.arena_of(p);
+    while h.t % 100 != 99 {
+        h.tick(1);
+    }
+    h.got(p);
+    // five attempts in one second, each a message and a fail
+    for _ in 0..5 {
+        h.start(a, p, "squall");
+        assert_eq!(h.status(p).running, 0, "failed at once");
+    }
+    assert!(h.t % 100 < 50, "the same second");
+    let said = h.chats(p);
+    assert_eq!(
+        count(&said, "Squall."),
+        quest::TEXTS_PER_SECOND as usize,
+        "{said:?}"
+    );
 }

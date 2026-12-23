@@ -49,13 +49,16 @@
 //!   the pack NPCs a quest's `near` centres on are. The host keeps where
 //!   each one last was, from its spawn on, and sends the engine the
 //!   `npc_move` of each that moved since the engine was last told: in
-//!   every step while a quest or event runs, and in any other step that
-//!   has a trigger for the engine. A quest starting from a trigger (a
-//!   `start_quest`, a death) has the centres in the step it starts; one
-//!   starting with no trigger that step (a schedule, a world flag) has
-//!   them from the next step, the engine's last centre until then. A
-//!   patrolling NPC is not sent on every move while nothing runs: `near`
-//!   can't start a quest.
+//!   every step while a quest or event runs, in any other step that has a
+//!   trigger for the engine, and in every step of an arena whose pack can
+//!   start a quest with none (`self_starts`: a start on `enter` or `leave`,
+//!   which the engine finds from positions, a schedule, a world flag, a
+//!   signal one of the pack's quests raises, or any start the host doesn't
+//!   feed). So a quest always has the centres in the step it starts, as
+//!   the engine reads `near` then. The host sets no start queue, so no
+//!   start waits in one. Only an arena whose quests all start on what the
+//!   host feeds (dialogue, `start_quest`, a death, ...) skips the moves of
+//!   a patrolling NPC while nothing runs: `near` can't start a quest.
 //! - **Triggers.** From the zone: `enter_arena`, `leave_arena` (the player's
 //!   removal), `death`, `ship_change` and `respawn` (a player killed is back
 //!   when the NPCs see them again). From the world: `npc_hp` (health as a
@@ -455,10 +458,14 @@ pub struct ArenaQuests {
     /// Where each NPC a `near` centres on is, by its id, if it moved since
     /// the engine was last told: sent with the step's next triggers.
     centres: BTreeMap<usize, (String, (i64, i64))>,
+    /// Whether a quest of the pack can start with no trigger from the host
+    /// (see the module doc): then `centres` go every step.
+    self_starts: bool,
     /// The whole second of the last quest text, and how many each audience
     /// was sent in it ([`TEXTS_PER_SECOND`]): `None` the arena, else the
-    /// attempt whose participants they went to.
-    texts: (u64, BTreeMap<Option<usize>, u32>),
+    /// participants they went to, by their pids, so an attempt failed and
+    /// started again by the same players shares theirs.
+    texts: (u64, BTreeMap<Option<BTreeSet<i64>>, u32>),
     /// [`PURE_KINDS`] triggers given the engine.
     fed: u64,
     /// The quest balls `spawn_ball` made, by the zone's ball id.
@@ -1110,10 +1117,25 @@ struct Read {
     hp_ids: BTreeSet<String>,
     /// The NPC ids their `near` triggers centre on.
     near_ids: BTreeSet<String>,
+    /// Whether one of them can start with no trigger from the host.
+    self_starts: bool,
+}
+
+/// Whether `v` holds an action `do = "<what>"`, at any depth.
+fn has_action(v: &toml::Value, what: &str) -> bool {
+    match v {
+        toml::Value::Table(t) => {
+            t.get("do").and_then(toml::Value::as_str) == Some(what)
+                || t.values().any(|x| has_action(x, what))
+        }
+        toml::Value::Array(a) => a.iter().any(|x| has_action(x, what)),
+        _ => false,
+    }
 }
 
 fn read_quests(files: &BTreeMap<String, String>) -> Read {
     let mut out = Read::default();
+    let (mut signal_starts, mut raises_signal) = (false, false);
     for id in quest_ids(files) {
         let Some(t) = files
             .get(&format!("server/quests/{id}.quest.toml"))
@@ -1130,6 +1152,19 @@ fn read_quests(files: &BTreeMap<String, String>) -> Read {
         if let Some(k) = PURE_KINDS.into_iter().find(|k| *k == on) {
             out.idle.insert(k);
         }
+        // a start on what the host feeds comes with a trigger in its step;
+        // the engine raises the rest itself (a signal only if a quest of the
+        // pack raises one)
+        let fed = on.is_empty()
+            || on == "talk"
+            || STATE_KINDS.contains(&on.as_str())
+            || PURE_KINDS.contains(&on.as_str());
+        if on == "signal" {
+            signal_starts = true;
+        } else if !fed {
+            out.self_starts = true;
+        }
+        raises_signal |= has_action(&toml::Value::Table(t.clone()), "signal");
         let mut stages = Vec::new();
         let mut all: Vec<&toml::Table> = start.into_iter().collect();
         for st in tables(t.get("stage")) {
@@ -1188,6 +1223,7 @@ fn read_quests(files: &BTreeMap<String, String>) -> Read {
             },
         );
     }
+    out.self_starts |= signal_starts && raises_signal;
     out
 }
 
@@ -1422,6 +1458,7 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
         hp: BTreeMap::new(),
         placed: BTreeMap::new(),
         centres: BTreeMap::new(),
+        self_starts: read.self_starts,
         texts: (0, BTreeMap::new()),
         fed: 0,
         balls: BTreeMap::new(),
@@ -1959,9 +1996,10 @@ fn step(
         .into_iter()
         .chain(fired)
         .collect();
-    // the `near` centres, with any trigger (one may start a quest this
-    // step) and in every step while something runs
-    if !q.centres.is_empty() && (q.wants.all || !fired.is_empty()) {
+    // the `near` centres, in any step a quest may start in (one with a
+    // trigger, or any where the engine starts quests by itself) and in
+    // every step while something runs
+    if !q.centres.is_empty() && (q.wants.all || q.self_starts || !fired.is_empty()) {
         send_centres(q, &mut fired);
     }
     // a player's position and life, always; a leaver's as they left
@@ -2480,13 +2518,21 @@ fn action(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, a: Do, row: &J) 
 /// `sound` to `to` now: at most [`TEXTS_PER_SECOND`] to each audience in
 /// each whole second, as barks are limited ([`dialogue::bark_allowed`]).
 /// The audience is the arena for `to = "arena"`, else the attempt's
-/// participants. Counts the one sent.
+/// participants, by their pids. Counts the one sent.
 fn text_allowed(zone: &Zone, q: &mut ArenaQuests, inst: Option<usize>, to: &str) -> bool {
     let second = zone.now().0 / TICKS_PER_SECOND;
     if q.texts.0 != second {
         q.texts = (second, BTreeMap::new());
     }
-    let key = if to == "arena" { None } else { inst };
+    let key = if to == "arena" {
+        None
+    } else {
+        Some(
+            inst.and_then(|i| q.runs.get(&i))
+                .map(|r| r.members.clone())
+                .unwrap_or_default(),
+        )
+    };
     let sent = q.texts.1.entry(key).or_insert(0);
     if *sent >= TEXTS_PER_SECOND {
         return false;
@@ -2681,12 +2727,6 @@ fn banner(
 /// it, so the bricks block everyone else.
 const QUEST_BRICK_FREQ: i16 = 9999;
 
-/// Ticks a set of quest bricks is kept before it is dropped again, at the
-/// least, as encounter bricks are dropped again before their time is up;
-/// half the brick time instead where that is shorter, so a set is always
-/// dropped again before its bricks go.
-const MIN_REDROP: u64 = 10;
-
 /// The most quest bricks an arena keeps at once, over every attempt and
 /// path: four sets of [`encounter::MAX_BRICKS`]. A set that would pass it
 /// is refused, warned, as a whole: part of a wall could leave a gap.
@@ -2729,7 +2769,13 @@ fn quest_bricks(
     if segs.is_empty() {
         return;
     }
-    let kept: usize = q.bricks.values().map(|s| s.segs.len()).sum();
+    // an attempt that ended this step has its sets lifted after the step
+    let kept: usize = q
+        .bricks
+        .iter()
+        .filter(|((i, _), _)| q.runs.get(i).is_some_and(|r| !r.ended))
+        .map(|(_, s)| s.segs.len())
+        .sum();
     if kept.saturating_add(segs.len()) > MAX_QUEST_BRICKS {
         tracing::warn!(target: "npc", arena = arena.0, path, bricks = segs.len(), kept, "quest bricks refused: MAX_QUEST_BRICKS in the arena");
         return;
@@ -2769,10 +2815,9 @@ fn drop_quest_bricks(zone: &mut Zone, arena: ArenaId, s: &mut PathBricks, t: u64
         s.redrop = u64::MAX;
         return;
     };
-    // drop again a quarter of the brick time early, and never as late as
-    // the bricks go
-    let time64 = u64::from(time);
-    let every = (time64 * 3 / 4).max(MIN_REDROP.min(time64 / 2)).max(1);
+    // drop again a quarter of the brick time early, as encounter bricks are:
+    // a brick lasts its BrickTime and 10 ticks, so at least every 7 ticks
+    let every = (u64::from(time) * 3 / 4).max(1);
     s.redrop = t.saturating_add(every);
     // the bricks of the last drop are about to go: forget those gone
     let now = zone.now().wire();
@@ -3355,5 +3400,44 @@ mod tests {
         assert_eq!(lvz_id("40000"), None);
         assert_eq!(lvz_id("65535"), None);
         assert_eq!(lvz_id("not-a-number"), None);
+    }
+
+    /// Whether a pack of these quests (id, start, actions) can start one
+    /// with no trigger from the host.
+    fn self_starts(quests: &[(&str, &str, &str)]) -> bool {
+        let files = quests
+            .iter()
+            .map(|(id, start, does)| {
+                (
+                    format!("server/quests/{id}.quest.toml"),
+                    format!(
+                        "format = 1\nid = \"{id}\"\nstart = {start}\n[[stage]]\nid = \"s\"\non_enter = [{does}]\n"
+                    ),
+                )
+            })
+            .collect();
+        read_quests(&files).self_starts
+    }
+
+    #[test]
+    fn a_pack_self_starts_on_any_start_the_host_does_not_feed() {
+        let talk = r#"{ talk = "warden", node = "q" }"#;
+        let death = r#"{ on = "npc_death", npc = "skiff" }"#;
+        let signal = r#"{ on = "signal", name = "go" }"#;
+        let raise = r#"{ do = "signal", name = "go" }"#;
+        // what the host feeds comes with a trigger in its step
+        assert!(!self_starts(&[("a", talk, ""), ("b", death, "")]));
+        // a signal only the host sends
+        assert!(!self_starts(&[("a", signal, "")]));
+        // a signal one of the pack's quests raises
+        assert!(self_starts(&[("a", signal, ""), ("b", death, raise)]));
+        for start in [
+            r#"{ on = "enter", region = "r" }"#,
+            r#"{ on = "leave", region = "r" }"#,
+            r#"{ on = "schedule", every_s = 60 }"#,
+            r#"{ on = "world", flag = "f", set = true }"#,
+        ] {
+            assert!(self_starts(&[("a", talk, ""), ("b", start, "")]), "{start}");
+        }
     }
 }
