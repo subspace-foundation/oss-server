@@ -13,10 +13,10 @@ bypasslock
 ; mod and anything higher shows up in ?listmod for regular players
 isstaff
 
-; what groups can this group control; zone staff outrank an arena's owner and
-; co-moderators, and keep their own group in an arena they own (capman)
+; what groups can this group control; a mod ranks at least as high as an
+; arena's co-moderators (zone-link 0.28.0: arenacomod ranks as mod), so a mod
+; who co-moderates an arena is reported as a mod there (capman)
 higher_than_default
-higher_than_arenaowner
 higher_than_arenacomod
 
 ; prefix chars

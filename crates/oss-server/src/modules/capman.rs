@@ -1,13 +1,19 @@
 //! `capman`: groups and capabilities (ASSS `capman.c`).
 //!
-//! A player's group comes from `conf/staff.conf`, but only for authenticated
-//! players; everyone else is in `default`. In an arena there are two
-//! candidates: the arena's group (the staff list's section for the arena's
-//! base name, else `arenaowner` or `arenacomod` from an owned arena's record)
-//! and the zone-wide group (`(global)`). The higher one wins: the zone-wide
-//! group when it has `higher_than_<arena group>`, else the arena's, so a zone
-//! sysop who owns an arena stays sysop there. A group has a capability if
-//! `conf/groupdef.conf` lists it in the group's section.
+//! A player's groups come from `conf/staff.conf`, but only for authenticated
+//! players; everyone else is in `default`. In an arena up to three groups
+//! count (zone-link 0.28.0, "Staff levels"): the zone-wide group
+//! (`(global)`), the staff list's group for the arena's base name, and
+//! `arenaowner` or `arenacomod` from an owned arena's active record. No group
+//! takes away what another gives: a capability holds when any of them has it
+//! (`conf/groupdef.conf` lists it in the group's section), so a zone sysop
+//! who owns an arena keeps every sysop capability there and still has the
+//! owner's. The one group a player is reported in ([`Groups::group`]) is the
+//! highest of them: the zone-wide group when it ranks at least as high as
+//! each of the others, else the staff list's when it ranks at least as high
+//! as the record's, else the record's. A group ranks at least as high as
+//! another when it is the same group or has `higher_than_<other>`.
+//! `?setgroup -t` replaces them all for the session.
 
 use crate::arena::ArenaId;
 use crate::module::{Module, ModuleError};
@@ -77,7 +83,8 @@ pub trait Groups: Send + Sync {
         global: bool,
         info: &str,
     );
-    /// Moves the player back to `default`, permanently.
+    /// Takes away the group the player is reported in, permanently; any
+    /// other group that counts for them stays (`default` when none does).
     fn remove_group(&self, zone: &mut Zone, player: PlayerId, info: &str);
     /// Checks a group password from `staff.conf` `[GroupPasswords]`.
     fn check_group_password(&self, zone: &mut Zone, group: &str, password: &str) -> bool;
@@ -94,17 +101,30 @@ enum Source {
     Owner,
 }
 
-#[derive(Debug, Clone)]
+/// A player's groups: the one they are reported in (`group`, from
+/// `source`) and every group that counts for their capabilities
+/// (`counted`, highest-priority first: zone-wide, staff list for the arena,
+/// record), the reported one among them.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct GroupData {
     group: String,
     source: Source,
+    counted: Vec<(String, Source)>,
 }
 
 impl Default for GroupData {
     fn default() -> Self {
+        Self::only("none", Source::Default)
+    }
+}
+
+impl GroupData {
+    /// One group, which is all that counts.
+    fn only(group: &str, source: Source) -> Self {
         Self {
-            group: "none".to_owned(),
-            source: Source::Default,
+            group: group.to_owned(),
+            source,
+            counted: vec![(group.to_owned(), source)],
         }
     }
 }
@@ -121,82 +141,89 @@ fn files(
     )
 }
 
-/// ASSS `update_group`.
+/// ASSS `update_group`, with every group that counts kept.
 fn compute_group(zone: &mut Zone, player: PlayerId, arena: Option<ArenaId>) -> GroupData {
     let Some(p) = zone.players.get(player) else {
         return GroupData::default();
     };
     if !p.authenticated {
-        return GroupData {
-            group: DEFAULT_GROUP.to_owned(),
-            source: Source::Default,
-        };
+        return GroupData::only(DEFAULT_GROUP, Source::Default);
     }
     let name = p.name.clone();
     let base = arena
         .and_then(|a| zone.arenas.get(a))
         .map(|a| a.basename.clone());
-    let in_arena = base
-        .as_deref()
-        .and_then(|b| arena_group(zone, &name, b))
-        .map(|(group, source)| GroupData { group, source });
-    let global = global_group(zone, &name).map(|group| GroupData {
-        group,
-        source: Source::Global,
-    });
-    higher_of(zone, global, in_arena).unwrap_or_else(|| GroupData {
-        group: DEFAULT_GROUP.to_owned(),
-        source: Source::Default,
-    })
+    let counted = counted_groups(zone, &name, base.as_deref());
+    from_counted(zone, counted)
 }
 
-/// `name`'s group in arenas with base name `base`: the staff list's section
-/// for them, else the owner group of an owned arena's active record, else its
-/// co-moderator group (zone-link 0.10.0).
-fn arena_group(zone: &mut Zone, name: &str, base: &str) -> Option<(String, Source)> {
+/// The groups that count for `name`, in arenas with base name `base` if
+/// given, highest-priority first: their zone-wide group, the staff list's
+/// group for the arena, and the group an owned arena's active record gives
+/// them there (`arenaowner` for its owner, else `arenacomod` for a
+/// co-moderator, zone-link 0.10.0).
+fn counted_groups(zone: &mut Zone, name: &str, base: Option<&str>) -> Vec<(String, Source)> {
     let staff = files(zone).1;
+    let mut counted = Vec::new();
+    if let Some(g) = staff.as_ref().and_then(|s| s.get(GLOBAL_SECTION, name)) {
+        counted.push((g.to_owned(), Source::Global));
+    }
+    let Some(base) = base else {
+        return counted;
+    };
     if let Some(g) = staff.as_ref().and_then(|s| s.get(base, name)) {
-        return Some((g.to_owned(), Source::Arena));
+        counted.push((g.to_owned(), Source::Arena));
     }
     if super::arenaown::owns_active(zone, name, base) {
-        return Some((
+        counted.push((
             super::zonelink::arenas::OWNER_GROUP.to_owned(),
             Source::Owner,
         ));
-    }
-    if super::arenaown::helps_active(zone, name, base) {
-        return Some((
+    } else if super::arenaown::helps_active(zone, name, base) {
+        counted.push((
             super::zonelink::arenas::COMOD_GROUP.to_owned(),
             Source::Owner,
         ));
     }
-    None
+    counted
 }
 
-/// `name`'s zone-wide group from the staff list's `(global)` section.
-fn global_group(zone: &mut Zone, name: &str) -> Option<String> {
-    files(zone)
-        .1
-        .and_then(|s| s.get(GLOBAL_SECTION, name).map(str::to_owned))
+/// Whether `a` ranks at least as high as `b`: the same group, or one with
+/// `higher_than_<b>`.
+fn at_least(zone: &mut Zone, a: &str, b: &str) -> bool {
+    a == b || group_has(zone, a, &format!("higher_than_{b}"))
 }
 
-/// The higher of a zone-wide group and an arena group: the zone-wide one
-/// when its group has `higher_than_<arena group>`, else the arena's.
-fn higher_of(
-    zone: &mut Zone,
-    global: Option<GroupData>,
-    in_arena: Option<GroupData>,
-) -> Option<GroupData> {
-    match (global, in_arena) {
-        (Some(g), Some(a)) => {
-            if group_has(zone, &g.group, &format!("higher_than_{}", a.group)) {
-                Some(g)
-            } else {
-                Some(a)
-            }
-        }
-        (g, a) => g.or(a),
+/// The groups that count, with the one reported picked from them: the
+/// first that ranks at least as high as every one after it (the last
+/// otherwise), or `default` when none counts.
+fn from_counted(zone: &mut Zone, counted: Vec<(String, Source)>) -> GroupData {
+    if counted.is_empty() {
+        return GroupData::only(DEFAULT_GROUP, Source::Default);
     }
+    let mut pick = counted.len() - 1;
+    for (i, (g, _)) in counted.iter().enumerate() {
+        if counted[i + 1..]
+            .iter()
+            .all(|(other, _)| at_least(zone, g, other))
+        {
+            pick = i;
+            break;
+        }
+    }
+    let (group, source) = counted[pick].clone();
+    GroupData {
+        group,
+        source,
+        counted,
+    }
+}
+
+/// Whether any of the groups that count has `cap`.
+fn any_has(zone: &mut Zone, g: &GroupData, cap: &str) -> bool {
+    g.counted
+        .iter()
+        .any(|(group, _)| group_has(zone, group, cap))
 }
 
 fn group_has(zone: &mut Zone, group: &str, cap: &str) -> bool {
@@ -241,12 +268,22 @@ pub fn regroup(zone: &mut Zone, player: PlayerId) {
     change(zone, player, g);
 }
 
-/// [`store`], raising [`GroupChanged`] if the group is not the one it was.
+/// [`store`], raising [`GroupChanged`] if the groups are not the ones they
+/// were.
 fn change(zone: &mut Zone, player: PlayerId, g: GroupData) {
-    let changed = current(zone, player).group != g.group;
+    let changed = current(zone, player) != g;
     store(zone, player, g);
     if changed {
         zone.fire(&GroupChanged { player });
+    }
+}
+
+/// Where a source's group goes in [`GroupData::counted`].
+fn order(s: Source) -> u8 {
+    match s {
+        Source::Temp | Source::Default | Source::Global => 0,
+        Source::Arena => 1,
+        Source::Owner => 2,
     }
 }
 
@@ -255,8 +292,8 @@ pub struct CapMan;
 
 impl Capabilities for CapMan {
     fn has_capability(&self, zone: &mut Zone, player: PlayerId, cap: &str) -> bool {
-        let g = current(zone, player).group;
-        group_has(zone, &g, cap)
+        let g = current(zone, player);
+        any_has(zone, &g, cap)
     }
 
     fn has_capability_in_arena(
@@ -266,8 +303,8 @@ impl Capabilities for CapMan {
         arena: ArenaId,
         cap: &str,
     ) -> bool {
-        let g = compute_group(zone, player, Some(arena)).group;
-        group_has(zone, &g, cap)
+        let g = compute_group(zone, player, Some(arena));
+        any_has(zone, &g, cap)
     }
 
     fn has_capability_by_name(&self, zone: &mut Zone, name: &str, cap: &str) -> bool {
@@ -285,15 +322,9 @@ impl Capabilities for CapMan {
         arena_base: &str,
         cap: &str,
     ) -> bool {
-        let in_arena =
-            arena_group(zone, name, arena_base).map(|(group, source)| GroupData { group, source });
-        let global = global_group(zone, name).map(|group| GroupData {
-            group,
-            source: Source::Global,
-        });
-        let group =
-            higher_of(zone, global, in_arena).map_or_else(|| DEFAULT_GROUP.to_owned(), |g| g.group);
-        group_has(zone, &group, cap)
+        let counted = counted_groups(zone, name, Some(arena_base));
+        let g = from_counted(zone, counted);
+        any_has(zone, &g, cap)
     }
 
     fn higher_than(&self, zone: &mut Zone, a: PlayerId, b: PlayerId) -> bool {
@@ -308,14 +339,7 @@ impl Groups for CapMan {
     }
 
     fn set_temp_group(&self, zone: &mut Zone, player: PlayerId, group: &str) {
-        change(
-            zone,
-            player,
-            GroupData {
-                group: group.to_owned(),
-                source: Source::Temp,
-            },
-        );
+        change(zone, player, GroupData::only(group, Source::Temp));
     }
 
     fn set_perm_group(
@@ -334,17 +358,29 @@ impl Groups for CapMan {
             .arena
             .and_then(|a| zone.arenas.get(a))
             .map(|a| a.basename.clone());
-        let mut g = current(zone, player);
-        g.group = group.to_owned();
-        let section = if global {
-            g.source = Source::Global;
-            Some(GLOBAL_SECTION.to_owned())
+        let (source, section) = if global {
+            (Source::Global, Some(GLOBAL_SECTION.to_owned()))
         } else if let Some(b) = base {
-            g.source = Source::Arena;
-            Some(b)
+            (Source::Arena, Some(b))
         } else {
-            None
+            (Source::Temp, None)
         };
+        // the new group takes the place of the one from the same source
+        let old = current(zone, player);
+        let mut counted: Vec<(String, Source)> = if old.source == Source::Temp {
+            Vec::new()
+        } else {
+            old.counted
+                .into_iter()
+                .filter(|(_, s)| *s != source)
+                .collect()
+        };
+        let at = counted
+            .iter()
+            .position(|(_, s)| order(*s) > order(source))
+            .unwrap_or(counted.len());
+        counted.insert(at, (group.to_owned(), source));
+        let g = from_counted(zone, counted);
         change(zone, player, g);
         if let (Some(sec), Some(staff)) = (section, files(zone).1) {
             zone.cfg.set(&staff, &sec, &name, group, Some(info), true);
@@ -362,15 +398,16 @@ impl Groups for CapMan {
             .get(arena)
             .map(|a| a.basename.clone())
             .unwrap_or_default();
+        // the reported group goes; any other that counts stays
         let old = current(zone, player);
-        change(
-            zone,
-            player,
-            GroupData {
-                group: DEFAULT_GROUP.to_owned(),
-                source: old.source,
-            },
-        );
+        let counted = old
+            .counted
+            .iter()
+            .filter(|(_, s)| *s != old.source)
+            .cloned()
+            .collect();
+        let g = from_counted(zone, counted);
+        change(zone, player, g);
         let section = match old.source {
             Source::Global => Some(GLOBAL_SECTION.to_owned()),
             Source::Arena => Some(base),

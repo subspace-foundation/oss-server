@@ -1,18 +1,23 @@
-//! A player's group in an arena is the higher of their zone-wide group and
-//! their arena group (oss-server#483): a zone sysop who owns or co-moderates
-//! an arena keeps sysop there, a plain owner still gets `arenaowner`, and a
-//! zone-wide group that doesn't outrank the owner groups gives way to them.
+//! Groups in an arena (oss-server#483, zone-link 0.28.0 "Staff levels"):
+//! every group that counts there (zone-wide, the staff list's for the
+//! arena, an owned arena's record) gives its capabilities, and the player
+//! is reported in the highest of them. Zone staff who own or co-moderate an
+//! arena keep their staff capabilities and get the record's; with the
+//! shipped groupdef an owner ranks as an smod and a co-moderator as a mod,
+//! so a mod can't take an owner's group away.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oss_proto::Packet;
 use oss_proto::c2s::{self, GoArena, Login};
 use oss_proto::wire::FixedStr;
+use oss_server::commands::Target;
 use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::arenaown;
 use oss_server::modules::capman::{Capabilities, Groups};
+use oss_server::modules::cmdman;
 use oss_server::modules::core as core_mod;
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId};
@@ -23,15 +28,19 @@ use serde_json::{Map, Value, json};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-/// Sysops outrank the owner groups; the zone's helpers (`helper`) don't.
+/// A small groupdef ranked as the spec ranks the built-in groups: sysop
+/// above everything, an owner as an smod (no zone group here outranks it
+/// but sysop), a co-moderator as a mod; `helper` is a zone group of the
+/// zone's own that outranks nobody.
 const GROUPS: &[u8] = b"[default]\ncmd_go\n\
 [arenaowner]\ncmd_go\ncmd_owner_thing\n\
 [arenacomod]\ncmd_go\ncmd_comod_thing\n\
-[helper]\ncmd_go\ncmd_helper_thing\nhigher_than_default\n\
-[sysop]\ncmd_go\nseemodchat\nsendmodchat\nzonelink_arenas\n\
-higher_than_default\nhigher_than_helper\nhigher_than_arenaowner\nhigher_than_arenacomod\n";
+[helper]\ncmd_go\ncmd_helper_thing\n\
+[mod]\ncmd_go\ncmd_mod_thing\nseemodchat\nhigher_than_default\nhigher_than_arenacomod\n\
+[sysop]\ncmd_go\nprivcmd_setgroup\nseemodchat\nsendmodchat\nzonelink_arenas\n\
+higher_than_default\nhigher_than_mod\nhigher_than_helper\nhigher_than_arenaowner\nhigher_than_arenacomod\n";
 
-const STAFF: &[u8] = b"[(global)]\nzone op = sysop\nhandy = helper\n";
+const STAFF: &str = "[(global)]\nzone op = sysop\nsmoddy = smod\nmoddy = mod\nhandy = helper\n";
 
 struct T {
     zone: Zone,
@@ -48,14 +57,21 @@ impl Drop for T {
     }
 }
 
-fn write(dir: &std::path::Path, p: &str, data: &[u8]) {
+fn write(dir: &Path, p: &str, data: &[u8]) {
     let p = dir.join(p);
     std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
     std::fs::write(p, data).expect("write");
 }
 
+/// The example zone's own `conf/` folder.
+fn shipped_conf() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../zone/conf")
+}
+
 impl T {
-    fn new() -> T {
+    /// A zone with owned arenas; `shipped` takes the example zone's
+    /// groupdef, else [`GROUPS`]; `staff` is added to [`STAFF`].
+    fn new(shipped: bool, staff: &str) -> T {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("capman-prec-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -64,8 +80,24 @@ impl T {
             "conf/global.conf",
             b"[Directory]\nName = Invented Zone\n[Arenas]\n",
         );
-        w("conf/groupdef.conf", GROUPS);
-        w("conf/staff.conf", STAFF);
+        if shipped {
+            let conf = shipped_conf();
+            w(
+                "conf/groupdef.conf",
+                &std::fs::read(conf.join("groupdef.conf")).expect("groupdef.conf"),
+            );
+            for e in std::fs::read_dir(conf.join("groupdef.dir")).expect("groupdef.dir") {
+                let e = e.expect("entry");
+                let name = e.file_name().to_string_lossy().into_owned();
+                w(
+                    &format!("conf/groupdef.dir/{name}"),
+                    &std::fs::read(e.path()).expect("group"),
+                );
+            }
+        } else {
+            w("conf/groupdef.conf", GROUPS);
+        }
+        w("conf/staff.conf", format!("{STAFF}{staff}").as_bytes());
         w(
             "conf/passwd.conf",
             b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n",
@@ -87,6 +119,8 @@ impl T {
             .expect("zone");
         let bindings = [
             ("b_op", "Zone Op"),
+            ("b_smod", "Smoddy"),
+            ("b_mod", "Moddy"),
             ("b_alice", "Alice"),
             ("b_handy", "Handy"),
         ]
@@ -133,6 +167,15 @@ impl T {
         );
     }
 
+    /// `owner`'s binding names `player` a co-moderator of `name`.
+    fn comod(&mut self, owner: &str, name: &str, player: &str) {
+        self.ok(
+            owner,
+            "add_arena_comod",
+            json!({"name": name, "player": player}),
+        );
+    }
+
     /// Whether `player` has `cap` in arenas named `arena`, with nobody on.
     fn may(&mut self, player: &str, arena: &str, cap: &str) -> bool {
         let cm = self.zone.iface::<dyn Capabilities>().expect("capman");
@@ -146,8 +189,8 @@ impl T {
         self.lo.collect(&mut self.zone);
     }
 
-    /// A logged-in, authenticated player in `arena`, their group worked out
-    /// there.
+    /// A logged-in, authenticated player in `arena`, their groups worked
+    /// out there.
     fn join(&mut self, name: &str, arena: &str) -> PlayerId {
         let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
         let mut buf = Vec::new();
@@ -212,39 +255,48 @@ impl T {
         let cm = self.zone.iface::<dyn Capabilities>().expect("capman");
         cm.has_capability_in_arena(&mut self.zone, p, a, cap)
     }
+
+    /// A command sent privately from `by` to `to`.
+    fn command(&mut self, by: PlayerId, to: PlayerId, line: &str) {
+        cmdman::command(&mut self.zone, by, line, Target::Player(to));
+        self.tick();
+    }
+
+    fn staff_list(&self) -> String {
+        std::fs::read_to_string(self.dir.join("conf/staff.conf")).unwrap_or_default()
+    }
 }
 
 #[test]
-fn a_zone_sysop_who_owns_an_arena_stays_sysop_there() {
-    let mut t = T::new();
+fn a_zone_sysop_who_owns_an_arena_keeps_sysop_and_gets_the_owners_caps() {
+    let mut t = T::new(false, "");
     t.own("b_op", "duel");
     assert!(t.may("Zone Op", "duel", "seemodchat"));
-    assert!(t.may("Zone Op", "duel", "zonelink_arenas"));
+    assert!(t.may("Zone Op", "duel", "cmd_owner_thing"));
     let op = t.join("Zone Op", "duel");
     assert_eq!(t.group(op), "sysop");
-    assert!(t.has(op, "seemodchat"));
-    assert!(t.has(op, "sendmodchat"));
-    assert!(t.has_in(op, "duel", "seemodchat"));
+    for cap in ["seemodchat", "sendmodchat", "cmd_owner_thing"] {
+        assert!(t.has(op, cap), "{cap}");
+        assert!(t.has_in(op, "duel", cap), "{cap} in the arena");
+    }
 }
 
 #[test]
-fn a_zone_sysop_who_co_moderates_an_arena_stays_sysop_there() {
-    let mut t = T::new();
+fn a_zone_sysop_who_co_moderates_an_arena_keeps_sysop_and_gets_the_comods_caps() {
+    let mut t = T::new(false, "");
     t.own("b_alice", "duel");
-    t.ok(
-        "b_alice",
-        "add_arena_comod",
-        json!({"name": "duel", "player": "Zone Op"}),
-    );
+    t.comod("b_alice", "duel", "Zone Op");
     assert!(t.may("Zone Op", "duel", "seemodchat"));
+    assert!(t.may("Zone Op", "duel", "cmd_comod_thing"));
     let op = t.join("Zone Op", "duel");
     assert_eq!(t.group(op), "sysop");
     assert!(t.has(op, "seemodchat"));
+    assert!(t.has(op, "cmd_comod_thing"));
 }
 
 #[test]
 fn a_plain_owner_still_gets_the_owner_group() {
-    let mut t = T::new();
+    let mut t = T::new(false, "");
     t.own("b_alice", "duel");
     assert!(t.may("Alice", "duel", "cmd_owner_thing"));
     assert!(!t.may("Alice", "duel", "seemodchat"));
@@ -257,24 +309,94 @@ fn a_plain_owner_still_gets_the_owner_group() {
 }
 
 #[test]
-fn a_zone_group_that_does_not_outrank_the_owner_group_gives_way_to_it() {
-    let mut t = T::new();
+fn a_zone_group_that_does_not_outrank_the_owner_group_adds_to_it() {
+    let mut t = T::new(false, "");
     t.own("b_handy", "duel");
+    // both groups' caps in the arena, reported as the owner
     assert!(t.may("Handy", "duel", "cmd_owner_thing"));
-    assert!(!t.may("Handy", "duel", "cmd_helper_thing"));
+    assert!(t.may("Handy", "duel", "cmd_helper_thing"));
     let handy = t.join("Handy", "duel");
     assert_eq!(t.group(handy), "arenaowner");
-    // their zone-wide group everywhere else
+    assert!(t.has(handy, "cmd_helper_thing"));
+    // their zone-wide group alone everywhere else
     assert!(t.may("Handy", "elsewhere", "cmd_helper_thing"));
+    assert!(!t.may("Handy", "elsewhere", "cmd_owner_thing"));
 }
 
 #[test]
-fn the_shipped_groupdef_ranks_zone_staff_above_the_owner_groups() {
-    let mod_caps = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../zone/conf/groupdef.dir/mod"),
-    )
-    .expect("groupdef.dir/mod");
-    let lines: Vec<&str> = mod_caps.lines().map(str::trim).collect();
-    assert!(lines.contains(&"higher_than_arenaowner"));
-    assert!(lines.contains(&"higher_than_arenacomod"));
+fn a_staff_list_line_for_the_arena_no_longer_hides_the_record() {
+    // the staff list makes the owner a mod there, and another line demotes
+    // a zone sysop there: each only adds
+    let mut t = T::new(false, "[duel]\nalice = mod\nzone op = default\n");
+    t.own("b_alice", "duel");
+    assert!(t.may("Alice", "duel", "cmd_owner_thing"), "the record's");
+    assert!(t.may("Alice", "duel", "cmd_mod_thing"), "the line's");
+    let alice = t.join("Alice", "duel");
+    // a mod doesn't rank as high as an owner
+    assert_eq!(t.group(alice), "arenaowner");
+    let op = t.join("Zone Op", "duel");
+    assert_eq!(t.group(op), "sysop");
+    assert!(t.has(op, "seemodchat"), "a lower line takes nothing away");
+}
+
+#[test]
+fn a_temporary_group_replaces_them_all() {
+    let mut t = T::new(false, "");
+    t.own("b_alice", "duel");
+    let op = t.join("Zone Op", "duel");
+    let alice = t.join("Alice", "duel");
+    t.command(op, alice, "setgroup -t default");
+    assert_eq!(t.group(alice), "default");
+    assert!(!t.has(alice, "cmd_owner_thing"));
+}
+
+/// The groups the shipped groupdef gives each kind of zone staff in an
+/// arena they own or co-moderate, and the capabilities they keep there.
+#[test]
+fn with_the_shipped_groupdef_zone_staff_keep_their_caps_where_they_own_or_co_moderate() {
+    for (binding, name, owner_group, comod_group) in [
+        ("b_mod", "Moddy", "arenaowner", "mod"),
+        ("b_smod", "Smoddy", "smod", "smod"),
+        ("b_op", "Zone Op", "sysop", "sysop"),
+    ] {
+        let mut t = T::new(true, "");
+        t.own(binding, "duel");
+        t.own("b_alice", "races");
+        t.comod("b_alice", "races", name);
+        for (arena, reported) in [("duel", owner_group), ("races", comod_group)] {
+            for cap in ["seemodchat", "sendmodchat", "managebots", "cmd_ownerset"] {
+                assert!(t.may(name, arena, cap), "{name} in {arena}: {cap}");
+            }
+            let p = t.join(name, arena);
+            assert_eq!(t.group(p), reported, "{name} in {arena}");
+            for cap in ["seemodchat", "managebots", "cmd_ownerset"] {
+                assert!(t.has(p, cap), "{name} on in {arena}: {cap}");
+            }
+        }
+    }
+}
+
+#[test]
+fn with_the_shipped_groupdef_a_mod_cannot_take_an_owners_group() {
+    let mut t = T::new(true, "");
+    t.own("b_alice", "duel");
+    let moddy = t.join("Moddy", "duel");
+    let alice = t.join("Alice", "duel");
+    assert_eq!(t.group(moddy), "mod");
+    assert_eq!(t.group(alice), "arenaowner");
+    // the commands themselves are open to every player: rank decides
+    assert!(t.has(moddy, "privcmd_setgroup"));
+    assert!(t.has(moddy, "privcmd_rmgroup"));
+    let before = t.staff_list();
+    t.command(moddy, alice, "setgroup default");
+    t.command(moddy, alice, "rmgroup");
+    assert_eq!(t.group(alice), "arenaowner");
+    assert!(t.has(alice, "cmd_ownerset"));
+    assert_eq!(t.staff_list(), before, "nothing written to the staff list");
+    // an smod outranks an owner
+    let smoddy = t.join("Smoddy", "duel");
+    let cm = t.zone.iface::<dyn Capabilities>().expect("capman");
+    assert!(cm.higher_than(&mut t.zone, smoddy, alice));
+    let cm = t.zone.iface::<dyn Capabilities>().expect("capman");
+    assert!(!cm.higher_than(&mut t.zone, moddy, alice));
 }
