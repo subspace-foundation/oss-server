@@ -94,20 +94,25 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     sha2::Sha256::digest(data).into()
 }
 
-/// A bot program the test can end.
-struct FakeProcess(Arc<AtomicBool>);
+/// A bot program the test can end. `asked` is set when the module asks how
+/// it ended, which it does only to log it.
+struct FakeProcess {
+    alive: Arc<AtomicBool>,
+    asked: Arc<AtomicBool>,
+}
 
 impl BotProcess for FakeProcess {
     fn running(&mut self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.alive.load(Ordering::SeqCst)
     }
 
     fn stop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
+        self.alive.store(false, Ordering::SeqCst);
     }
 
     /// An invented crash, for the log and the arena message.
     fn ended(&mut self) -> Ended {
+        self.asked.store(true, Ordering::SeqCst);
         Ended {
             status: "exit status: 101".into(),
             output: vec!["thread 'main' panicked at invented.rs:1:1".into()],
@@ -118,20 +123,32 @@ impl BotProcess for FakeProcess {
 /// One started bot: what it was started with, and whether it still runs.
 type Run = (Launch, Arc<AtomicBool>);
 
+/// A started bot and whether the module asked how its program ended.
+type Asked = (Run, Arc<AtomicBool>);
+
 #[derive(Clone, Default)]
-struct Started(Arc<Mutex<Vec<Run>>>);
+struct Started(Arc<Mutex<Vec<Asked>>>);
 
 impl Launcher for Started {
     fn start(&mut self, l: &Launch) -> Result<Box<dyn BotProcess>, String> {
         let alive = Arc::new(AtomicBool::new(true));
-        self.0.lock().unwrap().push((l.clone(), alive.clone()));
-        Ok(Box::new(FakeProcess(alive)))
+        let asked = Arc::new(AtomicBool::new(false));
+        self.0
+            .lock()
+            .unwrap()
+            .push(((l.clone(), alive.clone()), asked.clone()));
+        Ok(Box::new(FakeProcess { alive, asked }))
     }
 }
 
 impl Started {
     fn get(&self, i: usize) -> Run {
-        self.0.lock().unwrap()[i].clone()
+        self.0.lock().unwrap()[i].0.clone()
+    }
+
+    /// Whether the module asked how the `i`th program ended (to log it).
+    fn asked(&self, i: usize) -> bool {
+        self.0.lock().unwrap()[i].1.load(Ordering::SeqCst)
     }
 
     fn len(&self) -> usize {
@@ -993,8 +1010,39 @@ fn a_bot_that_drops_out_is_told_to_the_arena() {
         h.arena_lines(staff),
         vec!["Bot Sparrow left the arena unexpectedly and was removed.".to_string()]
     );
-    assert!(!h.started.get(0).1.load(Ordering::SeqCst), "stopped");
     assert!(h.states(staff).is_empty(), "out of the list");
+    // Its program had a moment to end; it hasn't, so it is stopped and how
+    // it ended is logged.
+    assert!(h.started.get(0).1.load(Ordering::SeqCst), "a moment to end");
+    assert!(!h.started.asked(0));
+    h.tick(300);
+    assert!(!h.started.get(0).1.load(Ordering::SeqCst), "stopped");
+    assert!(h.started.asked(0), "how it ended is logged");
+}
+
+/// A program that logs out before it exits (oss-bot does on a socket
+/// error: it leaves the arena, disconnects, then exits) is not stopped at
+/// its leave: it ends on its own, and how it ended is logged.
+#[test]
+fn a_program_that_logs_out_before_it_exits_has_its_end_logged() {
+    let dir = temp_zone(true, "");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.fly(staff, 0, 0);
+    h.add(staff, 1, Behaviour::Idle, 0, "Sparrow");
+    let sparrow = h.bot_arrives(0);
+    core_mod::kick(&mut h.zone, sparrow);
+    h.tick(150);
+    assert!(h.states(staff).is_empty(), "out of the list at once");
+    assert!(
+        h.started.get(0).1.load(Ordering::SeqCst),
+        "not stopped: a sweep later it still has time to end"
+    );
+    assert!(!h.started.asked(0));
+    // It exits on its own a moment later.
+    h.started.get(0).1.store(false, Ordering::SeqCst);
+    h.tick(150);
+    assert!(h.started.asked(0), "its exit status and output are logged");
 }
 
 /// A bot whose program never logs in goes when its pass lapses, and the
@@ -1012,6 +1060,77 @@ fn a_bot_that_never_comes_is_told_to_the_arena() {
         h.arena_lines(staff),
         vec!["Bot Sparrow never came into the arena and was removed.".to_string()]
     );
+    assert!(!h.started.get(0).1.load(Ordering::SeqCst), "stopped");
+    assert!(h.started.asked(0), "what it wrote is logged");
+}
+
+/// `?recyclearena` is how staff apply changed `[Bots]` settings: a kept
+/// bot whose program was started with other senses than the arena allows
+/// now starts again with the new ones, and `LIST` and the program agree.
+#[test]
+fn a_recycle_applies_changed_bot_settings() {
+    let dir = temp_zone(true, "IdleLeave = 600");
+    let conf = dir.0.join("arenas/(default)/arena.conf");
+    std::fs::write(&conf, "[Bots]\nSenses = machine\nAllowMachine = on\n").expect("write");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.fly(staff, 0, 0);
+    h.add(staff, 1, Behaviour::Idle, 0, "Sparrow");
+    h.bot_arrives(0);
+    assert_eq!(h.started.get(0).0.senses, Senses::Machine);
+
+    std::fs::write(&conf, "[Bots]\nSenses = machine\nAllowMachine = off\n").expect("write");
+    arenaman::reload_config(&mut h.zone);
+    let arena = h.zone.players.get(staff).and_then(|p| p.arena).expect("in");
+    assert!(arenaman::recycle_arena(&mut h.zone, arena), "recycled");
+    h.tick(300);
+    assert!(
+        !h.started.get(0).1.load(Ordering::SeqCst),
+        "the machine-senses program stopped"
+    );
+    h.tick(1600);
+    assert_eq!(h.started.len(), 2, "started again");
+    let (again, _) = h.started.get(1);
+    assert_eq!(again.name, "Sparrow");
+    assert_eq!(again.senses, Senses::Human, "the arena allows no machine");
+    h.bot_arrives(1);
+    let (bots, _) = h.list(staff);
+    assert_eq!(bots.len(), 1);
+    assert_eq!(bots[0].state, State::Playing);
+    h.tick(300);
+    assert_eq!(h.started.len(), 2, "no further restarts");
+}
+
+/// After a recycle with a lowered `Bots:Max`, the arena keeps its highest
+/// priority bots, earliest added first, and is told about the rest.
+#[test]
+fn a_lowered_max_trims_the_arenas_bots() {
+    let dir = temp_zone(true, "IdleLeave = 600");
+    let conf = dir.0.join("arenas/(default)/arena.conf");
+    std::fs::write(&conf, "[Bots]\nMax = 3\nBurst = 50\n").expect("write");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.fly(staff, 0, 0);
+    h.add_at(staff, 1, Behaviour::Idle, 0, 3, "Sparrow");
+    h.add_at(staff, 1, Behaviour::Idle, 0, 7, "Heron");
+    h.add_at(staff, 1, Behaviour::Idle, 0, 3, "Osprey");
+    for i in 0..3 {
+        h.bot_arrives(i);
+    }
+    h.arena_lines(staff);
+    std::fs::write(&conf, "[Bots]\nMax = 2\nBurst = 50\n").expect("write");
+    arenaman::reload_config(&mut h.zone);
+    let arena = h.zone.players.get(staff).and_then(|p| p.arena).expect("in");
+    assert!(arenaman::recycle_arena(&mut h.zone, arena), "recycled");
+    h.tick(300);
+    let lines = h.arena_lines(staff);
+    assert!(
+        lines.contains(&"Bot Osprey was removed: this arena now takes at most 2 bots.".to_string()),
+        "{lines:?}"
+    );
+    let names: Vec<String> = h.states(staff).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, vec!["Sparrow".to_string(), "Heron".to_string()]);
+    assert!(!h.started.get(2).1.load(Ordering::SeqCst), "Osprey stopped");
 }
 
 /// The real launcher keeps the last lines a program writes to its standard
@@ -1065,6 +1184,52 @@ fn the_real_launcher_keeps_how_a_program_ended() {
     assert_eq!(how.output[0], "line 7", "the last lines, oldest first");
     let cut = &how.output[bots::ENDED_LINES - 2];
     assert_eq!(cut.chars().count(), bots::ENDED_LINE_CHARS, "cut short");
+}
+
+/// Two megabytes of standard error with no line break come back as one
+/// line cut short: the launcher reads it in chunks and keeps only the start.
+#[cfg(unix)]
+#[test]
+fn the_real_launcher_cuts_output_with_no_line_breaks() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp_zone(false, "");
+    let script = dir.0.join("chatty-bot.sh");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\n[ \"$1\" = --help ] && exit 0\nhead -c 2000000 /dev/zero | tr '\\000' y >&2\nexit 4\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let launch = Launch {
+        server: "127.0.0.1:5000".parse().unwrap(),
+        name: "Kestrel".into(),
+        password: "invented-pass-0123".into(),
+        arena: "duel".into(),
+        ship: 3,
+        behaviour: Behaviour::Idle,
+        route: None,
+        region: None,
+        skill: Skill::Normal,
+        senses: Senses::Human,
+        radar_px: None,
+    };
+    let mut launcher = bots::ProgramLauncher {
+        program: script,
+        takes: None,
+    };
+    let mut child = launcher.start(&launch).expect("the script starts");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while child.running() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        !child.running(),
+        "the script ended, never blocked on its pipe"
+    );
+    let how = child.ended();
+    assert!(how.status.contains('4'), "{}", how.status);
+    assert_eq!(how.output, vec!["y".repeat(bots::ENDED_LINE_CHARS)]);
 }
 
 /// The real launcher hands the pass over in the environment, never on the

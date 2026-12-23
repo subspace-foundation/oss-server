@@ -93,7 +93,11 @@
 //! warn with its exit status and the last lines of its standard error,
 //! which the module keeps for that. A recycled arena (`?recyclearena`, an
 //! owner's restart) keeps its bots: their programs run on and they enter
-//! it again, playing or stepping aside as before.
+//! it again, playing or stepping aside as before. Each running arena's bots
+//! follow its settings as they are now: a program started with another
+//! skill, senses or radar range starts again, and bots over a lowered
+//! `Bots:Max` go. A program whose bot left or never logged in gets a moment
+//! to end, so how it ended is logged too.
 //! An arena's match sizes stay until the arena is destroyed. After every
 //! change each player in the arena holding the pack is sent the new `LIST`.
 //!
@@ -397,34 +401,56 @@ impl Child {
     }
 }
 
+/// Bytes of one line kept while it is read: enough for [`ENDED_LINE_CHARS`]
+/// characters of up to four bytes each. The rest of a longer line, however
+/// long and whether it ever ends, is read and dropped.
+const LINE_BYTES: usize = ENDED_LINE_CHARS * 4;
+
 /// Reads `from` to its end, keeping its last [`ENDED_LINES`] lines (each cut
 /// to [`ENDED_LINE_CHARS`] characters) in `tail`, then says so on `done`.
+/// It reads in chunks and holds at most [`LINE_BYTES`] of a line, so output
+/// with no line breaks never grows without bound.
 fn keep_last_lines(
     from: impl std::io::Read,
     tail: &std::sync::Mutex<VecDeque<String>>,
     done: &std::sync::mpsc::Sender<()>,
 ) {
     use std::io::BufRead;
-    let mut from = std::io::BufReader::new(from);
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        match from.read_until(b'\n', &mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {
-                let line: String = String::from_utf8_lossy(&buf)
-                    .trim_end()
-                    .chars()
-                    .take(ENDED_LINE_CHARS)
-                    .collect();
-                if let Ok(mut t) = tail.lock() {
-                    if t.len() == ENDED_LINES {
-                        t.pop_front();
-                    }
-                    t.push_back(line);
-                }
+    let keep = |line: &[u8]| {
+        let line: String = String::from_utf8_lossy(line)
+            .trim_end()
+            .chars()
+            .take(ENDED_LINE_CHARS)
+            .collect();
+        if let Ok(mut t) = tail.lock() {
+            if t.len() == ENDED_LINES {
+                t.pop_front();
             }
+            t.push_back(line);
         }
+    };
+    let mut from = std::io::BufReader::new(from);
+    let mut line: Vec<u8> = Vec::with_capacity(LINE_BYTES);
+    loop {
+        let chunk = match from.fill_buf() {
+            Ok([]) | Err(_) => break,
+            Ok(c) => c,
+        };
+        let (part, ends) = match chunk.iter().position(|&c| c == b'\n') {
+            Some(at) => (&chunk[..at], at + 1),
+            None => (chunk, chunk.len()),
+        };
+        let room = LINE_BYTES - line.len();
+        line.extend_from_slice(&part[..part.len().min(room)]);
+        let line_ended = ends > part.len();
+        from.consume(ends);
+        if line_ended {
+            keep(&line);
+            line.clear();
+        }
+    }
+    if !line.is_empty() {
+        keep(&line);
     }
     let _ = done.send(());
 }
@@ -595,7 +621,30 @@ struct Bot {
     pass: Option<(String, Ticks)>,
     pid: Option<PlayerId>,
     process: Option<Box<dyn BotProcess>>,
+    /// What its program was started with: skill, senses and radar range.
+    /// A program whose values no longer match the arena's settings is
+    /// started again ([`sweep`]).
+    launched: Option<Played>,
 }
+
+/// The values a bot program is started with that the arena's settings can
+/// change: its skill, its senses and its radar range.
+type Played = (Skill, Senses, Option<u32>);
+
+/// A program whose bot went on its own (its player left the arena or never
+/// came) and is out of the list: the module waits a moment for it to end,
+/// then logs how it ended.
+struct Ending {
+    name: String,
+    arena_name: String,
+    process: Box<dyn BotProcess>,
+    /// When the module stops it if it is still running.
+    stop_at: Ticks,
+}
+
+/// Ticks a program whose bot left on its own has to end before the module
+/// stops it (three seconds).
+const ENDING_GRACE: u64 = 300;
 
 impl Bot {
     fn state(&self) -> BotState {
@@ -622,6 +671,8 @@ struct Bots {
     seen: Vec<(ArenaId, Ticks)>,
     /// Each arena's match sizes, in increasing order of team.
     matches: Vec<(ArenaId, Vec<MatchSize>)>,
+    /// Programs of bots that went on their own, until they end.
+    ending: Vec<Ending>,
 }
 
 impl Bots {
@@ -1048,6 +1099,7 @@ fn start(zone: &mut Zone, i: usize) -> Result<(), String> {
     let now = zone.now();
     let b = &mut bots(zone).list[i];
     b.process = Some(process);
+    b.launched = Some((skill, senses, radar));
     b.pass = Some((password, now));
     b.pid = None;
     b.stage = Stage::Joining;
@@ -1262,6 +1314,7 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
         pass: None,
         pid: None,
         process: None,
+        launched: None,
     });
     let i = bots(zone).list.len() - 1;
     // A new bot that is to play starts at once; others it displaces step
@@ -1580,7 +1633,8 @@ fn on_action(zone: &mut Zone, ev: &PlayerAction) {
             let pid = ev.player;
             // A recycled arena (`?recyclearena`, an owner's restart) sends
             // everyone out and straight back in: its bots, programs and all,
-            // stay and enter it again, and nobody is placed until they have.
+            // stay and enter it again. Leaving it places nobody; each entry
+            // places the arena's bots again, as any entry does.
             if ev.action == Action::LeaveArena
                 && let Some(arena) = arena
                 && super::arenaman::resurrecting(zone, arena)
@@ -1589,12 +1643,19 @@ fn on_action(zone: &mut Zone, ev: &PlayerAction) {
             }
             let lost = bots(zone)
                 .list
-                .iter()
+                .iter_mut()
                 .find(|b| b.pid == Some(pid))
-                .map(|b| (b.name.clone(), b.arena, b.arena_name.clone()));
+                .map(|b| {
+                    (
+                        b.name.clone(),
+                        b.arena,
+                        b.arena_name.clone(),
+                        b.process.take(),
+                    )
+                });
             // Already on its way out: no kick from inside its own leave.
             let gone = remove_where(zone, false, |b| b.pid == Some(pid));
-            if let Some((name, arena, arena_name)) = lost {
+            if let Some((name, arena, arena_name, process)) = lost {
                 // The module takes a bot's player away from it before it
                 // stops a bot itself, so this one went on its own: its
                 // connection dropped or its program left the arena.
@@ -1604,6 +1665,18 @@ fn on_action(zone: &mut Zone, ev: &PlayerAction) {
                     arena,
                     &format!("Bot {name} left the arena unexpectedly and was removed."),
                 );
+                // A program that logs out before it exits (oss-bot does
+                // on a socket error): give it a moment to end, so how it
+                // ended reaches the log.
+                if let Some(process) = process {
+                    let stop_at = zone.now() + ENDING_GRACE;
+                    bots(zone).ending.push(Ending {
+                        name,
+                        arena_name,
+                        process,
+                        stop_at,
+                    });
+                }
             }
             for a in &gone {
                 place(zone, *a, Some(pid));
@@ -1663,8 +1736,111 @@ fn on_arena(zone: &mut Zone, ev: &ArenaAction) {
     }
 }
 
+/// Logs how each program in `ending` ended, once it has, and stops those
+/// still running at their `stop_at`.
+fn finish_endings(zone: &mut Zone, now: Ticks) {
+    let mut done = Vec::new();
+    let ending = &mut bots(zone).ending;
+    let mut i = 0;
+    while i < ending.len() {
+        let e = &mut ending[i];
+        let stopped = if !e.process.running() {
+            false
+        } else if now.0 >= e.stop_at.0 {
+            e.process.stop();
+            true
+        } else {
+            i += 1;
+            continue;
+        };
+        let mut e = ending.swap_remove(i);
+        done.push((e.name, e.arena_name, stopped, e.process.ended()));
+    }
+    for (name, arena_name, stopped, how) in done {
+        // `?` escapes the output, which may quote players' chat.
+        if stopped {
+            tracing::warn!(target: "bots", bot = %name, arena = %arena_name, status = %how.status, output = ?how.output, "the program of a bot that went on its own was still running; stopped");
+        } else {
+            tracing::warn!(target: "bots", bot = %name, arena = %arena_name, status = %how.status, output = ?how.output, "the program of a bot that went on its own ended");
+        }
+    }
+}
+
+/// Brings each running arena's bots up to its settings as they are now, for
+/// example after `?recyclearena` re-read them: a program started with
+/// another skill, senses or radar range than the arena gives its bot now
+/// starts again, as a changed skill does, and bots over a lowered
+/// `Bots:Max` go, the lowest priority and then the latest added first.
+/// Returns the arenas whose bots changed.
+fn apply_settings(zone: &mut Zone) -> Vec<ArenaId> {
+    let mut arenas: Vec<ArenaId> = bots(zone).list.iter().map(|b| b.arena).collect();
+    arenas.sort_by_key(|a| a.0);
+    arenas.dedup();
+    arenas.retain(|&a| {
+        zone.arenas.get(a).map(|a| a.status) == Some(crate::arena::ArenaStatus::Running)
+    });
+    let mut changed = Vec::new();
+    for arena in arenas {
+        let max = usize::from(arena_max(zone, arena));
+        let mut here: Vec<usize> = (0..bots(zone).list.len())
+            .filter(|&i| bots(zone).list[i].arena == arena)
+            .collect();
+        // Trimmed once a person is back in the arena to read why; an arena
+        // nobody comes back to loses its bots as idle anyway.
+        let people = {
+            let bot_pids: Vec<PlayerId> = bots(zone).list.iter().filter_map(|b| b.pid).collect();
+            zone.players
+                .in_arena(arena)
+                .any(|p| !bot_pids.contains(&p.id))
+        };
+        if here.len() > max && people {
+            let list = &bots(zone).list;
+            here.sort_by(|&a, &b| list[b].priority.cmp(&list[a].priority).then(a.cmp(&b)));
+            let over: Vec<String> = here[max..].iter().map(|&i| list[i].name.clone()).collect();
+            remove_where(zone, true, |b| over.contains(&b.name));
+            for name in over {
+                tracing::info!(target: "bots", bot = %name, arena = arena.0, max, "over the arena's lowered Bots:Max; the bot is out");
+                tell(
+                    zone,
+                    arena,
+                    &format!("Bot {name} was removed: this arena now takes at most {max} bots."),
+                );
+            }
+            changed.push(arena);
+        }
+        let (skills, sensing, radar) = (
+            arena_skills(zone, Some(arena)),
+            arena_senses(zone, Some(arena)),
+            arena_radar(zone, Some(arena)),
+        );
+        let stale: Vec<usize> = (0..bots(zone).list.len())
+            .filter(|&i| {
+                let b = &bots(zone).list[i];
+                let wanted: Played = (skills.of(b.skill), sensing.of(b.senses), radar);
+                b.arena == arena
+                    && matches!(b.stage, Stage::Joining | Stage::Playing)
+                    && b.process.is_some()
+                    && b.launched.is_some_and(|l| l != wanted)
+            })
+            .collect();
+        if !stale.is_empty() {
+            for &i in &stale {
+                let name = bots(zone).list[i].name.clone();
+                tracing::info!(target: "bots", bot = %name, arena = arena.0, "the arena's skill, senses or radar changed; the bot's program starts again");
+                // out now; the placement brings it back in 3 to 15 seconds
+                // with a new program, as a changed skill does
+                park(zone, i);
+            }
+            place(zone, arena, None);
+            changed.push(arena);
+        }
+    }
+    changed
+}
+
 /// Once a second: unused passes expire, ended programs and idle arenas lose
-/// their bots, leaving bots leave the arena, and waiting ones come back.
+/// their bots, leaving bots leave the arena, and waiting ones come back;
+/// each arena's bots follow its settings as they are now.
 fn sweep(zone: &mut Zone) -> bool {
     let now = zone.now();
     let pass_ticks = global_int(zone, "PassSeconds", DEFAULT_PASS_SECONDS, 1, 3600) as u64 * 100;
@@ -1716,6 +1892,8 @@ fn sweep(zone: &mut Zone) -> bool {
         );
         changed.push(a);
     }
+    // A program that never logged in is stopped below, through `ending`, so
+    // the log has what it wrote.
     let never: Vec<(String, ArenaId)> = bots(zone)
         .list
         .iter()
@@ -1729,6 +1907,20 @@ fn sweep(zone: &mut Zone) -> bool {
         .map(|b| (b.name.clone(), b.arena))
         .collect();
     if !never.is_empty() {
+        let mut programs = Vec::new();
+        for b in &mut bots(zone).list {
+            if never.iter().any(|(n, _)| *n == b.name)
+                && let Some(process) = b.process.take()
+            {
+                programs.push(Ending {
+                    name: b.name.clone(),
+                    arena_name: b.arena_name.clone(),
+                    process,
+                    stop_at: now,
+                });
+            }
+        }
+        bots(zone).ending.extend(programs);
         changed.extend(remove_where(zone, true, |b| {
             never.iter().any(|(n, _)| *n == b.name)
         }));
@@ -1741,6 +1933,7 @@ fn sweep(zone: &mut Zone) -> bool {
             );
         }
     }
+    finish_endings(zone, now);
     // A program that ended on its own: the module stops every program it
     // ends itself and drops it at once, so it is never seen here.
     let mut ended: Vec<(String, ArenaId, String, Ended)> = Vec::new();
@@ -1756,7 +1949,8 @@ fn sweep(zone: &mut Zone) -> bool {
             ended.iter().any(|(n, ..)| *n == b.name)
         }));
         for (name, arena, arena_name, how) in ended {
-            tracing::warn!(target: "bots", bot = %name, arena = %arena_name, status = %how.status, output = %how.output.join(" | "), "a bot's program ended on its own; the bot is out");
+            // `?` escapes the output, which may quote players' chat.
+            tracing::warn!(target: "bots", bot = %name, arena = %arena_name, status = %how.status, output = ?how.output, "a bot's program ended on its own; the bot is out");
             tell(
                 zone,
                 arena,
@@ -1764,6 +1958,7 @@ fn sweep(zone: &mut Zone) -> bool {
             );
         }
     }
+    changed.extend(apply_settings(zone));
     // Leaving bots whose time is up leave the arena; waiting ones whose time
     // is up come back if they still should play.
     let mut i = 0;
@@ -2151,6 +2346,7 @@ fn apply_link(zone: &mut Zone, applied: &botops::Applied) -> Result<(), ErrorObj
                     pass: None,
                     pid: None,
                     process: None,
+                    launched: None,
                 });
             }
             botops::BotChange::Remove(name) => {
