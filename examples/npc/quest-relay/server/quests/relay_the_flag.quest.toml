@@ -21,7 +21,7 @@ id = "plant"
 text = "Race to Relay Gamma's ring (K10). The flag drops by itself after 20 seconds: be inside the ring."
 rules = [
   { on = "flag_drop", if = "not in:relay_gamma", do = [
-    { do = "message", text = "The flag fell short of Relay Gamma. Take a flag again and be quicker." },
+    { do = "message", text = "The flag fell short. That flag is your team's now and can't be retaken: take the other. With both down, wait 10 s for them to go back to the depot." },
   ] },
 ]
 goals = [
@@ -38,5 +38,6 @@ goals = [
 
 [rewards]
 on_complete = [
+  { do = "banner", text = "Hail Nyx again for your next job" },
   { do = "message", text = "Nyx: Three relays lit. But scrap drones are picking at the lane. Hail me again." },
 ]

@@ -22,8 +22,8 @@ rules = [
   ] },
 ]
 goals = [
-  { id = "first", on = "kill", npc = "@g1", text = "Guard sunk" },
-  { id = "second", on = "kill", npc = "@g2", text = "Guard sunk" },
+  { id = "first", on = "npc_death", npc = "@g1", text = "Guard sunk" },
+  { id = "second", on = "npc_death", npc = "@g2", text = "Guard sunk" },
 ]
 next = "light"
 

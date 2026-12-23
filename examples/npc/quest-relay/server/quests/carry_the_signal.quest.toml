@@ -17,7 +17,7 @@ next = "carry"
 
 [[stage]]
 id = "carry"
-text = "Carry the signal into Relay Beta's hut (I11) through its west door and fire it into the receiver, the square inside."
+text = "Carry the signal into Relay Beta's hut (I11) by its west door and fire it into the receiver, the square inside. It fires itself after 12 s: if it gets away, fly over it again."
 goals = [
   { id = "sent", on = "ball_goal", text = "Signal in Relay Beta" },
 ]
@@ -32,5 +32,6 @@ goals = [
 
 [rewards]
 on_complete = [
+  { do = "banner", text = "Hail Nyx again for your next job" },
   { do = "message", text = "Nyx: Beta's carrying signal. Gamma wants a flag. Hail me again." },
 ]

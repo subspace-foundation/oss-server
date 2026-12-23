@@ -52,7 +52,7 @@ options = [
 
 [[dialogue.node]]
 id = "q2"
-text = "Beta needs a signal. The signal is the ball in the depot pen south-east of here (I11). Fly over it to pick it up, carry it into Relay Beta's hut (I11) through its west door, and fire it into the receiver, the square inside."
+text = "Beta needs a signal. The signal is the ball in the depot pen south-east of here (I11). Fly over it to pick it up, carry it into Relay Beta's hut (I11) through its west door, and fire it into the receiver, the square inside. It fires itself after 12 seconds: if it gets away, fly over it again."
 options = [
   { text = "I'll carry it.", if = "quest:carry_the_signal != done", else_text = "(done)", do = "start_quest", arg = "carry_the_signal" },
   { text = "Back", go = "s" },

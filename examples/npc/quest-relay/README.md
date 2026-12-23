@@ -21,11 +21,19 @@ it again, relay by relay. A rival pilot, Rive, thinks the run should be his.
 | 6 | Relight the Belt | Sink the two drones guarding Relay Delta (M10), then fly into its ring | Everything together, and the ending |
 
 Every job ends with "fly back to Nyx and hail them": that is when Nyx moves
-the story on and opens the next job.
+the story on and opens the next job. **After each report, hail Nyx again**
+to take the next job; a banner reminds you.
+
+Two things the arena does by itself: a carried ball fires itself after 12
+seconds (fly over it again, or fire it ahead and follow it), and a dropped
+flag belongs to your team, so you can't take it again: take the other one,
+or with both down wait 10 seconds for them to go back to the depot.
 
 ## Talking to Nyx
 
-Fly up to Nyx in the Cradle. When you come near, Nyx says how to talk: type
+You arrive as a spectator: press Esc, then a ship's number (1 to 8), to
+enter a ship. Then fly up to Nyx in the Cradle. When you come near, Nyx
+says how to talk: type
 `?talk`, or send Nyx a private message (`:Nyx:hi`). Nyx answers in private
 messages with numbered options; answer with a number, and `0` or `bye` to
 leave. Jobs you can't take yet are shown `(locked)`. A game HUD that reads
@@ -117,10 +125,13 @@ paths: where the drones wait, and Rive's race line.
 - **Reporting back.** Each quest's last stage is a `talk` goal on Nyx's
   first node, so hailing Nyx ends it, and Nyx's reply moves the story on.
 - **Nothing shared.** The drones and Rive are spawned by the quest that
-  needs them, with a `ref`, so two players never fight over one foe and a
-  quest can't be left with nothing to do. A quest that fails (the player
-  goes down, or Rive wins) despawns what it spawned, so the next try starts
-  clean. A failed quest can be taken again.
+  needs them, with a `ref`, so two players never fight over one foe. The
+  fights' goals are `npc_death` on those refs, not `kill`: a `kill` counts
+  only for the player who did the most damage, so another player finishing
+  a drone would leave the goal open for ever, while `npc_death` counts
+  whoever sank it. A quest that fails (the player goes down, or Rive wins)
+  despawns what it spawned, so the next try starts clean. A failed quest
+  can be taken again.
 - **Something in the way.** The drones chase and shoot. Rive waits three
   seconds on the start line, then flies the race line through the gates
   once (`patrol`), and the race fails when he arrives at the finish
@@ -128,6 +139,18 @@ paths: where the drones wait, and Rive's race line.
 
 Only actions the server carries out are used: `spawn`, `despawn`,
 `message` and `banner`.
+
+## Known limits
+
+- **Leaving mid-quest.** A player who leaves the arena fails their quest,
+  but a pack has no hook for that, so the NPCs the quest spawned stay until
+  someone sinks them (or, for Rive, at the finish); taking the quest again
+  spawns fresh ones (subspace-foundation/oss-server#480).
+- **Anyone's goal fills the receiver.** `ball_goal` names no player, so
+  while someone's signal stage is open, a ball any player fires into the
+  receiver completes it. `ball_carry` with `to` would name the carrier,
+  but the engine tracks that only for a ball the quest spawns itself
+  (subspace-foundation/oss-core#165).
 
 ## The test
 

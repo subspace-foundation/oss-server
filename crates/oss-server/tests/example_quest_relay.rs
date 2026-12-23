@@ -960,7 +960,10 @@ fn the_line_plays_through_in_order_through_nyx() {
     }
     h.tick(5);
     let said = h.chats(p);
-    assert!(has(&said, "Clear the Belt: Drones sunk: done."), "{said:?}");
+    assert!(
+        has(&said, "Clear the Belt: Third drone sunk: done."),
+        "{said:?}"
+    );
     report(&mut h, p, 4);
     check_offer(&mut h, p, 4);
 
@@ -1108,6 +1111,53 @@ fn the_drones_fight_back_and_a_death_fails_the_quest_cleanly() {
         "{said:?}"
     );
     assert!(h.npcs(p, "scrap").is_empty(), "the drones are taken away");
+}
+
+/// The fights count a foe sunk by anyone: a second player who takes the
+/// kills (and so does all the damage) still ends the holder's goals, where
+/// a `kill` goal would credit only the top damager and leave them stuck.
+#[test]
+fn another_players_kill_still_counts_for_the_quest() {
+    let mut h = H::new();
+    let p = h.join("belt-hand");
+    let q = h.join("passer-by");
+    assert_eq!(h.arena_of(p), h.arena_of(q), "both in the belt");
+    play_to(&mut h, p, 3);
+    h.take_job(p, 4);
+    h.drain(p);
+    for (n, _, _) in h.npcs(p, "scrap") {
+        h.sink(q, n);
+    }
+    h.tick(5);
+    let said = h.chats(p);
+    for d in ["First", "Second", "Third"] {
+        let line = format!("Clear the Belt: {d} drone sunk: done.");
+        assert!(has(&said, &line), "{line}: {said:?}");
+    }
+    report(&mut h, p, 4);
+    // the race, won
+    h.take_job(p, 5);
+    h.at(p, px(centre("pit")));
+    for gate in ["gate_a", "gate_b", "gate_c", "finish"] {
+        h.at(p, px(centre(gate)));
+    }
+    h.tick(5);
+    report(&mut h, p, 5);
+    // Delta's guards
+    h.take_job(p, 6);
+    h.drain(p);
+    for (n, _, _) in h.npcs(p, "scrap") {
+        h.sink(q, n);
+    }
+    h.tick(5);
+    let said = h.chats(p);
+    assert_eq!(
+        said.iter()
+            .filter(|l| *l == "Relight the Belt: Guard sunk: done.")
+            .count(),
+        2,
+        "{said:?}"
+    );
 }
 
 /// Plays the first `n` quests of the line the shortest way, for the tests
