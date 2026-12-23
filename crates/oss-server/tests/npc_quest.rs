@@ -950,6 +950,82 @@ id = "laurel"
 name = "Laurel"
 "#;
 
+/// The mint's places: the till, far from where players come in.
+const MINT_PLACES: &str = r#"[rect]
+till = { x = 9000, y = 9000, w = 200, h = 200 }
+"#;
+
+/// Solo (the default): the starter alone.
+const ERRAND: &str = r#"format = 1
+id = "errand"
+name = "Errand"
+repeat = "always"
+start = { on = "signal", name = "errand" }
+[[stage]]
+id = "s"
+goals = [ { id = "go", on = "elapsed", seconds = 1 } ]
+[rewards]
+on_complete = [ { do = "give_xp", amount = 10 } ]
+"#;
+
+/// A party of two: the starter and one teammate near them.
+const CREW: &str = r#"format = 1
+id = "crew"
+name = "Crew"
+repeat = "always"
+who = "party"
+party_max = 2
+join_range = 400
+start = { on = "signal", name = "crew" }
+[[stage]]
+id = "s"
+goals = [ { id = "go", on = "elapsed", seconds = 1 } ]
+[rewards]
+on_complete = [ { do = "give_xp", amount = 10 } ]
+"#;
+
+/// An event, ten minutes after the engine starts, at the till: whoever is
+/// there, and whoever comes while it runs (`nearby`, which only an event
+/// may have).
+const ROLL_CALL: &str = r#"format = 1
+id = "roll_call"
+name = "Till Muster"
+kind = "event"
+who = "nearby"
+join_range = 300
+start = { on = "schedule", every_s = 600, pick_region = ["till"] }
+[[stage]]
+id = "s"
+goals = [ { id = "go", on = "elapsed", seconds = 3 } ]
+[rewards]
+on_complete = [ { do = "give_xp", amount = 10 } ]
+"#;
+
+/// Everyone in the arena.
+const LEVY: &str = r#"format = 1
+id = "levy"
+name = "Levy"
+repeat = "always"
+who = "arena"
+start = { on = "signal", name = "levy" }
+[[stage]]
+id = "s"
+goals = [ { id = "go", on = "elapsed", seconds = 1 } ]
+[rewards]
+on_complete = [ { do = "give_xp", amount = 10 } ]
+"#;
+
+/// Two seconds alone, to fill the instance limit.
+const TALLY: &str = r#"format = 1
+id = "tally"
+name = "Tally"
+repeat = "always"
+start = { on = "signal", name = "tally" }
+[[stage]]
+id = "s"
+goals = [ { id = "go", on = "elapsed", seconds = 2 } ]
+"#;
+
 /// Options shown only with the `mint` rewards.
 const MINTER: &str = r#"format = 1
 id = "minter"
@@ -1141,6 +1217,14 @@ fn zone(npc: &str) -> TempDir {
         ("arenas/canal/arena.conf".into(), canal.into()),
         ("arenas/lock/arena.conf".into(), lock.into()),
         ("arenas/mint/arena.conf".into(), mint.into()),
+        (
+            "arenas/counter/arena.conf".into(),
+            format!("{mint}QuestQueue = 0\n").into_bytes(),
+        ),
+        (
+            "arenas/strongroom/arena.conf".into(),
+            format!("{mint}[Rpg]\nEntryFlag = pass\n").into_bytes(),
+        ),
         ("arenas/pier/arena.conf".into(), pier.into()),
         ("arenas/court/arena.conf".into(), court.into()),
         ("arenas/turf/arena.conf".into(), turf.into()),
@@ -1214,6 +1298,12 @@ fn zone(npc: &str) -> TempDir {
         (format!("{m}/quests/herald.quest.toml"), HERALD.into()),
         (format!("{m}/quests/regalia.quest.toml"), REGALIA.into()),
         (format!("{m}/quests/dash.quest.toml"), DASH.into()),
+        (format!("{m}/places.toml"), MINT_PLACES.into()),
+        (format!("{m}/quests/errand.quest.toml"), ERRAND.into()),
+        (format!("{m}/quests/crew.quest.toml"), CREW.into()),
+        (format!("{m}/quests/roll_call.quest.toml"), ROLL_CALL.into()),
+        (format!("{m}/quests/levy.quest.toml"), LEVY.into()),
+        (format!("{m}/quests/tally.quest.toml"), TALLY.into()),
         (format!("{m}/quests/strongbox.quest.toml"), STRONGBOX.into()),
         (format!("{m}/quests/shift.quest.toml"), SHIFT.into()),
         (format!("{m}/loot/strongbox.toml"), STRONGBOX_LOOT.into()),
@@ -4565,4 +4655,195 @@ fn both_kinds_of_banner_are_granted_with_titles_loaded_last() {
 #[test]
 fn both_kinds_of_banner_are_granted_with_banners_loaded_last() {
     both_kinds_of_banner("banners");
+}
+
+/// Far from where players come in, and from the till.
+const FAR: (i16, i16) = (12000, 12000);
+
+impl H {
+    fn freq(&self, p: PlayerId) -> u16 {
+        self.zone.players.get(p).expect("there").freq
+    }
+}
+
+#[test]
+fn a_solo_quest_credits_its_starter_alone() {
+    let mut h = H::new();
+    let (p, a) = h.mint("errand-runner");
+    let (q, _) = h.mint("errand-watcher");
+    h.start(a, p, "errand");
+    h.tick(150);
+    assert!(has(&h.chats(p), "Errand: complete."));
+    assert!(!has(&h.chats(q), "Errand: complete."));
+    assert_eq!((h.xp(p), h.xp(q)), (10, 0));
+}
+
+#[test]
+fn a_party_quest_credits_up_to_party_max_teammates_near_the_starter() {
+    let mut h = H::new();
+    let ps: Vec<(PlayerId, ArenaId)> = (0..8).map(|i| h.mint(&format!("crewman-{i}"))).collect();
+    let (p, a) = ps[0];
+    let (mates, others): (Vec<PlayerId>, Vec<PlayerId>) = ps[1..]
+        .iter()
+        .map(|&(x, _)| x)
+        .partition(|&x| h.freq(x) == h.freq(p));
+    assert!(
+        mates.len() >= 3 && !others.is_empty(),
+        "teams {mates:?} {others:?}"
+    );
+    // two teammates near, one far; another team near
+    let (near, far) = (&mates[..2], mates[2]);
+    for &x in mates[3..].iter().chain(&[far]) {
+        h.at(x, FAR);
+    }
+    h.start(a, p, "crew");
+    h.tick(150);
+    assert!(has(&h.chats(p), "Crew: complete."));
+    let credited: Vec<PlayerId> = near
+        .iter()
+        .copied()
+        .filter(|&x| has(&h.chats(x), "Crew: complete."))
+        .collect();
+    assert_eq!(credited.len(), 1, "party_max 2: the starter and one");
+    assert_eq!(h.xp(credited[0]), 10);
+    assert_eq!(h.xp(p), 10);
+    for &x in near.iter().filter(|&&x| x != credited[0]) {
+        assert_eq!(h.xp(x), 0, "past party_max");
+    }
+    assert_eq!(h.xp(far), 0, "out of join_range");
+    for &x in &others {
+        assert!(!has(&h.chats(x), "Crew: complete."), "another team");
+        assert_eq!(h.xp(x), 0);
+    }
+}
+
+#[test]
+fn a_nearby_event_credits_those_at_its_area_and_those_who_come_while_it_runs() {
+    let mut h = H::new();
+    let (q, _) = h.mint("muster-first");
+    let (p, _) = h.mint("muster-late");
+    let (r, _) = h.mint("muster-away");
+    h.at(q, (9100, 9100));
+    // the event starts ten minutes after the engine was built
+    h.tick(60_000);
+    assert!(has(&h.chats(q), "Till Muster: started."));
+    assert!(
+        !has(&h.chats(p), "Till Muster: started."),
+        "not near at the start"
+    );
+    // p comes while it runs; r never does
+    h.at(p, (9050, 9150));
+    h.tick(400);
+    assert!(has(&h.chats(q), "Till Muster: complete."));
+    assert!(
+        has(&h.chats(p), "Till Muster: complete."),
+        "joined while it ran"
+    );
+    assert!(!has(&h.chats(r), "Till Muster: complete."));
+    assert_eq!((h.xp(q), h.xp(p), h.xp(r)), (10, 10, 0));
+}
+
+#[test]
+fn an_arena_quest_credits_everyone_in_the_arena_but_its_bots() {
+    let mut h = H::new();
+    let (p, a) = h.mint("levy-caller");
+    let (q, _) = h.mint("levy-far");
+    h.at(q, FAR);
+    let b = h.login("levy-bot", false);
+    h.zone
+        .players
+        .get_mut(b)
+        .expect("there")
+        .ext
+        .insert(BotMark);
+    h.go(b, "mint");
+    h.got(b);
+    h.start(a, p, "levy");
+    h.tick(150);
+    assert!(has(&h.chats(p), "Levy: complete."));
+    assert!(has(&h.chats(q), "Levy: complete."), "far, but in the arena");
+    assert!(!has(&h.chats(b), "Levy: complete."), "a bot takes no part");
+    assert_eq!((h.xp(p), h.xp(q)), (10, 10));
+    assert_eq!(h.prog().xp(&h.zone, b), None, "a bot keeps no progress");
+}
+
+#[test]
+fn a_start_past_the_instance_limit_waits_and_begins_when_an_attempt_ends() {
+    let mut h = H::new();
+    let (p, a) = h.mint("tally-one");
+    let (q, _) = h.mint("tally-two");
+    let (r, _) = h.mint("tally-three");
+    h.start(a, p, "tally");
+    h.start(a, q, "tally");
+    assert_eq!(h.status(p).running, 2);
+    h.start(a, r, "tally");
+    let said = h.chats(r);
+    assert!(
+        !said.iter().any(|l| l.starts_with("Tally:")),
+        "queued, quietly: {said:?}"
+    );
+    assert_eq!(h.status(p).running, 2);
+    // the first two end after two seconds: r's begins then
+    h.tick(250);
+    assert!(has(&h.chats(p), "Tally: complete."));
+    let said = h.chats(r);
+    assert!(has(&said, "Tally: started."), "{said:?}");
+    assert!(!has(&said, "Tally: complete."));
+    h.tick(250);
+    assert!(has(&h.chats(r), "Tally: complete."));
+}
+
+#[test]
+fn with_quest_queue_0_a_start_past_the_instance_limit_is_refused() {
+    let mut h = H::new();
+    let p = h.join("counter-one", false, "counter");
+    let q = h.join("counter-two", false, "counter");
+    let r = h.join("counter-three", false, "counter");
+    let a = h.arena_of(p);
+    h.start(a, p, "tally");
+    h.start(a, q, "tally");
+    h.start(a, r, "tally");
+    assert!(has(
+        &h.chats(r),
+        "Tally: not started: too many are running."
+    ));
+    h.tick(500);
+    assert!(!has(&h.chats(r), "Tally: started."), "nothing waited");
+}
+
+#[test]
+fn entry_flag_sends_back_a_player_without_it_and_admits_one_with_it() {
+    let mut h = H::new();
+    let (p, a) = h.mint("vault-hopeful");
+    let back = h.go_refused(p, "strongroom");
+    assert_eq!(back, a, "sent back to the mint");
+    assert!(has(&h.chats(p), "You can't enter strongroom yet."));
+    // being sent out of the strongroom doesn't make it where they came from
+    let again = h.go_refused(p, "strongroom");
+    assert_eq!(again, a, "sent back to the mint again");
+    assert!(has(&h.chats(p), "You can't enter strongroom yet."));
+    // the pass flag, from a quest of the strongroom's pack
+    h.start(a, p, "pass");
+    assert!(h.flags_of(p).contains(&"pass".to_owned()));
+    let inside = h.go_refused(p, "strongroom");
+    let name = h.zone.arenas.get(inside).expect("arena").name.clone();
+    assert_eq!(name, "strongroom");
+    assert!(!has(&h.chats(p), "You can't enter strongroom yet."));
+    // after leaving, the mint again is where they came from
+    h.go(p, "mint");
+    assert_eq!(h.arena_of(p), a);
+}
+
+#[test]
+fn entry_flag_sends_a_player_entering_their_first_arena_to_a_public_one() {
+    let mut h = H::new();
+    let p = h.login("vault-newcomer", false);
+    let first = h.go_refused(p, "strongroom");
+    let name = h.zone.arenas.get(first).expect("arena").name.clone();
+    assert_eq!(name, "0");
+    assert!(has(&h.chats(p), "You can't enter strongroom yet."));
+    // the public arena is where they came from now: the strongroom sends
+    // them back there
+    let again = h.go_refused(p, "strongroom");
+    assert_eq!(again, first);
 }

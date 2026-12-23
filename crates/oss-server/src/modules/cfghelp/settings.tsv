@@ -358,6 +358,7 @@ Npc	MaxPerArena	Arena	Integer	1-64	npc	24	The most NPCs alive in the arena at on
 Npc	MaxPerZone	Global	Integer	1-256	npc	64	The most NPCs alive in the zone at once.
 Npc	Packs	Arena	String		npc		NPC pack directories, relative to the zone's directory and separated by spaces; each holds server/ files. Without it the arena has no NPCs.
 Npc	PositionHz	Arena	Integer	10-20	npc	10	The most positions sent for an NPC in a second (an NPC's own position_hz may be lower).
+Npc	QuestQueue	Arena	Integer	0-64	npc	8	Quest starts the arena keeps waiting, first in first out, while a quest already runs its two attempts at once; each begins when one ends. A start past a full queue is refused; 0 queues none.
 Npc	ReservedShips	Arena	String		npc		Ship names or numbers 1-8, separated by commas, that players may not change into in this arena; NPCs still fly them.
 Npc	SpawnN	Arena	String		npc		NPCs placed when the arena's NPC world is built: Spawn1, Spawn2 and so on, each <npc id> <x> <y> [key=value ...] in pixels.
 Npc	TrackPx	Arena	Integer	256-4096	npc	1500	How far from an NPC, in pixels, players are tracked for it.
@@ -435,6 +436,7 @@ Repel	RepelSpeed	Arena	Integer				Speed at which players are repelled
 Repel	RepelTime	Arena	Integer				Time players are affected by the repel (in ticks)
 Rocket	RocketSpeed	Arena	Integer				Speed value given while a rocket is active
 Rocket	RocketThrust	Arena	Integer				Thrust value given while a rocket is active
+Rpg	EntryFlag	Arena	String		rpg		A flag of the arena's NPC pack progress a player must hold to enter; others are sent back to the arena they came from. Unset, anyone may enter.
 Rpg	MaxLevel	Global	Integer	1-99	rpg	50	The top level of NPC pack progress.
 Rpg	XpFirst	Global	Integer	1-1000000	rpg	100	Experience from level 1 to level 2 of NPC pack progress.
 Rpg	XpGrowth	Global	Integer	100-1000	rpg	120	Experience each later level takes, in percent of the level before.

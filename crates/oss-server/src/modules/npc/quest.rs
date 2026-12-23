@@ -26,6 +26,23 @@
 //!   changing arenas in a tick is given what their old arena stored. A pid
 //!   is a member's while the zone's player of it has their name: nothing
 //!   of theirs goes to another player given it back in the same tick.
+//! - **Participation.** A quest's or event's `who` says who takes part, as
+//!   the engine decides it: `solo` (a quest's default) the player who
+//!   started it; `party` them and, up to `party_max`, players on their team
+//!   within `join_range` pixels of them; `nearby` (an event's default, and
+//!   only an event's) the players in or within `join_range` of its area (all
+//!   players when it has none), and any who come near while it runs;
+//!   `arena` everyone in the arena. Only participants are told of its
+//!   progress and earn its rewards. Fake players and bots are never
+//!   participants. A player's team is the one they had on entering the
+//!   arena: the engine takes no later change.
+//! - **Instance limit and queue.** The engine runs at most two attempts of
+//!   a quest at once. A start past that waits in the arena's queue, first in
+//!   first out, up to `[Npc] QuestQueue` starts (default [`QUEST_QUEUE`]),
+//!   and begins in the first step with room, as if started then. A start
+//!   that finds the queue full (any, with 0) is refused, as "too many are
+//!   running". A queued start
+//!   says nothing until it begins; one by a player who leaves is dropped.
 //! - **What lasts.** Each player's repeat state (cooldowns, daily repeats,
 //!   daily experience) and quest states are kept by name, not pid, in the
 //!   zone's database ([`store`], table `npc_quest_state`), written when an
@@ -56,10 +73,10 @@
 //!   which the engine finds from positions, a schedule, a world flag, a
 //!   signal one of the pack's quests raises, or any start the host doesn't
 //!   feed). So a quest always has the centres in the step it starts, as
-//!   the engine reads `near` then. The host sets no start queue, so no
-//!   start waits in one. Only an arena whose quests all start on what the
-//!   host feeds (dialogue, `start_quest`, a death, ...) skips the moves of
-//!   a patrolling NPC while nothing runs: `near` can't start a quest.
+//!   the engine reads `near` then. Only an arena whose quests all start on
+//!   what the host feeds (dialogue, `start_quest`, a death, ...) skips the
+//!   moves of a patrolling NPC while nothing runs: `near` can't start a
+//!   quest.
 //! - **Triggers.** From the zone: `enter_arena`, `leave_arena` (the player's
 //!   removal), `death`, `ship_change` and `respawn` (a player killed is back
 //!   when the NPCs see them again). From the world: `npc_hp` (health as a
@@ -1473,6 +1490,7 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
         }
     };
     engine.set_clock(now);
+    engine.set_queue_limit(queue_limit(zone, arena));
     for w in &engine.warnings {
         tracing::debug!(target: "npc", arena = arena_name, "quest pack: {}", w.message);
     }
@@ -1662,8 +1680,9 @@ fn ledger(zone: &Zone, p: PlayerId, pack: &str) -> J {
     let xp = prog.and_then(|g| g.xp(zone, p)).unwrap_or(0);
     let (flags, standing) = dialogue::ledger(zone, p, pack);
     let mut out = json!({ "level": level, "xp": xp, "flags": flags, "standing": standing });
-    // what the zone's grants hold of the pack rewards, by the ids a quest
-    // names them with: the pack's own local id, another pack's with it
+    // what the zone's grants hold, by the ids a quest names them with: a
+    // pack reward by its local id (another pack's with it), a banner pack's
+    // banner by its reference
     for (field, kind) in GRANTS {
         let held: Vec<String> = grants::held(zone, p, kind)
             .into_iter()
@@ -3266,6 +3285,22 @@ pub const MAX_QUEST_BALLS: usize = 8;
 
 /// The most quest flags an arena holds at once.
 pub const MAX_QUEST_FLAGS: usize = 8;
+
+/// The starts an arena queues past the instance limit by default
+/// (`[Npc] QuestQueue`).
+pub const QUEST_QUEUE: usize = 8;
+
+/// `arena`'s `[Npc] QuestQueue`: 0 to 64, default [`QUEST_QUEUE`].
+fn queue_limit(zone: &Zone, arena: ArenaId) -> usize {
+    let Some(a) = zone.arenas.get(arena) else {
+        return QUEST_QUEUE;
+    };
+    let v = a.cfg.get_int("Npc", "QuestQueue", QUEST_QUEUE as i32);
+    if !(0..=64).contains(&v) {
+        tracing::warn!(target: "npc", arena = a.name, "Npc:QuestQueue = {v} is outside 0-64; {} used", v.clamp(0, 64));
+    }
+    usize::try_from(v.clamp(0, 64)).unwrap_or(QUEST_QUEUE)
+}
 
 /// A quest ball or flag: the attempt that made it, its index in the engine,
 /// and where it was put (pixels for a ball, tiles for a flag).
