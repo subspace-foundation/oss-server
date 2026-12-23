@@ -396,6 +396,8 @@ fn scripts_that_cant_be_read_are_never_written_over_nor_transferred_enabled() {
     assert_eq!(list["scripts"][0]["script"], "game");
 }
 
+// a read-only folder is a Unix permission
+#[cfg(unix)]
 #[test]
 fn a_transfer_whose_scripts_cant_be_saved_disabled_is_refused() {
     use std::os::unix::fs::PermissionsExt;
