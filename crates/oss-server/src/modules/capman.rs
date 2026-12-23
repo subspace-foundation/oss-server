@@ -1,9 +1,13 @@
 //! `capman`: groups and capabilities (ASSS `capman.c`).
 //!
-//! A player's group comes from `conf/staff.conf` (section = arena base name,
-//! then `(global)`), but only for authenticated players; everyone else is in
-//! `default`. A group has a capability if `conf/groupdef.conf` lists it in the
-//! group's section.
+//! A player's group comes from `conf/staff.conf`, but only for authenticated
+//! players; everyone else is in `default`. In an arena there are two
+//! candidates: the arena's group (the staff list's section for the arena's
+//! base name, else `arenaowner` or `arenacomod` from an owned arena's record)
+//! and the zone-wide group (`(global)`). The higher one wins: the zone-wide
+//! group when it has `higher_than_<arena group>`, else the arena's, so a zone
+//! sysop who owns an arena stays sysop there. A group has a capability if
+//! `conf/groupdef.conf` lists it in the group's section.
 
 use crate::arena::ArenaId;
 use crate::module::{Module, ModuleError};
@@ -43,8 +47,7 @@ pub trait Capabilities: Send + Sync {
     /// Does the global group of `name` have `cap`?
     fn has_capability_by_name(&self, zone: &mut Zone, name: &str, cap: &str) -> bool;
     /// Would `name` have `cap` in arenas with base name `arena_base` (the
-    /// group the staff list gives that name there, or else their global
-    /// group)? Needs no player to be connected. The default ignores the arena.
+    /// higher of their group there and their zone-wide group)? Needs no player to be connected. The default ignores the arena.
     fn has_capability_by_name_in_arena(
         &self,
         zone: &mut Zone,
@@ -133,46 +136,66 @@ fn compute_group(zone: &mut Zone, player: PlayerId, arena: Option<ArenaId>) -> G
     let base = arena
         .and_then(|a| zone.arenas.get(a))
         .map(|a| a.basename.clone());
-    let (_, staff) = files(zone);
-    if let Some(g) = base.as_deref().and_then(|b| staff.as_ref()?.get(b, &name)) {
-        return GroupData {
-            group: g.to_owned(),
-            source: Source::Arena,
-        };
-    }
-    // the owner of an owned arena, unless the staff list says otherwise there
-    if let Some(b) = base.as_deref()
-        && super::arenaown::owns_active(zone, &name, b)
-    {
-        return GroupData {
-            group: super::zonelink::arenas::OWNER_GROUP.to_owned(),
-            source: Source::Owner,
-        };
-    }
-    // and its co-moderators (zone-link 0.10.0), on the same terms
-    if let Some(b) = base.as_deref()
-        && super::arenaown::helps_active(zone, &name, b)
-    {
-        return GroupData {
-            group: super::zonelink::arenas::COMOD_GROUP.to_owned(),
-            source: Source::Owner,
-        };
-    }
-    let Some(staff) = staff else {
-        return GroupData {
-            group: DEFAULT_GROUP.to_owned(),
-            source: Source::Default,
-        };
-    };
-    if let Some(g) = staff.get(GLOBAL_SECTION, &name) {
-        return GroupData {
-            group: g.to_owned(),
-            source: Source::Global,
-        };
-    }
-    GroupData {
+    let in_arena = base
+        .as_deref()
+        .and_then(|b| arena_group(zone, &name, b))
+        .map(|(group, source)| GroupData { group, source });
+    let global = global_group(zone, &name).map(|group| GroupData {
+        group,
+        source: Source::Global,
+    });
+    higher_of(zone, global, in_arena).unwrap_or_else(|| GroupData {
         group: DEFAULT_GROUP.to_owned(),
         source: Source::Default,
+    })
+}
+
+/// `name`'s group in arenas with base name `base`: the staff list's section
+/// for them, else the owner group of an owned arena's active record, else its
+/// co-moderator group (zone-link 0.10.0).
+fn arena_group(zone: &mut Zone, name: &str, base: &str) -> Option<(String, Source)> {
+    let staff = files(zone).1;
+    if let Some(g) = staff.as_ref().and_then(|s| s.get(base, name)) {
+        return Some((g.to_owned(), Source::Arena));
+    }
+    if super::arenaown::owns_active(zone, name, base) {
+        return Some((
+            super::zonelink::arenas::OWNER_GROUP.to_owned(),
+            Source::Owner,
+        ));
+    }
+    if super::arenaown::helps_active(zone, name, base) {
+        return Some((
+            super::zonelink::arenas::COMOD_GROUP.to_owned(),
+            Source::Owner,
+        ));
+    }
+    None
+}
+
+/// `name`'s zone-wide group from the staff list's `(global)` section.
+fn global_group(zone: &mut Zone, name: &str) -> Option<String> {
+    files(zone)
+        .1
+        .and_then(|s| s.get(GLOBAL_SECTION, name).map(str::to_owned))
+}
+
+/// The higher of a zone-wide group and an arena group: the zone-wide one
+/// when its group has `higher_than_<arena group>`, else the arena's.
+fn higher_of(
+    zone: &mut Zone,
+    global: Option<GroupData>,
+    in_arena: Option<GroupData>,
+) -> Option<GroupData> {
+    match (global, in_arena) {
+        (Some(g), Some(a)) => {
+            if group_has(zone, &g.group, &format!("higher_than_{}", a.group)) {
+                Some(g)
+            } else {
+                Some(a)
+            }
+        }
+        (g, a) => g.or(a),
     }
 }
 
@@ -262,21 +285,14 @@ impl Capabilities for CapMan {
         arena_base: &str,
         cap: &str,
     ) -> bool {
-        let staff = files(zone).1;
-        let in_arena = staff.as_ref().and_then(|s| s.get(arena_base, name));
-        let group = match in_arena {
-            Some(g) => g.to_owned(),
-            None if super::arenaown::owns_active(zone, name, arena_base) => {
-                super::zonelink::arenas::OWNER_GROUP.to_owned()
-            }
-            None if super::arenaown::helps_active(zone, name, arena_base) => {
-                super::zonelink::arenas::COMOD_GROUP.to_owned()
-            }
-            None => staff
-                .as_ref()
-                .and_then(|s| s.get(GLOBAL_SECTION, name))
-                .map_or_else(|| DEFAULT_GROUP.to_owned(), str::to_owned),
-        };
+        let in_arena =
+            arena_group(zone, name, arena_base).map(|(group, source)| GroupData { group, source });
+        let global = global_group(zone, name).map(|group| GroupData {
+            group,
+            source: Source::Global,
+        });
+        let group =
+            higher_of(zone, global, in_arena).map_or_else(|| DEFAULT_GROUP.to_owned(), |g| g.group);
         group_has(zone, &group, cap)
     }
 

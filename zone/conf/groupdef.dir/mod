@@ -13,8 +13,11 @@ bypasslock
 ; mod and anything higher shows up in ?listmod for regular players
 isstaff
 
-; what groups can this group control
+; what groups can this group control; zone staff outrank an arena's owner and
+; co-moderators, and keep their own group in an arena they own (capman)
 higher_than_default
+higher_than_arenaowner
+higher_than_arenacomod
 
 ; prefix chars
 prefix_+

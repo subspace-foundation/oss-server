@@ -194,7 +194,12 @@ example zone's `staff.conf` has none.
 
 The owner's group applies only while the record is active, and only in that
 arena. A line for the owner in that arena's section of `conf/staff.conf`
-comes first. The same goes for co-moderators and `arenacomod`.
+comes first. The same goes for co-moderators and `arenacomod`. Zone staff
+keep their rank in an arena they own or co-moderate: when a player's
+zone-wide group (`(global)`) has `higher_than_<their arena group>`, the
+zone-wide group wins there (oss-server#483). The default `groupdef.conf`
+gives `higher_than_arenaowner` and `higher_than_arenacomod` to mods, and so
+to smods and sysops, so a sysop who owns an arena is still a sysop in it.
 
 ### Names with a space at either end
 
