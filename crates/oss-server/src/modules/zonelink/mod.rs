@@ -43,6 +43,7 @@ pub mod fetch;
 pub mod live;
 pub mod ops;
 pub mod proto;
+pub mod rights;
 pub mod serve;
 pub mod store;
 pub mod writes;

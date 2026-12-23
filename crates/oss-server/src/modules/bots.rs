@@ -1767,6 +1767,9 @@ impl ArenaWorld for LinkBots<'_> {
     fn has_global_cap(&mut self, player: &str, cap: &str) -> bool {
         self.w.has_global_cap(player, cap)
     }
+    fn has_arena_cap(&mut self, player: &str, arena: &str, cap: &str) -> bool {
+        self.w.has_arena_cap(player, arena, cap)
+    }
     fn arenas(&mut self) -> Vec<String> {
         self.w.arenas()
     }

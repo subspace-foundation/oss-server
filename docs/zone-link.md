@@ -8,7 +8,8 @@ implements the `zone-link` 0.5.0 spec of
 with bots' skill from 0.11.0 and senses from 0.12.0,
 `zone_info`'s `play_url` from 0.7.0, owner pack ids from 0.8.0,
 arena co-moderators from 0.10.0, arena controls from 0.16.0,
-`adopt_arena` from 0.20.1 and arena limits from 0.21.0.
+`adopt_arena` from 0.20.1, arena limits from 0.21.0, and staff levels and
+`my_rights` from 0.28.0 (see [Who may use the link](#who-may-use-the-link)).
 
 - **The zone dials out.** It opens a WebSocket (`wss://`) to the site and keeps
   it open. The zone opens no port and works behind NAT.
@@ -42,7 +43,12 @@ arena co-moderators from 0.10.0, arena controls from 0.16.0,
    - `zonelink_arena` to a group you give per arena in `conf/staff.conf`
      (`[duel]` / `SomeOwner = duelstaff`), for players who may read that
      arena over the link. The owner of an owned arena gets the group
-     `arenaowner` there without a staff line (see [arenaown](arenaown.md)).
+     `arenaowner` there without a staff line (see [arenaown](arenaown.md));
+   - the eight arena capabilities (`arena_settings`, `arena_bots`,
+     `arena_controls` to `mod`; also `arena_upload`, `arena_features`,
+     `arena_privacy`, `arena_comods`, `arena_scripts` to `smod`), which let
+     staff use the owner ops at their level (see
+     [Who may use the link](#who-may-use-the-link)).
 4. Link the zone, one of two ways:
    - **in game:** on the site choose to add a zone and copy the code, then, logged
      in as a sysop, type `?link 7KQ2-M9XD`. That links the zone and you;
@@ -54,6 +60,56 @@ arena co-moderators from 0.10.0, arena controls from 0.16.0,
    if the link is ever revoked the zone would try the dead code again.
 
 `?link` alone says how the link stands.
+
+## Who may use the link
+
+Since zone-link 0.28.0 every link op that changes or reads one arena needs a
+named capability in that arena's scope, and the zone checks it at each
+request. A capability holds in an arena when **any** of the player's groups
+that count there has it: their zone-wide group (`staff.conf` `[(global)]`,
+or `default`), the staff list's group for that arena (`[<arena>]`), and in
+an owned arena `arenaowner` for its owner or `arenacomod` for a co-mod while
+its record is active. On top of their groups, the record grants its owner
+the `smod` arena capabilities (for an inactive record only far enough to
+get the op's own state answer) and an active record's co-mods the `mod`
+ones.
+
+| Capability | Level | Ops |
+|---|---|---|
+| `arena_settings` | mod | `set_arena_settings`, `arena_content`, `set_arena_feature_settings`; and the read ops in that arena |
+| `arena_bots` | mod | `list_bots`, `set_bots` |
+| `arena_controls` | mod | `arena_controls`, `restart_arena`, `cancel_restart`, `set_arena_messages` |
+| `arena_upload` | smod | `set_arena_map`, `add_arena_file`, `remove_arena_file`, `set_arena_pack` |
+| `arena_features` | smod | `install_arena_feature`, `remove_arena_feature` |
+| `arena_privacy` | smod | `set_arena_privacy` |
+| `arena_comods` | smod | `add_arena_comod`, `remove_arena_comod` |
+| `arena_scripts` | smod | the owner script ops, which this server doesn't offer yet |
+
+`zonelink_zone`, `zonelink_link`, `zonelink_features` and `zonelink_arenas`
+count **only in the zone-wide group**: a staff list line for one arena never
+gives them. Zone-wide `zonelink_arenas` still allows every owner op in every
+arena, and `zonelink_features` the owner feature ops. The operator's
+switches (`OwnerWrites`, `OwnerControls`, `[Features] OwnerMay` and
+`OwnerList`) still apply as before, to staff too; `set_bots` skips
+`OwnerWrites` for a player whose zone-wide group has `arena_bots` or
+`zonelink_arenas`.
+
+So with the shipped groups a zone mod may change any arena's settings, bots
+and controls over the link, and a player the staff list makes `smod` for
+`duel` may do everything an owner does in `duel`, and nothing elsewhere.
+
+`my_rights` (scope `read`) tells the site what the binding's player may do:
+their zone-wide group with its level and capabilities, and each arena where
+they have a staff list group or own a record that is not declined, with
+the group they are reported in there, its level, where it comes from
+(`zone`, `staff`, `owner` or `comod`), the record's state, and the
+capabilities that hold there. A group's level is `default`, `mod`, `smod`
+or `sysop`: the built-in groups as named (`god` ranks as `sysop`),
+`arenaowner` as `smod` and `arenacomod` as `mod`. A group of the zone's own
+ranks one level above the highest built-in group it has a
+`higher_than_<group>` line for (`higher_than_default` makes it a `mod`,
+`higher_than_mod` an `smod`, `higher_than_smod` a `sysop`), and `default`
+with none.
 
 ## Feature bundles
 
@@ -372,11 +428,14 @@ match sizes and placement, and the same bots, which players in the arena
 holding the pack see at once. A zone without the module leaves them out of
 `hello` and answers `unknown_op`.
 
-- **Who may.** The owner of an active arena and its co-moderators, in that arena only (`set_bots`
-  also needs `bots` in `[Arenas] OwnerWrites`), and staff whose global group
-  has `zonelink_arenas`, in any arena that exists, owned or not. Arena groups
-  never count, and neither does `managebots`: a right in the game is not a
-  right over the link.
+- **Who may.** Since zone-link 0.28.0 a player with `arena_bots` in that
+  arena's scope: the owner of an active arena and its co-moderators, staff
+  whose group there has it (a zone mod, or one the staff list makes a mod
+  for that arena), and staff whose zone-wide group has `zonelink_arenas`,
+  in any arena that exists, owned or not. `set_bots` also needs `bots` in
+  `[Arenas] OwnerWrites`, unless the zone-wide group has `arena_bots` or
+  `zonelink_arenas`. `managebots` doesn't count: a right in the game is not
+  a right over the link.
 - **The per-minute limit.** Each `set_bots` that gets past the arena being
   live counts towards the arena's `[Arenas] WritesPerMinute`, shared with
   the owner writes and owner feature ops, from staff too. `list_bots` doesn't

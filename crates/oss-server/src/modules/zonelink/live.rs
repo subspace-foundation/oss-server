@@ -136,7 +136,38 @@ impl LiveZone<'_> {
     }
 }
 
+/// The live zone's groups by name, for `my_rights`.
+struct LiveRights<'a> {
+    zone: &'a mut Zone,
+}
+
+impl super::rights::Rights for LiveRights<'_> {
+    fn zone_group(&mut self, player: &str) -> String {
+        crate::modules::capman::zone_group_of(self.zone, player)
+    }
+    fn staff_group(&mut self, player: &str, arena: &str) -> Option<String> {
+        let base = crate::arena::basename(arena);
+        crate::modules::capman::staff_group_of(self.zone, player, &base)
+    }
+    fn staff_arenas(&mut self, player: &str) -> Vec<String> {
+        crate::modules::capman::staff_arenas_of(self.zone, player)
+    }
+    fn group_has(&mut self, group: &str, cap: &str) -> bool {
+        crate::modules::capman::group_has_cap(self.zone, group, cap)
+    }
+    fn level(&mut self, group: &str) -> super::rights::Level {
+        crate::modules::capman::level_of(self.zone, group)
+    }
+}
+
 impl ZoneView for LiveZone<'_> {
+    fn rights(&mut self, player: &str) -> serde_json::Value {
+        let book = crate::modules::arenaown::book(self.zone)
+            .cloned()
+            .unwrap_or_default();
+        super::rights::rights(&mut LiveRights { zone: self.zone }, &book, player)
+    }
+
     fn serves_bots(&mut self) -> bool {
         crate::modules::bots::serves_link(self.zone)
     }
@@ -215,13 +246,20 @@ impl ZoneView for LiveZone<'_> {
             // without a capability manager nothing is granted over the link
             return false;
         };
+        // zone-link 0.28.0: the zonelink_* capabilities but
+        // zonelink_arena count only in the zone-wide group
         match arena {
             None => cm.has_capability_by_name(self.zone, player, cap),
+            Some(_) if super::rights::ZONE_ONLY.contains(&cap) => {
+                cm.has_capability_by_name(self.zone, player, cap)
+            }
             Some(a) => {
+                // the record's group only in its own arena, not in
+                // numbered copies of it
                 let base = self
                     .files(a)
                     .map_or_else(|| crate::arena::basename(a), |f| f.basename);
-                cm.has_capability_by_name_in_arena(self.zone, player, &base, cap)
+                crate::modules::capman::has_link_capability(self.zone, player, &base, a, cap)
             }
         }
     }

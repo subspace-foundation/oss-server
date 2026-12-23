@@ -199,15 +199,16 @@ arena. The same goes for co-moderators and `arenacomod`.
 
 Since oss-server#483 (zone-link 0.28.0, "Staff levels"), up to three groups
 count for a player in an arena: their zone-wide group (`staff.conf`'s
-`(global)`), the staff list's group for that arena (its `[<arena>]`
+`(global)`, or `default` without a line there), the staff list's group for that arena (its `[<arena>]`
 section, which `?setgroup` writes), and `arenaowner` or `arenacomod` from
 the arena's record. No group takes away what another gives: a player has a
 capability there when any of those groups has it. A zone sysop who owns an
 arena keeps every sysop capability in it and has the owner's too; an owner
 whom the staff list makes a `mod` there keeps the record's rights.
 
-The player is reported in one of them (`?listmod`, `?setgroup`'s checks,
-what other modules see): the zone-wide group when it ranks at least as high
+The player is reported in one of them (`?listmod`, `my_rights` over the zone
+link, what other modules see), though checks look at every group: the
+zone-wide group when it ranks at least as high
 as each of the others, else the staff list's when it ranks at least as high
 as the record's, else the record's. A group ranks at least as high as
 another when it is the same group or has `higher_than_<other>`. The
@@ -231,6 +232,10 @@ Two things change for existing zones (also in the
   `higher_than_arenacomod` to its mod group). Without them its zone staff
   who own an arena are reported as `arenaowner` there, though they keep
   their own capabilities.
+- Over the zone link (oss-server#487) the owner ops need an arena
+  capability in the arena's scope, which the shipped `mod` and `smod` groups
+  have, so staff may use them at their level; see
+  [Who may use the link](zone-link.md#who-may-use-the-link).
 - A staff list line for one arena only adds, in every zone, owned arenas or
   not: it can no longer take a capability away. Demoting zone staff in one
   arena with a lower line there (say `[duel] name = default` for a zone mod)
@@ -285,9 +290,13 @@ co-moderator doesn't count towards `PerPlayer`.
 Since zone-link 0.16.0 an arena's owner can run the arena from the site:
 who may enter it, a restart, and its greeting and timed messages. The
 operator allows each kind with `OwnerControls`. The owner may use every
-kind allowed; co-moderators of an active arena all but the privacy; staff
-with global `zonelink_arenas` every kind allowed, on any arena with a
-record. Each change is a `changed` event in the arena log, and counts
+kind allowed; co-moderators of an active arena all but the privacy; since
+zone-link 0.28.0 also anyone with `arena_controls` in that arena (every
+kind but the privacy, which needs `arena_privacy`), as the shipped `mod`
+and `smod` groups have, zone-wide or from the staff list's line for that
+arena; and staff with global `zonelink_arenas` every kind allowed, on any
+arena with a record. See
+[Who may use the link](zone-link.md#who-may-use-the-link). Each change is a `changed` event in the arena log, and counts
 towards the arena's `WritesPerMinute` with the owner writes.
 
 - **Privacy** (`set_arena_privacy`). `open` is the default. A `hidden` arena
@@ -411,8 +420,12 @@ owner the difference before they save.
 
 ### In game: `?ownerset`
 
-An arena's owner, an active co-moderator or staff (`zonelink_arenas`) can
-also list and change the owner settings in game, in the arena they are in:
+Anyone who may change the arena's owner settings from the site, and has
+`cmd_ownerset`, can also list and change them in game, in the arena they
+are in: its owner, an active co-moderator, since zone-link 0.28.0 anyone
+with `arena_settings` in that arena (the shipped `mod` and `smod` groups,
+zone-wide or from the staff list's line for it), and staff with
+`zonelink_arenas`:
 
 - `?ownerset` lists each setting on `OwnerSettings` with its value, marking
   the ones the owner set;

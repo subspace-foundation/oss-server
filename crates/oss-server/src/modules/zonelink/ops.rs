@@ -8,13 +8,15 @@ use sha2::{Digest, Sha256};
 
 use super::proto::{ErrorObj, Frame, hex};
 
-/// The operations of zone-link 0.1.0, all in scope `read`.
+/// The operations of zone-link 0.1.0 and since 0.28.0 `my_rights`, all in
+/// scope `read`.
 pub const OPS: &[&str] = &[
     "zone_info",
     "list_arenas",
     "get_settings",
     "get_map",
     "list_files",
+    "my_rights",
 ];
 /// Every op this version offers: the read ops, the feature ops, the arena
 /// ops, the owner writes, then the owner feature ops.
@@ -93,9 +95,20 @@ pub trait ZoneView {
     fn arenas(&mut self) -> Vec<ArenaSummary>;
     /// Whether `arena` (lower case, valid) exists.
     fn arena_exists(&mut self, arena: &str) -> bool;
-    /// Whether `player` has `cap` in their group for `arena`, or globally
-    /// when `arena` is `None`.
+    /// Whether `player`'s zone-wide group has `cap` when `arena` is
+    /// `None`; else, since zone-link 0.28.0, whether any of their groups
+    /// that count in `arena` has it (the zone-wide group, the staff list's
+    /// group for the arena, an `active` record's group there), the
+    /// zone-wide-only capabilities from the zone-wide group alone.
     fn has_cap(&mut self, player: &str, arena: Option<&str>, cap: &str) -> bool;
+    /// Since 0.28.0, what `my_rights` answers for `player` (lower case).
+    fn rights(&mut self, player: &str) -> Value {
+        let _ = player;
+        json!({
+            "zone": { "group": "default", "level": "default", "capabilities": [] },
+            "arenas": [],
+        })
+    }
     /// The arena's settings as `(section, key, value)`.
     fn settings(&mut self, arena: &str) -> Vec<(String, String, String)>;
     /// The arena's map file, read only when it is at most `max` bytes.
@@ -152,9 +165,14 @@ pub trait ZoneView {
     }
 }
 
-/// Whether `player` passes the arena check for `arena`.
+/// Whether `player` passes the arena check for `arena` by their groups:
+/// `zonelink_zone` zone-wide, or in the arena's scope `zonelink_arena` or
+/// since 0.28.0 `arena_settings`. The record grants (an active record's
+/// owner and co-mods) are the caller's.
 pub fn may_edit(view: &mut dyn ZoneView, player: &str, arena: &str) -> bool {
-    view.has_cap(player, None, CAP_ZONE) || view.has_cap(player, Some(arena), CAP_ARENA)
+    view.has_cap(player, None, CAP_ZONE)
+        || view.has_cap(player, Some(arena), CAP_ARENA)
+        || view.has_cap(player, Some(arena), "arena_settings")
 }
 
 /// An arena name argument, lower-cased (see [`arena_name`]).
@@ -232,6 +250,7 @@ pub fn answer(
         return fail("busy", "Too many requests at once; try again.");
     }
     let ok = match op {
+        "my_rights" => view.rights(&player.to_ascii_lowercase()),
         "zone_info" => {
             let mut ops = all_ops();
             if view.serves_bots() {
