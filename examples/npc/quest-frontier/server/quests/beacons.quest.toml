@@ -1,0 +1,54 @@
+# 2 of 6 - Light the Beacons. Builds on 1: two places, in order. The gate
+# wall at Beacon Three splits the field, and the quest bricks its gap shut;
+# lighting Beacon Two lifts the bricks, so Beacon Three can only be reached
+# second. The bricks block the gate for everyone in the arena, so they last
+# at most 20 seconds (a timer lifts them) even if the player never lights
+# Beacon Two; Beacon Three still counts only after it. The bricks go when
+# the attempt ends, however it ends.
+format = 1
+id = "beacons"
+name = "Light the Beacons"
+requires = "quest:report = done"
+start = { on = "signal", name = "beacons" }
+
+[[stage]]
+id = "two"
+text = "Fly between the posts of Beacon Two (K11) to light it. The gate at Beacon Three is bricked shut for a while."
+on_enter = [
+  { do = "bricks", id = "gate" },
+  { do = "timer", name = "gate", s = 20 },
+]
+rules = [
+  { on = "timer", name = "gate", do = [
+    { do = "clear_bricks", id = "gate" },
+  ] },
+]
+goals = [
+  { id = "two", on = "enter", region = "beacon_2", text = "Beacon Two lit" },
+]
+next = "three"
+
+[[stage]]
+id = "three"
+text = "The gate is open. Fly through it and light Beacon Three (K11)."
+on_enter = [
+  { do = "clear_bricks", id = "gate" },
+  { do = "message", text = "Foreman: The gate's open! On to Beacon Three." },
+]
+goals = [
+  { id = "three", on = "enter", region = "beacon_3", text = "Beacon Three lit" },
+]
+next = "report"
+
+[[stage]]
+id = "report"
+text = "Fly back to the Foreman in the Colony yard (I11) and hail them: ?talk."
+goals = [
+  { id = "told", on = "talk", npc = "foreman", node = "s", text = "Foreman told" },
+]
+
+[rewards]
+on_complete = [
+  { do = "banner", text = "Hail the Foreman again for your next job" },
+  { do = "message", text = "Foreman: The beacons burn. Now the raiders will see us coming. Hail me again." },
+]

@@ -1,0 +1,27 @@
+# The places of Harrow Cove the map's regions don't give, in pixels. The
+# regions (dock, storehouse, galley, lamp_room, gull_rock, channel_shoal and
+# the_bar) come from the map; these are points and paths inside them, each on
+# an open tile.
+
+[point]
+# where the three wreckers of "Wreckers at Gull Rock" put in, inside the ring
+gull_a = [8040, 7240]
+gull_b = [8232, 7240]
+gull_c = [8136, 7432]
+# west of the lamp house, where the raiders of "Hold the Lamp" come from
+west_landing = [9160, 8168]
+# where the captain waits by his boat, in the middle of gull rock
+captain_start = [8136, 7336]
+
+[path]
+# the lamp house's east door, which the Keeper bricks up in "Hold the Lamp"
+east_door = [[9864, 8112], [9864, 8223]]
+# the captain's run from gull rock to the bar, through the gaps in the rings
+captains_run = [
+  [8136, 7336],
+  [8200, 7240],
+  [8424, 7240],
+  [8648, 7048],
+  [9128, 7048],
+  [9128, 6776],
+]

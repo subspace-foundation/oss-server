@@ -1,0 +1,91 @@
+# The Foreman of the Colony, in the yard where players spawn. The only way
+# into the line: each quest is started from the Foreman's dialogue, and each
+# ends by coming back to report. A quest's option stays locked until the
+# quest before it is done, so the order can't be lost.
+#
+# Classic players talk to the Foreman over private messages or with ?talk;
+# the bark tells them so when they come near.
+format = 1
+id = "foreman"
+name = "Foreman"
+title = "Colony foreman"
+attitude = "friendly"
+marker = "offer"
+
+[stats]
+hp = 1000
+ship = 2
+invulnerable = true
+
+[behaviour]
+initial = "watch"
+states = [ { id = "watch", kind = "idle", face = "target" } ]
+
+[dialogue]
+talk_range = 300
+barks = [
+  { when = "player_near 400", every_s = 30, lines = [
+    "Runner! Over here in the yard. Type ?talk, or send me a private message, and answer with a number.",
+  ] },
+]
+start = "s"
+
+[[dialogue.node]]
+id = "s"
+text = "Raiders have cut the road to the Frontier mine, and the Colony is running dry. I need a runner to open it again, one job at a time."
+options = [
+  { text = "Report for duty", go = "q1" },
+  { text = "Light the beacons", if = "quest:report = done", else_text = "(locked)", go = "q2" },
+  { text = "Clear the road", if = "quest:beacons = done", else_text = "(locked)", go = "q3" },
+  { text = "Hold the depot", if = "quest:clear = done", else_text = "(locked)", go = "q4" },
+  { text = "The supply run", if = "quest:hold = done", else_text = "(locked)", go = "q5" },
+  { text = "Open the Frontier", if = "quest:supply = done", else_text = "(locked)", go = "q6" },
+]
+
+[[dialogue.node]]
+id = "q1"
+text = "First, learn the road. Fly out of the yard's east door to Beacon One (J11), the two posts across the road, then come back and tell me."
+options = [
+  { text = "On my way.", if = "quest:report != done", else_text = "(done)", do = "start_quest", arg = "report" },
+  { text = "Back", go = "s" },
+]
+
+[[dialogue.node]]
+id = "q2"
+text = "The beacons guide the haulers. Fly between the posts of Beacon Two (K11) to light it. The raiders bricked the gate at Beacon Three (K11); Beacon Two's light opens it. Then light Beacon Three behind the gate."
+options = [
+  { text = "I'll light them.", if = "quest:beacons != done", else_text = "(done)", do = "start_quest", arg = "beacons" },
+  { text = "Back", go = "s" },
+]
+
+[[dialogue.node]]
+id = "q3"
+text = "Two raiders sit on the road between Beacon Two and the gate (K11). They shoot back, so keep moving. Sink them both."
+options = [
+  { text = "I'll clear it.", if = "quest:clear != done", else_text = "(done)", do = "start_quest", arg = "clear" },
+  { text = "Back", go = "s" },
+]
+
+[[dialogue.node]]
+id = "q4"
+text = "The depot (K9) is the walled compound north of Beacon Two; its door faces the road. Get inside and hold it for 15 seconds while raiders come at you. Three hits and they take it."
+options = [
+  { text = "I'll hold it.", if = "quest:hold != done", else_text = "(done)", do = "start_quest", arg = "hold" },
+  { text = "Back", go = "s" },
+]
+
+[[dialogue.node]]
+id = "q5"
+text = "A hauler leaves the yard for the Frontier (L11). When it passes Beacon One, raiders will wait for it at Beacon Three (K11). Sink them before the hauler gets there, then see it into the mine."
+options = [
+  { text = "I'll ride with it.", if = "quest:supply != done", else_text = "(done)", do = "start_quest", arg = "supply" },
+  { text = "Back", go = "s" },
+]
+
+[[dialogue.node]]
+id = "q6"
+text = "The raider chief holds the Frontier mine (L11) himself. Break him, fly into the mine, and the road is ours."
+options = [
+  { text = "I'll break him.", if = "quest:open != done", else_text = "(done)", do = "start_quest", arg = "open" },
+  { text = "Back", go = "s" },
+]

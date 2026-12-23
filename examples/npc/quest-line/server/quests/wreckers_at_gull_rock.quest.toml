@@ -1,0 +1,46 @@
+# 4 of 6 - Wreckers at Gull Rock. Teaches combat: the quest spawns three
+# wreckers of its own, who shoot back, and asks for each of them sunk
+# (`npc_death` on its ref, so a kill by another player counts too).
+# Going down there fails the quest and takes the wreckers away, so the next
+# try starts clean.
+format = 1
+id = "wreckers_at_gull_rock"
+name = "Wreckers at Gull Rock"
+requires = "quest:the_cove_colour = done"
+start = { on = "signal", name = "wreckers_at_gull_rock" }
+
+[[stage]]
+id = "fight"
+text = "Sink the three wreckers at Gull Rock, the ring of rocks (J9). They shoot back."
+on_enter = [
+  { do = "spawn", npc = "wrecker", at = "gull_a", ref = "w1" },
+  { do = "spawn", npc = "wrecker", at = "gull_b", ref = "w2" },
+  { do = "spawn", npc = "wrecker", at = "gull_c", ref = "w3" },
+]
+rules = [
+  { on = "death", do = [
+    { do = "despawn", npc = "@w1" },
+    { do = "despawn", npc = "@w2" },
+    { do = "despawn", npc = "@w3" },
+    { do = "fail", text = "The wreckers got you. Hail the Keeper to try again." },
+  ] },
+]
+goals = [
+  { id = "w1", on = "npc_death", npc = "@w1", text = "Wrecker sunk" },
+  { id = "w2", on = "npc_death", npc = "@w2", text = "Wrecker sunk" },
+  { id = "w3", on = "npc_death", npc = "@w3", text = "Wrecker sunk" },
+]
+next = "report"
+
+[[stage]]
+id = "report"
+text = "Gull Rock is dark. Fly back to the Keeper on the jetty (H11) and hail them: ?talk."
+goals = [
+  { id = "told", on = "talk", npc = "keeper", node = "s", text = "Keeper told" },
+]
+
+[rewards]
+on_complete = [
+  { do = "banner", text = "Hail the Keeper again for your next job" },
+  { do = "message", text = "Keeper: Good. Now I can light the lamp, if you keep their friends off me. Hail me again." },
+]

@@ -1,0 +1,26 @@
+# Rive, the rival pilot of "Race Rive". Only that quest spawns him, on the
+# start line. He waits 3 seconds, then flies the race line through the three
+# gates to the finish once and stops there. He doesn't fight: the quest is a
+# race, and it fails if he crosses the finish first.
+format = 1
+id = "rive"
+name = "Rive"
+title = "Rival pilot"
+attitude = "neutral"
+
+[stats]
+hp = 800
+ship = 6
+speed = 150
+invulnerable = true
+
+[behaviour]
+initial = "line"
+states = [
+  { id = "line", kind = "idle" },
+  { id = "race", kind = "patrol", path = "race", loop = "once" },
+]
+on = [ { from = "line", when = "timer 3000", to = "race" } ]
+
+[dialogue]
+barks = [ { when = "player_near 300", every_s = 60, lines = ["The run's mine, pilot."] } ]

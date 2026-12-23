@@ -1,0 +1,60 @@
+# The raider chief, the foe of the line's last quest. Only "Open the
+# Frontier" spawns him, in the Frontier mine. Tougher and quicker to fire
+# than a raider; past half health he fires twice as often.
+format = 1
+id = "chief"
+name = "Raider Chief"
+attitude = "hostile"
+level = 4
+prominence = 2
+
+[stats]
+hp = 1200
+ship = 5
+speed = 160
+turn = 240
+
+[behaviour]
+initial = "hold"
+aggro_radius = 800
+leash = { radius = 1400 }
+states = [
+  { id = "hold", kind = "idle", face = "target" },
+  { id = "fight", kind = "chase", keep = [200, 400] },
+  { id = "home", kind = "return", heal = true },
+]
+on = [
+  { from = "hold", when = "aggro", to = "fight" },
+  { from = "fight", when = "no_target", to = "home" },
+  { from = "*", when = "leash", to = "home" },
+  { from = "home", when = "home_reached", to = "hold" },
+]
+
+[[skill]]
+id = "shot"
+range = [0, 650]
+cooldown_ms = 1200
+when = "hp > 0.5"
+steps = [
+  { at_ms = 0, do = "telegraph", shape = "line", target = "top_threat", size = 650, ms = 300, tell = "face" },
+  { at_ms = 300, do = "emit", pattern = "aimed", target = "top_threat", weapon = "bullet" },
+]
+
+[[skill]]
+id = "rage"
+range = [0, 650]
+cooldown_ms = 600
+when = "hp <= 0.5"
+steps = [
+  { at_ms = 0, do = "telegraph", shape = "line", target = "top_threat", size = 650, ms = 250, tell = "face" },
+  { at_ms = 250, do = "emit", pattern = "aimed", target = "top_threat", weapon = "bullet" },
+]
+
+[dialogue]
+barks = [
+  { when = "aggro", lines = ["This mine is mine, runner!"] },
+  { when = "hp < 0.5", lines = ["You'll pay for that!"] },
+]
+
+[rewards]
+xp = 50

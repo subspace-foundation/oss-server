@@ -1,0 +1,23 @@
+# The supply hauler of "The Supply Run". Only that quest spawns it, in the
+# Colony's yard. It loads for 4 seconds, then rolls the supply road once,
+# east to the Frontier mine, and stops there. It can't be hurt: the danger
+# is the raiders waiting for it at Beacon Three.
+format = 1
+id = "hauler"
+name = "Hauler"
+attitude = "neutral"
+flight = "drone"
+
+[stats]
+hp = 400
+ship = 4
+speed = 90
+invulnerable = true
+
+[behaviour]
+initial = "load"
+states = [
+  { id = "load", kind = "idle" },
+  { id = "roll", kind = "patrol", path = "route", loop = "once" },
+]
+on = [ { from = "load", when = "timer 4000", to = "roll" } ]
