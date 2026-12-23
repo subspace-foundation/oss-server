@@ -198,6 +198,11 @@ impl ChatTokens {
             tickets: HashMap::new(),
         }
     }
+
+    /// Tickets left for logins and not yet taken.
+    pub fn tickets_waiting(&self) -> usize {
+        self.tickets.len()
+    }
 }
 
 /// What [`begin`] made of a login's password.
@@ -223,6 +228,16 @@ pub fn begin(zone: &mut Zone, name: &str, token: &str, now: u64) -> Begin {
     if !enabled(zone) || zone.res.get::<ChatTokens>().is_none() {
         return Begin::Off;
     }
+    // Only auth_file takes a ticket. With a biller as the authenticator the
+    // ticket would reach it as a wrong password, so the bridge answers
+    // instead and the biller never sees one.
+    if zone
+        .iface::<dyn crate::modules::billing_ssc::Billing>()
+        .is_some()
+    {
+        tracing::info!(target: "zonelink", name = ?name, "chat token refused: the zone's authenticator is a biller");
+        return Begin::Refused;
+    }
     let link = zone.res.get::<ZoneLink>().and_then(|l| {
         let shared = l
             .shared
@@ -232,7 +247,7 @@ pub fn begin(zone: &mut Zone, name: &str, token: &str, now: u64) -> Begin {
         Some((unhex32(&st.secret)?, st.bindings.clone()))
     });
     let Some((secret, bindings)) = link else {
-        tracing::info!(target: "zonelink", name = %name, "chat token refused: the zone is not linked");
+        tracing::info!(target: "zonelink", name = ?name, "chat token refused: the zone is not linked");
         return Begin::Refused;
     };
     let Some(st) = zone.res.get_mut::<ChatTokens>() else {
@@ -243,11 +258,11 @@ pub fn begin(zone: &mut Zone, name: &str, token: &str, now: u64) -> Begin {
     let used: HashSet<String> = st.used.keys().cloned().collect();
     match check(&secret, &bindings, name, token, now, st.started, &used) {
         Err(e) => {
-            tracing::info!(target: "zonelink", name = %name, check = e.code(), "chat token refused");
+            tracing::info!(target: "zonelink", name = ?name, check = e.code(), "chat token refused");
             Begin::Refused
         }
         Ok(_) if st.tickets.len() >= MAX_TICKETS => {
-            tracing::warn!(target: "zonelink", name = %name, "chat token refused: too many token logins waiting");
+            tracing::warn!(target: "zonelink", name = ?name, "chat token refused: too many token logins waiting");
             Begin::Refused
         }
         Ok(a) => {
@@ -259,7 +274,7 @@ pub fn begin(zone: &mut Zone, name: &str, token: &str, now: u64) -> Begin {
                 ticket.clone(),
                 (name.to_ascii_lowercase(), now + TICKET_SECS),
             );
-            tracing::info!(target: "zonelink", name = %name, binding = %a.binding, "chat token accepted");
+            tracing::info!(target: "zonelink", name = ?name, binding = %a.binding, "chat token accepted");
             Begin::Ticket(ticket)
         }
     }

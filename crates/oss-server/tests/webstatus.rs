@@ -821,3 +821,85 @@ fn the_zone_password_holds_whatever_the_module_order() {
     assert_eq!(answer, BAD);
     assert!(server.stop().is_some());
 }
+
+/// The id of the player named `name`, if one is on.
+fn pid_of(server: &RunningServer, name: &'static str) -> Option<u16> {
+    on_zone(server, move |z| {
+        z.players
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(name))
+            .map(|p| p.id.0)
+    })
+}
+
+#[test]
+fn a_bad_chat_token_leaves_the_player_alone() {
+    let server = start_linkable(TOKENS, &passwd_with(&listed("Nova")), false);
+    let web = server.webstatus_addr().expect("webstatus is on");
+    link(&server, &[("b_nova", "Nova")], 0);
+
+    // Nova is on with her own password
+    let (mut nova, answer) = try_login(web, "198.51.100.100", "Nova", "right");
+    assert_eq!(answer, "LOGINOK:Nova");
+    ws_send(&mut nova, "GO:");
+    ws_wait(&mut nova, "INARENA:");
+    let before = pid_of(&server, "Nova").expect("Nova is on");
+
+    // bad tokens for her name are wrong passwords and do not replace her
+    for (i, tok) in [
+        token("b_nova", "Nova", -1),
+        token("b_zz", "Nova", 30),
+        chat_token::make(
+            &[9u8; 32],
+            "b_nova",
+            "Nova",
+            chat_token::now_secs() + 30,
+            "000000000000000000000000000000fe",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (_, answer) = try_login(web, &format!("198.51.100.{}", 101 + i), "Nova", tok);
+        assert_eq!(answer, BAD);
+    }
+    assert_eq!(pid_of(&server, "Nova"), Some(before));
+    assert_eq!(named(&server, "Nova"), (1, true));
+    // and her connection still works
+    ws_send(&mut nova, "GO:");
+    ws_wait(&mut nova, "INARENA:");
+    assert!(server.stop().is_some());
+}
+
+#[test]
+fn a_biller_zone_refuses_chat_tokens() {
+    let src = MemSource::new([
+        ("conf/global.conf", TOKENS),
+        ("conf/passwd.conf", ""),
+        ("conf/groupdef.conf", "[default]\ncmd_go = 1\n"),
+        ("conf/staff.conf", ""),
+        ("arenas/(default)/arena.conf", "[Team]\nDesiredTeams = 2\n"),
+    ]);
+    let mut modules: Vec<String> = oss_server::modules::DEFAULT_MODULES
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    modules.extend(["chatnet", "zonelink", "webstatus", "billing_ssc"].map(String::from));
+    let server = ServerBuilder::with_source(src)
+        .modules(modules)
+        .bind(([127, 0, 0, 1], 0).into())
+        .start()
+        .expect("server");
+    let web = server.webstatus_addr().expect("webstatus is on");
+    link(&server, &[("b_nova", "Nova")], 0);
+    // refused by the bridge itself: no ticket ever reaches the biller
+    let (_, answer) = try_login(web, "198.51.100.110", "Nova", &token("b_nova", "Nova", 30));
+    assert_eq!(answer, BAD);
+    let waiting = on_zone(&server, |z| {
+        z.res
+            .get::<chat_token::ChatTokens>()
+            .map(chat_token::ChatTokens::tickets_waiting)
+    });
+    assert_eq!(waiting, Some(0));
+    assert!(server.stop().is_some());
+}

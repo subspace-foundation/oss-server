@@ -618,9 +618,13 @@ async fn claim_address(handle: &ZoneHandle, local: SocketAddr, ip: IpAddr) -> bo
 }
 
 /// A `LOGIN` line whose password is a chat token: its version (with the
-/// client name), the name and the token.
+/// client name), the name and the token. The command is matched in any
+/// case, as chatnet reads it.
 fn token_login_parts(line: &str) -> Option<(&str, &str, &str)> {
-    let rest = line.strip_prefix("LOGIN:")?;
+    let (command, rest) = line.split_once(':')?;
+    if !command.eq_ignore_ascii_case("LOGIN") {
+        return None;
+    }
     let (vers, rest) = rest.split_once(':')?;
     let (name, token) = rest.split_once(':')?;
     token
@@ -879,6 +883,10 @@ mod tests {
     fn only_a_login_with_a_token_is_rewritten() {
         assert_eq!(
             token_login_parts("LOGIN:1;web:Pilot One:zlc1.b1.2.n.m"),
+            Some(("1;web", "Pilot One", "zlc1.b1.2.n.m"))
+        );
+        assert_eq!(
+            token_login_parts("login:1;web:Pilot One:zlc1.b1.2.n.m"),
             Some(("1;web", "Pilot One", "zlc1.b1.2.n.m"))
         );
         assert_eq!(token_login_parts("LOGIN:1;web:Pilot One:secret"), None);

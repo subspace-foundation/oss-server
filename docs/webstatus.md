@@ -139,11 +139,12 @@ It is an ordinary login:
   be able to act as staff.
 - **Only for listed names.** A binding needs a verified password, so its name is in `passwd.conf`
   `[Users]`. A token for an unlisted name is refused, and it is never registered by
-  `RegisterUnknown`. With a biller as the zone's authenticator, the biller checks passwords and
-  tokens don't log in.
-- **No replays after a restart.** Used tokens are remembered in memory. For the first minute after
-  the zone starts, every token is refused, because one used before the restart would still be in
-  date. A page should try again.
+  `RegisterUnknown`. With a biller as the zone's authenticator, tokens don't log in: the bridge
+  answers them as a wrong password itself, so the biller never sees one.
+- **No replays after a restart.** Used tokens are remembered in memory. A token that expires
+  within 60 seconds of the zone's start is refused, because one used before the restart could still
+  be in date. In practice token logins work again about a minute after a start; a page should try
+  again.
 
 Inside, the bridge checks the token on the zone and logs in to the chat port with a one-time
 ticket (`zlt.` and 24 hex digits, good for 30 seconds, for that name only). `auth_file` takes the
