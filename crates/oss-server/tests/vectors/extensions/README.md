@@ -264,7 +264,7 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   feature op cases, each checking its case count; `tests/zone_arenas.rs`
   covers public arena `0` and a configured arena in a real zone, and the
   zone's audit log of zone-arena ops.
-- `zone-link/chat-token.json` (copied at commit `SPEC_COMMIT`, zone-link
+- `zone-link/chat-token.json` (copied at commit `26fb9bb5d74fe5a08d30068edaa5cf8688850504`, zone-link
   0.26.0): `chat_token` and `check_chat_token`, which
   `oss_server::modules::zonelink::chat_token::{make, check}` implement;
   `tests/chat_token_vectors.rs` runs every case and checks the case count.
