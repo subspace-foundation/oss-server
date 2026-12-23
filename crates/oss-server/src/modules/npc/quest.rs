@@ -109,7 +109,8 @@
 //!   stays out (read then, so `?rmmod` and `?insmod` count at once).
 //! - **Several NPCs of one id.** The host gives each NPC of a pack id its
 //!   own `instance` number (npc 0.20.0) on every `npc_move`, `npc_hp`,
-//!   `kill` and `npc_death` it reports, so the engine keeps them apart:
+//!   `kill`, `npc_death` and `npc_gone` it reports, so the engine keeps
+//!   them apart:
 //!   an `npc_hp` threshold on the id reads the lowest health among the
 //!   living ones, a `near` on the id is near any living one, and each
 //!   death counts once. Numbers come from a counter per id in the arena's
@@ -117,7 +118,8 @@
 //!   takes the next: the engine keeps dead numbers as merged ranges, which
 //!   stay one range only while numbers are given in order. A number is
 //!   taken at the NPC's first report after its spawn, and let go at its
-//!   death. Past 2147483647, the largest the spec allows, the counter
+//!   death, or at its despawn, sent as an `npc_gone` (npc 0.24.0) that
+//!   counts no death. Past 2147483647, the largest the spec allows, the counter
 //!   starts again at 0; an old number given again is a new NPC to the
 //!   engine, as a move brings a dead instance back afresh. `npc_state` and
 //!   `npc_phase` name the id alone, as the spec has them. A quest's own
@@ -347,6 +349,8 @@ enum In {
     Died(ArenaId, usize, Npc, Option<PlayerId>),
     /// A new NPC at index `n`.
     Fresh(ArenaId, usize),
+    /// NPC `n`, of a pack id, left without dying (npc 0.24.0).
+    Gone(ArenaId, usize, String),
     /// A player's ledger changed.
     Refresh(PlayerId),
     /// The arena's `[Npc] QuestQueue` changed: this many starts queue.
@@ -1125,6 +1129,27 @@ pub fn npc_died(
         .is_some_and(|f| f.0.contains_key(&arena))
     {
         push(zone, In::Died(arena, n, npc, to));
+    }
+}
+
+/// NPC `n` is about to leave `arena`'s world without dying, as by a
+/// despawn: a pack NPC the quests have numbered leaves them as gone
+/// (npc 0.24.0), counting no death, so its health and place are no longer
+/// read. A quest spawn's index is not sent: the quest's own `despawn`
+/// takes its spawns away. One already dead was let go at its death.
+pub fn npc_gone(zone: &mut Zone, arena: ArenaId, st: &ArenaNpcs, n: usize) {
+    let Some(Npc::Id(id)) = npc_of(st, n) else {
+        return;
+    };
+    if !st.world.motion(n).is_some_and(|m| m.alive) {
+        return;
+    }
+    if zone
+        .res
+        .get::<Feeds>()
+        .is_some_and(|f| f.0.contains_key(&arena))
+    {
+        push(zone, In::Gone(arena, n, id));
     }
 }
 
@@ -2038,7 +2063,7 @@ pub fn tick(zone: &mut Zone) {
         put_engines(zone, Engines(all));
         return;
     }
-    let gone = removed(zone, &inbox);
+    let dropped = removed(zone, &inbox);
     let now = unix_now(zone);
     let second = zone.now().0.is_multiple_of(100);
     let mut fires: BTreeMap<ArenaId, Vec<Trigger>> = BTreeMap::new();
@@ -2077,7 +2102,7 @@ pub fn tick(zone: &mut Zone) {
                     fires.entry(a).or_default().push(t);
                 }
             }
-            In::Move(a, n, ..) | In::Fresh(a, n) if gone.contains(&(a, n)) => {}
+            In::Move(a, n, ..) | In::Fresh(a, n) if dropped.contains(&(a, n)) => {}
             In::Move(a, n, npc, x, y) => {
                 if let Some(q) = all.get_mut(&a) {
                     let npc = numbered(q, n, npc);
@@ -2099,6 +2124,11 @@ pub fn tick(zone: &mut Zone) {
                     let npc = numbered(q, n, npc);
                     q.instances.remove(&n);
                     died(q, n, npc, by, fires.entry(a).or_default());
+                }
+            }
+            In::Gone(a, n, id) => {
+                if let Some(q) = all.get_mut(&a) {
+                    gone(q, n, id, fires.entry(a).or_default());
                 }
             }
             In::Fresh(a, n) => {
@@ -2229,6 +2259,22 @@ fn died(q: &mut ArenaQuests, n: usize, npc: Npc, by: Option<PlayerId>, fires: &m
             npc,
         },
         None => Trigger::NpcDeath { npc },
+    });
+}
+
+/// NPC `n` left without dying (npc 0.24.0): its instance, if the quests
+/// numbered it, leaves the living with no death, and what the host keeps
+/// of it goes.
+fn gone(q: &mut ArenaQuests, n: usize, id: String, fires: &mut Vec<Trigger>) {
+    q.hp.remove(&n);
+    q.placed.remove(&n);
+    q.centres.remove(&n);
+    q.inside.retain(|(m, _)| *m != n);
+    let Some(instance) = q.instances.remove(&n) else {
+        return;
+    };
+    fires.push(Trigger::NpcGone {
+        npc: Npc::Instance { id, instance },
     });
 }
 
@@ -3081,7 +3127,7 @@ fn action(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, a: Do, row: &J) 
             let ns = targets(zone, arena, &npc, index);
             on_world(zone, arena, |zone, st| {
                 for n in ns {
-                    world::despawn(zone, st, n);
+                    world::despawn(zone, arena, st, n);
                 }
             });
         }
@@ -3364,7 +3410,7 @@ fn abandoned(zone: &mut Zone, arena: ArenaId, spawned: &BTreeSet<usize>) {
     tracing::debug!(target: "npc", arena = arena.0, count = ns.len(), "quest NPCs despawned: their attempt ended with nobody in it");
     on_world(zone, arena, |zone, st| {
         for n in ns {
-            world::despawn(zone, st, n);
+            world::despawn(zone, arena, st, n);
         }
     });
 }

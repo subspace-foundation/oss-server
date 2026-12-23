@@ -81,6 +81,17 @@ text = "Wear the drones down."
 goals = [ { id = "down", on = "npc_hp", npc = "drone", below = 0.5 } ]
 "#;
 
+/// Done when a drone dies.
+const DOWN: &str = r#"format = 1
+id = "down"
+name = "Down"
+start = { on = "signal", name = "down" }
+[[stage]]
+id = "go"
+text = "Bring a drone down."
+goals = [ { id = "dead", on = "npc_death", npc = "drone" } ]
+"#;
+
 /// Where the arena spawns its two drones, in this order.
 const FIRST: (i16, i16) = (8300, 8300);
 const SECOND: (i16, i16) = (8900, 8300);
@@ -315,6 +326,15 @@ impl H {
         .expect("loaded");
         self.tick(5);
     }
+
+    /// Despawns NPC `n` of arena `a`, as `?npc despawn` does.
+    fn despawn(&mut self, a: ArenaId, n: usize) {
+        let mut npcs = npc::take(&self.zone).expect("loaded");
+        let st = npcs.arenas.get_mut(&a).expect("a world");
+        npc::world::despawn(&mut self.zone, a, st, n);
+        npc::put(&mut self.zone, npcs);
+        self.tick(5);
+    }
 }
 
 #[test]
@@ -464,4 +484,57 @@ fn a_drone_healed_while_no_quest_reads_health_no_longer_holds_it_down() {
     assert_eq!(h.running(a), 1);
     h.world(a, |w| w.hit(second, pid, None, "bullet", 55));
     assert_eq!(h.running(a), 0, "the lowest fell below a half");
+}
+
+#[test]
+fn a_despawned_drone_is_no_npc_to_an_npc_hp() {
+    let mut h = H::new(&[("mend", MEND)]);
+    let p = h.join("dock-hand");
+    let a = h.arena_of(p);
+    h.start(a, p, "mend");
+    let first = h.drone_at(a, FIRST);
+    let second = h.drone_at(a, SECOND);
+    let pid = i64::from(p.0);
+    h.world(a, |w| w.hit(first, pid, None, "bullet", 60));
+    h.world(a, |w| w.hit(second, pid, None, "bullet", 55));
+    assert_eq!(h.running(a), 1, "the lowest is 0.4");
+    // the damaged drone leaves without dying: no death, and its 0.4 is no
+    // longer read, so the lowest is the other's 0.45
+    h.despawn(a, first);
+    assert_eq!(h.drones(a).len(), 1);
+    assert_eq!(h.running(a), 1, "gone crosses nothing");
+    h.world(a, |w| w.heal(second, 10));
+    assert_eq!(h.running(a), 0, "the lowest rose above a half");
+}
+
+#[test]
+fn a_despawned_drone_is_no_npc_to_a_near() {
+    let mut h = H::new(&[("meet", MEET)]);
+    let p = h.join("dock-hand");
+    let a = h.arena_of(p);
+    let first = h.drone_at(a, FIRST);
+    let pid = i64::from(p.0);
+    h.start(a, p, "meet");
+    h.world(a, |w| w.hit(first, pid, None, "bullet", 60));
+    h.despawn(a, first);
+    assert_eq!(h.running(a), 1);
+    h.at(p, FIRST);
+    assert_eq!(h.running(a), 1, "not near where a drone was despawned");
+    h.at(p, AWAY);
+    h.at(p, SECOND);
+    assert_eq!(h.running(a), 0, "near the drone still there");
+}
+
+#[test]
+fn a_despawned_drone_is_no_death() {
+    let mut h = H::new(&[("down", DOWN)]);
+    let p = h.join("dock-hand");
+    let a = h.arena_of(p);
+    let first = h.drone_at(a, FIRST);
+    let second = h.drone_at(a, SECOND);
+    h.start(a, p, "down");
+    h.despawn(a, first);
+    assert_eq!(h.running(a), 1, "a despawn is no death");
+    h.world(a, |w| w.kill(second, None, KillMode::NoRewards));
+    assert_eq!(h.running(a), 0, "a death is");
 }
