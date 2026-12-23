@@ -5,6 +5,19 @@ notes on GitHub cover what is listed under its version here.
 
 ## Unreleased
 
+### Added
+
+- **Lua modules see staff levels** (oss-server#489, oss-server#502,
+  lua-server-api 0.13.0 "Staff levels"). `player.level(pid)` and
+  `player.has(pid, cap)` answer from the groups the game counts for the
+  player in the module's arena: their zone-wide group, the staff list's
+  entry for the arena's base name, the group and the arena capabilities an
+  `active` record gives its owner and co-mods (also in its numbered copies),
+  or a `?grplogin` / `?setgroup -t` session group, which replaces the rest.
+  `command.add(name, help, fn, level)` with `"mod"`, `"smod"` or `"sysop"`
+  keeps a command, its listing and its `?help` to staff at that level. The
+  manifest `api` stays 0.9.0. See [docs/lua.md](docs/lua.md).
+
 ### Changed
 
 - **Over the zone link, a staff list entry counts by the arena's base name**
