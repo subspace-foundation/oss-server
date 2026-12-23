@@ -24,10 +24,11 @@ Every job ends with "fly back to Nyx and hail them": that is when Nyx moves
 the story on and opens the next job. **After each report, hail Nyx again**
 to take the next job; a banner reminds you.
 
-Two things the arena does by itself: a carried ball fires itself after 12
-seconds (fly over it again, or fire it ahead and follow it), and a dropped
-flag belongs to your team, so you can't take it again: take the other one,
-or with both down wait 10 seconds for them to go back to the depot.
+To fire a ball you carry, press your gun key (Ctrl). Two things the arena
+does by itself: a carried ball fires itself after 12 seconds (fly over it
+again, or fire it ahead and follow it), and a dropped flag belongs to your
+team, so you can't take it again: take the other one. Once your team owns
+both flags, they go back to the depot after 10 seconds.
 
 ## Talking to Nyx
 
@@ -56,8 +57,9 @@ Every place is drawn on the map, not only named:
   west side and the receiver inside, a square of goal tiles: a ball fired
   into it scores;
 - **the debris field** (J9): a ring of rocks with more rocks inside;
-- **the race course**: the start line (J11) and the finish (M11) are rows
-  of rocks along their north and south edges, and gates A (K11), B (L11)
+- **the race course**: east of the depot, the start line (J11) and the
+  finish (M11) are rows of rocks along their north and south edges, so you
+  go in from the west or east end, and gates A (K11), B (L11)
   and C (L11) between them are each a pair of posts, one north of the
   course and one south.
 
@@ -143,9 +145,11 @@ Only actions the server carries out are used: `spawn`, `despawn`,
 ## Known limits
 
 - **Leaving mid-quest.** A player who leaves the arena fails their quest,
-  but a pack has no hook for that, so the NPCs the quest spawned stay until
-  someone sinks them (or, for Rive, at the finish); taking the quest again
-  spawns fresh ones (subspace-foundation/oss-server#480).
+  but a pack has no hook for that, so the NPCs the quest spawned stay
+  behind: drones until someone sinks them, and Rive, who can't be sunk,
+  flies on to the finish and stays there for as long as the arena is up,
+  one more Rive for every race left or dropped mid-way. Taking the quest
+  again spawns fresh ones (subspace-foundation/oss-server#480).
 - **Anyone's goal fills the receiver.** `ball_goal` names no player, so
   while someone's signal stage is open, a ball any player fires into the
   receiver completes it. `ball_carry` with `to` would name the carrier,

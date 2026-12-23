@@ -11,7 +11,7 @@ start = { on = "signal", name = "race_rive" }
 
 [[stage]]
 id = "line"
-text = "Fly to the start line (J11), south-east of the depot."
+text = "Fly to the start line (J11), east of the depot. Its north and south edges are rocks: go in from its west or east end."
 goals = [
   { id = "on_line", on = "enter", region = "pit", text = "On the start line" },
 ]
