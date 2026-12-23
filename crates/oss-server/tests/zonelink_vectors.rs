@@ -26,6 +26,9 @@ fn load(name: &str) -> Vec<Value> {
         "bots" => include_str!("vectors/extensions/zone-link/bots.json"),
         "comods" => include_str!("vectors/extensions/zone-link/comods.json"),
         "owner-settings" => include_str!("vectors/extensions/zone-link/owner-settings.json"),
+        "owner-settings-keys" => {
+            include_str!("vectors/extensions/zone-link/owner-settings-keys.json")
+        }
         "arena-controls" => include_str!("vectors/extensions/zone-link/arena-controls.json"),
         "adopt" => include_str!("vectors/extensions/zone-link/adopt.json"),
         "limits" => include_str!("vectors/extensions/zone-link/limits.json"),
@@ -199,6 +202,11 @@ fn owner_policy(i: &Value) -> OwnerPolicy {
     let (policy, _) = OwnerPolicy::from_settings(|key| match key {
         "OwnerWrites" => get("owner_writes"),
         "OwnerSettings" => get("owner_settings"),
+        // zone-link 0.31.0: OwnerSettings2 to OwnerSettings16 by number
+        k if k.starts_with("OwnerSettings") => i["policy"]["owner_settings_more"]
+            [k.trim_start_matches("OwnerSettings")]
+        .as_str()
+        .map(str::to_owned),
         "WritesPerMinute" => get("writes_per_minute"),
         "MapMaxBytes" => get("map_max_bytes"),
         "FilesMax" => get("files_max"),
@@ -1436,8 +1444,65 @@ fn arena_run(i: &Value) -> (Value, Book) {
 /// operator's label, help and group, and `set_arena_settings`' dry run.
 #[test]
 fn owner_settings_vectors() {
-    let cases = load("owner-settings");
-    assert_eq!(cases.len(), 25);
+    owner_settings_cases(load("owner-settings"), 25);
+}
+
+#[test]
+fn owner_settings_keys_vectors() {
+    // zone-link 0.31.0: OwnerSettings over several keys
+    let mut cases = load("owner-settings-keys");
+    for c in &mut cases {
+        not_yet_offered(&mut c["expect"]);
+        // this file is newer than 0.28.0: its zone_info lists my_rights and
+        // the script policy, which the runner leaves out of what it got
+        c["expect"] = before_my_rights(&c["expect"]);
+    }
+    owner_settings_cases(cases, 10);
+}
+
+/// Takes out of an expected answer from a zone-link file newer than this
+/// server what it doesn't offer yet, so the rest is compared whole:
+/// `arena_content`'s `npc_pack` and the `set_arena_npc_pack` op (NPC
+/// packs over the link), `zone_info`'s `owner_settings_all` (`OwnerSettings
+/// = all`, 0.27.0), `owner_look_text` and `set_arena_feature_graphics`
+/// (owner looks and feature graphics), and `timers_max` with the timer ops
+/// (owner timers, 0.32.0).
+fn not_yet_offered(v: &mut Value) {
+    match v {
+        Value::Object(o) => {
+            if o.contains_key("pending_map") {
+                o.remove("npc_pack");
+            }
+            if o.contains_key("features_max") {
+                for k in ["owner_settings_all", "owner_look_text", "timers_max"] {
+                    o.remove(k);
+                }
+            }
+            if o.contains_key("protocol")
+                && let Some(ops) = o.get_mut("ops").and_then(Value::as_array_mut)
+            {
+                ops.retain(|op| {
+                    !matches!(
+                        op.as_str(),
+                        Some(
+                            "set_arena_npc_pack"
+                                | "set_arena_feature_graphics"
+                                | "get_arena_timers"
+                                | "set_arena_timers"
+                        )
+                    )
+                });
+            }
+            o.values_mut().for_each(not_yet_offered);
+        }
+        Value::Array(a) => a.iter_mut().for_each(not_yet_offered),
+        _ => {}
+    }
+}
+
+/// Runs owner settings `cases`, `count` of them.
+fn owner_settings_cases(cases: Vec<Value>, count: usize) {
+    assert_eq!(cases.len(), count);
     let mut failed = Vec::new();
     for c in &cases {
         let i = &c["input"];
