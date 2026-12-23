@@ -226,12 +226,66 @@ fn owner_setting(entry: &str) -> Option<OwnerSetting> {
     })
 }
 
+/// The last `OwnerSettings` key a zone reads (zone-link 0.31.0):
+/// `OwnerSettings16`.
+pub const OWNER_SETTINGS_KEYS: usize = 16;
+
+/// The highest key number checked for an `OwnerSettings<n>` the zone never
+/// reads, to tell its operator: `OwnerSettings17` and on, up to this.
+const OWNER_SETTINGS_CHECKED: usize = 64;
+
+/// The entries of the owner settings keys (zone-link 0.31.0, "Several
+/// keys"), each with the key it came from, in order: `OwnerSettings`, then
+/// `OwnerSettings2` to `OwnerSettings16`, as one list. Reading stops at the
+/// first absent key (with `OwnerSettings` absent, none is read); an empty
+/// key is present and adds nothing. A key present past the stop, and
+/// `OwnerSettings1` or one numbered past 16, is not read, and `warn` says
+/// so.
+pub fn owner_settings_entries(
+    get: &impl Fn(&str) -> Option<String>,
+    warn: &mut Vec<String>,
+) -> Vec<(String, String)> {
+    let name = |n: usize| match n {
+        1 => "OwnerSettings".to_owned(),
+        n => format!("OwnerSettings{n}"),
+    };
+    let mut entries = Vec::new();
+    let mut stop: Option<String> = None;
+    for n in 1..=OWNER_SETTINGS_KEYS {
+        let key = name(n);
+        match (&stop, get(&key)) {
+            (None, Some(text)) => entries.extend(
+                text.split(',')
+                    .map(str::trim)
+                    .filter(|e| !e.is_empty())
+                    .map(|e| (key.clone(), e.to_owned())),
+            ),
+            (None, None) => stop = Some(key),
+            (Some(at), Some(_)) => warn.push(format!(
+                "Arenas:{key} is not read: {at} is absent, and the owner settings stop there"
+            )),
+            (Some(_), None) => {}
+        }
+    }
+    for key in std::iter::once("OwnerSettings1".to_owned())
+        .chain((OWNER_SETTINGS_KEYS + 1..=OWNER_SETTINGS_CHECKED).map(name))
+    {
+        if get(&key).is_some() {
+            warn.push(format!(
+                "Arenas:{key} is never read: the owner settings go on in OwnerSettings2 to OwnerSettings{OWNER_SETTINGS_KEYS}"
+            ));
+        }
+    }
+    entries
+}
+
 /// What the zone lets owners write (`[Arenas]`, since 0.4.0).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnerPolicy {
     /// `OwnerWrites`, in [`KINDS`] order.
     pub writes: Vec<&'static str>,
-    /// `OwnerSettings`.
+    /// `OwnerSettings`, and since 0.31.0 `OwnerSettings2` to
+    /// `OwnerSettings16` joined to it ([`owner_settings_entries`]).
     pub settings: Vec<OwnerSetting>,
     /// `WritesPerMinute`.
     pub writes_per_minute: u32,
@@ -276,24 +330,22 @@ impl OwnerPolicy {
             .filter(|k| writes.contains(k))
             .collect();
         let mut settings: Vec<OwnerSetting> = Vec::new();
-        for e in get("OwnerSettings")
-            .unwrap_or_default()
-            .split(',')
-            .map(str::trim)
-            .filter(|e| !e.is_empty())
-        {
-            match owner_setting(e) {
+        for (key, e) in owner_settings_entries(&get, &mut warn) {
+            match owner_setting(&e) {
+                None if key != "OwnerSettings" && e.eq_ignore_ascii_case("all") => warn.push(format!(
+                    "Arenas:{key} entry {e:?}: all is read only as the first word of OwnerSettings: ignored"
+                )),
                 None => warn.push(format!(
-                    "Arenas:OwnerSettings entry {e:?} is not section:key int <min> <max>, text <max>, bool or choice <a|b|...>: ignored"
+                    "Arenas:{key} entry {e:?} is not section:key int <min> <max>, text <max>, bool or choice <a|b|...>: ignored"
                 )),
                 Some(s) if super::ops::denied(&s.section, &s.key) => warn.push(format!(
-                    "Arenas:OwnerSettings entry {e:?} is a setting the link never touches: ignored"
+                    "Arenas:{key} entry {e:?} is a setting the link never touches: ignored"
                 )),
                 Some(s) if s.section.eq_ignore_ascii_case("packs") => warn.push(format!(
-                    "Arenas:OwnerSettings entry {e:?}: an arena's packs change only through set_arena_pack: ignored"
+                    "Arenas:{key} entry {e:?}: an arena's packs change only through set_arena_pack: ignored"
                 )),
                 Some(s) if settings.iter().any(|o| o.is(&s.section, &s.key)) => warn.push(format!(
-                    "Arenas:OwnerSettings entry {e:?} repeats an earlier one: ignored"
+                    "Arenas:{key} entry {e:?} repeats an earlier one: ignored"
                 )),
                 Some(s) => settings.push(s),
             }
@@ -2276,6 +2328,59 @@ mod tests {
         assert_eq!(p.writes, ["settings", "map", "pack"]);
         assert_eq!(p.settings.len(), 2);
         assert_eq!(warn.len(), 6, "{warn:?}");
+    }
+
+    #[test]
+    fn owner_settings_over_several_keys_and_what_the_operator_is_told() {
+        let keys = |set: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                set.iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| (*v).to_owned())
+            }
+        };
+        // joined in order; an empty key goes on; the first entry wins
+        let (p, warn) = OwnerPolicy::from_settings(keys(&[
+            ("OwnerSettings", "Misc:GreetMessage text 40"),
+            ("OwnerSettings2", ""),
+            (
+                "OwnerSettings3",
+                "ship1:initialspeed int 0 9, misc:greetmessage text 3, all",
+            ),
+            ("OwnerSettings16", "Flag:FlagDropOnDeath bool"),
+        ]));
+        let names: Vec<_> = p.settings.iter().map(|s| s.key.as_str()).collect();
+        assert_eq!(names, ["GreetMessage", "initialspeed"], "{warn:?}");
+        assert_eq!(warn.len(), 3, "{warn:?}");
+        assert!(
+            warn[0].contains("OwnerSettings16 is not read: OwnerSettings4 is absent"),
+            "{warn:?}"
+        );
+        assert!(
+            warn[1].contains("OwnerSettings3 entry \"misc:greetmessage text 3\" repeats"),
+            "{warn:?}"
+        );
+        assert!(
+            warn[2].contains("all is read only as the first word of OwnerSettings"),
+            "{warn:?}"
+        );
+        // OwnerSettings absent: nothing is read, and the operator is told
+        let (p, warn) = OwnerPolicy::from_settings(keys(&[
+            ("OwnerSettings2", "Misc:GreetMessage text 40"),
+            ("OwnerSettings1", "Flag:FlagDropOnDeath bool"),
+            ("OwnerSettings17", "Soccer:Mode choice 0|1"),
+        ]));
+        assert!(p.settings.is_empty());
+        assert_eq!(warn.len(), 3, "{warn:?}");
+        assert!(
+            warn[0].contains("OwnerSettings2 is not read: OwnerSettings is absent"),
+            "{warn:?}"
+        );
+        assert!(warn[1].contains("OwnerSettings1 is never read"), "{warn:?}");
+        assert!(
+            warn[2].contains("OwnerSettings17 is never read"),
+            "{warn:?}"
+        );
     }
 
     #[test]
