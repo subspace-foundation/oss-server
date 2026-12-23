@@ -612,11 +612,14 @@ co-moderators. `list_arena_scripts`, `get_arena_script` and
   staff's included; an owner may still disable or remove scripts and wipe
   the data.
 - `transfer_arena` disables every script of the arena, keeping its data, so
-  the new owner sees what they do before enabling them again.
+  the new owner sees what they do before enabling them again; when they
+  can't be disabled, the transfer is refused.
 - `wipe_arena_script_data` takes the arena's name as `confirm`.
 
 This server keeps the scripts, their data and log in `scripts.json` ([Where
-it goes](#where-it-goes)) and answers the script ops, but does not run
+it goes](#where-it-goes)). While that file can't be read (other than being
+missing, or damaged, which is logged and reads as no scripts), the script
+ops answer `internal` and write nothing over it. The server does not run
 owner scripts yet: an enabled script is `stopped`, never `running`, and its
 log and data hold only what is there already.
 

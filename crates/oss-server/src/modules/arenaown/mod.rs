@@ -761,8 +761,8 @@ impl ArenaWorld for World<'_> {
         controls::is_live(self.zone, arena)
     }
 
-    fn disable_scripts(&mut self, arena: &str) {
-        owner::disable_scripts(self.zone, arena);
+    fn disable_scripts(&mut self, arena: &str) -> Result<(), String> {
+        owner::disable_scripts(self.zone, arena)
     }
 
     fn restarts(&mut self, arena: &str) -> Vec<u64> {

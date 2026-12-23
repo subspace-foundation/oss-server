@@ -636,9 +636,10 @@ pub trait OwnerWorld: ArenaWorld {
     fn owner_values(&mut self, _arena: &str) -> Vec<(String, String, String)> {
         Vec::new()
     }
-    /// The arena's owner scripts, their data and log (0.27.0).
-    fn scripts(&mut self, _arena: &str) -> super::scripts::Scripts {
-        super::scripts::Scripts::default()
+    /// The arena's owner scripts, their data and log (0.27.0); an error
+    /// when they can't be read now, so nothing is written over them.
+    fn scripts(&mut self, _arena: &str) -> Result<super::scripts::Scripts, String> {
+        Ok(super::scripts::Scripts::default())
     }
     /// Whether this zone runs owner scripts at all: a zone without the
     /// scripts' runtime keeps them and answers the script ops, and no
@@ -1181,7 +1182,10 @@ pub fn begin(
             if let Err(e) = super::scripts::check_source(&source) {
                 return done(e);
             }
-            let have = world.scripts(&a.name);
+            let have = match read_scripts(world, &a.name) {
+                Ok(s) => s,
+                Err(e) => return done(e),
+            };
             if have.get(&script).is_none() && have.scripts.len() >= super::scripts::MAX_SCRIPTS {
                 return done(scripts_full());
             }
@@ -1234,6 +1238,19 @@ fn no_such_script() -> ErrorObj {
     err("no_such_script", "The arena has no script of that name.")
 }
 
+/// The arena's scripts, or `internal` when they can't be read now.
+fn read_scripts(
+    world: &mut dyn OwnerWorld,
+    name: &str,
+) -> Result<super::scripts::Scripts, ErrorObj> {
+    world.scripts(name).map_err(|e| {
+        err(
+            "internal",
+            &format!("The arena's scripts couldn't be read: {e}"),
+        )
+    })
+}
+
 fn scripts_full() -> ErrorObj {
     let mut e = err("limit_reached", "The arena has as many scripts as it may.");
     e.extra.insert("limit".into(), "scripts".into());
@@ -1270,16 +1287,16 @@ pub fn scripts_json(
     world: &mut dyn OwnerWorld,
     policy: &OwnerPolicy,
     name: &str,
-) -> Value {
-    let s = world.scripts(name);
+) -> Result<Value, ErrorObj> {
+    let s = read_scripts(world, name)?;
     let on = policy.scripts_on();
     let runs = scripts_run(world, on, book.records.get(name), name);
-    json!({
+    Ok(json!({
         "arena": name,
         "scripts": script_entries(&s, on, runs),
         "store_bytes": s.store_bytes(),
         "store_max": policy.script_store_max_bytes,
-    })
+    }))
 }
 
 /// The script ops that only read (0.27.0), once authorized.
@@ -1292,9 +1309,9 @@ fn script_read(
 ) -> Result<Value, ErrorObj> {
     let name = a.name.as_str();
     match op {
-        "list_arena_scripts" => Ok(scripts_json(book, world, policy, name)),
+        "list_arena_scripts" => scripts_json(book, world, policy, name),
         "get_arena_script" => {
-            let s = world.scripts(name);
+            let s = read_scripts(world, name)?;
             let script = a.script.as_deref().unwrap_or_default();
             let x = s.get(script).ok_or_else(no_such_script)?;
             let on = policy.scripts_on();
@@ -1307,7 +1324,7 @@ fn script_read(
         }
         _ => {
             // arena_script_log
-            let s = world.scripts(name);
+            let s = read_scripts(world, name)?;
             let lines: Vec<&super::scripts::LogLine> = s
                 .log
                 .iter()
@@ -1942,7 +1959,7 @@ fn script_change(
 ) -> Result<Option<(Change, Value, Value)>, ErrorObj> {
     use super::scripts::{Script, sha256};
     let name = plan.arena.as_str();
-    let mut s = world.scripts(name);
+    let mut s = read_scripts(world, name)?;
     let on = plan.scripts_on;
     // the record is active here, or the arena is a zone arena
     let runs = on && world.runs_scripts() && world.arena_live(name);

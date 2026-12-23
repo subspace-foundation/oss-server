@@ -601,10 +601,11 @@ impl ArenaWorld for OwnerModel<'_> {
     fn restarts(&mut self, arena: &str) -> Vec<u64> {
         serde_json::from_value(self.m.0["restarts"][arena].clone()).unwrap_or_default()
     }
-    fn disable_scripts(&mut self, arena: &str) {
+    fn disable_scripts(&mut self, arena: &str) -> Result<(), String> {
         for x in &mut self.scripts.entry(arena.to_owned()).or_default().scripts {
             x.enabled = false;
         }
+        Ok(())
     }
 }
 
@@ -612,8 +613,8 @@ impl OwnerWorld for OwnerModel<'_> {
     fn content(&mut self, arena: &str) -> Option<Content> {
         self.content.get(arena).cloned()
     }
-    fn scripts(&mut self, arena: &str) -> Scripts {
-        self.scripts.get(arena).cloned().unwrap_or_default()
+    fn scripts(&mut self, arena: &str) -> Result<Scripts, String> {
+        Ok(self.scripts.get(arena).cloned().unwrap_or_default())
     }
     fn runs_scripts(&mut self) -> bool {
         true
@@ -716,7 +717,7 @@ fn owner_answer(i: &Value) -> Value {
         Some(n) if !early => {
             let n = n.to_ascii_lowercase();
             if script_op {
-                writes::scripts_json(&b, &mut w, &policy, &n)
+                writes::scripts_json(&b, &mut w, &policy, &n).expect("scripts")
             } else {
                 let c = w.content(&n);
                 writes::content_json(&policy, &n, c.as_ref(), Vec::new())
@@ -761,7 +762,7 @@ fn transfer_answer(i: &Value) -> Value {
             .map(|e| serde_json::to_value(b.frame(e)).expect("value")),
     );
     let n = args["name"].as_str().expect("name").to_ascii_lowercase();
-    let scripts = writes::scripts_json(&b, &mut w, &owner_policy, &n);
+    let scripts = writes::scripts_json(&b, &mut w, &owner_policy, &n).expect("scripts");
     let records: Vec<&Record> = b.records.values().collect();
     json!({
         "frames": frames,

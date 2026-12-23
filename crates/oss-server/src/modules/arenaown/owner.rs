@@ -175,22 +175,25 @@ pub fn load(dir: &Path) -> OwnerState {
 
 /// The arena's owner scripts, their data and log; none when the file is
 /// missing, or damaged (that is logged, and the next script write replaces
-/// it).
-pub fn load_scripts(dir: &Path) -> Scripts {
+/// it). Any other error reading it is an error, so a write never replaces
+/// scripts it couldn't read.
+pub fn load_scripts(dir: &Path) -> Result<Scripts, String> {
     match std::fs::read(dir.join(SCRIPTS)) {
-        Err(_) => Scripts::default(),
-        Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Scripts::default()),
+        Err(e) => Err(e.to_string()),
+        Ok(b) => Ok(serde_json::from_slice(&b).unwrap_or_else(|e| {
             tracing::error!(target: "arenaown", file = %dir.join(SCRIPTS).display(), "the arena's owner scripts are damaged and left out: {e}");
             Scripts::default()
-        }),
+        })),
     }
 }
 
 /// The owner scripts of the arena `name`, from its folder.
-pub fn scripts_of(zone: &Zone, name: &str) -> Scripts {
-    arena_dir(zone, name)
-        .map(|d| load_scripts(&d))
-        .unwrap_or_default()
+pub fn scripts_of(zone: &Zone, name: &str) -> Result<Scripts, String> {
+    match arena_dir(zone, name) {
+        Some(d) => load_scripts(&d),
+        None => Ok(Scripts::default()),
+    }
 }
 
 /// Writes the arena's owner scripts whole, in the folder a write to it
@@ -202,18 +205,21 @@ fn save_scripts(zone: &mut Zone, name: &str, s: &Scripts) -> Result<(), String> 
 }
 
 /// `transfer_arena`'s part (zone-link 0.27.0): every owner script of the
-/// arena disabled, their data kept.
-pub fn disable_scripts(zone: &mut Zone, name: &str) {
-    let mut s = scripts_of(zone, name);
-    if !s.scripts.iter().any(|x| x.enabled) {
-        return;
-    }
-    for x in &mut s.scripts {
-        x.enabled = false;
-    }
-    if let Err(e) = save_scripts(zone, name, &s) {
+/// arena disabled, their data kept. An error (logged) refuses the transfer.
+pub fn disable_scripts(zone: &mut Zone, name: &str) -> Result<(), String> {
+    let r = scripts_of(zone, name).and_then(|mut s| {
+        if !s.scripts.iter().any(|x| x.enabled) {
+            return Ok(());
+        }
+        for x in &mut s.scripts {
+            x.enabled = false;
+        }
+        save_scripts(zone, name, &s)
+    });
+    if let Err(e) = &r {
         tracing::error!(target: "arenaown", arena = %name, "can't disable the arena's owner scripts: {e}");
     }
+    r
 }
 
 /// The zone's pack folder.
@@ -703,7 +709,7 @@ impl OwnerWorld for Live<'_> {
             .map(|d| load(&d).settings)
             .unwrap_or_default()
     }
-    fn scripts(&mut self, arena: &str) -> Scripts {
+    fn scripts(&mut self, arena: &str) -> Result<Scripts, String> {
         scripts_of(self.w.zone, arena)
     }
     fn apply(&mut self, arena: &str, change: &Change) -> Result<(), String> {

@@ -352,6 +352,88 @@ fn a_ninth_script_is_refused_before_its_source_is_compiled() {
 }
 
 #[test]
+fn scripts_that_cant_be_read_are_never_written_over_nor_transferred_enabled() {
+    let mut t = T::new(ON);
+    t.ok(
+        "b_alice",
+        "set_arena_script",
+        json!({"name": "duel", "script": "game", "source": GREET}),
+    );
+    // scripts.json can't be read now (here a folder in its place): neither
+    // a write nor a read treats that as no scripts
+    let file = t.dir.join("arenas/duel/scripts.json");
+    let kept = std::fs::read(&file).expect("kept");
+    std::fs::remove_file(&file).expect("rm");
+    std::fs::create_dir(&file).expect("mkdir");
+    for (op, a) in [
+        (
+            "set_arena_script",
+            json!({"name": "duel", "script": "other", "source": GREET}),
+        ),
+        (
+            "wipe_arena_script_data",
+            json!({"name": "duel", "confirm": "duel"}),
+        ),
+        ("list_arena_scripts", json!({"name": "duel"})),
+    ] {
+        let e = t.err("b_alice", op, a);
+        assert_eq!(e["code"], "internal", "{op}: {e}");
+    }
+    assert!(file.is_dir(), "nothing written in its place");
+    // and a transfer that can't disable them is refused
+    let res = t.arena_op(
+        "b_op",
+        "transfer_arena",
+        json!({"name": "duel", "to": "Bob"}),
+    );
+    assert_eq!(res["error"]["code"], "internal", "{res}");
+    let status = t.arena_op("b_alice", "arena_status", json!({"name": "duel"}));
+    assert_eq!(status["ok"]["arena"]["owner"], "alice", "{status}");
+    // readable again: the scripts are as they were
+    std::fs::remove_dir(&file).expect("rmdir");
+    std::fs::write(&file, kept).expect("write");
+    let list = t.ok("b_alice", "list_arena_scripts", json!({"name": "duel"}));
+    assert_eq!(list["scripts"][0]["script"], "game");
+}
+
+#[test]
+fn a_transfer_whose_scripts_cant_be_saved_disabled_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut t = T::new(ON);
+    t.ok(
+        "b_alice",
+        "set_arena_script",
+        json!({"name": "duel", "script": "game", "source": GREET}),
+    );
+    // the folder takes no new file, so the disabled scripts can't be saved
+    let dir = t.dir.join("arenas/duel");
+    let mode = std::fs::metadata(&dir).expect("meta").permissions();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+    let res = t.arena_op(
+        "b_op",
+        "transfer_arena",
+        json!({"name": "duel", "to": "Bob"}),
+    );
+    std::fs::set_permissions(&dir, mode).expect("chmod back");
+    assert_eq!(res["error"]["code"], "internal", "{res}");
+    assert_eq!(t.kept()["scripts"][0]["enabled"], true);
+    let status = t.arena_op("b_alice", "arena_status", json!({"name": "duel"}));
+    assert_eq!(status["ok"]["arena"]["owner"], "alice", "{status}");
+}
+
+#[test]
+fn an_arena_with_no_folder_has_no_scripts_and_transfers() {
+    let mut t = T::new(ON);
+    std::fs::remove_dir_all(t.dir.join("arenas/duel")).expect("rm");
+    let res = t.arena_op(
+        "b_op",
+        "transfer_arena",
+        json!({"name": "duel", "to": "Bob"}),
+    );
+    assert!(res["error"].is_null(), "{res}");
+}
+
+#[test]
 fn a_damaged_scripts_file_reads_as_none_and_the_next_write_replaces_it() {
     let mut t = T::new(ON);
     write(&t.dir, "arenas/duel/scripts.json", b"{ not json");
