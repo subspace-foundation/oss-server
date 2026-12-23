@@ -84,9 +84,16 @@
 //!
 //! **Leaving.** `REMOVE_REQ` and `REMOVE_ALL_REQ` stop the program and take
 //! the bot out, waiting or not. A bot also goes when its program ends, when
-//! it never logs in, and when its arena has had no pilot for
+//! it never logs in, when it leaves the arena on its own (its connection
+//! dropped), and when its arena has had no pilot for
 //! `Bots:IdleLeave` seconds (default 60, at most 600), counted from when its
 //! last pilot left or from the first bot added: spectators don't keep bots.
+//! Each of those is told to the arena as an arena message, so players see
+//! why a bot went, and logged; a program that ends on its own is logged at
+//! warn with its exit status and the last lines of its standard error,
+//! which the module keeps for that. A recycled arena (`?recyclearena`, an
+//! owner's restart) keeps its bots: their programs run on and they enter
+//! it again, playing or stepping aside as before.
 //! An arena's match sizes stay until the arena is destroyed. After every
 //! change each player in the arena holding the pack is sent the new `LIST`.
 //!
@@ -306,12 +313,36 @@ pub fn probe(program: &std::path::Path) -> Takes {
     takes
 }
 
+/// How a bot program ended on its own, for the log and the arena.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ended {
+    /// Its exit status as the system gives it (`exit status: 101`, `signal:
+    /// 9 (SIGKILL)`), told to the arena.
+    pub status: String,
+    /// The last lines it wrote to its standard error, oldest first, for the
+    /// log only: at most [`ENDED_LINES`] lines of at most
+    /// [`ENDED_LINE_CHARS`] characters.
+    pub output: Vec<String>,
+}
+
+/// Lines of a bot program's standard error kept for the log when it ends.
+pub const ENDED_LINES: usize = 8;
+/// Characters kept of each of those lines.
+pub const ENDED_LINE_CHARS: usize = 240;
+
 /// A running bot program.
 pub trait BotProcess: Send {
     /// Whether it is still running.
     fn running(&mut self) -> bool;
     /// Stops it.
     fn stop(&mut self);
+    /// How it ended, once [`running`](Self::running) is false.
+    fn ended(&mut self) -> Ended {
+        Ended {
+            status: "it ended".into(),
+            output: Vec::new(),
+        }
+    }
 }
 
 /// Starts bot programs. The module uses [`ProgramLauncher`] unless a test
@@ -330,16 +361,101 @@ pub struct ProgramLauncher {
     pub takes: Option<Takes>,
 }
 
-struct Child(std::process::Child);
+/// A bot program: the process and the last lines of its standard error.
+struct Child {
+    process: std::process::Child,
+    tail: std::sync::Arc<std::sync::Mutex<VecDeque<String>>>,
+    /// Says when the reader has read the last of the output.
+    read: Option<std::sync::mpsc::Receiver<()>>,
+}
+
+/// How long a sweep waits for the last lines of a program that ended.
+const ENDED_READ_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
+impl Child {
+    /// Keeps the last [`ENDED_LINES`] lines `process` writes to its piped
+    /// standard error, read on a thread of its own so that a program which
+    /// writes a lot never blocks on a full pipe.
+    fn new(mut process: std::process::Child) -> Self {
+        let tail = std::sync::Arc::new(std::sync::Mutex::new(VecDeque::new()));
+        let mut read = None;
+        if let Some(err) = process.stderr.take() {
+            let (done, rx) = std::sync::mpsc::channel();
+            let lines = tail.clone();
+            let reader = std::thread::Builder::new()
+                .name("bot-stderr".into())
+                .spawn(move || keep_last_lines(err, &lines, &done));
+            if reader.is_ok() {
+                read = Some(rx);
+            }
+        }
+        Self {
+            process,
+            tail,
+            read,
+        }
+    }
+}
+
+/// Reads `from` to its end, keeping its last [`ENDED_LINES`] lines (each cut
+/// to [`ENDED_LINE_CHARS`] characters) in `tail`, then says so on `done`.
+fn keep_last_lines(
+    from: impl std::io::Read,
+    tail: &std::sync::Mutex<VecDeque<String>>,
+    done: &std::sync::mpsc::Sender<()>,
+) {
+    use std::io::BufRead;
+    let mut from = std::io::BufReader::new(from);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match from.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let line: String = String::from_utf8_lossy(&buf)
+                    .trim_end()
+                    .chars()
+                    .take(ENDED_LINE_CHARS)
+                    .collect();
+                if let Ok(mut t) = tail.lock() {
+                    if t.len() == ENDED_LINES {
+                        t.pop_front();
+                    }
+                    t.push_back(line);
+                }
+            }
+        }
+    }
+    let _ = done.send(());
+}
 
 impl BotProcess for Child {
     fn running(&mut self) -> bool {
-        matches!(self.0.try_wait(), Ok(None))
+        matches!(self.process.try_wait(), Ok(None))
     }
 
     fn stop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+
+    fn ended(&mut self) -> Ended {
+        let status = match self.process.try_wait() {
+            Ok(Some(s)) => s.to_string(),
+            Ok(None) => "still running".into(),
+            Err(e) => format!("unknown ({e})"),
+        };
+        // The program has gone, so its output ends at once, unless something
+        // it started still holds it open: wait a moment, never longer.
+        if let Some(read) = self.read.take() {
+            let _ = read.recv_timeout(ENDED_READ_WAIT);
+        }
+        let output = self
+            .tail
+            .lock()
+            .map(|t| t.iter().cloned().collect())
+            .unwrap_or_default();
+        Ended { status, output }
     }
 }
 
@@ -355,11 +471,13 @@ impl Launcher for ProgramLauncher {
         let mut cmd = std::process::Command::new(&self.program);
         cmd.args(launch_args_taking(l, takes))
             .env(PASS_ENV, &l.password);
+        // oss-bot logs to its standard error: its last lines are kept, so a
+        // program that ends on its own leaves its reason in the log.
         cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
+            .stderr(std::process::Stdio::piped());
         cmd.spawn()
-            .map(|c| Box::new(Child(c)) as Box<dyn BotProcess>)
+            .map(|c| Box::new(Child::new(c)) as Box<dyn BotProcess>)
             .map_err(|e| format!("{}: {e}", self.program.display()))
     }
 }
@@ -823,6 +941,14 @@ fn send_list(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
         if extension::has_pack(zone, player, &pack) {
             extension::send_data(zone, player, &pack, &b);
         }
+    }
+}
+
+/// Tells everyone in `arena` why bots left it, as an arena message, which
+/// every client shows, the pack or not.
+fn tell(zone: &mut Zone, arena: ArenaId, text: &str) {
+    if let Some(chat) = zone.iface::<dyn super::chat::Chat>() {
+        chat.send_arena_message(zone, arena, text);
     }
 }
 
@@ -1443,7 +1569,8 @@ fn on_action(zone: &mut Zone, ev: &PlayerAction) {
             if let Some((ship, team)) = ours {
                 // A bot program may ask for its ship as it enters, and the
                 // arena's frequency manager then picks its team: put it where
-                // it was asked for.
+                // it was asked for. One stepping aside (back in a recycled
+                // arena) is sent on to the spectators by `on_ship_freq`.
                 game::set_ship_and_freq(zone, ev.player, ship, team);
                 announce(zone, arena);
             }
@@ -1451,8 +1578,33 @@ fn on_action(zone: &mut Zone, ev: &PlayerAction) {
         }
         Action::LeaveArena | Action::Disconnect => {
             let pid = ev.player;
+            // A recycled arena (`?recyclearena`, an owner's restart) sends
+            // everyone out and straight back in: its bots, programs and all,
+            // stay and enter it again, and nobody is placed until they have.
+            if ev.action == Action::LeaveArena
+                && let Some(arena) = arena
+                && super::arenaman::resurrecting(zone, arena)
+            {
+                return;
+            }
+            let lost = bots(zone)
+                .list
+                .iter()
+                .find(|b| b.pid == Some(pid))
+                .map(|b| (b.name.clone(), b.arena, b.arena_name.clone()));
             // Already on its way out: no kick from inside its own leave.
             let gone = remove_where(zone, false, |b| b.pid == Some(pid));
+            if let Some((name, arena, arena_name)) = lost {
+                // The module takes a bot's player away from it before it
+                // stops a bot itself, so this one went on its own: its
+                // connection dropped or its program left the arena.
+                tracing::warn!(target: "bots", bot = %name, arena = %arena_name, action = ?ev.action, "a bot left the arena on its own; it is removed");
+                tell(
+                    zone,
+                    arena,
+                    &format!("Bot {name} left the arena unexpectedly and was removed."),
+                );
+            }
             for a in &gone {
                 place(zone, *a, Some(pid));
                 announce(zone, *a);
@@ -1548,31 +1700,69 @@ fn sweep(zone: &mut Zone) -> bool {
             }
         };
         if !piloted && now.since(since) >= limit {
-            idle.push(arena);
+            idle.push((arena, limit / 100));
         }
     }
     let mut changed: Vec<ArenaId> = Vec::new();
-    for a in remove_where(zone, true, |b| idle.contains(&b.arena)) {
-        tracing::info!(target: "bots", arena = a.0, "no pilots left; bots out");
+    for a in remove_where(zone, true, |b| idle.iter().any(|(a, _)| *a == b.arena)) {
+        let secs = idle.iter().find(|(i, _)| *i == a).map_or(0, |i| i.1);
+        tracing::info!(target: "bots", arena = a.0, seconds = secs, "no pilots left; bots out");
+        tell(
+            zone,
+            a,
+            &format!(
+                "The bots left: nobody has flown here for {secs} seconds, and spectators don't keep bots."
+            ),
+        );
         changed.push(a);
     }
-    let gone = remove_where(zone, true, |b| {
-        b.stage == Stage::Joining
-            && b.pid.is_none()
-            && b.pass
-                .as_ref()
-                .is_none_or(|(_, at)| now.since(*at) >= pass_ticks)
-    });
-    changed.extend(gone);
-    let mut ended = Vec::new();
+    let never: Vec<(String, ArenaId)> = bots(zone)
+        .list
+        .iter()
+        .filter(|b| {
+            b.stage == Stage::Joining
+                && b.pid.is_none()
+                && b.pass
+                    .as_ref()
+                    .is_none_or(|(_, at)| now.since(*at) >= pass_ticks)
+        })
+        .map(|b| (b.name.clone(), b.arena))
+        .collect();
+    if !never.is_empty() {
+        changed.extend(remove_where(zone, true, |b| {
+            never.iter().any(|(n, _)| *n == b.name)
+        }));
+        for (name, arena) in never {
+            tracing::warn!(target: "bots", bot = %name, "a bot's program never logged in; the bot is out");
+            tell(
+                zone,
+                arena,
+                &format!("Bot {name} never came into the arena and was removed."),
+            );
+        }
+    }
+    // A program that ended on its own: the module stops every program it
+    // ends itself and drops it at once, so it is never seen here.
+    let mut ended: Vec<(String, ArenaId, String, Ended)> = Vec::new();
     for b in &mut bots(zone).list {
-        if b.process.as_mut().is_some_and(|p| !p.running()) {
-            ended.push(b.name.clone());
+        if let Some(p) = b.process.as_mut()
+            && !p.running()
+        {
+            ended.push((b.name.clone(), b.arena, b.arena_name.clone(), p.ended()));
         }
     }
     if !ended.is_empty() {
-        tracing::info!(target: "bots", bots = ?ended, "bot programs ended");
-        changed.extend(remove_where(zone, true, |b| ended.contains(&b.name)));
+        changed.extend(remove_where(zone, true, |b| {
+            ended.iter().any(|(n, ..)| *n == b.name)
+        }));
+        for (name, arena, arena_name, how) in ended {
+            tracing::warn!(target: "bots", bot = %name, arena = %arena_name, status = %how.status, output = %how.output.join(" | "), "a bot's program ended on its own; the bot is out");
+            tell(
+                zone,
+                arena,
+                &format!("Bot {name} stopped ({}) and was removed.", how.status),
+            );
+        }
     }
     // Leaving bots whose time is up leave the arena; waiting ones whose time
     // is up come back if they still should play.
