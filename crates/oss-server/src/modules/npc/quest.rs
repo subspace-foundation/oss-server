@@ -43,8 +43,9 @@
 //!   first out, up to `[Npc] QuestQueue` starts (default [`QUEST_QUEUE`]),
 //!   and begins in the first step with room, as if started then. A start
 //!   that finds the queue full (any, with 0) is refused, as "too many are
-//!   running". A change to the setting applies from the next step,
-//!   to starts after it. A queued start
+//!   running". A change to the setting applies from the next step; a
+//!   lower one also refuses then the starts already queued past it, the
+//!   oldest first (all of them, at 0). A queued start
 //!   says nothing until it begins; one by a player who leaves is dropped.
 //! - **What lasts.** Each player's repeat state (cooldowns, daily repeats,
 //!   daily experience) and quest states are kept by name, not pid, in the

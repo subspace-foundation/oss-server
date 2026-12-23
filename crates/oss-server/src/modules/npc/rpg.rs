@@ -35,7 +35,9 @@
 //!     of an arena they run;
 //!   - fake players and bots, and a player whose progress couldn't be read;
 //!   - a player sent here by a refusal, whom this arena refuses too (warned:
-//!     sending them on could bounce them between the two for ever);
+//!     sending them on could bounce them between the two for ever), as
+//!     long as that move is still their latest arena request: one they
+//!     make themselves before arriving is checked as usual;
 //!   - a player refused in a public arena with only a public arena to go
 //!     to, as with `EntryFlag` in the public arenas' config (warned).
 //!
@@ -343,10 +345,16 @@ fn on_global(zone: &mut Zone, _ev: &GlobalConfChanged) {
 struct Admitted(String);
 
 /// The arena [`check_entry`] sent a player out of, until they enter
-/// another (a player extension): a refusal there lets them in instead of
-/// sending them on, and the quests of the arena they were sent out of take
-/// no part from them meanwhile ([`turned_away`]).
+/// another (a player extension): its quests take no part from them
+/// meanwhile ([`turned_away`]).
 struct Bouncing(ArenaId);
+
+/// [`check_entry`] sent the player away, and the arena they arrive in
+/// should let them in even if it refuses them too (a player extension).
+/// It counts only while the server's move is their latest arena request
+/// ([`arenaman::sent_by_server`]): one of their own since is checked as
+/// any other entry.
+struct Lenient;
 
 /// Groups `[Rpg] EntryFlag` never keeps out: the zone's top staff, and an
 /// arena's owner and co-moderators there.
@@ -390,11 +398,10 @@ fn check_entry(zone: &mut Zone, p: PlayerId) {
     let Some(a) = zone.players.get(p).and_then(|x| x.arena) else {
         return;
     };
-    let bounced = zone
-        .players
-        .get_mut(p)
-        .and_then(|x| x.ext.remove::<Bouncing>())
-        .is_some();
+    let lenient = zone.players.get_mut(p).is_some_and(|x| {
+        x.ext.remove::<Bouncing>();
+        x.ext.remove::<Lenient>().is_some()
+    }) && arenaman::sent_by_server(zone, p);
     let Some((name, public)) = zone.arenas.get(a).map(|x| (x.name.clone(), x.is_public())) else {
         return;
     };
@@ -402,7 +409,7 @@ fn check_entry(zone: &mut Zone, p: PlayerId) {
         admit(zone, p, name);
         return;
     }
-    if bounced {
+    if lenient {
         tracing::warn!(target: "npc", arena = name, pid = p.0, "Rpg:EntryFlag: sent here by a refusal elsewhere and refused here too: let in");
         admit(zone, p, name);
         return;
@@ -432,6 +439,9 @@ fn check_entry(zone: &mut Zone, p: PlayerId) {
         pl.ext.insert(Bouncing(a));
     }
     arenaman::send_to_arena(zone, p, &back, (0, 0));
+    if let Some(pl) = zone.players.get_mut(p) {
+        pl.ext.insert(Lenient);
+    }
 }
 
 /// Whether `arena` lets `p` in by its `[Rpg] EntryFlag`: none set, no pack,

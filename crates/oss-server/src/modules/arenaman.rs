@@ -84,6 +84,19 @@ struct Responded(ArenaId);
 /// [`go`], and sent as a warp once the player is in.
 struct Spawn(i16, i16);
 
+/// The player's latest arena request is the server's own: set by
+/// [`send_to_arena`] after its request, cleared by every later [`go`] (the
+/// player's own requests among them). See [`sent_by_server`].
+struct Sent;
+
+/// Whether `player`'s latest arena request was a [`send_to_arena`], not
+/// one of their own since.
+pub fn sent_by_server(zone: &Zone, player: PlayerId) -> bool {
+    zone.players
+        .get(player)
+        .is_some_and(|p| p.ext.get::<Sent>().is_some())
+}
+
 #[derive(Default)]
 struct ArenaData {
     resurrect: bool,
@@ -470,6 +483,7 @@ pub fn go(zone: &mut Zone, player: PlayerId, req: GoRequest) {
     let name = clean_arena_name(&req.name);
     if let Some(p) = zone.players.get_mut(player) {
         p.ext.remove::<Spawn>();
+        p.ext.remove::<Sent>();
     }
     if zone.players.get(player).and_then(|p| p.arena).is_some() {
         leave_arena(zone, player);
@@ -515,8 +529,11 @@ pub fn send_to_arena(zone: &mut Zone, player: PlayerId, name: &str, spawn: (i16,
     };
     let chat = p.kind == ClientKind::Chat;
     go(zone, player, req);
-    if !chat && let Some(p) = zone.players.get_mut(player) {
-        p.ext.insert(Spawn(spawn.0, spawn.1));
+    if let Some(p) = zone.players.get_mut(player) {
+        p.ext.insert(Sent);
+        if !chat {
+            p.ext.insert(Spawn(spawn.0, spawn.1));
+        }
     }
 }
 

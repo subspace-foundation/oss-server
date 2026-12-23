@@ -5043,6 +5043,13 @@ fn a_quest_queue_changed_in_the_config_applies_without_a_rebuild() {
         !has(&h.chats(r), "Tally: not started: too many are running."),
         "queued"
     );
+    // lowered again: the start already queued is refused at the next step
+    h.re_read_conf("mint", "[Npc]\nQuestQueue = 0\n");
+    h.tick(2);
+    assert!(has(
+        &h.chats(r),
+        "Tally: not started: too many are running."
+    ));
 }
 
 #[test]
@@ -5150,9 +5157,12 @@ fn entry_flag_keeps_a_refused_player_out_of_the_arenas_quests() {
 
 #[test]
 fn entry_flag_lets_in_sysops_and_the_arenas_co_moderators() {
-    let staff = "[(global)]\nvault-sysop = sysop\n[strongroom]\nvault-comod = arenacomod\n";
+    // the owner and co-moderator by the staff list, standing in for an
+    // owned arena's record: capman counts both the same
+    let staff = "[(global)]\nvault-sysop = sysop\nvault-smod = smod\n\
+                 [strongroom]\nvault-owner = arenaowner\nvault-comod = arenacomod\n";
     let mut h = zone_with(&[("conf/staff.conf", staff.to_owned())]);
-    for name in ["vault-sysop", "vault-comod"] {
+    for name in ["vault-sysop", "vault-smod", "vault-owner", "vault-comod"] {
         let (p, _) = h.mint(name);
         // logged in with their password, as staff are
         h.zone.players.get_mut(p).expect("there").authenticated = true;
@@ -5221,4 +5231,47 @@ fn a_player_whose_flag_was_taken_is_let_back_into_the_arena_they_were_sent_to() 
     let said = h.chats(p);
     assert_eq!(count(&said, "You can't enter cellar yet."), 1, "{said:?}");
     assert!(!has(&said, "You can't enter strongroom yet."), "{said:?}");
+}
+
+#[test]
+fn entry_flag_refuses_a_player_who_asks_again_before_the_move_back_lands() {
+    let mut h = H::new();
+    let (p, a) = h.mint("vault-insistent");
+    let go = |h: &mut H, name: &str| {
+        let mut buf = Vec::new();
+        GoArena {
+            ship: 0,
+            x_res: 1024,
+            y_res: 768,
+            arena_type: -3,
+            arena: FixedStr::new(name.as_bytes()),
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        h.send(p, &buf);
+    };
+    go(&mut h, "strongroom");
+    // to the tick they are in it, refused, and on their way back
+    let mut n = 0;
+    while !h
+        .chats(p)
+        .iter()
+        .any(|l| l == "You can't enter strongroom yet.")
+    {
+        h.tick(1);
+        n += 1;
+        assert!(n < 50, "refused");
+    }
+    // they ask for it again before reaching the mint
+    go(&mut h, "strongroom");
+    h.tick(40);
+    assert_eq!(h.arena_of(p), a, "refused again, back in the mint");
+    assert!(
+        has(&h.chats(p), "You can't enter strongroom yet."),
+        "told again"
+    );
+    // and the strongroom wasn't remembered as let in: a refusal elsewhere
+    // doesn't send them there
+    let back = h.go_refused(p, "cellar");
+    assert_eq!(back, a);
 }
