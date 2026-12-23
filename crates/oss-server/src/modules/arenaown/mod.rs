@@ -681,10 +681,12 @@ impl ArenaWorld for World<'_> {
     }
 
     fn has_arena_cap(&mut self, player: &str, arena: &str, cap: &str) -> bool {
+        // the record's group only in its own arena, not in numbered copies
+        if self.zone.iface::<dyn Capabilities>().is_none() {
+            return false;
+        }
         let base = crate::arena::basename(arena);
-        self.zone
-            .iface::<dyn Capabilities>()
-            .is_some_and(|cm| cm.has_capability_by_name_in_arena(self.zone, player, &base, cap))
+        crate::modules::capman::has_link_capability(self.zone, player, &base, arena, cap)
     }
 
     fn arenas(&mut self) -> Vec<String> {

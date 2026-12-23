@@ -9,7 +9,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::arenaown;
-use oss_server::modules::capman;
+use oss_server::modules::capman::{self, Capabilities};
+use oss_server::modules::zonelink::live::LiveZone;
+use oss_server::modules::zonelink::ops;
+use oss_server::modules::zonelink::proto::Software;
 use oss_server::modules::zonelink::rights::{self, Level, Rights};
 use oss_server::runtime::ServerBuilder;
 use oss_server::zone::Zone;
@@ -46,6 +49,11 @@ impl T {
     /// A zone with owned arenas and the example zone's groups, plus
     /// `referee`, which ranks one level above `default`.
     fn new() -> T {
+        T::with("")
+    }
+
+    /// [`T::new`], with `extra` added to the staff list.
+    fn with(extra: &str) -> T {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("zl-staff-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -66,7 +74,7 @@ impl T {
                 &std::fs::read(e.path()).expect("group"),
             );
         }
-        w("conf/staff.conf", STAFF.as_bytes());
+        w("conf/staff.conf", format!("{STAFF}{extra}").as_bytes());
         w(
             "conf/passwd.conf",
             b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n",
@@ -298,4 +306,99 @@ fn my_rights_reports_an_arena_smod_and_an_owner() {
     assert_eq!(arenas, ["duel", "skyhall"]);
     assert_eq!(alice["arenas"][0]["from"], "owner");
     assert_eq!(alice["arenas"][0]["level"], "smod");
+}
+
+/// A read op or `my_rights` through the live zone's link view.
+fn read(t: &mut T, binding: &str, op: &str, args: Value) -> Value {
+    let software: Software =
+        serde_json::from_value(json!({"name": "site", "version": "1.0.0"})).expect("software");
+    let args: Map<String, Value> = serde_json::from_value(args).expect("args");
+    let scopes = ["read".to_owned(), "arenas".to_owned()];
+    let res = ops::answer(
+        &mut LiveZone {
+            zone: &mut t.zone,
+            bindings: &t.bindings,
+        },
+        &software,
+        &scopes,
+        0,
+        "q",
+        op,
+        binding,
+        &args,
+    );
+    serde_json::to_value(res).expect("res")
+}
+
+#[test]
+fn my_rights_over_the_live_link() {
+    let mut t = two_arenas();
+    let res = read(&mut t, "b_duelsmod", "my_rights", json!({}));
+    assert!(res["error"].is_null(), "{res}");
+    let ok = &res["ok"];
+    assert_eq!(ok["zone"]["group"], "default");
+    assert_eq!(ok["arenas"].as_array().map(Vec::len), Some(1), "{ok}");
+    assert_eq!(ok["arenas"][0]["arena"], "duel");
+    assert_eq!(ok["arenas"][0]["from"], "staff");
+    assert_eq!(ok["arenas"][0]["level"], "smod");
+    let alice = read(&mut t, "b_alice", "my_rights", json!({}));
+    assert_eq!(alice["ok"]["arenas"][1]["arena"], "skyhall", "{alice}");
+    assert_eq!(alice["ok"]["arenas"][1]["record"], "active");
+}
+
+#[test]
+fn group_passwords_are_no_staff_list_arena() {
+    // a player named like a group that has a password
+    let mut t = T::with("[GroupPasswords]\nreferee = hunter2\n");
+    assert!(capman::staff_arenas_of(&mut t.zone, "referee").is_empty());
+    t.bindings.insert("b_named".into(), "Referee".into());
+    let res = read(&mut t, "b_named", "my_rights", json!({}));
+    assert_eq!(res["ok"]["arenas"], json!([]), "{res}");
+}
+
+#[test]
+fn an_owner_has_no_record_rights_in_numbered_copies_over_the_link() {
+    let mut t = two_arenas();
+    write(&t.dir, "arenas/duel2/arena.conf", b"[Lua]\nModules =\n");
+    // over the link the record gives its group in its own arena only
+    let z = &mut t.zone;
+    assert!(capman::has_link_capability(
+        z,
+        "alice",
+        "duel",
+        "duel",
+        "arena_bots"
+    ));
+    assert!(!capman::has_link_capability(
+        z,
+        "alice",
+        "duel",
+        "duel2",
+        "arena_bots"
+    ));
+    // a co-mod likewise
+    t.comod("b_alice", "duel", "Bob").expect("comod");
+    let z = &mut t.zone;
+    assert!(capman::has_link_capability(
+        z,
+        "bob",
+        "duel",
+        "duel",
+        "arena_settings"
+    ));
+    assert!(!capman::has_link_capability(
+        z,
+        "bob",
+        "duel",
+        "duel2",
+        "arena_settings"
+    ));
+    // in the game numbered copies still share the base name's record
+    let cm = z.iface::<dyn Capabilities>().expect("capman");
+    assert!(cm.has_capability_by_name_in_arena(z, "alice", "duel", "cmd_ownerset"));
+    // and the live read check follows the link rule
+    let own = read(&mut t, "b_alice", "get_settings", json!({"arena": "duel"}));
+    assert!(own["error"].is_null(), "{own}");
+    let copy = read(&mut t, "b_alice", "get_settings", json!({"arena": "duel2"}));
+    assert_eq!(copy["error"]["code"], "forbidden", "{copy}");
 }

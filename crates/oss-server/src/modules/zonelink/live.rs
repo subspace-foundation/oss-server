@@ -254,10 +254,12 @@ impl ZoneView for LiveZone<'_> {
                 cm.has_capability_by_name(self.zone, player, cap)
             }
             Some(a) => {
+                // the record's group only in its own arena, not in
+                // numbered copies of it
                 let base = self
                     .files(a)
                     .map_or_else(|| crate::arena::basename(a), |f| f.basename);
-                cm.has_capability_by_name_in_arena(self.zone, player, &base, cap)
+                crate::modules::capman::has_link_capability(self.zone, player, &base, a, cap)
             }
         }
     }

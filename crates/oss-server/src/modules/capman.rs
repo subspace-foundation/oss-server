@@ -28,6 +28,8 @@ use super::zonelink::rights::Level;
 pub const DEFAULT_GROUP: &str = "default";
 /// `staff.conf` section for zone-wide groups (ASSS `AG_GLOBAL`).
 pub const GLOBAL_SECTION: &str = "(global)";
+/// `staff.conf` section of group passwords (`?grplogin`).
+pub const PASSWORDS_SECTION: &str = "GroupPasswords";
 /// Sees private frequencies; also marks staff in the login response.
 pub const CAP_SEE_PRIV_FREQ: &str = "seeprivfreq";
 /// May send sound messages.
@@ -162,7 +164,7 @@ fn compute_group(zone: &mut Zone, player: PlayerId, arena: Option<ArenaId>) -> G
     let base = arena
         .and_then(|a| zone.arenas.get(a))
         .map(|a| a.basename.clone());
-    let counted = counted_groups(zone, &name, base.as_deref());
+    let counted = counted_groups(zone, &name, base.as_deref(), base.as_deref());
     from_counted(zone, counted)
 }
 
@@ -171,7 +173,17 @@ fn compute_group(zone: &mut Zone, player: PlayerId, arena: Option<ArenaId>) -> G
 /// group for the arena, and the group an owned arena's active record gives
 /// them there (`arenaowner` for its owner, else `arenacomod` for a
 /// co-moderator, zone-link 0.10.0).
-fn counted_groups(zone: &mut Zone, name: &str, base: Option<&str>) -> Vec<(String, Source)> {
+///
+/// `record` names the arena whose record gives the owner's or co-mod's
+/// group: in the game the base name, so numbered copies of an owned arena
+/// share it; over the zone link the arena's exact name, as zone-link's
+/// records do.
+fn counted_groups(
+    zone: &mut Zone,
+    name: &str,
+    base: Option<&str>,
+    record: Option<&str>,
+) -> Vec<(String, Source)> {
     let staff = files(zone).1;
     let mut counted = Vec::new();
     if let Some(g) = staff.as_ref().and_then(|s| s.get(GLOBAL_SECTION, name)) {
@@ -188,12 +200,13 @@ fn counted_groups(zone: &mut Zone, name: &str, base: Option<&str>) -> Vec<(Strin
     if let Some(g) = staff.as_ref().and_then(|s| s.get(base, name)) {
         counted.push((g.to_owned(), Source::Arena));
     }
-    if super::arenaown::owns_active(zone, name, base) {
+    let record = record.unwrap_or(base);
+    if super::arenaown::owns_active(zone, name, record) {
         counted.push((
             super::zonelink::arenas::OWNER_GROUP.to_owned(),
             Source::Owner,
         ));
-    } else if super::arenaown::helps_active(zone, name, base) {
+    } else if super::arenaown::helps_active(zone, name, record) {
         counted.push((
             super::zonelink::arenas::COMOD_GROUP.to_owned(),
             Source::Owner,
@@ -244,6 +257,22 @@ fn group_has(zone: &mut Zone, group: &str, cap: &str) -> bool {
     files(zone).0.is_some_and(|g| g.get(group, cap).is_some())
 }
 
+/// Over the zone link (zone-link 0.28.0): whether any of `name`'s groups
+/// that count in arena `arena` (lower case) has `cap`: their zone-wide
+/// group, the staff list's group for arenas of base name `base`, and the
+/// group the record of exactly `arena` gives them. Unlike in the game, the
+/// owner of `duel` has no owner's group in `duel2` over the link.
+pub fn has_link_capability(
+    zone: &mut Zone,
+    name: &str,
+    base: &str,
+    arena: &str,
+    cap: &str,
+) -> bool {
+    let counted = counted_groups(zone, name, Some(base), Some(arena));
+    counted.iter().any(|(g, _)| group_has(zone, g, cap))
+}
+
 /// Whether `group`'s definition has `cap`.
 pub fn group_has_cap(zone: &mut Zone, group: &str, cap: &str) -> bool {
     group_has(zone, group, cap)
@@ -274,8 +303,11 @@ pub fn staff_arenas_of(zone: &mut Zone, name: &str) -> Vec<String> {
         .iter()
         .filter_map(|(k, _)| {
             let (section, who) = k.split_once(':')?;
-            (who.eq_ignore_ascii_case(name) && !section.eq_ignore_ascii_case(GLOBAL_SECTION))
-                .then(|| section.to_ascii_lowercase())
+            // [GroupPasswords] holds group names, not players
+            (who.eq_ignore_ascii_case(name)
+                && !section.eq_ignore_ascii_case(GLOBAL_SECTION)
+                && !section.eq_ignore_ascii_case(PASSWORDS_SECTION))
+            .then(|| section.to_ascii_lowercase())
         })
         .collect();
     out.sort();
@@ -403,7 +435,7 @@ impl Capabilities for CapMan {
         arena_base: &str,
         cap: &str,
     ) -> bool {
-        let counted = counted_groups(zone, name, Some(arena_base));
+        let counted = counted_groups(zone, name, Some(arena_base), Some(arena_base));
         let g = from_counted(zone, counted);
         any_has(zone, &g, cap)
     }
@@ -515,7 +547,7 @@ impl Groups for CapMan {
     fn check_group_password(&self, zone: &mut Zone, group: &str, password: &str) -> bool {
         files(zone)
             .1
-            .and_then(|s| s.get("GroupPasswords", group).map(|pw| pw == password))
+            .and_then(|s| s.get(PASSWORDS_SECTION, group).map(|pw| pw == password))
             .unwrap_or(false)
     }
 }

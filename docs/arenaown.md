@@ -290,9 +290,13 @@ co-moderator doesn't count towards `PerPlayer`.
 Since zone-link 0.16.0 an arena's owner can run the arena from the site:
 who may enter it, a restart, and its greeting and timed messages. The
 operator allows each kind with `OwnerControls`. The owner may use every
-kind allowed; co-moderators of an active arena all but the privacy; staff
-with global `zonelink_arenas` every kind allowed, on any arena with a
-record. Each change is a `changed` event in the arena log, and counts
+kind allowed; co-moderators of an active arena all but the privacy; since
+zone-link 0.28.0 also anyone with `arena_controls` in that arena (every
+kind but the privacy, which needs `arena_privacy`), as the shipped `mod`
+and `smod` groups have, zone-wide or from the staff list's line for that
+arena; and staff with global `zonelink_arenas` every kind allowed, on any
+arena with a record. See
+[Who may use the link](zone-link.md#who-may-use-the-link). Each change is a `changed` event in the arena log, and counts
 towards the arena's `WritesPerMinute` with the owner writes.
 
 - **Privacy** (`set_arena_privacy`). `open` is the default. A `hidden` arena
@@ -416,8 +420,12 @@ owner the difference before they save.
 
 ### In game: `?ownerset`
 
-An arena's owner, an active co-moderator or staff (`zonelink_arenas`) can
-also list and change the owner settings in game, in the arena they are in:
+Anyone who may change the arena's owner settings from the site, and has
+`cmd_ownerset`, can also list and change them in game, in the arena they
+are in: its owner, an active co-moderator, since zone-link 0.28.0 anyone
+with `arena_settings` in that arena (the shipped `mod` and `smod` groups,
+zone-wide or from the staff list's line for it), and staff with
+`zonelink_arenas`:
 
 - `?ownerset` lists each setting on `OwnerSettings` with its value, marking
   the ones the owner set;

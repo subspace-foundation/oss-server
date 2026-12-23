@@ -1802,8 +1802,11 @@ fn log_change(
 }
 
 /// Whether `player` (lower case) may write the owner settings of the arena
-/// `name` (lower case): the record's owner, an active co-moderator or
-/// staff, in a zone that allows settings writes. A write checks more.
+/// `name` (lower case), which has a record: `set_arena_settings`' rule
+/// (`authorize`), so the record's owner, an active co-moderator, since
+/// zone-link 0.28.0 anyone with `arena_settings` in the arena's scope, or
+/// staff with zone-wide `zonelink_arenas`, in a zone that allows settings
+/// writes. A write checks more.
 pub fn may_set_settings(
     book: &Book,
     world: &mut dyn OwnerWorld,
