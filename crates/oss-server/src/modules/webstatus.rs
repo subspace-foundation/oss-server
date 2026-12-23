@@ -30,7 +30,11 @@
 //!   one line per text message, to the zone's chat port and back. The page
 //!   logs in with `LOGIN:1;<client>:<name>:<password>`, enters with
 //!   `GO:<arena>` and talks with `SEND:PUB:<text>`; the zone's login check,
-//!   flood control and bans apply as to any chat client. The browser's
+//!   flood control and bans apply as to any chat client. With `[ZoneLink]
+//!   ChatTokens = 1`, a site's chat token may stand where the password goes
+//!   (see [`chat_token`](super::zonelink::chat_token)): the bridge checks
+//!   it and logs in with a one-time ticket instead; a bad token is answered
+//!   as a wrong password. The browser's
 //!   address (the last `X-Forwarded-For` entry, which the web server in
 //!   front sets) is what the zone sees, before the login, so IP bans hold.
 //!   The request's `Origin` must be one of `[WebStatus] Origins`, or, with
@@ -613,6 +617,54 @@ async fn claim_address(handle: &ZoneHandle, local: SocketAddr, ip: IpAddr) -> bo
     false
 }
 
+/// A `LOGIN` line whose password is a chat token: its version (with the
+/// client name), the name and the token. The command is matched in any
+/// case, as chatnet reads it.
+fn token_login_parts(line: &str) -> Option<(&str, &str, &str)> {
+    let (command, rest) = line.split_once(':')?;
+    if !command.eq_ignore_ascii_case("LOGIN") {
+        return None;
+    }
+    let (vers, rest) = rest.split_once(':')?;
+    let (name, token) = rest.split_once(':')?;
+    token
+        .starts_with(crate::modules::zonelink::chat_token::PREFIX)
+        .then_some((vers, name, token))
+}
+
+/// What the bridge sends the zone for the page's line `t`: the line itself,
+/// or for a good chat token the login with a ticket. `None`: a refused
+/// token, already answered as a wrong password.
+async fn login_line(handle: &ZoneHandle, socket: &mut WebSocket, t: &str) -> Option<String> {
+    use crate::modules::zonelink::chat_token::{Begin, begin, now_secs};
+    let Some((vers, name, token)) = token_login_parts(t) else {
+        return Some(t.to_owned());
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let (n, tok) = (name.to_owned(), token.to_owned());
+    let ran = handle.run(move |z| {
+        let _ = tx.send(begin(z, &n, &tok, now_secs()));
+    });
+    let outcome = if ran {
+        rx.await.unwrap_or(Begin::Refused)
+    } else {
+        Begin::Refused
+    };
+    match outcome {
+        Begin::Off => Some(t.to_owned()),
+        Begin::Ticket(ticket) => Some(format!("LOGIN:{vers}:{name}:{ticket}")),
+        Begin::Refused => {
+            let bad = crate::modules::core::auth_code_message(
+                crate::modules::core::auth_code::BAD_PASSWORD,
+            );
+            let _ = socket
+                .send(Message::Text(format!("LOGINBAD:{bad}").into()))
+                .await;
+            None
+        }
+    }
+}
+
 async fn run_bridge(
     mut socket: WebSocket,
     chat: SocketAddr,
@@ -677,7 +729,15 @@ async fn run_bridge(
                     if t.contains(['\r', '\n']) || t.len() > crate::modules::chatnet::MAX_LINE {
                         break;
                     }
-                    let mut out = crate::config::to_latin1(t);
+                    let t = t.to_owned();
+                    let Some(line) = login_line(&handle, &mut socket, &t).await else {
+                        refused += 1;
+                        if refused >= MAX_BAD_LOGINS {
+                            break;
+                        }
+                        continue;
+                    };
+                    let mut out = crate::config::to_latin1(&line);
                     out.push(b'\n');
                     if wr.write_all(&out).await.is_err() {
                         break;
@@ -817,6 +877,23 @@ mod tests {
         );
         assert_eq!(client_ip(Some("junk"), peer), (peer, true));
         assert_eq!(client_ip(Some(""), peer), (peer, true));
+    }
+
+    #[test]
+    fn only_a_login_with_a_token_is_rewritten() {
+        assert_eq!(
+            token_login_parts("LOGIN:1;web:Pilot One:zlc1.b1.2.n.m"),
+            Some(("1;web", "Pilot One", "zlc1.b1.2.n.m"))
+        );
+        assert_eq!(
+            token_login_parts("login:1;web:Pilot One:zlc1.b1.2.n.m"),
+            Some(("1;web", "Pilot One", "zlc1.b1.2.n.m"))
+        );
+        assert_eq!(token_login_parts("LOGIN:1;web:Pilot One:secret"), None);
+        // only `zlc1.` makes a token: a password that merely starts `zlc1` is a password
+        assert_eq!(token_login_parts("LOGIN:1;web:Pilot One:zlc1secret"), None);
+        assert_eq!(token_login_parts("SEND:PUB:zlc1.b1"), None);
+        assert_eq!(token_login_parts("LOGIN:1;web"), None);
     }
 
     #[test]
