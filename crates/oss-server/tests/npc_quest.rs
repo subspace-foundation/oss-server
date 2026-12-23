@@ -4541,6 +4541,75 @@ fn a_participant_who_becomes_a_fake_player_earns_nothing() {
     assert_eq!(h.money(p), money);
 }
 
+/// Starts `quest` for `p` in `arena` without a tick: its step, and so its
+/// rewards, come in the next tick, with whatever else that tick has.
+fn start_quietly(h: &mut H, arena: ArenaId, p: PlayerId, quest: &str) {
+    let pid = i64::from(p.0);
+    let quest = quest.to_owned();
+    quest::fire(&mut h.zone, arena, Trigger::StartQuest { pid, quest });
+}
+
+#[test]
+fn a_reward_earned_in_the_tick_its_member_disconnects_is_kept_for_their_name() {
+    let mut h = H::new();
+    let (p, a) = h.mint("parting-pilot");
+    assert_eq!(h.xp(p), 0);
+    // both quests complete in the step of the tick they leave in
+    start_quietly(&mut h, a, p, "wages");
+    start_quietly(&mut h, a, p, "pass");
+    oss_server::modules::core::kick(&mut h.zone, p);
+    h.tick(5);
+    assert!(
+        h.zone
+            .players
+            .get(p)
+            .is_none_or(|x| x.name != "parting-pilot")
+    );
+    // stored under their name: there when they log in again
+    let (p, _) = h.mint("parting-pilot");
+    assert_eq!(h.xp(p), 40, "the experience");
+    assert_eq!(h.flags_of(p), vec!["pass".to_owned()], "the flag");
+}
+
+#[test]
+fn a_reward_earned_in_the_tick_its_member_moves_on_goes_to_the_earning_pack() {
+    let mut h = H::new();
+    let (p, a) = h.mint("passing-pilot");
+    start_quietly(&mut h, a, p, "wages");
+    start_quietly(&mut h, a, p, "pass");
+    // to an arena running another pack, in the same tick
+    let mut buf = Vec::new();
+    GoArena {
+        ship: 0,
+        x_res: 1024,
+        y_res: 768,
+        arena_type: -3,
+        arena: FixedStr::new(b"harbour"),
+        ..Default::default()
+    }
+    .encode(&mut buf);
+    h.send(p, &buf);
+    h.tick(20);
+    let harbour = h.arena_of(p);
+    assert_eq!(h.name_of(harbour), "harbour");
+    // nothing went to the harbour pack's record
+    assert_eq!(h.xp(p), 0, "the harbour pack's experience");
+    let prog = h.prog();
+    assert!(
+        prog.flags(&h.zone, p, "harbour.npcs").is_empty(),
+        "the harbour pack's flags"
+    );
+    // the mint pack's record has them
+    assert_eq!(
+        h.flags_of(p),
+        vec!["pass".to_owned()],
+        "the mint pack's flag"
+    );
+    h.go(p, "mint");
+    h.tick(2);
+    assert_eq!(h.xp(p), 40, "the mint pack's experience");
+}
+
 #[test]
 fn a_reward_is_not_given_to_another_player_holding_the_members_pid() {
     let mut h = H::new();
