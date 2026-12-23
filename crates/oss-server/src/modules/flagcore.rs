@@ -24,12 +24,14 @@
 //! - a drop, a ship or frequency change, or leaving the arena puts each flag
 //!   the player carried, neutral, on the nearest empty tile to where they
 //!   were that has no other flag and no no-flag-drops region ([`FlagLost`]
-//!   then [`FlagOnMap`]). It lands at least two tiles from the carrier's
-//!   own tile on one axis: a client touches a flag its ship's box overlaps,
-//!   and that box reaches into the tiles around its own, so a player who
-//!   stays put does not take the flag straight back. Nor does it land on a
-//!   safe-zone tile (the empty-tile search passes over safe
-//!   zones), so a drop in a safe zone lands just outside it. With no such
+//!   then [`FlagOnMap`]). The search goes outward from the carrier over
+//!   tiles a ship can pass ([`reachable_tiles`]), so the flag never lands
+//!   beyond a wall, and it takes the first empty tile outside the ship's
+//!   touch box: a client touches a flag its ship's box (its radius plus a
+//!   pixel, each way from its centre) overlaps, worked out here from the
+//!   largest `<ship>:Radius` in the arena, so a player who stays put does
+//!   not take the flag straight back. A safe-zone tile is passed over, not
+//!   landed on, so a drop in a safe zone lands just outside it. With no such
 //!   tile within 64 tiles, the flag lands under the carrier and a warning
 //!   is logged;
 //! - [`flag_reset`] takes every flag off its carrier ([`FlagLost`]) and off
@@ -76,8 +78,9 @@
 //!   `Kill:PointsPerKilledFlag`) leave it out.
 //!
 //! [`FlagGain`], [`FlagLost`] and [`FlagOnMap`] still fire for it. In an
-//! arena with no flag game, every flag is flagcore's own and the marks
-//! change nothing but the counts: [`flag_reset`] takes held flags back with
+//! arena with no flag game, every flag is flagcore's own, so the marks
+//! change only the counts and a fake player's kill (the flag is dropped
+//! near the victim there too); [`flag_reset`] takes held flags back with
 //! the rest. A turf
 //! arena ([`CARRY_NONE`]) holds no flags. A game put in charge later with
 //! [`replace_game`] takes held flags off the map and drops the marks. The
@@ -739,22 +742,70 @@ fn standalone(zone: &Zone, a: ArenaId) -> bool {
 /// Furthest a dropped standalone flag is moved, in tiles, to find a free one.
 const DROP_SEARCH: i32 = 64;
 
-/// The tile nearest the carrier's tile `(x, y)` where flag `fid` may land:
-/// empty on the map, outside any no-flag-drops region, with no other flag on
-/// it, and at least two tiles from the carrier's on one axis. A client
-/// touches a flag within its ship's radius plus a pixel of its centre, so the
-/// ship's box reaches into the eight tiles around its own: a flag there would
-/// be taken straight back by a player who stays put.
-fn drop_tile(zone: &Zone, a: ArenaId, fid: usize, x: i32, y: i32) -> (i32, i32) {
+/// Whether a ship can pass map tile `t`, for the drop search: empty, or a
+/// flag, safe-zone or goal tile.
+fn passable(t: u8) -> bool {
+    t == 0 || (170..=172).contains(&t)
+}
+
+/// The tiles a ship can reach from tile `from` through tiles it can pass,
+/// nearest first (by steps up, left, right and down), at most `within` tiles
+/// from `from` on either axis and inside the map. `from` itself comes first,
+/// whatever is on it. With no map every tile is open. The drop searches here
+/// and in the warzone game ([`super::fg_wz`]) use it, so a flag never lands
+/// on the far side of a wall from its carrier.
+pub fn reachable_tiles(zone: &Zone, a: ArenaId, from: (i32, i32), within: i32) -> Vec<(i32, i32)> {
     let map = super::mapdata::arena_map(zone, a);
-    let (ox, oy) = (x.rem_euclid(1024), y.rem_euclid(1024));
-    // the distance on a 1024-tile axis that wraps
-    let apart = |a: i32, b: i32| {
-        let d = (a - b).rem_euclid(1024);
-        d.min(1024 - d)
+    let from = (from.0.clamp(0, 1023), from.1.clamp(0, 1023));
+    let mut seen = std::collections::HashSet::from([from]);
+    let mut queue = std::collections::VecDeque::from([from]);
+    let mut out = Vec::new();
+    while let Some((x, y)) = queue.pop_front() {
+        out.push((x, y));
+        for (dx, dy) in [(0, -1), (-1, 0), (1, 0), (0, 1)] {
+            let (nx, ny) = (x + dx, y + dy);
+            if !(0..1024).contains(&nx)
+                || !(0..1024).contains(&ny)
+                || (nx - from.0).abs() > within
+                || (ny - from.1).abs() > within
+                || !map.is_none_or(|m| passable(m.tile(nx, ny)))
+                || !seen.insert((nx, ny))
+            {
+                continue;
+            }
+            queue.push_back((nx, ny));
+        }
+    }
+    out
+}
+
+/// How far a ship's touch box reaches from its centre, in pixels, in arena
+/// `a`: the largest `<ship>:Radius` of the eight ships, plus the pixel the
+/// clients add.
+fn touch_reach(zone: &Zone, a: ArenaId) -> i32 {
+    (0..8u8)
+        .map(|s| super::abilities::ship_radius(zone, a, s))
+        .max()
+        .unwrap_or(super::abilities::DEFAULT_RADIUS)
+        + 1
+}
+
+/// The tile nearest the carrier, who is at pixel `(px, py)`, where flag `fid`
+/// may land: one the carrier's ship can reach ([`reachable_tiles`]), empty on
+/// the map, outside any no-flag-drops region, with no other flag on it, and
+/// outside the ship's touch box. A client touches a flag whose tile its box
+/// (`touch_reach` pixels each way from its centre) overlaps, so a flag there
+/// would be taken straight back by a player who stays put.
+fn drop_tile(zone: &Zone, a: ArenaId, fid: usize, px: i32, py: i32) -> (i32, i32) {
+    let map = super::mapdata::arena_map(zone, a);
+    let r = touch_reach(zone, a);
+    // the clients' own test (oss-client's `touched`), for a tile's 16 pixels
+    let touched = |tx: i32, ty: i32| {
+        let (fx, fy) = (tx * 16, ty * 16);
+        px + r > fx && px - r < fx + 16 && py + r > fy && py - r < fy + 16
     };
     let free = |tx: i32, ty: i32| {
-        if apart(tx, ox) <= 1 && apart(ty, oy) <= 1 {
+        if touched(tx, ty) || map.is_some_and(|m| m.tile(tx, ty) != 0) {
             return false;
         }
         let no_flags = map.is_some_and(|m| {
@@ -771,34 +822,28 @@ fn drop_tile(zone: &Zone, a: ArenaId, fid: usize, x: i32, y: i32) -> (i32, i32) 
         });
         !no_flags && !taken
     };
-    let tile = |tx: i32, ty: i32| {
-        let (tx, ty) = (tx.clamp(0, 1023), ty.clamp(0, 1023));
-        let (tx, ty) = map.map_or((tx, ty), |m| m.find_empty_tile_near(tx, ty));
-        (tx.rem_euclid(1024), ty.rem_euclid(1024))
-    };
-    // square rings outward: the whole top and bottom rows, the two ends of
-    // the rows between
-    for r in 0..=DROP_SEARCH {
-        for dy in -r..=r {
-            let step = if dy.abs() == r { 1 } else { (2 * r).max(1) };
-            for dx in (-r..=r).step_by(step as usize) {
-                let (tx, ty) = tile(x + dx, y + dy);
-                if free(tx, ty) {
-                    return (tx, ty);
-                }
-            }
-        }
+    let from = ((px >> 4).clamp(0, 1023), (py >> 4).clamp(0, 1023));
+    // far enough to clear the largest touch box
+    let within = DROP_SEARCH.max(r / 16 + 2);
+    if let Some(t) = reachable_tiles(zone, a, from, within)
+        .into_iter()
+        .find(|&(tx, ty)| free(tx, ty))
+    {
+        return t;
     }
-    tracing::warn!(target: "flagcore", arena = a.0, fid, x, y, "no free tile to drop a flag on");
-    tile(x, y)
+    tracing::warn!(target: "flagcore", arena = a.0, fid, px, py, "no free tile to drop a flag on");
+    from
 }
 
 /// Puts flag `fid`, which `carrier` just lost, on the nearest free tile to
 /// where they are, neutral: a flag with no game, or one another module holds.
 fn standalone_drop(zone: &mut Zone, a: ArenaId, fid: usize, carrier: PlayerId) {
-    let (px, py) = zone.players.get(carrier).map_or((512, 512), |p| {
-        (i32::from(p.pos.x) >> 4, i32::from(p.pos.y) >> 4)
-    });
+    let (px, py) = zone
+        .players
+        .get(carrier)
+        .map_or((512 * 16 + 8, 512 * 16 + 8), |p| {
+            (i32::from(p.pos.x), i32::from(p.pos.y))
+        });
     let (x, y) = drop_tile(zone, a, fid, px, py);
     set_flag(zone, a, fid, FlagInfo::on_map(x as i16, y as i16, -1));
 }
