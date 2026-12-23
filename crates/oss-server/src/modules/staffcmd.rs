@@ -1122,10 +1122,16 @@ fn c_setgroup(zone: &mut Zone, inv: &Invocation<'_>) {
         .get(t)
         .map(|p| p.name.clone())
         .unwrap_or_default();
+    let others = other_groups(zone, t, group);
+    let also = if others.is_empty() {
+        String::new()
+    } else {
+        format!(" Their other groups still count: {}.", others.join(", "))
+    };
     message(
         zone,
         inv.sender,
-        &format!("{name} assigned to group {group}."),
+        &format!("{name} assigned to group {group}.{also}"),
     );
     message(
         zone,
@@ -1174,10 +1180,44 @@ fn c_rmgroup(zone: &mut Zone, inv: &Invocation<'_>) {
         return;
     }
     let by = sender_name(zone, inv);
-    if let Some(g) = zone.iface::<dyn super::capman::Groups>() {
-        g.remove_group(zone, t, &format!("removed by {by}"));
+    let Some(g) = zone.iface::<dyn super::capman::Groups>() else {
+        return;
+    };
+    let old = g.group(zone, t);
+    g.remove_group(zone, t, &format!("removed by {by}"));
+    let name = zone
+        .players
+        .get(t)
+        .map(|p| p.name.clone())
+        .unwrap_or_default();
+    let left = other_groups(zone, t, super::capman::DEFAULT_GROUP);
+    let text = if left.is_empty() {
+        format!("Removed group {old} from {name}; they are in group default.")
+    } else {
+        format!(
+            "Removed group {old} from {name}; their other groups still count: {}.",
+            left.join(", ")
+        )
+    };
+    message(zone, inv.sender, &text);
+}
+
+/// The groups that count for `player` other than `except` and `default`,
+/// for saying what a group change leaves them.
+fn other_groups(zone: &Zone, player: PlayerId, except: &str) -> Vec<String> {
+    let Some(g) = zone.iface::<dyn super::capman::Groups>() else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for group in g.groups(zone, player) {
+        if !group.eq_ignore_ascii_case(except)
+            && !group.eq_ignore_ascii_case(super::capman::DEFAULT_GROUP)
+            && !out.contains(&group)
+        {
+            out.push(group);
+        }
     }
-    message(zone, inv.sender, "Group removed.");
+    out
 }
 
 fn c_grplogin(zone: &mut Zone, inv: &Invocation<'_>) {

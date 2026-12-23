@@ -182,8 +182,8 @@ one into the book:
    entry for either group: a password for them gives the group to whoever
    types it. Restart the zone; no warnings remain.
 
-A line in an arena's section has to go: while it is there it comes first,
-so a different owner the book names would not get the group in that arena.
+A line in an arena's section has to go: while it is there, the player it
+names has the group in that arena whoever the book names as owner.
 
 An operator of a live zone should check their own `conf/staff.conf` for
 such entries before relying on the site's owner tools: a player an entry
@@ -193,8 +193,50 @@ groups; no player name or password is ever logged or copied anywhere. The
 example zone's `staff.conf` has none.
 
 The owner's group applies only while the record is active, and only in that
-arena. A line for the owner in that arena's section of `conf/staff.conf`
-comes first. The same goes for co-moderators and `arenacomod`.
+arena. The same goes for co-moderators and `arenacomod`.
+
+### Groups in an owned arena
+
+Since oss-server#483 (zone-link 0.28.0, "Staff levels"), up to three groups
+count for a player in an arena: their zone-wide group (`staff.conf`'s
+`(global)`), the staff list's group for that arena (its `[<arena>]`
+section, which `?setgroup` writes), and `arenaowner` or `arenacomod` from
+the arena's record. No group takes away what another gives: a player has a
+capability there when any of those groups has it. A zone sysop who owns an
+arena keeps every sysop capability in it and has the owner's too; an owner
+whom the staff list makes a `mod` there keeps the record's rights.
+
+The player is reported in one of them (`?listmod`, `?setgroup`'s checks,
+what other modules see): the zone-wide group when it ranks at least as high
+as each of the others, else the staff list's when it ranks at least as high
+as the record's, else the record's. A group ranks at least as high as
+another when it is the same group or has `higher_than_<other>`. The
+shipped `groupdef.conf` ranks an owner as an smod and a co-moderator as a
+mod: smods (and so sysops) have `higher_than_arenaowner`, and mods (and so
+smods and sysops) `higher_than_arenacomod`. So a mod who owns an arena is
+reported as its owner, and a mod can't `?setgroup` or `?rmgroup` an owner.
+
+To change another player's groups (`?setgroup`, `?rmgroup`), or to kick or
+ban them, a player needs `higher_than_<group>` for every group that counts
+for them, not only the one they are reported in. `?rmgroup` takes away the
+reported group and says which of their other groups still count; a
+permanent `?setgroup` replaces only the group from the same place
+(zone-wide with `-a`, else the arena's line).
+
+Two things change for existing zones (also in the
+[changelog](../CHANGELOG.md)):
+
+- A zone with its own `groupdef.conf` gets the ranking only once it adds
+  those lines (`higher_than_arenaowner` to its smod group,
+  `higher_than_arenacomod` to its mod group). Without them its zone staff
+  who own an arena are reported as `arenaowner` there, though they keep
+  their own capabilities.
+- A staff list line for one arena only adds, in every zone, owned arenas or
+  not: it can no longer take a capability away. Demoting zone staff in one
+  arena with a lower line there (say `[duel] name = default` for a zone mod)
+  no longer works; their zone-wide group still counts. Change their
+  zone-wide group instead.
+  `?setgroup -t` still replaces every group for the session.
 
 ### Names with a space at either end
 

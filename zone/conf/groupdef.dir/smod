@@ -4,8 +4,11 @@ seesysoplogarena
 ; bypass checksums
 bypasssecurity
 
-; what groups can this group control
+; what groups can this group control; an smod ranks at least as high as an
+; arena's owner (zone-link 0.28.0: arenaowner ranks as smod), so an smod who
+; owns an arena is reported as an smod there (capman)
 higher_than_mod
+higher_than_arenaowner
 
 ; prefix chars
 prefix_>
