@@ -18,7 +18,7 @@ use oss_proto::c2s::{self, GoArena, Login};
 use oss_proto::common::chat_type;
 use oss_proto::ext::{self, Capabilities, Caps, Frame, Message as ExtMessage, PackEntry, Via};
 use oss_proto::position::C2SPosition;
-use oss_proto::s2c::{self, ChatBody, S2CChat};
+use oss_proto::s2c::{self, Bricks, ChatBody, S2CChat, ToggleObjects};
 use oss_proto::wire::FixedStr;
 
 use oss_server::arena::ArenaId;
@@ -149,6 +149,8 @@ tower = { x = 8800, y = 8000, w = 200, h = 200 }
 drop_zone = { x = 8480, y = 8480, w = 160, h = 160 }
 [point]
 moor = [8300, 8300]
+[path]
+lane = [[8300, 8300], [8600, 8300], [8600, 8600]]
 "#;
 
 const LIGHTHOUSE_PLACES: &str = r#"[rect]
@@ -338,6 +340,51 @@ start = { on = "signal", name = "bad" }
 [[stage]]
 id = "s"
 on_enter = [ { do = "lvz", show = "not-a-number" } ]
+"#;
+
+/// Drops bricks along the lane, twice (the second is a no-op), clears them
+/// at the warden's report, and is done by sinking a skiff.
+const BRICKWALL: &str = r#"format = 1
+id = "brickwall"
+name = "Brick Wall"
+repeat = "always"
+start = { on = "signal", name = "brickwall" }
+[[stage]]
+id = "wall"
+on_enter = [ { do = "bricks", id = "lane" }, { do = "bricks", id = "lane" } ]
+rules = [ { on = "talk", npc = "warden", node = "t", do = [ { do = "clear_bricks", id = "lane" } ] } ]
+goals = [ { id = "done", on = "kill", npc = "skiff", text = "Sink one" } ]
+"#;
+
+/// Shows two LVZ objects, one to the arena and one to its participants,
+/// and hides them at the warden's report.
+const FLARE: &str = r#"format = 1
+id = "flare"
+name = "Flare"
+repeat = "always"
+start = { on = "signal", name = "flare" }
+[[stage]]
+id = "lit"
+on_enter = [
+  { do = "lvz", show = "1", to = "arena" },
+  { do = "lvz", show = "2", to = "participants" },
+]
+rules = [ { on = "talk", npc = "warden", node = "t", do = [
+  { do = "lvz", hide = "1", to = "arena" },
+  { do = "lvz", hide = "2", to = "participants" },
+] } ]
+goals = [ { id = "never", on = "kill", npc = "skiff", count = 99 } ]
+"#;
+
+/// Shows the highest object id the spec allows (0-32767).
+const HI_LVZ: &str = r#"format = 1
+id = "hi_lvz"
+name = "High LVZ"
+repeat = "always"
+start = { on = "signal", name = "hi_lvz" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "lvz", show = "32767", to = "participants" } ]
 "#;
 
 const BUOY: &str = r#"format = 1
@@ -547,12 +594,28 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     sha2::Sha256::digest(data).into()
 }
 
+/// A tiny LVZ holding two map objects, ids 1 and 2.
+fn lvz() -> Vec<u8> {
+    use oss_formats::lvz::{CLV2, Lvz, ObjectSection, Section};
+    use oss_proto::objects::ObjectData;
+    let section = ObjectSection {
+        version: CLV2,
+        objects: vec![ObjectData::map(1, 100, 200), ObjectData::map(2, 100, 200)],
+        images: Vec::new(),
+    };
+    Lvz {
+        sections: vec![Section::objects(&section)],
+    }
+    .to_bytes()
+}
+
 /// A zone whose arena `harbour` (and its numbered copies) runs
 /// `packs/harbour.npcs`, `cove` runs it with no spawn lines and no boss
 /// reserve, `reef` with no spawn lines and the default reserve, and
 /// `lighthouse` runs `packs/lighthouse.npcs`, and `shoal` runs
-/// `packs/shoal.npcs`, and `yard` runs `packs/yard.npcs`. `npc` goes into
-/// the global `[Npc]` section.
+/// `packs/shoal.npcs`, and `yard` runs `packs/yard.npcs`, and `quay` runs
+/// the harbour pack with `quest.lvz` and a short brick time. `npc` goes
+/// into the global `[Npc]` section.
 fn zone(npc: &str) -> TempDir {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -576,6 +639,10 @@ fn zone(npc: &str) -> TempDir {
     let yard = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/yard.npcs\n\
         Spawn1 = hulk 8300 8700\nSpawn2 = hulk 8400 8700\n";
     let broken = "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/broken.npcs\n";
+    let quay = format!(
+        "[General]\nMap = quest.lvl\nLevelFiles = quest.lvz\n[Brick]\nBrickTime = 200\n\
+         [Npc]\nPacks = packs/harbour.npcs\n{SPAWNS}"
+    );
     let h = "packs/harbour.npcs/server";
     let l = "packs/lighthouse.npcs/server";
     let s = "packs/shoal.npcs/server";
@@ -599,6 +666,7 @@ fn zone(npc: &str) -> TempDir {
             "maps/quest.lvl".into(),
             oss_formats::Level::default().to_bytes(),
         ),
+        ("maps/quest.lvz".into(), lvz()),
         (format!("packs/{HUD_PACK}-1.0.0.zip"), HUD_ARCHIVE.clone()),
         ("arenas/harbour/arena.conf".into(), harbour.into_bytes()),
         ("arenas/cove/arena.conf".into(), cove.into()),
@@ -607,6 +675,7 @@ fn zone(npc: &str) -> TempDir {
         ("arenas/shoal/arena.conf".into(), shoal.into()),
         ("arenas/yard/arena.conf".into(), yard.into()),
         ("arenas/broken/arena.conf".into(), broken.into()),
+        ("arenas/quay/arena.conf".into(), quay.into()),
         (format!("{h}/npcs/skiff.npc.toml"), SKIFF.into()),
         (format!("{h}/npcs/warden.npc.toml"), WARDEN.into()),
         (format!("{h}/npcs/bosun.npc.toml"), BOSUN.into()),
@@ -640,6 +709,9 @@ fn zone(npc: &str) -> TempDir {
             ATTACH_QUEST.into(),
         ),
         (format!("{h}/quests/untouched.quest.toml"), UNTOUCHED.into()),
+        (format!("{h}/quests/brickwall.quest.toml"), BRICKWALL.into()),
+        (format!("{h}/quests/flare.quest.toml"), FLARE.into()),
+        (format!("{h}/quests/hi_lvz.quest.toml"), HI_LVZ.into()),
         (format!("{l}/npcs/keeper.npc.toml"), KEEPER.into()),
         (format!("{l}/npcs/barge.npc.toml"), BARGE.into()),
         (format!("{l}/places.toml"), LIGHTHOUSE_PLACES.into()),
@@ -686,6 +758,9 @@ struct H {
     /// The wall clock this zone opened at.
     wall: i64,
 }
+
+/// A brick as sent: `(x1, y1, x2, y2, freq)`.
+type Seen = (i16, i16, i16, i16, i16);
 
 /// What a player was sent that the tests look at.
 #[derive(Debug, Clone, PartialEq)]
@@ -1084,6 +1159,44 @@ impl H {
                 Got::Quest(q) => Some(q),
                 _ => None,
             })
+            .collect()
+    }
+
+    /// Each bricks packet `p` was sent, as its bricks
+    /// `(x1, y1, x2, y2, freq)`; an empty one is a clear.
+    fn brick_packets(&mut self, p: PlayerId) -> Vec<Vec<Seen>> {
+        self.lo
+            .take(p)
+            .into_iter()
+            .filter(|(d, _)| d.first() == Some(&s2c::kind::BRICK))
+            .map(|(d, _)| {
+                Bricks::decode(&d)
+                    .expect("bricks")
+                    .bricks
+                    .iter()
+                    .map(|b| (b.x1, b.y1, b.x2, b.y2, b.freq))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The bricks dropped one by one for `p`, without clears or resends.
+    fn dropped_bricks(&mut self, p: PlayerId) -> Vec<Seen> {
+        self.brick_packets(p)
+            .into_iter()
+            .filter(|b| b.len() == 1)
+            .flatten()
+            .collect()
+    }
+
+    /// Every LVZ object toggle `p` was sent, as `(id, on)`.
+    fn toggles(&mut self, p: PlayerId) -> Vec<(u16, bool)> {
+        self.lo
+            .take(p)
+            .into_iter()
+            .filter(|(d, _)| d.first() == Some(&s2c::kind::TOGGLE_OBJECTS))
+            .flat_map(|(d, _)| ToggleObjects::decode(&d).expect("0x35").toggles)
+            .map(|t| (t.id(), t.on()))
             .collect()
     }
 
@@ -2341,4 +2454,136 @@ fn damage_watching_turns_off_when_the_player_leaves() {
         0,
         "off once they leave"
     );
+}
+
+/// The lane's bricks: a row and a column, on the pack's default NPC
+/// frequency.
+const LANE: [Seen; 2] = [(518, 518, 537, 518, 9999), (537, 519, 537, 537, 9999)];
+
+impl H {
+    /// Whether the map tile (`x`, `y`) of `p`'s arena is solid: a brick
+    /// counts as a wall.
+    fn solid(&self, p: PlayerId, x: i32, y: i32) -> bool {
+        let a = self.arena_of(p);
+        oss_server::modules::mapdata::arena_map(&self.zone, a).is_some_and(|m| m.tile(x, y) != 0)
+    }
+}
+
+#[test]
+fn bricks_drop_along_the_path_and_a_repeated_bricks_is_a_noop() {
+    let mut h = H::new();
+    let p = h.join("brick-layer", false, "quay");
+    let a = h.arena_of(p);
+    h.got(p);
+    h.start(a, p, "brickwall");
+    assert_eq!(h.status(p).running, 1);
+    // the two `bricks` on the stage dropped one set, not two
+    let dropped = h.dropped_bricks(p);
+    assert_eq!(dropped, LANE.to_vec(), "{dropped:?}");
+}
+
+#[test]
+fn quest_bricks_are_kept_past_one_brick_lifetime() {
+    let mut h = H::new();
+    let p = h.join("brick-layer", false, "quay");
+    let a = h.arena_of(p);
+    h.got(p);
+    h.start(a, p, "brickwall");
+    h.got(p);
+    // the bricks last 200 ticks; held past that, they are dropped again
+    h.tick(250);
+    let dropped = h.dropped_bricks(p);
+    assert_eq!(dropped, LANE.to_vec(), "dropped again: {dropped:?}");
+    assert!(h.solid(p, 518, 518) && h.solid(p, 537, 537), "still up");
+}
+
+#[test]
+fn clear_bricks_lifts_the_path() {
+    let mut h = H::new();
+    let p = h.join("brick-layer", false, "quay");
+    let a = h.arena_of(p);
+    h.got(p);
+    h.start(a, p, "brickwall");
+    h.got(p);
+    h.talk(p, "Warden", "hi");
+    h.talk(p, "Warden", "5");
+    let packets = h.brick_packets(p);
+    assert_eq!(packets, vec![Vec::new()], "a clear: {packets:?}");
+    assert!(!h.solid(p, 518, 518), "the lane is gone");
+}
+
+#[test]
+fn quest_bricks_go_when_the_attempt_ends() {
+    let mut h = H::new();
+    let p = h.join("brick-layer", false, "quay");
+    let a = h.arena_of(p);
+    h.got(p);
+    h.start(a, p, "brickwall");
+    h.got(p);
+    h.kill_skiff(p);
+    assert_eq!(h.status(p).running, 0, "done");
+    let packets = h.brick_packets(p);
+    assert_eq!(packets.last(), Some(&Vec::new()), "lifted: {packets:?}");
+    assert!(!h.solid(p, 518, 518), "the lane is gone");
+}
+
+#[test]
+fn a_participant_leaving_ends_the_attempt_and_lifts_its_bricks() {
+    let mut h = H::new();
+    let p = h.join("brick-layer", false, "quay");
+    let a = h.arena_of(p);
+    h.got(p);
+    h.start(a, p, "brickwall");
+    h.got(p);
+    assert_eq!(h.status(p).running, 1);
+    quest::leave(&mut h.zone, a, p);
+    h.tick(1);
+    assert_eq!(h.status(p).running, 0, "the attempt ended with the leaver");
+    let packets = h.brick_packets(p);
+    assert_eq!(packets.last(), Some(&Vec::new()), "lifted: {packets:?}");
+    assert!(!h.solid(p, 518, 518), "the lane is gone");
+}
+
+#[test]
+fn lvz_show_and_hide_reach_participants_and_the_arena_and_are_replayed() {
+    let mut h = H::new();
+    let p = h.join("lamp-lighter", false, "quay");
+    let q = h.join("idle-bystander", false, "quay");
+    let a = h.arena_of(p);
+    h.got(p);
+    h.got(q);
+    h.start(a, p, "flare");
+    // `p` is a participant and the arena: both toggles. `q` is only in the
+    // arena: object 1 (arena) but not object 2 (participants).
+    let shown = h.toggles(p);
+    assert!(shown.contains(&(1, true)), "{shown:?}");
+    assert!(shown.contains(&(2, true)), "{shown:?}");
+    let others = h.toggles(q);
+    assert!(others.contains(&(1, true)), "{others:?}");
+    assert!(!others.contains(&(2, true)), "{others:?}");
+    // a player joining later is told the arena-wide change
+    let r = h.join("late-joiner", false, "quay");
+    let replayed = h.toggles(r);
+    assert!(replayed.contains(&(1, true)), "replayed: {replayed:?}");
+    assert!(!replayed.contains(&(2, true)), "{replayed:?}");
+    // the warden's report hides both
+    h.talk(p, "Warden", "hi");
+    h.talk(p, "Warden", "5");
+    let hidden = h.toggles(p);
+    assert!(hidden.contains(&(1, false)), "{hidden:?}");
+    assert!(hidden.contains(&(2, false)), "{hidden:?}");
+    let others = h.toggles(q);
+    assert!(others.contains(&(1, false)), "{others:?}");
+    assert!(!others.contains(&(2, false)), "{others:?}");
+}
+
+#[test]
+fn lvz_accepts_the_highest_object_id() {
+    let mut h = H::new();
+    let p = h.join("lamp-lighter", false, "quay");
+    let a = h.arena_of(p);
+    h.got(p);
+    h.start(a, p, "hi_lvz");
+    let shown = h.toggles(p);
+    assert!(shown.contains(&(32767, true)), "{shown:?}");
 }
