@@ -125,8 +125,12 @@
 //!   the place or pixels given, within the zone's NPC limits as the
 //!   engine's own spawns are (one with no room is refused, logged). A
 //!   refused spawn with a `ref` is tried again once a second while its
-//!   attempt runs, under the same limits (never the boss reserve), so a
-//!   goal on its `@ref` can still be met. When a quest's attempt ends with
+//!   attempt runs, before the step's new spawns and under the same limits
+//!   (never the boss reserve), so a goal on its `@ref` can still be met: one
+//!   for each of the attempt's refs (a new spawn of the ref drops it), at
+//!   most [`MAX_WAITING_SPAWNS`] in the arena, and none once the arena's
+//!   world is dropped as idle. One without a `ref` is not retried; a count
+//!   by NPC id is met by any NPC of the id. When a quest's attempt ends with
 //!   none of its players left (the last one left), the NPCs it spawned are
 //!   despawned; an event's stay, since it goes on with nobody in it.
 //!   `despawn` and `bark` act on the quest's NPC, or on the living NPCs of
@@ -483,6 +487,8 @@ struct WaitingSpawn {
     at: (i64, i64),
     /// Its quest NPC index.
     index: usize,
+    /// The `ref` it was spawned under.
+    name: String,
 }
 
 /// A running attempt, as its events tell it.
@@ -2335,6 +2341,11 @@ fn step(
         .iter()
         .filter(|t| PURE_KINDS.contains(&kind(t)))
         .count() as u64;
+    // the spawns waiting for room, before this step's new ones take it
+    if !q.waiting.is_empty() && zone.now().0 >= q.retry_at {
+        q.retry_at = zone.now().0 + TICKS_PER_SECOND;
+        respawn_waiting(zone, arena, q);
+    }
     q.engine.step(fired);
     drain(zone, arena, q);
     // the leavers, once what they did this tick is carried out and stored
@@ -2369,10 +2380,6 @@ fn step(
                 retrack(zone, q, pid, inst);
             }
         }
-    }
-    if !q.waiting.is_empty() && zone.now().0 >= q.retry_at {
-        q.retry_at = zone.now().0 + TICKS_PER_SECOND;
-        respawn_waiting(zone, arena, q);
     }
     redrop_bricks(zone, arena, q);
     if !q.balls.is_empty() {
@@ -3002,11 +3009,13 @@ fn action(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, a: Do, row: &J) 
     let i = inst(row);
     match a {
         Do::Spawn { npc, at, index } => {
-            // only a spawn with a `ref` can be named by a goal or rule
-            let named = row["ref"].is_string();
+            // only a spawn with a `ref` waits for room: a goal or rule on
+            // its `@ref` names that spawn alone, while one counting by NPC
+            // id counts any of the id, which other spawns can meet
+            let named = row["ref"].as_str();
             spawn(zone, arena, q, (i, named), &npc, &at, &[index]);
         }
-        Do::SpawnGroup { npc, at, index } => spawn(zone, arena, q, (i, false), &npc, &at, &index),
+        Do::SpawnGroup { npc, at, index } => spawn(zone, arena, q, (i, None), &npc, &at, &index),
         Do::Despawn { npc, index } => {
             // one still waiting for room is never spawned
             if let Some(n) = index {
@@ -3141,16 +3150,20 @@ fn targets(zone: &Zone, arena: ArenaId, npc: &str, index: Option<usize>) -> Vec<
 }
 
 /// Spawns NPC `npc` at `at` into `arena`'s world, once for each of the
-/// quest's indices `index`, for attempt `inst` (with whether the spawn has
-/// a `ref`). Each is recorded as the attempt's ([`abandoned`]). A spawn
+/// quest's indices `index`, for attempt `inst` (with the spawn's `ref`, if
+/// it has one). Each is recorded as the attempt's ([`abandoned`]). A spawn
 /// with a `ref` that the arena's NPC room refuses waits for a place
-/// ([`respawn_waiting`]), so a goal or rule naming it can still be met;
-/// one without a `ref` is dropped, as nothing can name it.
+/// ([`respawn_waiting`]), so a goal or rule on its `@ref` can still be met:
+/// at most one for each of the attempt's refs, as the ref names its newest
+/// spawn (a new one, refused or not, drops the one waiting), and at most
+/// [`MAX_WAITING_SPAWNS`] in the arena. One without a `ref` is not
+/// retried: only a count by NPC id can name it, and another NPC of the id
+/// meets that.
 fn spawn(
     zone: &mut Zone,
     arena: ArenaId,
     q: &mut ArenaQuests,
-    (inst, named): (Option<usize>, bool),
+    (inst, named): (Option<usize>, Option<&str>),
     npc: &str,
     at: &Spot,
     index: &[usize],
@@ -3166,15 +3179,25 @@ fn spawn(
     if let Some(i) = inst {
         q.spawned.entry(i).or_default().extend(index);
     }
+    let named = inst.zip(named);
+    if let Some((i, name)) = named {
+        // the ref names this spawn now: an older one could never meet it
+        q.waiting.retain(|w| w.inst != i || w.name != name);
+    }
     let refused = spawn_at(zone, arena, npc, point, index);
-    if let Some(i) = inst.filter(|_| named) {
+    if let Some((i, name)) = named {
         for index in refused {
+            if q.waiting.len() >= MAX_WAITING_SPAWNS {
+                tracing::warn!(target: "npc", npc, index, "quest spawn dropped: the arena's NPC room is full, and {MAX_WAITING_SPAWNS} quest spawns already wait for it");
+                continue;
+            }
             tracing::info!(target: "npc", npc, index, "quest spawn waiting: the arena's NPC room is full");
             q.waiting.push(WaitingSpawn {
                 inst: i,
                 npc: npc.to_owned(),
                 at: point,
                 index,
+                name: name.to_owned(),
             });
         }
     }
@@ -3232,8 +3255,20 @@ fn spawn_at(
 /// Tries again, once a second, the quest spawns the arena's NPC room
 /// refused, for the attempts still running, in the order refused; those
 /// that still find no place wait on. The room is the one a quest spawn
-/// always has, so a retry never takes the boss reserve.
+/// always has, so a retry never takes the boss reserve. A world dropped as
+/// idle is not built again for them: they are dropped with it.
 fn respawn_waiting(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests) {
+    // the worlds taken (never while the engines step): tried next second
+    let Some(world) =
+        super::with(zone, |w| (!w.taken).then(|| w.arenas.contains_key(&arena))).flatten()
+    else {
+        return;
+    };
+    if !world {
+        tracing::debug!(target: "npc", arena = arena.0, count = q.waiting.len(), "waiting quest spawns dropped: the NPC world was dropped");
+        q.waiting.clear();
+        return;
+    }
     let waiting = std::mem::take(&mut q.waiting);
     for w in waiting {
         if !q.runs.get(&w.inst).is_some_and(|r| !r.ended) {
@@ -3382,6 +3417,10 @@ fn banner(
     }
     tell_to(zone, &who, text);
 }
+
+/// The most quest spawns that wait for the NPC room in one arena at once
+/// (tried again once a second); one refused past that is dropped, warned.
+pub const MAX_WAITING_SPAWNS: usize = 16;
 
 // ---- bricks and LVZ objects
 

@@ -33,7 +33,10 @@ notes on GitHub cover what is listed under its version here.
   player leaves a quest's attempt, the NPCs it spawned are despawned
   (an event's stay: it goes on with nobody in it). A spawn with a `ref` that
   the arena's room refused is tried again once a second while its attempt
-  runs, never taking the boss reserve, so a goal on `@ref` can still be met.
+  runs, never taking the boss reserve, so a goal on `@ref` can still be met:
+  one for each of the attempt's refs, at most 16 in an arena, and none once
+  the arena's NPC world is dropped as idle. A spawn without a `ref` is not
+  retried, so a goal counting NPCs by id needs others of the id.
 - **An arena's record makes its owner and co-mods staff for `[Rpg] EntryFlag`
   and the quest host's notices** (oss-server#509): whatever group they are
   in, also after the arena's NPC world is rebuilt while they hold a

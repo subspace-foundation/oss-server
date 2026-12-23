@@ -249,6 +249,32 @@ on_enter = [ { do = "spawn", npc = "skiff", at = "moor", ref = "raider" } ]
 goals = [ { id = "go", on = "elapsed", seconds = 3 } ]
 "#;
 
+/// Spawns its decoy at each report to the warden; done by sinking the
+/// latest.
+const DECOY: &str = r#"format = 1
+id = "decoy"
+name = "Decoy"
+repeat = "always"
+start = { on = "signal", name = "decoy" }
+[[stage]]
+id = "s"
+rules = [ { on = "talk", npc = "warden", node = "t", do = [ { do = "spawn", npc = "skiff", at = "moor", ref = "decoy" } ] } ]
+goals = [ { id = "sunk", on = "kill", npc = "@decoy", text = "Decoy sunk" } ]
+"#;
+
+/// Spawns its scout, and sends it away at a report to the warden.
+const RECALL: &str = r#"format = 1
+id = "recall"
+name = "Recall"
+repeat = "always"
+start = { on = "signal", name = "recall" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "spawn", npc = "skiff", at = "moor", ref = "scout" } ]
+rules = [ { on = "talk", npc = "warden", node = "t", do = [ { do = "despawn", npc = "@scout" } ] } ]
+goals = [ { id = "sunk", on = "kill", npc = "@scout", text = "Scout sunk" } ]
+"#;
+
 /// Raises the raid: sets its world flag.
 const ALARM: &str = r#"format = 1
 id = "alarm"
@@ -1329,6 +1355,8 @@ fn zone(npc: &str) -> TempDir {
         (format!("{h}/quests/muster.quest.toml"), MUSTER.into()),
         (format!("{h}/quests/raid.quest.toml"), RAID.into()),
         (format!("{h}/quests/alarm.quest.toml"), ALARM.into()),
+        (format!("{h}/quests/decoy.quest.toml"), DECOY.into()),
+        (format!("{h}/quests/recall.quest.toml"), RECALL.into()),
         (
             format!("{h}/quests/ballcarry.quest.toml"),
             BALL_CARRY.into(),
@@ -2650,6 +2678,69 @@ fn an_events_npcs_stay_when_it_ends_with_nobody_in_it() {
         raider,
         "an event's NPCs are its pack's to clear"
     );
+}
+
+#[test]
+fn a_ref_spawned_twice_into_a_full_room_waits_once_as_its_latest() {
+    let mut h = H::new();
+    let p = h.join("decoy-pilot", false, "berth");
+    let a = h.arena_of(p);
+    h.start(a, p, "decoy");
+    // reported twice: two spawns of `decoy`, both refused
+    for _ in 0..2 {
+        h.talk(p, "Warden", "hi");
+        h.talk(p, "Warden", "5");
+        h.talk(p, "Warden", "bye");
+    }
+    assert!(h.spawned(p).is_empty(), "refused: no room");
+    let own = h.npcs(p, "skiff");
+    assert_eq!(own.len(), 1);
+    h.sink(p, own[0], None);
+    h.tick(100);
+    let decoy = h.spawned(p);
+    assert_eq!(decoy.len(), 1, "one decoy");
+    // the one that came is the one `@decoy` names
+    h.sink(p, decoy[0], Some(p));
+    h.tick(5);
+    assert_eq!(h.status(p).running, 0, "done");
+    // and no older one comes after it
+    h.tick(300);
+    assert!(h.spawned(p).is_empty(), "no other decoy");
+}
+
+#[test]
+fn a_waiting_spawn_goes_when_its_attempt_ends() {
+    let mut h = H::new();
+    let p = h.join("berth-quitter", false, "berth");
+    let o = h.join("berth-watcher", false, "berth");
+    let a = h.arena_of(p);
+    h.start(a, p, "duel");
+    assert!(h.spawned(o).is_empty(), "refused: no room");
+    oss_server::modules::core::kick(&mut h.zone, p);
+    h.tick(5);
+    assert_eq!(h.status(o).running, 0, "ended");
+    let own = h.npcs(o, "skiff");
+    h.sink(o, own[0], None);
+    h.tick(300);
+    assert!(h.spawned(o).is_empty(), "the foe never comes");
+}
+
+#[test]
+fn a_waiting_spawn_goes_on_a_despawn_of_its_ref() {
+    let mut h = H::new();
+    let p = h.join("recall-pilot", false, "berth");
+    let a = h.arena_of(p);
+    h.start(a, p, "recall");
+    assert!(h.spawned(p).is_empty(), "refused: no room");
+    // reported: the scout is sent away before it came
+    h.talk(p, "Warden", "hi");
+    h.talk(p, "Warden", "5");
+    h.talk(p, "Warden", "bye");
+    let own = h.npcs(p, "skiff");
+    h.sink(p, own[0], None);
+    h.tick(300);
+    assert_eq!(h.status(p).running, 1, "still running");
+    assert!(h.spawned(p).is_empty(), "the scout never comes");
 }
 
 #[test]
