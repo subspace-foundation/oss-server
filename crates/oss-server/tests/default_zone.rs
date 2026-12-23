@@ -264,6 +264,98 @@ fn the_ctf_arena_runs_the_warzone_game_on_its_own_map() {
     assert!(oss_formats::Level::parse(&lvl).is_ok_and(|l| !l.tiles.is_empty()));
 }
 
+/// A zone written by `--init-zone` loads `fg_wz`, which its ctf arena
+/// attaches: a player who enters `ctf` finds the arena's two flags on its
+/// map (oss-server#478). Without the module loaded the attach finds
+/// nothing and the arena has no flags.
+#[test]
+fn an_init_zone_has_flags_in_its_ctf_arena() {
+    use oss_proto::Packet;
+    use oss_proto::c2s::{self, GoArena, Login};
+    use oss_proto::wire::FixedStr;
+    use oss_server::modules::core as core_mod;
+    use oss_server::modules::flagcore::{self, FlagState};
+    use oss_server::net::Loopback;
+    use oss_server::player::ClientKind;
+    use oss_server::time::Ticks;
+
+    let dir = std::env::temp_dir().join(format!("oss-init-zone-478-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    oss_server::default_zone::write_to(&dir).expect("write");
+    let mut zone = ServerBuilder::new(&dir)
+        .build_zone()
+        .expect("zone from disk");
+    assert!(
+        zone.modules.loaded().any(|m| m == "fg_wz"),
+        "the zone loads fg_wz"
+    );
+    // the zone password the zone made on its first start
+    let passwd = std::fs::read_to_string(dir.join("conf/passwd.conf")).expect("passwd");
+    let password = passwd
+        .lines()
+        .filter(|l| l.contains("ZonePassword") && !l.trim_start().starts_with(';'))
+        .find_map(|l| l.split_once('=').map(|(_, v)| v.trim().to_owned()))
+        .expect("a zone password was made");
+
+    let mut lo = Loopback::default();
+    let mut t = 0u64;
+    let mut tick = |zone: &mut oss_server::zone::Zone, lo: &mut Loopback, n: u64| {
+        for _ in 0..n {
+            t += 1;
+            zone.set_now(Ticks(t));
+            oss_server::timers::run_due(zone);
+            lo.collect(zone);
+        }
+    };
+    let p = core_mod::new_connection(&mut zone, ClientKind::Vie, None).expect("slot");
+    let mut buf = Vec::new();
+    Login {
+        kind: c2s::kind::LOGIN,
+        flags: 0,
+        name: FixedStr::new(b"Invented Pilot"),
+        password: FixedStr::new(password.as_bytes()),
+        machine_id: 1,
+        connect_type: 4,
+        timezone_bias: 0,
+        unknown1: 0,
+        client_version: 134,
+        field444: 444,
+        bound_ip: 0,
+        permission_id: 1,
+        server_ip: 0,
+        bound_port: 0,
+        redirect_id: 0,
+        using_proxy: 0,
+        unused: 0,
+        cont_id: None,
+    }
+    .encode(&mut buf);
+    zone.handle_packet(p, &buf);
+    tick(&mut zone, &mut lo, 10);
+    buf.clear();
+    GoArena {
+        ship: 0,
+        x_res: 1024,
+        y_res: 768,
+        arena_type: -3,
+        arena: FixedStr::new(b"ctf"),
+        ..Default::default()
+    }
+    .encode(&mut buf);
+    zone.handle_packet(p, &buf);
+    // fg_wz's spawn timer runs every 5 seconds
+    tick(&mut zone, &mut lo, 700);
+
+    let arena = zone.players.get(p).and_then(|x| x.arena).expect("in ctf");
+    assert_eq!(zone.arenas.get(arena).map(|a| a.name.as_str()), Some("ctf"));
+    let on_map = (0..flagcore::flag_count(&zone, arena))
+        .filter_map(|f| flagcore::get_flag(&zone, arena, f))
+        .filter(|f| f.state == FlagState::OnMap)
+        .count();
+    assert_eq!(on_map, 2, "the ctf arena's two flags are on its map");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The security map checksum and Continuum map CRC computed from the bundled
 /// maps match the Continuum client for every key in the vectors.
 ///
