@@ -125,7 +125,7 @@ paths: where the drones wait, and Rive's race line.
 - **Reporting back.** Each quest's last stage is a `talk` goal on Nyx's
   first node, so hailing Nyx ends it, and Nyx's reply moves the story on.
 - **Nothing shared.** The drones and Rive are spawned by the quest that
-  needs them, with a `ref`, so two players never fight over one foe. The
+  needs them, with a `ref`, so each player gets their own foes. The
   fights' goals are `npc_death` on those refs, not `kill`: a `kill` counts
   only for the player who did the most damage, so another player finishing
   a drone would leave the goal open for ever, while `npc_death` counts

@@ -960,8 +960,11 @@ fn the_line_plays_through_in_order_through_nyx() {
     }
     h.tick(5);
     let said = h.chats(p);
-    assert!(
-        has(&said, "Clear the Belt: Third drone sunk: done."),
+    assert_eq!(
+        said.iter()
+            .filter(|l| *l == "Clear the Belt: Drone sunk: done.")
+            .count(),
+        3,
         "{said:?}"
     );
     report(&mut h, p, 4);
@@ -1130,10 +1133,13 @@ fn another_players_kill_still_counts_for_the_quest() {
     }
     h.tick(5);
     let said = h.chats(p);
-    for d in ["First", "Second", "Third"] {
-        let line = format!("Clear the Belt: {d} drone sunk: done.");
-        assert!(has(&said, &line), "{line}: {said:?}");
-    }
+    assert_eq!(
+        said.iter()
+            .filter(|l| *l == "Clear the Belt: Drone sunk: done.")
+            .count(),
+        3,
+        "{said:?}"
+    );
     report(&mut h, p, 4);
     // the race, won
     h.take_job(p, 5);

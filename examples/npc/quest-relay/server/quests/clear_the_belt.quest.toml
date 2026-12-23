@@ -26,9 +26,9 @@ rules = [
   ] },
 ]
 goals = [
-  { id = "s1", on = "npc_death", npc = "@s1", text = "First drone sunk" },
-  { id = "s2", on = "npc_death", npc = "@s2", text = "Second drone sunk" },
-  { id = "s3", on = "npc_death", npc = "@s3", text = "Third drone sunk" },
+  { id = "s1", on = "npc_death", npc = "@s1", text = "Drone sunk" },
+  { id = "s2", on = "npc_death", npc = "@s2", text = "Drone sunk" },
+  { id = "s3", on = "npc_death", npc = "@s3", text = "Drone sunk" },
 ]
 next = "report"
 
