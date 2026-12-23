@@ -104,6 +104,46 @@ read its own settings.
   `privcmd_<name>`) to use it, so grant it in `groupdef.conf`, for example
   `cmd_join = 1` under `[default]`. A name the server already has, such as
   `go`, can't be added. A reload that drops a command removes it.
+- Staff levels (lua-server-api 0.13.0 "Staff levels"; the manifest `api`
+  stays 0.9.0, since this server doesn't have 0.10.0's NPCs or 0.11.0's
+  grants yet):
+  - `player.level(pid)` is the player's staff level in the module's arena,
+    `"default"`, `"mod"`, `"smod"` or `"sysop"`: the highest level among the
+    groups that count for their capabilities there, as the game counts them:
+    - their zone-wide group;
+    - the staff list's group for the arena's base name (`[duel]` covers
+      `duel2`; public arenas take `[(public)]`);
+    - the group the `active` record of the arena, or of its base name, gives
+      them: `arenaowner` (ranked `smod`) for its owner and `arenacomod`
+      (ranked `mod`) for a co-mod, so a record covers its numbered copies;
+    - or, after `?grplogin` or `?setgroup -t`, that session group alone,
+      which replaces all the others until it ends.
+
+    The record's place also counts on its own: its owner is at least
+    `smod` and a co-mod at least `mod`, under a session group too.
+
+    `mod`, `smod` and `sysop` rank as named. A zone's own group ranks by its
+    `higher_than_*` capabilities, as zone-link's `my_rights` ranks it.
+  - `player.has(pid, cap)` is `true` when any of those groups has `cap` in
+    `groupdef.conf`, or the record grants it (the eight smod arena
+    capabilities to the owner, the three mod ones to a co-mod, whatever the
+    group definitions say). This is the game's own capability check, so
+    the grant goes with the player, not a group: it holds under a session
+    group, and `?rmgroup` on an owner or co-mod drops the record's group
+    but not its grant, which lasts while the record makes them owner or
+    co-mod. `zonelink_zone`, `zonelink_link`, `zonelink_features` and
+    `zonelink_arenas` count only from the zone-wide (or session) group.
+  - Both answer `nil` for a pid not in the arena.
+  - A player who logged in without a password the zone knows is in the
+    `default` group alone: `default` level, with the `[default]` group's
+    capabilities.
+  - `command.add(name, help, fn, level)` with a level of `"mod"`, `"smod"` or
+    `"sysop"` runs `fn` only for players at that level or above. Others are
+    answered as for a server command they may not run (with nothing).
+    Command discovery lists the command, and `?help name` describes it, only
+    to players at the level. The player still needs `cmd_<name>` as well.
+    Adding the name again replaces its level, and leaving the level out sets
+    it back to every player.
 - `flags.take(count)` makes the module the arena's flag game in place of the
   one the configuration gives. Players may carry any number of flags. When the
   module stops, its flags are removed and the configured flag game returns.
@@ -425,7 +465,8 @@ in `lua/shop`, switched off.
 ## Tests
 
 `crates/oss-server/tests/lua_vectors.rs` runs the spec's conformance vectors
-for the server API, and `crates/oss-server/tests/gamehud_vectors.rs` those of
+for the server API (`settings/api-newer-patch`, written for a 0.13 host, is
+checked at this server's API version instead), and `crates/oss-server/tests/gamehud_vectors.rs` those of
 the game HUD messages. `crates/oss-server/tests/lua_zone.rs` runs modules in a
 test zone, and `crates/oss-server/tests/lua_ledger.rs` a module using the
 ledger and per-player data. `crates/oss-server/tests/lua_shop.rs` runs the

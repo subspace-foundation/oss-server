@@ -43,9 +43,11 @@ pub const CAP_SEE_PRIV_ARENA: &str = "seeprivarena";
 
 /// Capability checks (ASSS `Icapman`).
 pub trait Capabilities: Send + Sync {
-    /// Does the player's current group have `cap`?
+    /// Does `cap` hold for the player in the arena they are in: does a
+    /// group that counts for them have it, or does the arena's `active`
+    /// record grant it to them as its owner or a co-mod ([`holds`])?
     fn has_capability(&self, zone: &mut Zone, player: PlayerId, cap: &str) -> bool;
-    /// Would the player have `cap` in `arena`?
+    /// Would `cap` hold for the player in `arena` ([`holds`])?
     fn has_capability_in_arena(
         &self,
         zone: &mut Zone,
@@ -57,8 +59,9 @@ pub trait Capabilities: Send + Sync {
     fn has_capability_by_name(&self, zone: &mut Zone, name: &str, cap: &str) -> bool;
     /// Would `name` have `cap` in arenas with base name `arena_base`: does
     /// any group that counts for them there (zone-wide, the staff list's
-    /// for the arena, an owned arena's record) have it? Needs no player to
-    /// be connected. The default ignores the arena.
+    /// for the arena, an owned arena's record) have it, or does that record
+    /// grant it ([`holds`])? Needs no player to be connected. The default
+    /// ignores the arena.
     fn has_capability_by_name_in_arena(
         &self,
         zone: &mut Zone,
@@ -73,7 +76,9 @@ pub trait Capabilities: Send + Sync {
     /// exactly the arena `arena` (lower case, base name `arena_base`)? As
     /// [`Capabilities::has_capability_by_name_in_arena`], except that an
     /// owned arena's record counts only in its own arena, not in numbered
-    /// copies of it; a staff list line for the base name covers them all.
+    /// copies of it, and only by its group (the link's own rules add the
+    /// record's grant); a staff list line for the base name covers them
+    /// all.
     /// The link's checks ask this, so an implementation of its own is used.
     /// The default asks [`Capabilities::has_capability_by_name_in_arena`]
     /// with `arena_base` alone and ignores `arena`, so an implementation
@@ -273,11 +278,98 @@ fn from_counted(zone: &mut Zone, counted: Vec<(String, Source)>) -> GroupData {
     }
 }
 
-/// Whether any of the groups that count has `cap`.
-fn any_has(zone: &mut Zone, g: &GroupData, cap: &str) -> bool {
-    g.counted
+/// Whether `cap` holds for a player whose groups that count are `g` and
+/// whose place in the arena's `active` record is `record` ([`holds`]).
+fn player_has(zone: &mut Zone, g: &GroupData, record: Option<RecordRole>, cap: &str) -> bool {
+    let defs = files(zone).0;
+    holds(
+        g.counted.iter().map(|(group, _)| group.as_str()),
+        record,
+        cap,
+        &|group, cap| defs.as_ref().is_some_and(|f| f.get(group, cap).is_some()),
+    )
+}
+
+/// A player's place in the `active` record of an arena.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordRole {
+    /// Its owner: `arenaowner`, ranked `smod`.
+    Owner,
+    /// One of its co-mods: `arenacomod`, ranked `mod`.
+    Comod,
+}
+
+impl RecordRole {
+    /// The level the record gives: `smod` to its owner, `mod` to a co-mod.
+    pub fn level(self) -> Level {
+        match self {
+            RecordRole::Owner => Level::Smod,
+            RecordRole::Comod => Level::Mod,
+        }
+    }
+
+    /// Whether the record grants `cap`: the `smod` arena capabilities to its
+    /// owner and the `mod` ones to a co-mod, as zone link's rights have them
+    /// ([`grant_caps`](super::zonelink::rights::grant_caps)), whatever the
+    /// group definitions say.
+    pub fn grants(self, cap: &str) -> bool {
+        super::zonelink::rights::grant_caps(self == RecordRole::Owner, self == RecordRole::Comod)
+            .contains(&cap)
+    }
+}
+
+/// In the game: whether `cap` holds for a player with `groups` (the groups
+/// that count for them) and place `record` in the arena's `active` record:
+/// a group has it, or the record grants it. The grant goes with the
+/// player, not a group, so it holds under a session group (`?grplogin`,
+/// `?setgroup -t`) and after `?rmgroup` too. Lua's `player.has` uses this
+/// rule as well.
+pub fn holds<'a>(
+    groups: impl IntoIterator<Item = &'a str>,
+    record: Option<RecordRole>,
+    cap: &str,
+    group_has: &dyn Fn(&str, &str) -> bool,
+) -> bool {
+    groups.into_iter().any(|g| group_has(g, cap)) || record.is_some_and(|r| r.grants(cap))
+}
+
+/// In the game: `name`'s place in the `active` record of arenas with base
+/// name `base`, so numbered copies share their base name's owner and
+/// co-mods.
+fn record_by_name(zone: &Zone, name: &str, base: &str) -> Option<RecordRole> {
+    if super::arenaown::owns_active(zone, name, base) {
+        Some(RecordRole::Owner)
+    } else if super::arenaown::helps_active(zone, name, base) {
+        Some(RecordRole::Comod)
+    } else {
+        None
+    }
+}
+
+/// In the game: `player`'s place in the `active` record covering `arena`
+/// (by its base name), or the arena they are in when `arena` is `None`.
+/// A player who has not logged in with a known password has none.
+pub fn record_of(zone: &Zone, player: PlayerId, arena: Option<ArenaId>) -> Option<RecordRole> {
+    let p = zone.players.get(player)?;
+    if !p.authenticated {
+        return None;
+    }
+    let base = zone.arenas.get(arena.or(p.arena)?)?.basename.clone();
+    record_by_name(zone, &p.name, &base)
+}
+
+/// In the game: `player`'s staff level in the arena they are in, the
+/// highest of their groups' that count and their record's
+/// ([`RecordRole::level`]).
+pub fn level_now(zone: &mut Zone, player: PlayerId) -> Level {
+    let record = record_of(zone, player, None);
+    let groups = current(zone, player).counted;
+    groups
         .iter()
-        .any(|(group, _)| group_has(zone, group, cap))
+        .map(|(g, _)| level_of(zone, g))
+        .chain(record.map(RecordRole::level))
+        .max()
+        .unwrap_or(Level::Default)
 }
 
 fn group_has(zone: &mut Zone, group: &str, cap: &str) -> bool {
@@ -352,6 +444,18 @@ pub fn staff_arenas_of(zone: &mut Zone, name: &str) -> Vec<String> {
 /// group of the zone's own ranks one level above the highest built-in
 /// group it has `higher_than_<group>` for, and `default` with none.
 pub fn level_of(zone: &mut Zone, group: &str) -> Level {
+    let groupdef = files(zone).0;
+    level_by(group, &|cap| {
+        groupdef
+            .as_ref()
+            .is_some_and(|g| g.get(group, cap).is_some())
+    })
+}
+
+/// [`level_of`], with `has(cap)` saying whether `group`'s definition has
+/// `cap` (for a caller holding the group definitions, such as the Lua
+/// host's snapshot of them).
+pub fn level_by(group: &str, has: &dyn Fn(&str) -> bool) -> Level {
     let g = group.to_ascii_lowercase();
     match g.as_str() {
         DEFAULT_GROUP => return Level::Default,
@@ -362,16 +466,54 @@ pub fn level_of(zone: &mut Zone, group: &str) -> Level {
         super::zonelink::arenas::COMOD_GROUP => return Level::Mod,
         _ => {}
     }
-    let above = |zone: &mut Zone, b: &str| group_has(zone, group, &format!("higher_than_{b}"));
-    if above(zone, "sysop") || above(zone, "smod") {
+    let above = |b: &str| has(&format!("higher_than_{b}"));
+    if above("sysop") || above("smod") {
         Level::Sysop
-    } else if above(zone, "mod") {
+    } else if above("mod") {
         Level::Smod
-    } else if above(zone, DEFAULT_GROUP) {
+    } else if above(DEFAULT_GROUP) {
         Level::Mod
     } else {
         Level::Default
     }
+}
+
+/// Where a group that counts for a player comes from ([`counted_groups_of`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Counted {
+    /// Their zone-wide group (`default` without a staff line).
+    ZoneWide,
+    /// The staff list's entry for the arena's base name.
+    Arena,
+    /// A group for this session alone (`?grplogin`, `?setgroup -t`), which
+    /// replaces every other.
+    Session,
+    /// The arena's `active` record (by base name, so numbered copies too):
+    /// its owner's group.
+    Owner,
+    /// The same, a co-moderator's group.
+    Comod,
+}
+
+/// The groups that count for `player`'s capabilities in the arena they are
+/// in, as capman holds them: zone-wide, the staff list's base-name entry and
+/// the active record's group, or a session group alone. A player who has
+/// not logged in with a known password has `default` alone.
+pub fn counted_groups_of(zone: &Zone, player: PlayerId) -> Vec<(String, Counted)> {
+    current(zone, player)
+        .counted
+        .into_iter()
+        .map(|(g, s)| {
+            let from = match s {
+                Source::Default | Source::Global => Counted::ZoneWide,
+                Source::Arena => Counted::Arena,
+                Source::Temp => Counted::Session,
+                Source::Owner if g == super::zonelink::arenas::OWNER_GROUP => Counted::Owner,
+                Source::Owner => Counted::Comod,
+            };
+            (g, from)
+        })
+        .collect()
 }
 
 fn current(zone: &Zone, player: PlayerId) -> GroupData {
@@ -437,7 +579,8 @@ pub struct CapMan;
 impl Capabilities for CapMan {
     fn has_capability(&self, zone: &mut Zone, player: PlayerId, cap: &str) -> bool {
         let g = current(zone, player);
-        any_has(zone, &g, cap)
+        let record = record_of(zone, player, None);
+        player_has(zone, &g, record, cap)
     }
 
     fn has_capability_in_arena(
@@ -448,7 +591,8 @@ impl Capabilities for CapMan {
         cap: &str,
     ) -> bool {
         let g = compute_group(zone, player, Some(arena));
-        any_has(zone, &g, cap)
+        let record = record_of(zone, player, Some(arena));
+        player_has(zone, &g, record, cap)
     }
 
     fn has_capability_by_name(&self, zone: &mut Zone, name: &str, cap: &str) -> bool {
@@ -468,7 +612,8 @@ impl Capabilities for CapMan {
     ) -> bool {
         let counted = counted_groups(zone, name, Some(arena_base), Some(arena_base));
         let g = from_counted(zone, counted);
-        any_has(zone, &g, cap)
+        let record = record_by_name(zone, name, arena_base);
+        player_has(zone, &g, record, cap)
     }
 
     fn has_link_capability(

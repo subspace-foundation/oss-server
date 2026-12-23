@@ -14,8 +14,8 @@ use oss_sandbox::mlua::{self, Function, Lua, Table, Value as LuaValue};
 use oss_sandbox::{Host, limit};
 
 use super::api::{
-    BallView, FlagView, Out, PlayerInfo, ServerApi, Shared, Version, integer, record, runtime,
-    string,
+    BallView, FlagView, Level, Out, PlayerInfo, ServerApi, Shared, Version, integer, record,
+    runtime, string,
 };
 use super::hud;
 
@@ -267,6 +267,32 @@ pub(crate) fn install(api: &ServerApi, lua: &Lua, env: &Table, host: &Host) -> m
             },
         )?,
     )?;
+    // since 0.12.0 the staff level calls, which an owner script has not
+    if !sh.borrow().owner_script {
+        let s = sh.clone();
+        player.raw_set(
+            "level",
+            lua.create_function(move |_, pid: LuaValue| {
+                let pid = pid_arg(&pid)?;
+                Ok(present(&s, pid).map(|pid| s.borrow().staff.level(pid).name()))
+            })?,
+        )?;
+        let s = sh.clone();
+        player.raw_set(
+            "has",
+            lua.create_function(move |_, (pid, cap): (LuaValue, LuaValue)| {
+                let pid = pid_arg(&pid)?;
+                let cap = string(&cap, "the capability")?;
+                if !valid_cap(&cap) {
+                    return Err(runtime(
+                        "a capability is 1 to 64 lower-case letters, digits or _",
+                    ));
+                }
+                let cap = String::from_utf8_lossy(&cap);
+                Ok(present(&s, pid).map(|pid| s.borrow().staff.has(pid, &cap)))
+            })?,
+        )?;
+    }
     env.raw_set("player", player)?;
 
     // score.*
@@ -450,40 +476,68 @@ fn install_commands(
     let (v, s, h) = (ver.clone(), sh.clone(), host.clone());
     command.raw_set(
         "add",
-        lua.create_function(move |_, (name, help, f): (LuaValue, LuaValue, LuaValue)| {
-            let raw = string(&name, "the command name")?;
-            if !valid_command(&raw) {
-                return Err(runtime(
-                    "a command name is 1 to 16 lower-case letters, digits or _",
-                ));
-            }
-            let name = String::from_utf8_lossy(&raw).into_owned();
-            let help = string(&help, "the help")?;
-            if help.len() > MAX_HELP {
-                return Err(runtime(format!("the help is over {MAX_HELP} bytes")));
-            }
-            let LuaValue::Function(f) = f else {
-                return Err(runtime("the command must be a function"));
-            };
-            if s.borrow().taken_commands.contains(&name) {
-                return Err(runtime(format!("?{name} is already a command")));
-            }
-            {
-                let mut ver = v.borrow_mut();
-                if !ver.commands.contains_key(&name) && ver.commands.len() >= MAX_COMMANDS {
-                    return Err(limit(format!(
-                        "a module adds at most {MAX_COMMANDS} commands"
-                    )));
+        lua.create_function(
+            move |_, (name, help, f, level): (LuaValue, LuaValue, LuaValue, LuaValue)| {
+                let raw = string(&name, "the command name")?;
+                if !valid_command(&raw) {
+                    return Err(runtime(
+                        "a command name is 1 to 16 lower-case letters, digits or _",
+                    ));
                 }
-                ver.commands
-                    .insert(name.clone(), String::from_utf8_lossy(&help).into_owned());
-            }
-            fns.raw_set(name.as_str(), f)?;
-            record(&v, &h, Out::CommandAdd(name));
-            Ok(())
-        })?,
+                let name = String::from_utf8_lossy(&raw).into_owned();
+                let help = string(&help, "the help")?;
+                if help.len() > MAX_HELP {
+                    return Err(runtime(format!("the help is over {MAX_HELP} bytes")));
+                }
+                let LuaValue::Function(f) = f else {
+                    return Err(runtime("the command must be a function"));
+                };
+                // since 0.12.0 the lowest staff level that may use it
+                let level = match &level {
+                    LuaValue::Nil => Level::Default,
+                    LuaValue::String(l) => Level::parse(&l.to_string_lossy()).ok_or_else(|| {
+                        runtime("a command's level is \"default\", \"mod\", \"smod\" or \"sysop\"")
+                    })?,
+                    _ => {
+                        return Err(runtime(
+                            "a command's level is \"default\", \"mod\", \"smod\" or \"sysop\"",
+                        ));
+                    }
+                };
+                if s.borrow().taken_commands.contains(&name) {
+                    return Err(runtime(format!("?{name} is already a command")));
+                }
+                {
+                    let mut ver = v.borrow_mut();
+                    if !ver.commands.contains_key(&name) && ver.commands.len() >= MAX_COMMANDS {
+                        return Err(limit(format!(
+                            "a module adds at most {MAX_COMMANDS} commands"
+                        )));
+                    }
+                    ver.commands
+                        .insert(name.clone(), String::from_utf8_lossy(&help).into_owned());
+                    // adding it again replaces its level, none included
+                    if level > Level::Default {
+                        ver.command_levels.insert(name.clone(), level);
+                    } else {
+                        ver.command_levels.remove(&name);
+                    }
+                }
+                fns.raw_set(name.as_str(), f)?;
+                record(&v, &h, Out::CommandAdd(name));
+                Ok(())
+            },
+        )?,
     )?;
     env.raw_set("command", command)
+}
+
+/// A capability name (0.12.0): 1–64 bytes of lower-case letters, digits
+/// and `_`.
+fn valid_cap(c: &[u8]) -> bool {
+    (1..=64).contains(&c.len())
+        && c.iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
 }
 
 /// Gets the function of command `name` out of a module's state.
