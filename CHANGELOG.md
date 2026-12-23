@@ -7,6 +7,12 @@ notes on GitHub cover what is listed under its version here.
 
 ### Changed
 
+- **Over the zone link, a staff list entry counts by the arena's base name**
+  (oss-server#500, zone-link 0.28.1). A `[duel]` entry covers `duel2`, and
+  a public arena (`0`, `1`, ...) takes the `[(public)]` entry, as in the game,
+  also for an arena that isn't running but has a folder of its own. An entry
+  under a name that ends in a digit (`[duel2]`, `[0]`) never counts over
+  the link, and `my_rights` no longer lists it.
 - **Staff use the owner ops over the zone link at their level**
   (oss-server#487, zone-link 0.28.0 "Staff levels"). Each owner op needs an
   arena capability in that arena's scope instead of being the owner, a

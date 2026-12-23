@@ -265,7 +265,7 @@ impl Rights for Live<'_> {
         capman::zone_group_of(self.0, player)
     }
     fn staff_group(&mut self, player: &str, arena: &str) -> Option<String> {
-        capman::staff_group_of(self.0, player, arena)
+        capman::staff_group_of(self.0, player, &oss_server::arena::basename(arena))
     }
     fn staff_arenas(&mut self, player: &str) -> Vec<String> {
         capman::staff_arenas_of(self.0, player)
@@ -424,4 +424,46 @@ fn an_owner_may_not_run_a_numbered_copy_of_their_arena_over_the_link() {
         t.op("b_alice", "arena_controls", json!({"name": "duel2"})),
         Err("forbidden".into())
     );
+}
+
+/// zone-link 0.28.1: over the link the staff list's entry is the one for the
+/// arena's base name, whether or not the arena runs or has a folder of its
+/// own: `[duel]` covers `duel2` and `[duel2]` never counts; a public arena
+/// takes `[(public)]` and `[0]` never counts. `my_rights` lists only entries
+/// under their own base name.
+#[test]
+fn over_the_link_staff_entries_go_by_base_name() {
+    let mut t =
+        T::with("[duel2]\ncopy keeper = sysop\n[(public)]\npub mod = mod\n[0]\nzero = smod\n");
+    write(&t.dir, "arenas/duel2/arena.conf", b"[Lua]\nModules =\n");
+    let bindings = BTreeMap::new();
+    let mut live = LiveZone {
+        zone: &mut t.zone,
+        bindings: &bindings,
+    };
+    use oss_server::modules::zonelink::ops::ZoneView;
+    // duel2 has its own folder and does not run
+    assert!(live.has_cap("duel smod", Some("duel2"), "arena_comods"));
+    assert!(!live.has_cap("copy keeper", Some("duel2"), "arena_settings"));
+    assert!(live.has_cap("pub mod", Some("1"), "arena_settings"));
+    assert!(live.has_cap("pub mod", Some("0"), "arena_settings"));
+    assert!(!live.has_cap("zero", Some("0"), "arena_settings"));
+
+    let book = arenaown::book(&t.zone).cloned().unwrap_or_default();
+    let names = |r: &Value| -> Vec<String> {
+        r["arenas"]
+            .as_array()
+            .expect("arenas")
+            .iter()
+            .map(|a| a["arena"].as_str().expect("name").to_owned())
+            .collect()
+    };
+    let keeper = rights::rights(&mut Live(&mut t.zone), &book, "copy keeper");
+    assert!(names(&keeper).is_empty(), "{keeper}");
+    let public = rights::rights(&mut Live(&mut t.zone), &book, "pub mod");
+    assert_eq!(names(&public), ["(public)"], "{public}");
+    assert_eq!(public["arenas"][0]["level"], "mod", "{public}");
+    let zero = rights::rights(&mut Live(&mut t.zone), &book, "zero");
+    assert!(names(&zero).is_empty(), "{zero}");
+    assert_eq!(capman::staff_arenas_of(&mut t.zone, "duel smod"), ["duel"]);
 }

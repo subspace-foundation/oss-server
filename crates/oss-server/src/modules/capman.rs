@@ -75,7 +75,9 @@ pub trait Capabilities: Send + Sync {
     /// owned arena's record counts only in its own arena, not in numbered
     /// copies of it; a staff list line for the base name covers them all.
     /// The link's checks ask this, so an implementation of its own is used.
-    /// The default asks [`Capabilities::has_capability_by_name_in_arena`].
+    /// The default asks [`Capabilities::has_capability_by_name_in_arena`]
+    /// with `arena_base` alone and ignores `arena`, so an implementation
+    /// that counts arena records, or wraps capman, must override it.
     fn has_link_capability(
         &self,
         zone: &mut Zone,
@@ -328,11 +330,15 @@ pub fn staff_arenas_of(zone: &mut Zone, name: &str) -> Vec<String> {
         .iter()
         .filter_map(|(k, _)| {
             let (section, who) = k.split_once(':')?;
-            // [GroupPasswords] holds group names, not players
+            let section = section.to_ascii_lowercase();
+            // [GroupPasswords] holds group names, not players; an entry
+            // under a name that is not its own base name (`duel2`, `0`)
+            // never counts (zone-link 0.28.1), so it is not listed
             (who.eq_ignore_ascii_case(name)
-                && !section.eq_ignore_ascii_case(GLOBAL_SECTION)
-                && !section.eq_ignore_ascii_case(PASSWORDS_SECTION))
-            .then(|| section.to_ascii_lowercase())
+                && section != GLOBAL_SECTION.to_ascii_lowercase()
+                && section != PASSWORDS_SECTION.to_ascii_lowercase()
+                && crate::arena::basename(&section) == section)
+                .then_some(section)
         })
         .collect();
     out.sort();
