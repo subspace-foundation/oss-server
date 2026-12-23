@@ -1229,6 +1229,12 @@ fn zone(npc: &str) -> TempDir {
         ("arenas/lock/arena.conf".into(), lock.into()),
         ("arenas/mint/arena.conf".into(), mint.into()),
         (
+            "arenas/proving/arena.conf".into(),
+            "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/proving.npcs\n\
+             Spawn1 = marshal 8100 8100\n"
+                .into(),
+        ),
+        (
             "arenas/counter/arena.conf".into(),
             format!("{mint}QuestQueue = 0\n").into_bytes(),
         ),
@@ -1331,6 +1337,36 @@ fn zone(npc: &str) -> TempDir {
         (format!("{m}/quests/strongbox.quest.toml"), STRONGBOX.into()),
         (format!("{m}/quests/shift.quest.toml"), SHIFT.into()),
         (format!("{m}/loot/strongbox.toml"), STRONGBOX_LOOT.into()),
+        (format!("{PROVING_DIR}/places.toml"), PROVING_PLACES.into()),
+        (
+            format!("{PROVING_DIR}/npcs/marshal.npc.toml"),
+            MARSHAL.into(),
+        ),
+        (format!("{PROVING_DIR}/npcs/tug.npc.toml"), TUG.into()),
+        (
+            format!("{PROVING_DIR}/quests/convoy.quest.toml"),
+            CONVOY.into(),
+        ),
+        (
+            format!("{PROVING_DIR}/quests/gauntlet.quest.toml"),
+            GAUNTLET.into(),
+        ),
+        (
+            format!("{PROVING_DIR}/quests/clean.quest.toml"),
+            CLEAN.into(),
+        ),
+        (
+            format!("{PROVING_DIR}/quests/cargo.quest.toml"),
+            CARGO_RUN.into(),
+        ),
+        (
+            format!("{PROVING_DIR}/quests/curfew.quest.toml"),
+            CURFEW.into(),
+        ),
+        (
+            format!("{PROVING_DIR}/quests/nightwatch.quest.toml"),
+            NIGHTWATCH.into(),
+        ),
         (format!("{s}/npcs/buoy.npc.toml"), BUOY.into()),
         (format!("{s}/places.toml"), SHOAL_PLACES.into()),
         (format!("{s}/npcs/spar.npc.toml"), SPAR.into()),
@@ -1365,6 +1401,8 @@ fn modules() -> Vec<&'static str> {
         "grants",
         "skins",
         "titles",
+        // the shipped modules.conf loads it: clients' damage reports
+        "watchdamage",
     ]);
     m
 }
@@ -5309,4 +5347,522 @@ fn entry_flag_refuses_a_player_who_asks_again_before_the_move_back_lands() {
     // doesn't send them there
     let back = h.go_refused(p, "cellar");
     assert_eq!(back, a);
+}
+
+// ------------------------------------------------- #304's five families
+//
+// The proving ground: one pack with a quest for each of #304's example
+// families, flown by scripted clients. A classic client (no HUD pack)
+// starts quests by private messages to the marshal and is told its
+// progress in messages; a HUD client is sent `HUD_QUEST` instead.
+
+const NO_WATCH: &str = "Night Watch: not started: you don't meet its requirements.";
+
+const PROVING_DIR: &str = "packs/proving.npcs/server";
+
+const PROVING_PLACES: &str = r#"[rect]
+gate1 = { x = 8400, y = 8000, w = 100, h = 100 }
+gate2 = { x = 8700, y = 8000, w = 100, h = 100 }
+gate3 = { x = 9000, y = 8000, w = 100, h = 100 }
+shortcut = { x = 8550, y = 8250, w = 100, h = 100 }
+dock = { x = 9400, y = 8600, w = 200, h = 200 }
+[point]
+slipway = [8200, 8700]
+berth = [9500, 8700]
+cargo_spot = [8300, 8400]
+[path]
+tow = [[8200, 8700], [9500, 8700]]
+"#;
+
+/// The marshal hands out the proving quests, and asks about the cargo.
+const MARSHAL: &str = r#"format = 1
+id = "marshal"
+name = "Marshal"
+attitude = "neutral"
+faction = "dockers"
+[stats]
+hp = 500
+ship = 2
+[behaviour]
+initial = "i"
+states = [ { id = "i", kind = "idle" } ]
+[dialogue]
+start = "s"
+[[dialogue.node]]
+id = "s"
+text = "The proving ground is open."
+options = [
+  { text = "Run the gauntlet.", do = "start_quest", arg = "gauntlet", go = "s" },
+  { text = "Take the tow.", do = "start_quest", arg = "convoy", go = "s" },
+  { text = "Fly clean.", do = "start_quest", arg = "clean", go = "s" },
+  { text = "Salvage the cargo.", do = "start_quest", arg = "cargo", go = "s" },
+  { text = "Keep the night watch.", do = "start_quest", arg = "nightwatch", go = "s" },
+  { text = "About the cargo.", go = "deal" },
+]
+[[dialogue.node]]
+id = "deal"
+text = "What of the cargo?"
+options = [
+  { text = "Hand it over.", go = "s" },
+  { text = "Keep it.", go = "s" },
+  { text = "Dock work.", if = "standing:dockers >= 300", else_text = "(not trusted)", go = "s" },
+]
+"#;
+
+/// The tug: tows once along the tow path from where it is spawned.
+const TUG: &str = r#"format = 1
+id = "tug"
+name = "Tug"
+attitude = "friendly"
+flight = "drone"
+[stats]
+hp = 200
+ship = 4
+speed = 200
+[behaviour]
+initial = "t"
+states = [ { id = "t", kind = "patrol", path = "tow", loop = "once" } ]
+"#;
+
+/// An escort with a hold stage: meet the tug, see it in, hold the dock.
+const CONVOY: &str = r#"format = 1
+id = "convoy"
+name = "Convoy"
+repeat = "always"
+start = { on = "signal", name = "convoy" }
+[[stage]]
+id = "meet"
+text = "Meet the tug at the slipway."
+on_enter = [ { do = "spawn", npc = "tug", at = "slipway", ref = "tug" } ]
+goals = [ { id = "meet", on = "near", npc = "@tug", radius = 150, text = "Reach the tug" } ]
+next = "tow"
+[[stage]]
+id = "tow"
+text = "See the tug in to the berth."
+goals = [ { id = "in", on = "npc_arrive", npc = "@tug", at = "berth", text = "Tug berthed" } ]
+next = "hold"
+[[stage]]
+id = "hold"
+text = "Hold the dock."
+goals = [ { id = "hold", on = "hold", region = "dock", seconds = 3, text = "Dock held" } ]
+[rewards]
+on_complete = [ { do = "give_xp", amount = 20 } ]
+"#;
+
+/// An ordered gate race, with a hidden goal for the shortcut.
+const GAUNTLET: &str = r#"format = 1
+id = "gauntlet"
+name = "Gauntlet"
+repeat = "always"
+start = { on = "signal", name = "gauntlet" }
+[[stage]]
+id = "race"
+text = "Fly the gates in order."
+goals = [
+  { id = "gates", on = "gate", gates = ["gate1", "gate2", "gate3"], text = "Gates flown" },
+  { id = "secret", on = "enter", region = "shortcut", hidden = true, optional = true, text = "Shortcut found" },
+]
+[rewards]
+on_complete = [ { do = "give_xp", amount = 15 } ]
+"#;
+
+/// A no-hit goal: five seconds untouched; a damage report fails it.
+const CLEAN: &str = r#"format = 1
+id = "clean"
+name = "Clean Run"
+repeat = "always"
+start = { on = "signal", name = "clean" }
+[[stage]]
+id = "run"
+text = "Fly five seconds untouched."
+rules = [ { on = "hit_taken", do = [ { do = "fail", text = "You were hit." } ] } ]
+goals = [ { id = "ok", on = "elapsed", seconds = 5, text = "Untouched" } ]
+[rewards]
+on_complete = [ { do = "give_xp", amount = 10 } ]
+"#;
+
+/// A ball carry, then a dialogue branch: handing the cargo over raises
+/// standing with the dockers to the marshal's threshold (his dock work
+/// opens at 300) and turns him friendly; keeping it lowers it.
+const CARGO_RUN: &str = r#"format = 1
+id = "cargo"
+name = "Cargo Run"
+repeat = "always"
+start = { on = "signal", name = "cargo" }
+[[stage]]
+id = "haul"
+text = "Pick up the cargo."
+on_enter = [ { do = "spawn_ball", at = "cargo_spot", ref = "cargo" } ]
+goals = [ { id = "carry", on = "ball_carry", ball = "@cargo", text = "Cargo carried" } ]
+next = "deal"
+[[stage]]
+id = "deal"
+text = "Tell the marshal about the cargo."
+need = "any"
+goals = [
+  { id = "hand", on = "choice", npc = "marshal", node = "deal", option = 0, text = "Handed over" },
+  { id = "keep", on = "choice", npc = "marshal", node = "deal", option = 1, text = "Kept" },
+]
+branch = { hand = "honest", keep = "greedy" }
+[[stage]]
+id = "honest"
+on_enter = [
+  { do = "standing", faction = "dockers", amount = 300 },
+  { do = "npc_attitude", npc = "marshal", attitude = "friendly" },
+  { do = "complete" },
+]
+[[stage]]
+id = "greedy"
+on_enter = [ { do = "standing", faction = "dockers", amount = -300 }, { do = "complete" } ]
+"#;
+
+/// A scheduled event, every ten minutes, that sets a curfew for 30 seconds.
+const CURFEW: &str = r#"format = 1
+id = "curfew"
+name = "Curfew"
+kind = "event"
+start = { on = "schedule", every_s = 600 }
+[[stage]]
+id = "call"
+on_enter = [ { do = "world_flag", flag = "curfew", for = 30 }, { do = "complete" } ]
+"#;
+
+/// Starts only while the curfew is on.
+const NIGHTWATCH: &str = r#"format = 1
+id = "nightwatch"
+name = "Night Watch"
+repeat = "always"
+requires = "world:curfew"
+start = { on = "signal", name = "nightwatch" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "complete" } ]
+"#;
+
+/// Where the marshal stands, for talking to him.
+const AT_MARSHAL: (i16, i16) = (8120, 8110);
+
+const GATE1: (i16, i16) = (8450, 8050);
+const GATE2: (i16, i16) = (8750, 8050);
+const GATE3: (i16, i16) = (9050, 8050);
+const SHORTCUT: (i16, i16) = (8600, 8300);
+const AT_SLIPWAY: (i16, i16) = (8200, 8700);
+const DOCK: (i16, i16) = (9500, 8700);
+const CARGO: (i16, i16) = (8300, 8400);
+const OPEN: (i16, i16) = (8600, 8600);
+
+impl H {
+    /// `p` enters the proving ground, a HUD client when `hud`.
+    fn prove(&mut self, name: &str, hud: bool) -> PlayerId {
+        let p = self.join(name, hud, "proving");
+        self.at(p, AT_MARSHAL);
+        self.got(p);
+        p
+    }
+
+    /// `p` asks the marshal for quest `n` (his option, from 1), by private
+    /// messages.
+    fn ask_marshal(&mut self, p: PlayerId, n: usize) {
+        self.at(p, AT_MARSHAL);
+        self.pick(p, "Marshal", n);
+    }
+
+    fn quest_state(&self, p: PlayerId, quest: &str) -> Option<String> {
+        quest::states(&self.zone, p).get(quest).cloned()
+    }
+
+    fn standing_in(&self, p: PlayerId, pack: &str, faction: &str) -> i64 {
+        let id = format!("{pack}/{faction}");
+        let all = self.prog().standing(&self.zone, p).unwrap_or_default();
+        all.get(&id).copied().unwrap_or(0)
+    }
+
+    /// What the marshal says of the cargo to `p`.
+    fn cargo_talk(&mut self, p: PlayerId) -> Vec<String> {
+        self.at(p, AT_MARSHAL);
+        self.talk(p, "Marshal", "hi");
+        self.talk(p, "Marshal", "6");
+        let said = self.privates(p);
+        self.talk(p, "Marshal", "bye");
+        said
+    }
+
+    /// `p`'s client reports a hit from `by`.
+    fn report_hit(&mut self, p: PlayerId, by: PlayerId) {
+        let mut buf = Vec::new();
+        c2s::C2SDamage {
+            time: self.t as u32,
+            entries: vec![oss_proto::common::DamageData {
+                attacker: by.0 as i16,
+                weapon: Default::default(),
+                energy: 1000,
+                damage: 120,
+                time_offset: 0,
+            }],
+        }
+        .encode(&mut buf);
+        self.send(p, &buf);
+        self.tick(5);
+    }
+
+    /// Flies `p` through the escort: meets the tug, follows it to the
+    /// berth, and holds the dock.
+    fn fly_convoy(&mut self, p: PlayerId) {
+        self.at(p, AT_SLIPWAY);
+        // follow it in, as it tows along
+        for _ in 0..12 {
+            self.tick(60);
+            if let Some(&n) = self.npcs(p, "tug").first() {
+                let at = self.npc_at(p, n);
+                self.at(p, at);
+            }
+        }
+        self.at(p, DOCK);
+        self.tick(400);
+    }
+
+    /// Flies `p` through the gates in order, out of order first.
+    fn fly_gauntlet(&mut self, p: PlayerId) {
+        for at in [GATE2, OPEN, GATE1, OPEN, GATE2, OPEN, GATE3] {
+            self.at(p, at);
+        }
+        self.tick(5);
+    }
+}
+
+#[test]
+fn the_escort_meets_the_tug_sees_it_berthed_and_holds_the_dock() {
+    let mut h = H::new();
+    let p = h.prove("tow-pilot", true);
+    h.ask_marshal(p, 2);
+    assert_eq!(h.quest_state(p, "convoy").as_deref(), Some("active"));
+    assert_eq!(h.npcs(p, "tug").len(), 1, "the tug is spawned");
+    // not near it yet: the stage waits
+    h.at(p, OPEN);
+    h.tick(100);
+    assert_eq!(h.quest_state(p, "convoy").as_deref(), Some("active"));
+    h.fly_convoy(p);
+    assert_eq!(h.quest_state(p, "convoy").as_deref(), Some("done"));
+    assert_eq!(h.xp(p), 20);
+}
+
+#[test]
+fn the_hold_stage_needs_the_whole_hold() {
+    let mut h = H::new();
+    let p = h.prove("tow-quitter", false);
+    h.ask_marshal(p, 2);
+    h.at(p, AT_SLIPWAY);
+    for _ in 0..12 {
+        h.tick(60);
+        if let Some(&n) = h.npcs(p, "tug").first() {
+            let at = h.npc_at(p, n);
+            h.at(p, at);
+        }
+    }
+    let said = h.chats(p);
+    assert!(has(&said, "Convoy: Tug berthed: done."), "{said:?}");
+    // the berth is in the dock: out first
+    h.at(p, OPEN);
+    // two seconds in the dock, out, and two more: not three together
+    h.at(p, DOCK);
+    h.tick(200);
+    h.at(p, OPEN);
+    h.tick(150);
+    h.at(p, DOCK);
+    h.tick(200);
+    assert!(
+        !has(&h.chats(p), "Convoy: complete."),
+        "not held three seconds"
+    );
+    h.tick(150);
+    assert!(has(&h.chats(p), "Convoy: complete."));
+}
+
+#[test]
+fn the_gate_race_counts_the_gates_in_order_and_its_hidden_goal_shows_once_found() {
+    let mut h = H::new();
+    let p = h.prove("gate-runner", false);
+    h.ask_marshal(p, 1);
+    h.got(p);
+    // all three, backwards: only gate1 counts, as the first
+    for at in [GATE3, OPEN, GATE2, OPEN, GATE1, OPEN] {
+        h.at(p, at);
+    }
+    assert!(!has(&h.chats(p), "Gauntlet: complete."), "out of order");
+    // then gate2 and gate3, in order
+    for at in [GATE2, OPEN, GATE3] {
+        h.at(p, at);
+    }
+    h.tick(5);
+    let said = h.chats(p);
+    assert!(has(&said, "Gauntlet: Gates flown: done."), "{said:?}");
+    assert!(has(&said, "Gauntlet: complete."), "{said:?}");
+    // the hidden goal was never mentioned
+    assert!(said.iter().all(|l| !l.contains("Shortcut")), "{said:?}");
+    assert_eq!(h.xp(p), 15);
+    // flown again through the shortcut: it shows once found
+    h.ask_marshal(p, 1);
+    h.got(p);
+    h.at(p, SHORTCUT);
+    assert!(has(&h.chats(p), "Gauntlet: Shortcut found: done."));
+    h.fly_gauntlet(p);
+    assert!(has(&h.chats(p), "Gauntlet: complete."));
+}
+
+#[test]
+fn the_hud_lists_the_race_s_hidden_goal_without_its_text_until_it_is_found() {
+    let mut h = H::new();
+    let p = h.prove("gate-watcher", true);
+    h.ask_marshal(p, 1);
+    h.tick(15);
+    let shown = h.trackers(p);
+    let q = shown.last().cloned().flatten().expect("a tracker");
+    assert_eq!(q.goals[0].text, Some(b"Gates flown".to_vec()));
+    assert!(q.goals[1].hidden);
+    assert_eq!(q.goals[1].text, None, "hidden until found");
+    h.at(p, SHORTCUT);
+    h.tick(15);
+    let shown = h.trackers(p);
+    let q = shown.last().cloned().flatten().expect("an updated tracker");
+    assert!(q.goals[1].done);
+    assert_eq!(q.goals[1].text, Some(b"Shortcut found".to_vec()), "found");
+}
+
+#[test]
+fn the_no_hit_run_is_done_untouched_and_failed_by_a_damage_report() {
+    let mut h = H::new();
+    let p = h.prove("clean-flyer", true);
+    h.ask_marshal(p, 3);
+    assert_eq!(h.quest_state(p, "clean").as_deref(), Some("active"));
+    h.tick(520);
+    assert_eq!(h.quest_state(p, "clean").as_deref(), Some("done"));
+    assert_eq!(h.xp(p), 10);
+    // again, and this time the client reports a hit
+    let q = h.prove("clean-shooter", false);
+    h.ask_marshal(p, 3);
+    h.tick(100);
+    h.report_hit(p, q);
+    assert_eq!(h.quest_state(p, "clean").as_deref(), Some("failed"));
+    h.tick(500);
+    assert_eq!(h.xp(p), 10, "nothing more");
+}
+
+#[test]
+fn the_cargo_carried_and_handed_over_raises_standing_to_the_marshals_threshold() {
+    let mut h = H::new();
+    let p = h.prove("salvager", false);
+    let said = h.cargo_talk(p);
+    assert!(has(&said, "3. Dock work. (not trusted)"), "{said:?}");
+    h.ask_marshal(p, 4);
+    let a = h.arena_of(p);
+    assert_eq!(h.balls(a).len(), 1, "the cargo is out");
+    h.at(p, CARGO);
+    h.pick_up(p, 0);
+    let said = h.chats(p);
+    assert!(has(&said, "Cargo Run: Cargo carried: done."), "{said:?}");
+    // the branch: about the cargo, then hand it over
+    h.at(p, AT_MARSHAL);
+    h.talk(p, "Marshal", "hi");
+    h.talk(p, "Marshal", "6");
+    h.talk(p, "Marshal", "1");
+    h.talk(p, "Marshal", "bye");
+    let said = h.chats(p);
+    assert!(has(&said, "Cargo Run: complete."), "{said:?}");
+    // standing reached the marshal's threshold: his dock work opens. The
+    // attitude itself waits on the host's npc_attitude (oss-core#160).
+    assert_eq!(h.standing_in(p, "proving.npcs", "dockers"), 300);
+    let said = h.cargo_talk(p);
+    assert!(has(&said, "3. Dock work."), "{said:?}");
+}
+
+#[test]
+fn the_cargo_kept_takes_the_other_branch_and_lowers_standing() {
+    let mut h = H::new();
+    let p = h.prove("wrecker", false);
+    h.ask_marshal(p, 4);
+    h.at(p, CARGO);
+    h.pick_up(p, 0);
+    h.at(p, AT_MARSHAL);
+    h.talk(p, "Marshal", "hi");
+    h.talk(p, "Marshal", "6");
+    h.talk(p, "Marshal", "2");
+    h.talk(p, "Marshal", "bye");
+    assert!(has(&h.chats(p), "Cargo Run: complete."));
+    assert_eq!(h.standing_in(p, "proving.npcs", "dockers"), -300);
+    let said = h.cargo_talk(p);
+    assert!(has(&said, "3. Dock work. (not trusted)"), "{said:?}");
+}
+
+#[test]
+fn the_scheduled_curfew_sets_its_world_flag_for_thirty_seconds() {
+    let mut h = H::new();
+    let p = h.prove("night-owl", false);
+    // no curfew yet: the night watch can't start
+    h.ask_marshal(p, 5);
+    assert!(has(&h.chats(p), NO_WATCH));
+    // ten minutes after the engine was built, the curfew is called
+    h.tick(60_000);
+    h.ask_marshal(p, 5);
+    assert!(
+        has(&h.chats(p), "Night Watch: complete."),
+        "the flag is set"
+    );
+    // and 30 seconds after, it is gone
+    h.tick(31 * 100);
+    h.got(p);
+    h.ask_marshal(p, 5);
+    assert!(has(&h.chats(p), NO_WATCH));
+}
+
+#[test]
+fn a_classic_client_completes_the_race_through_private_messages_alone() {
+    let mut h = H::new();
+    let p = h.prove("classic-racer", false);
+    // started by private messages to the marshal; his answers come back
+    // the same way
+    h.at(p, AT_MARSHAL);
+    h.talk(p, "Marshal", "hi");
+    let privates = h.privates(p);
+    assert!(
+        privates
+            .iter()
+            .any(|l| l.contains("The proving ground is open.")),
+        "{privates:?}"
+    );
+    h.talk(p, "Marshal", "1");
+    h.talk(p, "Marshal", "bye");
+    let said = h.chats(p);
+    assert!(has(&said, "Gauntlet: started."), "{said:?}");
+    h.fly_gauntlet(p);
+    let said = h.chats(p);
+    assert!(has(&said, "Gauntlet: Gates flown: done."), "{said:?}");
+    assert!(has(&said, "Gauntlet: complete."), "{said:?}");
+    assert_eq!(h.xp(p), 15);
+    assert!(
+        h.got(p).iter().all(|g| !matches!(g, Got::Quest(_))),
+        "no HUD"
+    );
+}
+
+#[test]
+fn a_classic_client_completes_the_escort_through_private_messages_alone() {
+    let mut h = H::new();
+    let p = h.prove("classic-tower", false);
+    h.at(p, AT_MARSHAL);
+    h.talk(p, "Marshal", "hi");
+    h.talk(p, "Marshal", "2");
+    h.talk(p, "Marshal", "bye");
+    let said = h.chats(p);
+    assert!(has(&said, "Convoy: started."), "{said:?}");
+    h.fly_convoy(p);
+    let said = h.chats(p);
+    for line in [
+        "Convoy: Reach the tug: done.",
+        "Convoy: Tug berthed: done.",
+        "Convoy: Dock held: done.",
+        "Convoy: complete.",
+    ] {
+        assert!(has(&said, line), "{line}: {said:?}");
+    }
+    assert_eq!(h.xp(p), 20);
 }
