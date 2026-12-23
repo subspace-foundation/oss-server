@@ -44,6 +44,14 @@ money and the items (lua-server-api 0.7).
   shows a price other than the one charged.
 - **Abilities.** `USE` is answered `not_usable`: abilities stay with the
   native shop for now.
+- **Banners.** A banner is a grant, not an item: it has no number in the item
+  catalogue, so the window's `CATALOG` doesn't carry it. The shop sells
+  `example.banners/lanternkeeper` with `grants.give` / `grants.take`
+  (lua-server-api 0.11), the money moving through the ledger as for an item.
+  The zone says whether a module may give it at all, in `[Grants]
+  ScriptKinds`; `?shop` lists the banner only where it may, and `?buy` and
+  `?sell` reach it by key or by the start of its name. The two halves aren't
+  one transaction, so a ledger that refuses puts the grant back.
 - **Commands.** Players without the pack use `?shop` (the list), `?buy <item>
   [count]` and `?sell <item> [count]`, naming an item by its key or the start
   of its name.
@@ -85,6 +93,15 @@ Grant the commands in `groupdef.conf`:
 cmd_shop = 1
 cmd_buy = 1
 cmd_sell = 1
+```
+
+To sell the banner, the zone needs the `example.banners` pack and must let
+modules give banners:
+
+```ini
+; global.conf
+[Grants]
+ScriptKinds = banner
 ```
 
 ## Settings

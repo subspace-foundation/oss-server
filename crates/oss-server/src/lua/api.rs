@@ -8,7 +8,7 @@
 //! module's `print` lines.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 
 use oss_sandbox::mlua::{self, Function, Lua, Table};
@@ -94,6 +94,8 @@ pub const MAX_MESSAGE: usize = 200;
 pub const MAX_STORE: usize = 64 * 1024;
 /// The longest store key.
 pub const MAX_KEY: usize = 64;
+/// The longest reason a `grants` call takes (0.11.0).
+pub const MAX_GRANT_REASON: usize = 64;
 
 /// A player as a module sees one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,6 +219,78 @@ pub enum Target {
     Player(u16),
     /// Everyone in the arena who holds the pack.
     Arena,
+}
+
+/// A zone's grants as a module sees them (0.11.0): the kinds its modules may
+/// touch, the items of each, and what each player holds. The host fills it
+/// before a call and keeps what the call changed, so a later call sees it.
+#[derive(Clone, Debug, Default)]
+pub struct GrantStore {
+    /// The kinds `[Grants] ScriptKinds` lists.
+    pub script_kinds: BTreeSet<String>,
+    /// Each kind's items, in full (`<pack_id>/<key>` for a banner), so a
+    /// bare key can be told apart when two packs have one. A kind the zone
+    /// cannot list has no entry here.
+    pub items: BTreeMap<String, Vec<String>>,
+    /// What each player holds, one `"<kind>:<item>"` per grant.
+    pub held: BTreeMap<u16, BTreeSet<String>>,
+}
+
+impl GrantStore {
+    /// The item of `kind` that `item` names, in full: the ref itself, or the
+    /// one bare key that belongs to a single item. `None` when no item, or
+    /// more than one, goes by that name. A kind the zone does not list its
+    /// items of takes whatever it is given, so `skin` and `title` work with
+    /// the ids a script knows.
+    pub fn resolve(&self, kind: &str, item: &str) -> Option<String> {
+        let Some(items) = self.items.get(kind) else {
+            // the kind does not list its items: the item goes to it as it is
+            return Some(item.to_owned());
+        };
+        // a ref in full, or a bare key only one of the items has
+        let named = |i: &str| {
+            i.eq_ignore_ascii_case(item)
+                || i.rsplit('/')
+                    .next()
+                    .is_some_and(|k| k.eq_ignore_ascii_case(item))
+        };
+        let mut hits = items.iter().filter(|i| named(i)).map(String::as_str);
+        let one = hits.next()?;
+        hits.next().is_none().then(|| one.to_owned())
+    }
+
+    /// Whether `pid` holds `entry`, a `"<kind>:<item>"`.
+    pub fn holds(&self, pid: u16, entry: &str) -> bool {
+        self.held.get(&pid).is_some_and(|h| h.contains(entry))
+    }
+
+    /// Records that `pid` now holds `entry`.
+    pub fn give(&mut self, pid: u16, entry: String) {
+        self.held.entry(pid).or_default().insert(entry);
+    }
+
+    /// Takes `entry` back from `pid`: `false` if they did not hold it.
+    pub fn take(&mut self, pid: u16, entry: &str) -> bool {
+        self.held.get_mut(&pid).is_some_and(|h| h.remove(entry))
+    }
+}
+
+/// What a `grants` call does to the store (0.11.0).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GrantOp {
+    /// `grants.give`.
+    Give,
+    /// `grants.take`.
+    Take,
+    /// `grants.has`, a read.
+    Has,
+}
+
+impl GrantOp {
+    /// Whether the call costs a unit of the action quota.
+    fn pays(self) -> bool {
+        self != GrantOp::Has
+    }
 }
 
 /// What a module asked the host to do, or what happened in a call.
@@ -414,6 +488,28 @@ pub enum Out {
         /// zone's unrated draws.
         rated: bool,
     },
+    /// `grants.give` (0.11.0).
+    GrantGive {
+        /// Player.
+        pid: u16,
+        /// Grant kind.
+        kind: String,
+        /// The item, in full.
+        item: String,
+        /// The module's reason.
+        reason: Option<String>,
+    },
+    /// `grants.take` (0.11.0).
+    GrantTake {
+        /// Player.
+        pid: u16,
+        /// Grant kind.
+        kind: String,
+        /// The item, in full.
+        item: String,
+        /// The module's reason.
+        reason: Option<String>,
+    },
 }
 
 /// The module's data that outlives a version of its script: saved data, the
@@ -479,6 +575,8 @@ pub struct Shared {
     pub large: Rc<RefCell<LargeSends>>,
     /// The module's matchmaking (0.8.0).
     pub mm: super::matchmaking::MmState,
+    /// The zone's grants and what each player holds (0.11.0).
+    pub grants: GrantStore,
 }
 
 impl Shared {
@@ -817,8 +915,141 @@ impl Api for ServerApi {
         env.raw_set("store", store)?;
         super::ledger::install(self, lua, env, host)?;
         super::matchmaking::install(self, lua, env, host)?;
-        super::game::install(self, lua, env, host)
+        super::game::install(self, lua, env, host)?;
+        install_grants(self, lua, env, host)
     }
+}
+
+/// A `grants` call's arguments: the pid, the kind, the item, the reason.
+type GrantArgs = (mlua::Value, mlua::Value, mlua::Value, mlua::Value);
+
+/// A `grants` call's arguments, checked: the pid, the kind, the item and the
+/// module's reason, a string of 0 to [`MAX_GRANT_REASON`] bytes.
+fn grant_args(args: &GrantArgs) -> mlua::Result<(i64, String, String, Option<String>)> {
+    let pid = integer(&args.0, "the player id")?;
+    let kind = String::from_utf8_lossy(&string(&args.1, "the grant kind")?).into_owned();
+    let item = String::from_utf8_lossy(&string(&args.2, "the item")?).into_owned();
+    let reason = match &args.3 {
+        mlua::Value::Nil => None,
+        v => {
+            let b = string(v, "the reason")?;
+            if b.len() > MAX_GRANT_REASON {
+                return Err(runtime(format!(
+                    "the reason is over {MAX_GRANT_REASON} bytes"
+                )));
+            }
+            Some(String::from_utf8_lossy(&b).into_owned())
+        }
+    };
+    Ok((pid, kind, item, reason))
+}
+
+/// Runs one `grants` call. `Ok(true)`: the store changed, or (for `has`) the
+/// player holds the item. `Ok(false)`: nothing changed. `Err(code)`: the call
+/// is refused and changes nothing.
+///
+/// The arguments are checked before this, then the kind against
+/// `script_kinds` (which costs nothing), then the quota, then the player, the
+/// item and the bot.
+#[allow(clippy::too_many_arguments)]
+fn grant_call(
+    v: &Rc<RefCell<Version>>,
+    s: &Rc<RefCell<Shared>>,
+    host: &Host,
+    op: GrantOp,
+    pid: i64,
+    kind: &str,
+    item: &str,
+    reason: Option<&str>,
+) -> Result<bool, &'static str> {
+    if !s.borrow().grants.script_kinds.iter().any(|k| k == kind) {
+        return Err("not_allowed");
+    }
+    if op.pays() && !super::game::quota(s, host) {
+        return Err("quota");
+    }
+    let (pid, bot) = {
+        let sh = s.borrow();
+        let Some(player) = u16::try_from(pid)
+            .ok()
+            .and_then(|p| sh.players.iter().find(|pl| pl.pid == p))
+        else {
+            return Err("unknown");
+        };
+        (player.pid, player.bot)
+    };
+    let Some(item) = s.borrow().grants.resolve(kind, item) else {
+        return Err("unknown");
+    };
+    if bot {
+        return if op == GrantOp::Give {
+            Err("bot")
+        } else {
+            Ok(false)
+        };
+    }
+    let entry = format!("{kind}:{item}");
+    let held = s.borrow().grants.holds(pid, &entry);
+    if op == GrantOp::Has {
+        return Ok(held);
+    }
+    let take = op == GrantOp::Take;
+    let changed = held == take;
+    if !changed {
+        return Ok(false);
+    }
+    if take {
+        s.borrow_mut().grants.take(pid, &entry);
+    } else {
+        s.borrow_mut().grants.give(pid, entry.clone());
+    }
+    let reason = reason.map(str::to_owned);
+    record(
+        v,
+        host,
+        if op == GrantOp::Give {
+            Out::GrantGive {
+                pid,
+                kind: kind.to_owned(),
+                item: item.clone(),
+                reason,
+            }
+        } else {
+            Out::GrantTake {
+                pid,
+                kind: kind.to_owned(),
+                item,
+                reason,
+            }
+        },
+    );
+    Ok(true)
+}
+
+/// Adds `grants` (0.11.0): what a module may give, take and read of the
+/// zone's grants, over the kinds `[Grants] ScriptKinds` lists.
+fn install_grants(api: &ServerApi, lua: &Lua, env: &Table, host: &Host) -> mlua::Result<()> {
+    let grants = lua.create_table()?;
+    for (name, op) in [
+        ("give", GrantOp::Give),
+        ("take", GrantOp::Take),
+        ("has", GrantOp::Has),
+    ] {
+        let (v, s, h) = (api.version.clone(), api.shared.clone(), host.clone());
+        grants.raw_set(
+            name,
+            lua.create_function(move |lua, args: GrantArgs| {
+                use mlua::IntoLuaMulti;
+                let (pid, kind, item, reason) = grant_args(&args)?;
+                match grant_call(&v, &s, &h, op, pid, &kind, &item, reason.as_deref()) {
+                    Ok(true) => true.into_lua_multi(lua),
+                    Ok(false) => false.into_lua_multi(lua),
+                    Err(code) => (mlua::Value::Nil, code).into_lua_multi(lua),
+                }
+            })?,
+        )?;
+    }
+    env.raw_set("grants", grants)
 }
 
 fn store_key(key: &mlua::Value) -> mlua::Result<String> {

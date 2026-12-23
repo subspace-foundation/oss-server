@@ -359,6 +359,42 @@ strings (any bytes) per player and module, keyed by the player's name, in the pe
 database (`lua_pstore`), so a streak or a chosen look follows the player
 into any arena the module runs in.
 
+## Grants
+
+Since API 0.11.0 a module can give and take the things a zone hands out by
+name — a banner, a skin, a title — with the zone's grant store:
+`grants.give(pid, kind, item[, reason])` gives, `grants.take(pid, kind,
+item)` takes it back and `grants.has(pid, kind, item)` reads. `give` answers
+`true`, or `false` when the player held it already and nothing changed;
+`take` answers `true`, or `false` when they held nothing. `reason`, 0–64
+bytes, goes to the zone's log with the change.
+
+The zone says which kinds a module may touch:
+
+```ini
+; global.conf
+[Grants]
+ScriptKinds = banner        ; the kinds modules may grant; empty by default
+```
+
+A call for a kind the zone does not list answers `nil, "not_allowed"`,
+`has` included, so a zone that lists nothing lets no module grant anything.
+`item` is the item's id in the kind: for `banner`, its ref `<pack_id>/<key>`,
+or the bare `<key>` where only one of the zone's banner packs has it. Any
+other call that fails answers `nil` and a code and changes nothing:
+`unknown` for a player who is not in the arena or an item the kind does not
+have, `bot` for `give` to a bot (`has` answers `false` for one, `take` takes
+as for anyone), and `quota` past the action quota. A pid that is not an
+integer, a `kind` or `item` that is not a string, or a `reason` that is not a
+string of 0–64 bytes is a `runtime` error.
+
+`give` and `take` each cost one unit of the action quota, whatever they
+answer once past it; one refused as `not_allowed` is stopped before the
+quota and costs nothing, and `has` is a read that costs nothing. A grant made
+with `give` is kept under the player's name like every grant there, so it
+lasts past the session and the arena; taking back a banner a player wears
+puts them back on their own sequence.
+
 ## Example
 
 [`examples/lua/flag-announcer`](../examples/lua/flag-announcer/README.md)
@@ -428,5 +464,6 @@ in `lua/shop`, switched off.
 for the server API, and `crates/oss-server/tests/gamehud_vectors.rs` those of
 the game HUD messages. `crates/oss-server/tests/lua_zone.rs` runs modules in a
 test zone, and `crates/oss-server/tests/lua_ledger.rs` a module using the
-ledger and per-player data. `crates/oss-server/tests/lua_shop.rs` runs the
-shop example against the shop pack's messages.
+ledger and per-player data. `crates/oss-server/tests/lua_grants.rs` a module
+giving and taking a banner with `grants`. `crates/oss-server/tests/lua_shop.rs`
+runs the shop example against the shop pack's messages.

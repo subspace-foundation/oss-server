@@ -28,7 +28,7 @@
 
 use crate::modules::features::NativeCapabilities;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -54,6 +54,7 @@ use crate::modules::flagcore::{
     self, CARRY_ALL, Cleanup, FlagGain, FlagGame, FlagInfo, FlagLost, FlagResetDone, FlagState,
 };
 use crate::modules::game::{ChangeAdvisor, Kill, RegionChange, ShipFreqChange};
+use crate::modules::grants;
 use crate::modules::items;
 use crate::modules::matchmaking::{
     self as mm, EndReason, Events, MatchEnd, MatchId, MatchInfo, Mode,
@@ -66,7 +67,7 @@ use oss_proto::Packet;
 use oss_proto::common::chat_type;
 use oss_proto::s2c::{PrizeReceive, ShipReset, WarpTo};
 
-use super::api::{BallView, FlagView, LargeSends, Out, PlayerInfo, Shared, Target};
+use super::api::{BallView, FlagView, GrantStore, LargeSends, Out, PlayerInfo, Shared, Target};
 use super::engine::{Engine, Step};
 use super::hud;
 use super::ledger::{Access, Cap, PlayerStore, Store};
@@ -537,6 +538,9 @@ struct ArenaView {
     cfg: Vec<(String, String, String)>,
     /// Ledger access set by installed features, by module.
     grants: HashMap<String, Option<Access>>,
+    /// The zone's grants (0.11.0): the kinds `[Grants] ScriptKinds` lists,
+    /// the items of each it can name, and what the arena's players hold.
+    grant_store: GrantStore,
     /// Command names a player in the arena can use.
     commands: std::collections::BTreeSet<String>,
     flag_owner: Option<String>,
@@ -816,10 +820,12 @@ fn view_for(
             (t, owner)
         })
         .collect();
+    let grant_store = grant_store(zone, &players);
     ArenaView {
         mm_on,
         modes,
         grants,
+        grant_store,
         here: store.is_some() && items::runs_in(zone, arena),
         store,
         pstores,
@@ -839,6 +845,48 @@ fn view_for(
 fn refresh(name: &str, r: &Running, v: &ArenaView) {
     let own = r.engine.commands();
     fill(name, &own, &mut r.engine.shared().borrow_mut(), v);
+}
+
+/// The zone's grants as the arena's modules see them (0.11.0): the kinds
+/// `[Grants] ScriptKinds` lists, the items of each the zone can name, and
+/// what each player of the arena holds.
+fn grant_store(zone: &Zone, players: &[PlayerInfo]) -> GrantStore {
+    let script_kinds: BTreeSet<String> = zone
+        .cfg
+        .global()
+        .get("Grants", "ScriptKinds")
+        .map(|s| {
+            s.split_whitespace()
+                .map(|k| k.to_ascii_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
+    let items = script_kinds
+        .iter()
+        .filter_map(|k| {
+            let items = grants::catalog(zone, k);
+            (!items.is_empty()).then(|| (k.clone(), items))
+        })
+        .collect();
+    let held = players
+        .iter()
+        .filter_map(|p| {
+            let mut entries: BTreeSet<String> = BTreeSet::new();
+            for k in &script_kinds {
+                for id in grants::held(zone, PlayerId(p.pid), k) {
+                    if let Some(item) = grants::describe(zone, k, id) {
+                        entries.insert(format!("{k}:{item}"));
+                    }
+                }
+            }
+            (!entries.is_empty()).then_some((p.pid, entries))
+        })
+        .collect();
+    GrantStore {
+        script_kinds,
+        items,
+        held,
+    }
 }
 
 /// Fills a module's view of its arena; `own` are the commands it added.
@@ -878,6 +926,7 @@ fn fill(name: &str, own: &BTreeMap<String, String>, sh: &mut Shared, v: &ArenaVi
     sh.here = v.here;
     sh.cap = cap(&v.cfg);
     sh.large = v.large.clone();
+    sh.grants = v.grant_store.clone();
     if let Some(ps) = v.pstores.get(name) {
         sh.pstore = ps.clone();
     }
@@ -1716,6 +1765,26 @@ fn game_action(zone: &mut Zone, arena: ArenaId, module: &str, out: Out) {
                 extension::send_data(zone, p, &pack, &payload);
             }
         }
+        Out::GrantGive {
+            pid,
+            kind,
+            item,
+            reason,
+        } => grant_change(
+            zone,
+            arena,
+            module,
+            pid,
+            &kind,
+            &item,
+            reason.as_deref(),
+            true,
+        ),
+        Out::GrantTake {
+            pid, kind, item, ..
+        } => {
+            grant_change(zone, arena, module, pid, &kind, &item, None, false);
+        }
         // registered by `settle`
         Out::CommandAdd(_) => {}
         Out::Print(_)
@@ -1725,6 +1794,43 @@ fn game_action(zone: &mut Zone, arena: ArenaId, module: &str, out: Out) {
         | Out::Message { .. }
         | Out::ArenaMessage { .. }
         | Out::SettingWarning { .. } => {}
+    }
+}
+
+/// A grant a script asked for, carried out against the state as it stands
+/// now: the script's arena was read when its call began, and the player may
+/// have left since.
+#[allow(clippy::too_many_arguments)]
+fn grant_change(
+    zone: &mut Zone,
+    arena: ArenaId,
+    module: &str,
+    pid: u16,
+    kind: &str,
+    item: &str,
+    reason: Option<&str>,
+    give: bool,
+) {
+    let Some(name) =
+        here(zone, arena, pid).and_then(|p| zone.players.get(p).map(|pl| pl.name.clone()))
+    else {
+        return;
+    };
+    let Some(id) = grants::resolve(zone, kind, item) else {
+        tracing::warn!(target: "lua", module, kind, item, "a script named a grant no kind knows");
+        return;
+    };
+    let by = format!("lua:{module}");
+    let done = if give {
+        grants::grant(zone, kind, &name, id, &by, reason.unwrap_or_default())
+    } else {
+        grants::revoke(zone, kind, &name, id)
+    };
+    match done {
+        Ok(changed) => tracing::info!(target: "lua", module, kind, item, changed, "grant change"),
+        Err(e) => {
+            tracing::warn!(target: "lua", module, kind, item, error = ?e, "grant change refused");
+        }
     }
 }
 

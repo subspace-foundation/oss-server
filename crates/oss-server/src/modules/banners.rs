@@ -589,6 +589,12 @@ fn item(z: &Zone, id: u32) -> Option<&Item> {
     items(z).iter().find(|i| i.id == id)
 }
 
+/// Every banner the zone's packs have, by ref (`<pack_id>/<key>`), so a
+/// server script can name one.
+pub fn refs(z: &Zone) -> Vec<String> {
+    items(z).iter().map(|i| i.reference.clone()).collect()
+}
+
 fn allowed(z: &Zone, p: PlayerId, id: u32) -> bool {
     let Some(pl) = z.players.get(p) else {
         return false;

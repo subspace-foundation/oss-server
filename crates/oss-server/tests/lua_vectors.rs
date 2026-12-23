@@ -3,11 +3,11 @@
 //! under the server profile, run against `oss_server::lua`.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use oss_sandbox::{Limits, Value};
-use oss_server::lua::api::{BallView, FlagView, Out, PlayerInfo, Shared, Target};
+use oss_server::lua::api::{BallView, FlagView, GrantStore, Out, PlayerInfo, Shared, Target};
 use oss_server::lua::engine::{Engine, Step, chat_kind};
 use oss_server::lua::ledger::{Access, Book, Cap, Purse};
 use oss_server::lua::map::Region;
@@ -24,6 +24,7 @@ const API_0_6: &str = include_str!("vectors/extensions/lua-server-api/api-0-6.js
 const API_0_7: &str = include_str!("vectors/extensions/lua-server-api/api-0-7.json");
 const SETTINGS: &str = include_str!("vectors/extensions/lua-server-api/settings.json");
 const MATCHMAKING: &str = include_str!("vectors/extensions/lua-server-api/matchmaking.json");
+const GRANTS: &str = include_str!("vectors/extensions/lua-server-api/grants.json");
 const SANDBOX: [(&str, &str, usize); 5] = [
     (
         "globals",
@@ -199,7 +200,24 @@ fn out_json(o: &Out) -> Json {
             }
             json!({ "item": i })
         }
+        Out::GrantGive {
+            pid,
+            kind,
+            item,
+            reason,
+        } => json!({ "grant_give": grant_json(*pid, kind, item, reason) }),
+        Out::GrantTake {
+            pid,
+            kind,
+            item,
+            reason,
+        } => json!({ "grant_take": grant_json(*pid, kind, item, reason) }),
     }
+}
+
+/// A `grant_give` or `grant_take` effect.
+fn grant_json(pid: u16, kind: &str, item: &str, reason: &Option<String>) -> Json {
+    json!({ "pid": pid, "kind": kind, "item": item, "reason": reason })
 }
 
 fn step_json(s: &Step) -> Json {
@@ -325,6 +343,32 @@ fn shared(host: &Json) -> Rc<RefCell<Shared>> {
             .and_then(Json::as_array)
             .map(|a| a.iter().map(|t| t.as_str().unwrap().to_owned()).collect())
             .unwrap_or_default();
+    }
+    if let Some(g) = host["grants"].as_object() {
+        let words = |j: Option<&Json>| -> BTreeSet<String> {
+            j.and_then(Json::as_array)
+                .map(|a| a.iter().map(|w| w.as_str().unwrap().to_owned()).collect())
+                .unwrap_or_default()
+        };
+        let list = |j: Option<&Json>| words(j).into_iter().collect::<Vec<_>>();
+        let mut store = GrantStore {
+            script_kinds: words(g.get("script_kinds")),
+            items: g
+                .get("items")
+                .and_then(Json::as_object)
+                .map(|o| o.iter().map(|(k, v)| (k.clone(), list(Some(v)))).collect())
+                .unwrap_or_default(),
+            ..Default::default()
+        };
+        for (pid, held) in g
+            .get("held")
+            .and_then(Json::as_object)
+            .into_iter()
+            .flatten()
+        {
+            store.held.insert(pid.parse().unwrap(), words(Some(held)));
+        }
+        s.grants = store;
     }
     if let Some(store) = host["store"].as_object() {
         s.store = store
@@ -676,6 +720,11 @@ fn server_api_0_7_vectors() {
 #[test]
 fn server_matchmaking_vectors() {
     check("matchmaking", MATCHMAKING, 81);
+}
+
+#[test]
+fn server_grants_vectors() {
+    check("grants", GRANTS, 18);
 }
 
 #[test]

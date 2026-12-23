@@ -2,7 +2,8 @@
 //! as Lua scripts, run in the shared Lua sandbox (`oss-sandbox`, the same
 //! sandbox client packs run in) with the `server` profile.
 //!
-//! * [`api`]: the globals a module gets (`on`, `server`, `store`).
+//! * [`api`]: the globals a module gets (`on`, `server`, `store`), and
+//!   `grants` (0.11.0), the zone's grant kinds a script may give and take.
 //! * [`ledger`]: `wallet`, `items` and `pstore` (0.5.0), through the zone's
 //!   native ledger.
 //! * [`engine`]: one module running: events, requests, timers, reloads.

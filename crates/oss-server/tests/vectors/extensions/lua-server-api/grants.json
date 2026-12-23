@@ -1,0 +1,5165 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-server-api",
+  "spec_version": "0.11.1",
+  "description": "Grants (0.11.1): grants.give, take and has, limited to [Grants] ScriptKinds, against the test host's grants member.",
+  "cases": [
+    {
+      "id": "grants-table",
+      "description": "grants is a table of give, take and has.",
+      "section": "grants",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 7,
+              "name": "Practice Bot",
+              "ship": 1,
+              "freq": 2,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "grants": {
+            "items": {
+              "banner": [
+                "example.banners/lanternkeeper",
+                "example.banners/ember",
+                "example.more-banners/ember",
+                "example.more-banners/tidewatch"
+              ],
+              "skin": [
+                "example.looks/rust-warbird"
+              ],
+              "title": [
+                "example.titles/cartographer"
+              ]
+            },
+            "script_kinds": [
+              "banner"
+            ]
+          }
+        },
+        "source": "return type(grants), type(grants.give), type(grants.take), type(grants.has)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "table",
+              "function",
+              "function",
+              "function"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "grants-table-without-kinds",
+      "description": "With [Grants] ScriptKinds empty, grants is still a table, and every call is not allowed.",
+      "section": "grants",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 7,
+              "name": "Practice Bot",
+              "ship": 1,
+              "freq": 2,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "grants": {
+            "items": {
+              "banner": [
+                "example.banners/lanternkeeper",
+                "example.banners/ember",
+                "example.more-banners/ember",
+                "example.more-banners/tidewatch"
+              ],
+              "skin": [
+                "example.looks/rust-warbird"
+              ],
+              "title": [
+                "example.titles/cartographer"
+              ]
+            },
+            "script_kinds": []
+          }
+        },
+        "source": "local a, b = grants.give(1, 'banner', 'example.banners/lanternkeeper')\nlocal c, d = grants.has(1, 'banner', 'example.banners/lanternkeeper')\nreturn type(grants), a, b, c, d"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "table",
+              null,
+              "not_allowed",
+              null,
+              "not_allowed"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "give-then-has",
+      "description": "give grants the item and is recorded with its reason; has then reads it; giving it again changes nothing and answers false.",
+      "section": "grants",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 7,
+              "name": "Practice Bot",
+              "ship": 1,
+              "freq": 2,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "grants": {
+            "items": {
+              "banner": [
+                "example.banners/lanternkeeper",
+                "example.banners/ember",
+                "example.more-banners/ember",
+                "example.more-banners/tidewatch"
+              ],
+              "skin": [
+                "example.looks/rust-warbird"
+              ],
+              "title": [
+                "example.titles/cartographer"
+              ]
+            },
+            "script_kinds": [
+              "banner"
+            ]
+          }
+        },
+        "source": "local a = grants.has(1, 'banner', 'example.banners/lanternkeeper')\nlocal b = grants.give(1, 'banner', 'example.banners/lanternkeeper', 'shop')\nlocal c = grants.has(1, 'banner', 'example.banners/lanternkeeper')\nlocal d = grants.give(1, 'banner', 'example.banners/lanternkeeper')\nreturn a, b, c, d"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false,
+              true,
+              true,
+              false
+            ],
+            "effects": [
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": "shop"
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "take-held",
+      "description": "take removes a held item and is recorded; taking it again answers false and records nothing.",
+      "section": "grants",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 7,
+              "name": "Practice Bot",
+              "ship": 1,
+              "freq": 2,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "grants": {
+            "items": {
+              "banner": [
+                "example.banners/lanternkeeper",
+                "example.banners/ember",
+                "example.more-banners/ember",
+                "example.more-banners/tidewatch"
+              ],
+              "skin": [
+                "example.looks/rust-warbird"
+              ],
+              "title": [
+                "example.titles/cartographer"
+              ]
+            },
+            "script_kinds": [
+              "banner"
+            ],
+            "held": {
+              "1": [
+                "banner:example.banners/lanternkeeper"
+              ]
+            }
+          }
+        },
+        "source": "local a = grants.take(1, 'banner', 'example.banners/lanternkeeper', 'refund')\nlocal b = grants.has(1, 'banner', 'example.banners/lanternkeeper')\nlocal c = grants.take(1, 'banner', 'example.banners/lanternkeeper')\nreturn a, b, c"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              false,
+              false
+            ],
+            "effects": [
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": "refund"
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "held-per-player",
+      "description": "What one player holds says nothing about another.",
+      "section": "grants",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 7,
+              "name": "Practice Bot",
+              "ship": 1,
+              "freq": 2,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "grants": {
+            "items": {
+              "banner": [
+                "example.banners/lanternkeeper",
+                "example.banners/ember",
+                "example.more-banners/ember",
+                "example.more-banners/tidewatch"
+              ],
+              "skin": [
+                "example.looks/rust-warbird"
+              ],
+              "title": [
+                "example.titles/cartographer"
+              ]
+            },
+            "script_kinds": [
+              "banner"
+            ],
+            "held": {
+              "1": [
+                "banner:example.banners/lanternkeeper"
+              ]
+            }
+          }
+        },
+        "source": "return grants.has(1, 'banner', 'example.banners/lanternkeeper'), grants.has(2, 'banner', 'example.banners/lanternkeeper')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              false
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "bare-key",
+      "description": "A bare key stands for the one banner with that key; the effect names the full ref.",
+      "section": "grants",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 7,
+              "name": "Practice Bot",
+              "ship": 1,
+              "freq": 2,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "grants": {
+            "items": {
+              "banner": [
+                "example.banners/lanternkeeper",
+                "example.banners/ember",
+                "example.more-banners/ember",
+                "example.more-banners/tidewatch"
+              ],
+              "skin": [
+                "example.looks/rust-warbird"
+              ],
+              "title": [
+                "example.titles/cartographer"
+              ]
+            },
+            "script_kinds": [
+              "banner"
+            ]
+          }
+        },
+        "source": "return grants.give(2, 'banner', 'lanternkeeper')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "grant_give": {
+                  "pid": 2,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "bare-key-ambiguous",
+      "description": "A bare key two banner packs have is unknown.",
+      "section": "grants",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 7,
+              "name": "Practice Bot",
+              "ship": 1,
+              "freq": 2,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "grants": {
+            "items": {
+              "banner": [
+                "example.banners/lanternkeeper",
+                "example.banners/ember",
+                "example.more-banners/ember",
+                "example.more-banners/tidewatch"
+              ],
+              "skin": [
+                "example.looks/rust-warbird"
+              ],
+              "title": [
+                "example.titles/cartographer"
+              ]
+            },
+            "script_kinds": [
+              "banner"
+            ]
+          }
+        },
+        "source": "return grants.give(2, 'banner', 'ember')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              null,
+              "unknown"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "unknown-item",
+      "description": "An item the zone doesn't have, of a kind scripts may use, is unknown.",
+      "section": "grants",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 7,
+              "name": "Practice Bot",
+              "ship": 1,
+              "freq": 2,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "grants": {
+            "items": {
+              "banner": [
+                "example.banners/lanternkeeper",
+                "example.banners/ember",
+                "example.more-banners/ember",
+                "example.more-banners/tidewatch"
+              ],
+              "skin": [
+                "example.looks/rust-warbird"
+              ],
+              "title": [
+                "example.titles/cartographer"
+              ]
+            },
+            "script_kinds": [
+              "banner"
+            ]
+          }
+        },
+        "source": "local a, b = grants.give(1, 'banner', 'example.banners/nope')\nlocal c, d = grants.has(1, 'banner', 'nope')\nreturn a, b, c, d"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              null,
+              "unknown",
+              null,
+              "unknown"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "unknown-player",
+      "description": "A pid not in the arena is unknown.",
+      "section": "grants",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 7,
+              "name": "Practice Bot",
+              "ship": 1,
+              "freq": 2,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "grants": {
+            "items": {
+              "banner": [
+                "example.banners/lanternkeeper",
+                "example.banners/ember",
+                "example.more-banners/ember",
+                "example.more-banners/tidewatch"
+              ],
+              "skin": [
+                "example.looks/rust-warbird"
+              ],
+              "title": [
+                "example.titles/cartographer"
+              ]
+            },
+            "script_kinds": [
+              "banner"
+            ]
+          }
+        },
+        "source": "return grants.give(42, 'banner', 'example.banners/lanternkeeper')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              null,
+              "unknown"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "kind-not-listed",
+      "description": "A kind [Grants] ScriptKinds doesn't list is not allowed, for reads too, whether or not the zone has the item.",
+      "section": "grants",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 7,
+              "name": "Practice Bot",
+              "ship": 1,
+              "freq": 2,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "grants": {
+            "items": {
+              "banner": [
+                "example.banners/lanternkeeper",
+                "example.banners/ember",
+                "example.more-banners/ember",
+                "example.more-banners/tidewatch"
+              ],
+              "skin": [
+                "example.looks/rust-warbird"
+              ],
+              "title": [
+                "example.titles/cartographer"
+              ]
+            },
+            "script_kinds": [
+              "banner"
+            ]
+          }
+        },
+        "source": "local a, b = grants.give(1, 'skin', 'example.looks/rust-warbird')\nlocal c, d = grants.has(1, 'title', 'example.titles/cartographer')\nlocal e, f = grants.take(1, 'pet', 'example.pets/none')\nreturn a, b, c, d, e, f"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              null,
+              "not_allowed",
+              null,
+              "not_allowed",
+              null,
+              "not_allowed"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "several-kinds",
+      "description": "ScriptKinds may list several kinds.",
+      "section": "grants",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 7,
+              "name": "Practice Bot",
+              "ship": 1,
+              "freq": 2,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "grants": {
+            "items": {
+              "banner": [
+                "example.banners/lanternkeeper",
+                "example.banners/ember",
+                "example.more-banners/ember",
+                "example.more-banners/tidewatch"
+              ],
+              "skin": [
+                "example.looks/rust-warbird"
+              ],
+              "title": [
+                "example.titles/cartographer"
+              ]
+            },
+            "script_kinds": [
+              "banner",
+              "skin"
+            ]
+          }
+        },
+        "source": "return grants.give(1, 'skin', 'example.looks/rust-warbird')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "skin",
+                  "item": "example.looks/rust-warbird",
+                  "reason": null
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "bot",
+      "description": "A bot is never granted anything; has answers false for it.",
+      "section": "grants",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 7,
+              "name": "Practice Bot",
+              "ship": 1,
+              "freq": 2,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "grants": {
+            "items": {
+              "banner": [
+                "example.banners/lanternkeeper",
+                "example.banners/ember",
+                "example.more-banners/ember",
+                "example.more-banners/tidewatch"
+              ],
+              "skin": [
+                "example.looks/rust-warbird"
+              ],
+              "title": [
+                "example.titles/cartographer"
+              ]
+            },
+            "script_kinds": [
+              "banner"
+            ]
+          }
+        },
+        "source": "local a, b = grants.give(7, 'banner', 'example.banners/lanternkeeper')\nreturn a, b, grants.has(7, 'banner', 'example.banners/lanternkeeper')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              null,
+              "bot",
+              false
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-args",
+      "description": "A pid that isn't an integer, a kind or item that isn't a string, or a reason over 64 bytes is a runtime error.",
+      "section": "grants",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 7,
+              "name": "Practice Bot",
+              "ship": 1,
+              "freq": 2,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "grants": {
+            "items": {
+              "banner": [
+                "example.banners/lanternkeeper",
+                "example.banners/ember",
+                "example.more-banners/ember",
+                "example.more-banners/tidewatch"
+              ],
+              "skin": [
+                "example.looks/rust-warbird"
+              ],
+              "title": [
+                "example.titles/cartographer"
+              ]
+            },
+            "script_kinds": [
+              "banner"
+            ]
+          }
+        },
+        "source": "function a() return grants.give('one', 'banner', 'lanternkeeper') end\nfunction b() return grants.has(1, 'banner', 5) end\nfunction c() return grants.take(1, 'banner', 'lanternkeeper', string.rep('x', 65)) end\nfunction d() return grants.give(1, 'banner', 'lanternkeeper', string.rep('x', 64)) end",
+        "steps": [
+          {
+            "call": "a"
+          },
+          {
+            "call": "b"
+          },
+          {
+            "call": "c"
+          },
+          {
+            "call": "d"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "grant_give": {
+                    "pid": 1,
+                    "kind": "banner",
+                    "item": "example.banners/lanternkeeper",
+                    "reason": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "grants-quota",
+      "description": "give and take count against the action quota, has does not: after 100 changes in one second the next is quota, and the next second it goes through.",
+      "section": "action-quota",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 7,
+              "name": "Practice Bot",
+              "ship": 1,
+              "freq": 2,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "grants": {
+            "items": {
+              "banner": [
+                "example.banners/lanternkeeper",
+                "example.banners/ember",
+                "example.more-banners/ember",
+                "example.more-banners/tidewatch"
+              ],
+              "skin": [
+                "example.looks/rust-warbird"
+              ],
+              "title": [
+                "example.titles/cartographer"
+              ]
+            },
+            "script_kinds": [
+              "banner"
+            ]
+          }
+        },
+        "source": "local n = 0\nfor i = 1, 100 do\n  local done\n  if i % 2 == 1 then done = grants.give(1, 'banner', 'example.banners/lanternkeeper') else done = grants.take(1, 'banner', 'example.banners/lanternkeeper') end\n  if done then n = n + 1 end\nend\nlocal a, b = grants.give(2, 'banner', 'example.banners/ember')\nlocal c = grants.has(2, 'banner', 'example.banners/ember')\nfunction later() return grants.give(2, 'banner', 'example.banners/ember') end\nreturn n, a, b, c",
+        "steps": [
+          {
+            "at_ms": 1000,
+            "call": "later"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              100,
+              null,
+              "quota",
+              false
+            ],
+            "effects": [
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              },
+              {
+                "grant_take": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "grant_give": {
+                    "pid": 2,
+                    "kind": "banner",
+                    "item": "example.banners/ember",
+                    "reason": null
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "grants-quota-shared",
+      "description": "The quota is shared with the other actions: 99 score changes leave room for one give.",
+      "section": "action-quota",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 7,
+              "name": "Practice Bot",
+              "ship": 1,
+              "freq": 2,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "grants": {
+            "items": {
+              "banner": [
+                "example.banners/lanternkeeper",
+                "example.banners/ember",
+                "example.more-banners/ember",
+                "example.more-banners/tidewatch"
+              ],
+              "skin": [
+                "example.looks/rust-warbird"
+              ],
+              "title": [
+                "example.titles/cartographer"
+              ]
+            },
+            "script_kinds": [
+              "banner"
+            ]
+          }
+        },
+        "source": "for i = 1, 99 do score.add(1, 1) end\nlocal a = grants.give(1, 'banner', 'example.banners/lanternkeeper')\nlocal b, c = grants.give(2, 'banner', 'example.banners/lanternkeeper')\nreturn a, b, c"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              null,
+              "quota"
+            ],
+            "effects": [
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "grant_give": {
+                  "pid": 1,
+                  "kind": "banner",
+                  "item": "example.banners/lanternkeeper",
+                  "reason": null
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "grants-quota-refused-costs",
+      "description": "A give refused as unknown, or as bot, still costs its unit: after 99 score changes and that refusal, the next give is quota.",
+      "section": "action-quota",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 7,
+              "name": "Practice Bot",
+              "ship": 1,
+              "freq": 2,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "grants": {
+            "items": {
+              "banner": [
+                "example.banners/lanternkeeper",
+                "example.banners/ember",
+                "example.more-banners/ember",
+                "example.more-banners/tidewatch"
+              ],
+              "skin": [
+                "example.looks/rust-warbird"
+              ],
+              "title": [
+                "example.titles/cartographer"
+              ]
+            },
+            "script_kinds": [
+              "banner"
+            ]
+          }
+        },
+        "source": "function fill() for i = 1, 99 do score.add(1, 1) end end\nfunction unknown_then_give()\n  local a, b = grants.give(1, 'banner', 'example.banners/nope')\n  local c, d = grants.give(1, 'banner', 'example.banners/lanternkeeper')\n  return a, b, c, d\nend\nfunction bot_then_give()\n  local a, b = grants.give(7, 'banner', 'example.banners/lanternkeeper')\n  local c, d = grants.give(1, 'banner', 'example.banners/lanternkeeper')\n  return a, b, c, d\nend",
+        "steps": [
+          {
+            "call": "fill"
+          },
+          {
+            "call": "unknown_then_give"
+          },
+          {
+            "at_ms": 1000,
+            "call": "fill"
+          },
+          {
+            "at_ms": 1000,
+            "call": "bot_then_give"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                }
+              ]
+            },
+            {
+              "values": [
+                null,
+                "unknown",
+                null,
+                "quota"
+              ],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                },
+                {
+                  "score": {
+                    "pid": 1,
+                    "points": 1
+                  }
+                }
+              ]
+            },
+            {
+              "values": [
+                null,
+                "bot",
+                null,
+                "quota"
+              ],
+              "effects": []
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "grants-quota-false-costs",
+      "description": "A give that answers false, the item already held, still costs its unit.",
+      "section": "action-quota",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 7,
+              "name": "Practice Bot",
+              "ship": 1,
+              "freq": 2,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "grants": {
+            "items": {
+              "banner": [
+                "example.banners/lanternkeeper",
+                "example.banners/ember",
+                "example.more-banners/ember",
+                "example.more-banners/tidewatch"
+              ],
+              "skin": [
+                "example.looks/rust-warbird"
+              ],
+              "title": [
+                "example.titles/cartographer"
+              ]
+            },
+            "script_kinds": [
+              "banner"
+            ],
+            "held": {
+              "1": [
+                "banner:example.banners/lanternkeeper"
+              ]
+            }
+          }
+        },
+        "source": "for i = 1, 99 do score.add(1, 1) end\nlocal a = grants.give(1, 'banner', 'example.banners/lanternkeeper')\nlocal b, c = grants.give(2, 'banner', 'example.banners/lanternkeeper')\nreturn a, b, c"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false,
+              null,
+              "quota"
+            ],
+            "effects": [
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "grants-order-not-allowed-before-quota",
+      "description": "The kind is checked before the quota: with the quota used up, a kind ScriptKinds doesn't list is not_allowed, a listed one quota, and neither costs or records anything.",
+      "section": "action-quota",
+      "op": "run",
+      "input": {
+        "profile": "server",
+        "host": {
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1
+            },
+            {
+              "pid": 7,
+              "name": "Practice Bot",
+              "ship": 1,
+              "freq": 2,
+              "bot": true
+            }
+          ],
+          "store": {},
+          "grants": {
+            "items": {
+              "banner": [
+                "example.banners/lanternkeeper",
+                "example.banners/ember",
+                "example.more-banners/ember",
+                "example.more-banners/tidewatch"
+              ],
+              "skin": [
+                "example.looks/rust-warbird"
+              ],
+              "title": [
+                "example.titles/cartographer"
+              ]
+            },
+            "script_kinds": [
+              "banner"
+            ]
+          }
+        },
+        "source": "for i = 1, 100 do score.add(1, 1) end\nlocal a, b = grants.give(1, 'skin', 'example.looks/rust-warbird')\nlocal c, d = grants.take(1, 'banner', 'example.banners/lanternkeeper')\nreturn a, b, c, d"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              null,
+              "not_allowed",
+              null,
+              "quota"
+            ],
+            "effects": [
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              },
+              {
+                "score": {
+                  "pid": 1,
+                  "points": 1
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}

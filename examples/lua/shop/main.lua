@@ -21,6 +21,10 @@
 -- each, answered with RESULT; the ledger then sends INVENTORY. USE is
 -- answered not_usable: abilities stay with the native shop for now. Players
 -- without the pack use ?shop, ?buy and ?sell.
+--
+-- It sells one banner too, `example.banners/lanternkeeper`, with `grants`
+-- (lua-server-api 0.11): a banner is a grant, not an item, so the zone says
+-- in [Grants] ScriptKinds whether a module may give it.
 
 local catalog = require('catalog')
 local bytes = require('bytes')
@@ -373,6 +377,108 @@ local function trade(p, action, item_id, count)
   return OK, 'Sold ' .. count .. ' ' .. it.name .. ' for ' .. total .. '.', it
 end
 
+-- ---- banners ---------------------------------------------------------------
+
+-- A banner is a grant, not an item: it has no number in the item catalogue,
+-- so the window's CATALOG doesn't carry it. The shop sells it with
+-- `grants.give` (lua-server-api 0.11), and the zone says whether a module may
+-- give it at all: `[Grants] ScriptKinds` in global.conf. `?shop` lists it
+-- where the zone does, and `?buy` and `?sell` reach it by key or by the start
+-- of its name.
+local BANNERS = {
+  {
+    key = 'lanternkeeper',
+    name = 'Lanternkeeper',
+    description = 'A lantern keeper\'s banner, lit.',
+    buy = 5000,
+    sell = 2500,
+    grant = 'example.banners/lanternkeeper',
+  },
+}
+
+for i, b in ipairs(BANNERS) do
+  local why
+  if type(b.key) ~= 'string' or b.key == '' or type(b.grant) ~= 'string' or b.grant == '' then
+    why = 'it needs a key and a grant ref'
+  elseif type(b.name) ~= 'string' or #b.name < 1 or #b.name > 32 then
+    why = 'the name must be 1 to 32 bytes'
+  elseif b.description ~= nil and (type(b.description) ~= 'string' or #b.description > 255) then
+    why = 'the description must be at most 255 bytes'
+  elseif not whole(b.buy or 0, 0, MAX_U32) or not whole(b.sell or 0, 0, MAX_U32) then
+    why = 'the prices must be whole numbers from 0 to ' .. MAX_U32
+  end
+  if why then
+    error('banner ' .. i .. " ('" .. tostring(b.key) .. "'): " .. why, 0)
+  end
+end
+
+-- A banner by key or by (the start of) its name, case ignored.
+local function find_banner(text)
+  text = text:lower()
+  for _, b in ipairs(BANNERS) do
+    if b.key == text or b.name:lower():sub(1, #text) == text then
+      return b
+    end
+  end
+  return nil
+end
+
+-- Buys or sells a banner: the money moves through the ledger as for an item,
+-- the grant is the zone's to give. The two aren't one transaction, so a
+-- ledger that refuses puts the grant back.
+local function grant_trade(p, action, ban)
+  local pid = p.pid
+  if p.bot then
+    return "Bots can't trade."
+  end
+  local price = action == BUY and ban.buy or ban.sell
+  if price == 0 then
+    return ban.name .. (action == BUY and " isn't for sale." or " can't be sold.")
+  end
+  if not in_store(pid) then
+    return 'You need to be at the store to trade.'
+  end
+  if action == BUY then
+    if grants.has(pid, 'banner', ban.grant) then
+      return 'You already have ' .. ban.name .. '.'
+    end
+    local money, code = wallet.get(pid)
+    if not money then
+      return select(2, refusal(BUY, code))
+    end
+    if price > money then
+      return 'That costs ' .. price .. '; you have ' .. money .. '.'
+    end
+    local ok, why = grants.give(pid, 'banner', ban.grant, 'shop')
+    if not ok then
+      return "The shop can't give that here (" .. tostring(why) .. ').'
+    end
+    local ok, code = ledger.transact({
+      { op = 'debit', pid = pid, amounts = { money = price } },
+    }, 'buy')
+    if not ok then
+      grants.take(pid, 'banner', ban.grant)
+      return select(2, refusal(BUY, code))
+    end
+    return 'Bought ' .. ban.name .. ' for ' .. price .. '.'
+  end
+  if not grants.has(pid, 'banner', ban.grant) then
+    return "You don't have " .. ban.name .. '.'
+  end
+  local ok, why = grants.take(pid, 'banner', ban.grant)
+  if not ok then
+    return "You don't have " .. ban.name .. '.'
+  end
+  local ok, code = ledger.transact({
+    { op = 'credit', pid = pid, amounts = { money = price } },
+  }, 'sell')
+  if not ok then
+    grants.give(pid, 'banner', ban.grant)
+    return select(2, refusal(SELL, code))
+  end
+  return 'Sold ' .. ban.name .. ' for ' .. price .. '.'
+end
+
 local function result(pid, req, action, status, item_id, message)
   server.send(pid, bytes.writer():u8(0x13):u16(req):u8(action):u8(status):u16(item_id)
     :str8(message or '', 255):done())
@@ -464,11 +570,12 @@ local function chat_trade(p, args, action)
     return
   end
   local it = find(what)
-  local count = math.floor(tonumber(n) or 1)
-  if not it then
+  local ban = it == nil and find_banner(what) or nil
+  if it == nil and ban == nil then
     say(p.pid, "There's no item called " .. clip(what, 32) .. '. ?shop lists the items.')
     return
   end
+  local count = math.floor(tonumber(n) or 1)
   if count < 1 or count > 65535 then
     say(p.pid, 'The count is 1 to 65535.')
     return
@@ -478,6 +585,10 @@ local function chat_trade(p, args, action)
     if tell_busy(p, now) then
       say(p.pid, 'Too many requests. Try again in a moment.')
     end
+    return
+  end
+  if ban then
+    say(p.pid, grant_trade(p, action, ban))
     return
   end
   local _, message = trade(p, action, it.id, count)
@@ -491,6 +602,17 @@ command.add('shop', 'Lists what the shop sells', function(p)
       price = price .. ', sell ' .. it.sell
     end
     say(p.pid, string.format('%s (%s): %s. %s', it.name, it.key, price, it.description))
+  end
+  for _, b in ipairs(BANNERS) do
+    -- only where the zone lets the shop give it: a kind ScriptKinds doesn't
+    -- list, or a banner the zone doesn't have, is not on sale
+    if grants.has(p.pid, 'banner', b.grant) ~= nil then
+      local price = b.buy > 0 and ('buy ' .. b.buy) or 'not for sale'
+      if b.sell > 0 then
+        price = price .. ', sell ' .. b.sell
+      end
+      say(p.pid, string.format('%s (%s): %s. %s', b.name, b.key, price, b.description))
+    end
   end
 end)
 

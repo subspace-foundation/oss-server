@@ -195,6 +195,31 @@ pub fn held_by_name(zone: &Zone, name: &str, kind: &str) -> Result<Vec<u32>, Gra
     Ok(all.get(kind).cloned().unwrap_or_default())
 }
 
+/// The id of the item of `kind` that `item` names, if the kind knows one.
+pub fn resolve(zone: &Zone, kind: &str, item: &str) -> Option<u32> {
+    kind_entry(zone, kind)
+        .ok()
+        .and_then(|k| (k.find)(zone, item))
+}
+
+/// What item `id` of `kind` is called, in full, if the kind knows it.
+pub fn describe(zone: &Zone, kind: &str, id: u32) -> Option<String> {
+    kind_entry(zone, kind)
+        .ok()
+        .and_then(|k| (k.describe)(zone, id))
+}
+
+/// The items of `kind` a server script may name, in full (`<pack_id>/<key>`
+/// for a banner), so it can tell a bare key apart when two packs have one.
+/// Empty for a kind whose module does not list them: a script that names one
+/// then passes the item to the kind as it is.
+pub fn catalog(zone: &Zone, kind: &str) -> Vec<String> {
+    match kind {
+        "banner" => super::banners::refs(zone),
+        _ => Vec::new(),
+    }
+}
+
 /// Gives grant `id` of `kind` to the player called `name`, by `by` for
 /// `reason`, and stores it. `Ok(false)` if they had it already. The kind's
 /// module hears of it if the player is online.
