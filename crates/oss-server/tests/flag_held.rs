@@ -12,9 +12,10 @@ use oss_proto::wire::FixedStr;
 use oss_server::arena::ArenaId;
 use oss_server::config::MemSource;
 use oss_server::modules::core as core_mod;
+use oss_server::modules::fake::Fake;
 use oss_server::modules::flagcore::{self, FlagInfo, FlagState};
 use oss_server::net::Loopback;
-use oss_server::player::{ClientKind, PlayerId};
+use oss_server::player::{ClientKind, PlayerId, Ship};
 use oss_server::runtime::ServerBuilder;
 use oss_server::time::Ticks;
 use oss_server::zone::Zone;
@@ -37,7 +38,13 @@ impl H {
             ("conf/staff.conf", ""),
             ("arenas/(default)/arena.conf", arena_conf),
         ]);
-        let mut zone = ServerBuilder::with_source(src).build_zone().expect("zone");
+        // with fake players, as a quest NPC is one
+        let mut modules = oss_server::modules::DEFAULT_MODULES.to_vec();
+        modules.push("fake");
+        let mut zone = ServerBuilder::with_source(src)
+            .modules(modules)
+            .build_zone()
+            .expect("zone");
         // fm_normal picks at random between equally populated teams
         zone.res.insert(oss_server::prng::Prng::new(1));
         Self {
@@ -160,6 +167,15 @@ impl H {
     }
 }
 
+/// Whether a flag at tile `(x, y)` is out of reach of a ship standing on
+/// tile `(px, py)`, and still close by: at least two tiles off on one axis
+/// (the ship's touch box reaches into the eight tiles around its own), at
+/// most three on either.
+fn dropped_near(x: i16, y: i16, px: i16, py: i16) -> bool {
+    let (dx, dy) = ((x - px).abs(), (y - py).abs());
+    dx.max(dy) >= 2 && dx <= 3 && dy <= 3
+}
+
 fn of(pkts: &[Vec<u8>], kind: u8) -> Vec<Vec<u8>> {
     pkts.iter().filter(|d| d[0] == kind).cloned().collect()
 }
@@ -270,15 +286,12 @@ fn a_held_flag_is_outside_the_carry_limit_and_lands_near_its_carrier() {
         "game flag: over the limit"
     );
 
-    // bravo drops: the held flag lands neutral near them, off their own tile
+    // bravo drops: the held flag lands neutral near them, out of reach of
+    // their ship
     h.drop_flags(b);
     let f = h.flag(arena, HELD);
     assert_eq!((f.state, f.freq), (FlagState::OnMap, -1));
-    assert!(
-        (f.x - 400).abs() <= 2 && (f.y - 400).abs() <= 2,
-        "near the carrier: {f:?}"
-    );
-    assert_ne!((f.x, f.y), (400, 400), "not the carrier's own tile");
+    assert!(dropped_near(f.x, f.y, 400, 400), "{f:?}");
     assert!(flagcore::is_held(&h.zone, arena, HELD));
 }
 
@@ -332,6 +345,82 @@ fn a_flag_with_no_game_is_not_dropped_on_its_carriers_own_tile() {
     h.drop_flags(a);
     let f = h.flag(arena, 0);
     assert_eq!(f.state, FlagState::OnMap);
-    assert_ne!((f.x, f.y), (200, 200), "not the carrier's own tile");
-    assert!((f.x - 200).abs() <= 1 && (f.y - 200).abs() <= 1, "{f:?}");
+    assert!(dropped_near(f.x, f.y, 200, 200), "{f:?}");
+    // standing still, the player doesn't touch it: it stays on the map
+    h.at(a, 200, 200);
+    assert_eq!(h.flag(arena, 0).state, FlagState::OnMap);
+}
+
+#[test]
+fn a_fake_killer_does_not_carry_off_a_held_flag() {
+    let mut h = H::new(WARZONE);
+    let a = h.player("alpha", 0);
+    let arena = h.arena(a);
+    h.tick(500);
+    h.place_held(arena, HELD, 300, 300, -1);
+    h.at(a, 300, 300);
+    h.touch(a, HELD as i16);
+    h.touch(a, 0);
+    assert_eq!(h.flag(arena, HELD).carrier, Some(a));
+    let fake = h.zone.iface::<dyn Fake>().expect("fake module");
+    let npc = fake
+        .create(&mut h.zone, "quest-npc", arena, Ship(0), 1)
+        .expect("a fake player");
+    h.tick(2);
+
+    h.at(a, 320, 330);
+    h.kill(a, npc);
+    // the held flag lands near the victim; the game's flag goes the game's way
+    let f = h.flag(arena, HELD);
+    assert_eq!((f.state, f.carrier), (FlagState::OnMap, None), "{f:?}");
+    assert!(dropped_near(f.x, f.y, 320, 330), "{f:?}");
+    assert_ne!(h.flag(arena, 0).carrier, Some(npc));
+    assert_eq!(h.zone.players.get(npc).map(|p| p.flags_carried), Some(0));
+}
+
+#[test]
+fn kill_points_for_flags_leave_held_flags_out() {
+    let conf = format!(
+        "{}[Kill]\nFixedKillReward = 0\nPointsPerKilledFlag = 100\nPointsPerCarriedFlag = 10\n",
+        WARZONE.replace("fg_wz", "fg_wz points_kill")
+    );
+    let mut h = H::new(&conf);
+    let a = h.player("alpha", 0);
+    let b = h.player("bravo", 1);
+    let arena = h.arena(a);
+    h.tick(500);
+    h.place_held(arena, HELD, 300, 300, -1);
+    assert!(flagcore::hold_flag(&mut h.zone, arena, HELD + 1));
+    flagcore::set_flag(&mut h.zone, arena, HELD + 1, FlagInfo::on_map(310, 310, -1));
+    // alpha carries one held flag and one of the game's; bravo one held flag
+    h.touch(a, HELD as i16);
+    h.touch(a, 0);
+    h.touch(b, (HELD + 1) as i16);
+    let before = h.zone.players.get(b).map_or(0, |p| p.score.kill_points);
+    h.kill(a, b);
+    let after = h.zone.players.get(b).map_or(0, |p| p.score.kill_points);
+    // one killed flag of the game's (100); bravo carries none of the game's
+    assert_eq!(after - before, 100);
+}
+
+#[test]
+fn the_warzone_game_leaves_a_held_slot_in_its_range_alone() {
+    // a held slot the game would use itself: it is not spawned, and the game
+    // is won with the rest
+    let mut h = H::new(WARZONE);
+    let a = h.player("alpha", 0);
+    let arena = h.arena(a);
+    assert!(flagcore::hold_flag(&mut h.zone, arena, 1));
+    h.tick(500);
+    assert_eq!(h.flag(arena, 0).state, FlagState::OnMap);
+    assert_eq!(h.flag(arena, 1).state, FlagState::None, "not spawned");
+    // alpha's team takes the game's one flag: that is a win
+    h.at(a, 600, 600);
+    h.touch(a, 0);
+    h.drop_flags(a);
+    h.take(a);
+    h.tick(60);
+    let win = of(&h.take(a), s2c::kind::FLAG_VICTORY);
+    assert_eq!(win.len(), 1, "won with the game's own flags");
+    assert_eq!(s2c::FlagVictory::decode(&win[0]).expect("0x14").freq, 0);
 }

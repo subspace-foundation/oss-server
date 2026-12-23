@@ -24,9 +24,11 @@
 //! - a drop, a ship or frequency change, or leaving the arena puts each flag
 //!   the player carried, neutral, on the nearest empty tile to where they
 //!   were that has no other flag and no no-flag-drops region ([`FlagLost`]
-//!   then [`FlagOnMap`]). The carrier's own tile is never used, so a
-//!   player who stays put does not take the flag straight back, and
-//!   neither is a safe-zone tile (the empty-tile search passes over safe
+//!   then [`FlagOnMap`]). It lands at least two tiles from the carrier's
+//!   own tile on one axis: a client touches a flag its ship's box overlaps,
+//!   and that box reaches into the tiles around its own, so a player who
+//!   stays put does not take the flag straight back. Nor does it land on a
+//!   safe-zone tile (the empty-tile search passes over safe
 //!   zones), so a drop in a safe zone lands just outside it. With no such
 //!   tile within 64 tiles, the flag lands under the carrier and a warning
 //!   is logged;
@@ -61,14 +63,22 @@
 //!   ship or frequency change, or leaving puts it on the nearest free tile
 //!   as for a flag in an arena with no game (above), not where the game
 //!   would;
-//! - a kill passes it to the killer, outside the carry limit;
+//! - a kill passes it to the killer, outside the carry limit; a kill by a
+//!   fake player (a quest NPC, say) drops it near the victim instead, so no
+//!   NPC walks off with it;
 //! - [`flag_reset`] leaves it where it is (on the map or with its carrier)
 //!   and tells the clients again after the victory packet, which clears
 //!   every flag on a client;
 //! - the warzone game ([`super::fg_wz`]) leaves it out of its win: it does
 //!   not count it, and its landing does not restart the win countdown.
 //!
-//! [`FlagGain`], [`FlagLost`] and [`FlagOnMap`] still fire for it. A turf
+//! - the kill points for carried and killed flags (`Kill:PointsPerCarriedFlag`,
+//!   `Kill:PointsPerKilledFlag`) leave it out.
+//!
+//! [`FlagGain`], [`FlagLost`] and [`FlagOnMap`] still fire for it. In an
+//! arena with no flag game, every flag is flagcore's own and the marks
+//! change nothing but the counts: [`flag_reset`] takes held flags back with
+//! the rest. A turf
 //! arena ([`CARRY_NONE`]) holds no flags. A game put in charge later with
 //! [`replace_game`] takes held flags off the map and drops the marks. The
 //! clients still apply `Flag:CarryFlags` themselves, counting held flags
@@ -731,13 +741,20 @@ const DROP_SEARCH: i32 = 64;
 
 /// The tile nearest the carrier's tile `(x, y)` where flag `fid` may land:
 /// empty on the map, outside any no-flag-drops region, with no other flag on
-/// it, and not the carrier's own tile (a client standing there would take
-/// the flag straight back).
+/// it, and at least two tiles from the carrier's on one axis. A client
+/// touches a flag within its ship's radius plus a pixel of its centre, so the
+/// ship's box reaches into the eight tiles around its own: a flag there would
+/// be taken straight back by a player who stays put.
 fn drop_tile(zone: &Zone, a: ArenaId, fid: usize, x: i32, y: i32) -> (i32, i32) {
     let map = super::mapdata::arena_map(zone, a);
-    let own = (x.rem_euclid(1024), y.rem_euclid(1024));
+    let (ox, oy) = (x.rem_euclid(1024), y.rem_euclid(1024));
+    // the distance on a 1024-tile axis that wraps
+    let apart = |a: i32, b: i32| {
+        let d = (a - b).rem_euclid(1024);
+        d.min(1024 - d)
+    };
     let free = |tx: i32, ty: i32| {
-        if (tx, ty) == own {
+        if apart(tx, ox) <= 1 && apart(ty, oy) <= 1 {
             return false;
         }
         let no_flags = map.is_some_and(|m| {
@@ -787,8 +804,9 @@ fn standalone_drop(zone: &mut Zone, a: ArenaId, fid: usize, carrier: PlayerId) {
 }
 
 /// [`flag_reset`] for an arena whose flags another module placed: every flag
-/// leaves its carrier (firing [`FlagLost`]) and the map. No game ended, so
-/// there is no victory packet, no [`FlagReset`] and no end of the stats game.
+/// leaves its carrier (firing [`FlagLost`]) and the map, held ones
+/// ([`hold_flag`]) too. No game ended, so there is no victory packet, no
+/// [`FlagReset`] and no end of the stats game.
 fn standalone_reset(zone: &mut Zone, a: ArenaId) {
     let Some(d) = data(zone, a) else { return };
     let mut carried = Vec::new();
@@ -1012,10 +1030,28 @@ fn on_kill(zone: &mut Zone, k: &KillAnnounced) {
         })
         .unwrap_or_default();
     let mut overflow = false;
+    // held flags a fake player killed for: dropped near the victim after
+    let mut fake_drops = Vec::new();
     for fid in fids {
         // a flag another module holds passes outside the carry limit, and
         // the game has no say in it
         let held = is_held(zone, a, fid);
+        if held && killer_fake {
+            // a fake player (a quest NPC) doesn't carry it off
+            adjust_carried(zone, k.killed, -1);
+            if let Some(d) = data(zone, a) {
+                d.flags[fid].state = FlagState::None;
+                d.flags[fid].carrier = None;
+            }
+            zone.fire(&FlagLost {
+                arena: a,
+                player: k.killed,
+                fid,
+                reason: Cleanup::KillFake,
+            });
+            fake_drops.push(fid);
+            continue;
+        }
         let killer_has = count_player_flags(zone, a, k.killer) as i16;
         if held || killer_has < can_carry {
             adjust_carried(zone, k.killer, 1);
@@ -1045,7 +1081,7 @@ fn on_kill(zone: &mut Zone, k: &KillAnnounced) {
             overflow = true;
         }
     }
-    if overflow {
+    if overflow || !fake_drops.is_empty() {
         // the clients think the killer got everything: drop all, re-pick-up
         // the killer's own, and void the rest
         send_arena(
@@ -1098,6 +1134,9 @@ fn on_kill(zone: &mut Zone, k: &KillAnnounced) {
                 }
             }
         }
+    }
+    for fid in fake_drops {
+        standalone_drop(zone, a, fid, k.killed);
     }
 }
 
