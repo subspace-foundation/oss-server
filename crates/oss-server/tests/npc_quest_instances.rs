@@ -58,6 +58,29 @@ text = "Wait for the drones."
 goals = [ { id = "up", on = "npc_hp", npc = "drone", above = 0.5 } ]
 "#;
 
+/// Fails after a second: done when the drones' health rises above a half.
+const BRIEF: &str = r#"format = 1
+id = "brief"
+name = "Brief"
+time_limit = 1
+start = { on = "signal", name = "brief" }
+[[stage]]
+id = "go"
+text = "Wait for the drones."
+goals = [ { id = "up", on = "npc_hp", npc = "drone", above = 0.5 } ]
+"#;
+
+/// Done when the drones' health falls below a half.
+const SAG: &str = r#"format = 1
+id = "sag"
+name = "Sag"
+start = { on = "signal", name = "sag" }
+[[stage]]
+id = "go"
+text = "Wear the drones down."
+goals = [ { id = "down", on = "npc_hp", npc = "drone", below = 0.5 } ]
+"#;
+
 /// Where the arena spawns its two drones, in this order.
 const FIRST: (i16, i16) = (8300, 8300);
 const SECOND: (i16, i16) = (8900, 8300);
@@ -74,8 +97,8 @@ impl Drop for TempDir {
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
 /// A zone with arena `dock`: two drones, and a pack with `quests`, by
-/// file name.
-fn zone(quests: &[(&str, &str)]) -> TempDir {
+/// file name. `global` is added to the zone's `global.conf`.
+fn zone(quests: &[(&str, &str)], global: &str) -> TempDir {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -95,7 +118,7 @@ fn zone(quests: &[(&str, &str)]) -> TempDir {
     let mut files: Vec<(String, Vec<u8>)> = vec![
         (
             "conf/global.conf".into(),
-            b"[Chat]\nMessageReliable = 1\nFloodLimit = 0\n".to_vec(),
+            format!("[Chat]\nMessageReliable = 1\nFloodLimit = 0\n{global}").into_bytes(),
         ),
         (
             "conf/passwd.conf".into(),
@@ -139,7 +162,11 @@ struct H {
 
 impl H {
     fn new(quests: &[(&str, &str)]) -> Self {
-        let dir = zone(quests);
+        Self::with_global(quests, "")
+    }
+
+    fn with_global(quests: &[(&str, &str)], global: &str) -> Self {
+        let dir = zone(quests, global);
         let mut modules: Vec<&'static str> = DEFAULT_MODULES.to_vec();
         modules.extend(["fake", "npc", "rpg"]);
         let zone = ServerBuilder::new(&dir.0)
@@ -375,4 +402,66 @@ fn a_near_on_an_id_is_near_any_of_its_living_npcs() {
         h.at(p, place);
         assert_eq!(h.running(a), 0, "near the drone at {place:?}");
     }
+}
+
+#[test]
+fn a_drone_removed_at_its_spawn_is_no_npc_to_a_near() {
+    // room for one drone's fake player: the second is removed as it spawns
+    let mut h = H::with_global(&[("meet", MEET)], "[Npc]\nMaxNpcFake = 1\n");
+    let p = h.join("dock-hand");
+    let a = h.arena_of(p);
+    h.tick(300);
+    assert_eq!(h.drones(a).len(), 1, "one drone kept");
+    let kept = h.drones(a).into_values().next().expect("a drone");
+    let (kept, removed) = if kept == (i64::from(FIRST.0), i64::from(FIRST.1)) {
+        (FIRST, SECOND)
+    } else {
+        (SECOND, FIRST)
+    };
+    h.start(a, p, "meet");
+    assert_eq!(h.running(a), 1);
+    h.at(p, removed);
+    assert_eq!(h.running(a), 1, "not near where a drone was removed");
+    h.at(p, AWAY);
+    h.at(p, kept);
+    assert_eq!(h.running(a), 0, "near the kept drone");
+}
+
+#[test]
+fn a_reset_drone_no_longer_holds_its_ids_health_down() {
+    let mut h = H::new(&[("mend", MEND)]);
+    let p = h.join("dock-hand");
+    let a = h.arena_of(p);
+    h.start(a, p, "mend");
+    let first = h.drone_at(a, FIRST);
+    let pid = i64::from(p.0);
+    h.world(a, |w| w.hit(first, pid, None, "bullet", 60));
+    assert_eq!(h.running(a), 1, "the lowest is 0.4");
+    // a reset gives the drone its full health back, with no heal: the
+    // lowest is full again, crossing above a half
+    h.world(a, |w| w.reset(first));
+    assert_eq!(h.running(a), 0, "the lowest rose above a half");
+}
+
+#[test]
+fn a_drone_healed_while_no_quest_reads_health_no_longer_holds_it_down() {
+    let mut h = H::new(&[("brief", BRIEF), ("sag", SAG)]);
+    let p = h.join("dock-hand");
+    let a = h.arena_of(p);
+    let first = h.drone_at(a, FIRST);
+    let second = h.drone_at(a, SECOND);
+    let pid = i64::from(p.0);
+    // read while Brief runs: one drone at 0.4
+    h.start(a, p, "brief");
+    h.world(a, |w| w.hit(first, pid, None, "bullet", 60));
+    h.tick(150);
+    assert_eq!(h.running(a), 0, "Brief ran out of time");
+    // healed while no quest reads health
+    h.world(a, |w| w.heal(first, 60));
+    // Sag then sees the other drone fall to 0.45: the lowest falls below a
+    // half (from the healed drone's full health, not its old 0.4)
+    h.start(a, p, "sag");
+    assert_eq!(h.running(a), 1);
+    h.world(a, |w| w.hit(second, pid, None, "bullet", 55));
+    assert_eq!(h.running(a), 0, "the lowest fell below a half");
 }

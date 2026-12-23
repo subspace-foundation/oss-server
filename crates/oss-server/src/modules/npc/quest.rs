@@ -1063,7 +1063,10 @@ pub fn on_world_event(
                 _ => None,
             }
         }
-        "hit" | "heal" if w.has("npc_hp") && w.tracks(st, n) => {
+        // any change of health, while no quest reads it too: the engine
+        // keeps the health it was last sent, which would hold an id's lowest
+        // down after a heal, a reset or a rescale (see `In::Hp`)
+        "hit" | "heal" | "reset" | "scale" if w.tracks(st, n) => {
             hp.insert(n);
             None
         }
@@ -2035,6 +2038,7 @@ pub fn tick(zone: &mut Zone) {
         put_engines(zone, Engines(all));
         return;
     }
+    let gone = removed(zone, &inbox);
     let now = unix_now(zone);
     let second = zone.now().0.is_multiple_of(100);
     let mut fires: BTreeMap<ArenaId, Vec<Trigger>> = BTreeMap::new();
@@ -2073,6 +2077,7 @@ pub fn tick(zone: &mut Zone) {
                     fires.entry(a).or_default().push(t);
                 }
             }
+            In::Move(a, n, ..) | In::Fresh(a, n) if gone.contains(&(a, n)) => {}
             In::Move(a, n, npc, x, y) => {
                 if let Some(q) = all.get_mut(&a) {
                     let npc = numbered(q, n, npc);
@@ -2080,7 +2085,9 @@ pub fn tick(zone: &mut Zone) {
                 }
             }
             In::Hp(a, n, npc, hp) => {
+                // while health is wanted, or to replace one the engine holds
                 if let Some(q) = all.get_mut(&a)
+                    && (q.wants.has("npc_hp") || q.hp.contains_key(&n))
                     && q.hp.insert(n, hp) != Some(hp)
                 {
                     let npc = numbered(q, n, npc);
@@ -2273,6 +2280,35 @@ fn moved(q: &mut ArenaQuests, n: usize, npc: Npc, at: (i64, i64), fires: &mut Ve
             q.centres.insert(n, (npc, at));
         }
     }
+}
+
+/// The NPCs of `inbox`'s spawns and moves that their world no longer holds
+/// alive: one the world removed at its spawn (no room for its fake players,
+/// or no free slot) is never told to the engine, which would keep it as a
+/// living instance at its spawn point.
+fn removed(zone: &Zone, inbox: &[In]) -> BTreeSet<(ArenaId, usize)> {
+    let asked: BTreeSet<(ArenaId, usize)> = inbox
+        .iter()
+        .filter_map(|e| match *e {
+            In::Move(a, n, ..) | In::Fresh(a, n) => Some((a, n)),
+            _ => None,
+        })
+        .collect();
+    if asked.is_empty() {
+        return asked;
+    }
+    super::with(zone, |w| {
+        asked
+            .into_iter()
+            .filter(|(a, n)| {
+                !w.arenas
+                    .get(a)
+                    .and_then(|st| st.world.motion(*n))
+                    .is_some_and(|m| m.alive)
+            })
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 /// The largest instance number the spec allows (npc 0.20.0).

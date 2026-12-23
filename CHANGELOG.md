@@ -16,7 +16,12 @@ notes on GitHub cover what is listed under its version here.
   hit, and a `near` centred on whichever was reported last. Numbers run
   one after another from 0 for each id in an arena, a respawn taking the
   next. The death of a pack NPC whose id a `near` or an `npc_hp` reads
-  reaches the quests even while no quest runs.
+  reaches the quests even while no quest runs, and so does any change of
+  its health (a heal, a reset or a rescale) once the quests hold its
+  health. An NPC removed right as it spawns (no room for its fake players,
+  or no free slot) is never told to the quests. An NPC despawned without a
+  death is still read as alive at its last place until npc 0.24.0
+  (subspace-extensions#376) gives the host a way to say so.
 - **Lua modules see staff levels** (oss-server#489, oss-server#502,
   lua-server-api 0.13.0 "Staff levels"). `player.level(pid)` and
   `player.has(pid, cap)` answer from the groups the game counts for the
