@@ -236,6 +236,30 @@ text = "Sink a skiff."
 goals = [ { id = "sink", on = "kill", npc = "skiff", text = "Skiff sunk" } ]
 "#;
 
+/// An event that spawns a raider and ends three seconds on, whoever is in
+/// it by then.
+const RAID: &str = r#"format = 1
+id = "raid"
+name = "Raid"
+kind = "event"
+start = { on = "world", flag = "raid" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "spawn", npc = "skiff", at = "moor", ref = "raider" } ]
+goals = [ { id = "go", on = "elapsed", seconds = 3 } ]
+"#;
+
+/// Raises the raid: sets its world flag.
+const ALARM: &str = r#"format = 1
+id = "alarm"
+name = "Alarm"
+repeat = "always"
+start = { on = "signal", name = "alarm" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "world_flag", flag = "raid", for = 10 }, { do = "complete" } ]
+"#;
+
 /// A foe of its own: kills and deaths of it counted apart.
 const DUEL: &str = r#"format = 1
 id = "duel"
@@ -1261,6 +1285,12 @@ fn zone(npc: &str) -> TempDir {
                 .into(),
         ),
         (
+            "arenas/berth/arena.conf".into(),
+            "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/harbour.npcs\nMaxPerArena = 2\n\
+             BossReserve = 0\nSpawn1 = warden 8100 8100\nSpawn2 = skiff 8400 8400\n"
+                .into(),
+        ),
+        (
             "arenas/counter/arena.conf".into(),
             format!("{mint}QuestQueue = 0\n").into_bytes(),
         ),
@@ -1297,6 +1327,8 @@ fn zone(npc: &str) -> TempDir {
         (format!("{h}/quests/sloop.quest.toml"), SLOOP.into()),
         (format!("{h}/quests/rally.quest.toml"), RALLY.into()),
         (format!("{h}/quests/muster.quest.toml"), MUSTER.into()),
+        (format!("{h}/quests/raid.quest.toml"), RAID.into()),
+        (format!("{h}/quests/alarm.quest.toml"), ALARM.into()),
         (
             format!("{h}/quests/ballcarry.quest.toml"),
             BALL_CARRY.into(),
@@ -2560,6 +2592,90 @@ fn a_quest_kill_is_the_top_damagers_not_the_last_hits() {
         // whoever is credited, a kill is also the foe's death (npc 0.12.0)
         assert_eq!(count(&said, "Harbour Duel: Foe lost: 1/2."), 1, "{said:?}");
     }
+}
+
+#[test]
+fn an_attempt_whose_last_player_leaves_takes_its_npcs_with_it() {
+    let mut h = H::new();
+    let p = h.join("duel-quitter", false, "harbour");
+    let o = h.join("duel-watcher", false, "harbour");
+    let a = h.arena_of(p);
+    let skiffs = h.npcs(o, "skiff").len();
+    h.start(a, p, "duel");
+    let foe = h.spawned(o);
+    assert_eq!(foe.len(), 1, "the foe");
+    assert_eq!(h.npcs(o, "skiff").len(), skiffs + 1);
+    // the duel's only participant goes: nothing the pack catches ends it
+    oss_server::modules::core::kick(&mut h.zone, p);
+    h.tick(5);
+    assert_eq!(h.status(o).running, 0, "ended");
+    assert!(h.spawned(o).is_empty(), "the foe is gone");
+    assert_eq!(
+        h.npcs(o, "skiff").len(),
+        skiffs,
+        "the arena's own skiffs stay"
+    );
+}
+
+#[test]
+fn a_quests_npcs_outlive_an_attempt_that_fails_with_its_player_in_it() {
+    let mut h = H::new();
+    let p = h.join("muster-late", false, "harbour");
+    let a = h.arena_of(p);
+    h.start(a, p, "muster");
+    let crew = h.spawned(p);
+    assert_eq!(crew.len(), 3, "the mate and two hands");
+    // out of time, with its player still there: the pack's to clear
+    h.tick(66 * 100);
+    assert_eq!(h.status(p).running, 0, "failed");
+    assert_eq!(h.spawned(p), crew, "they stay");
+}
+
+#[test]
+fn an_events_npcs_stay_when_it_ends_with_nobody_in_it() {
+    let mut h = H::new();
+    let p = h.join("raid-runner", false, "harbour");
+    let a = h.arena_of(p);
+    h.start(a, p, "alarm");
+    h.tick(2);
+    let raider = h.spawned(p);
+    assert_eq!(raider.len(), 1, "the raider");
+    // everyone goes; the event runs on and ends without them
+    h.go(p, "reef");
+    h.tick(4 * 100);
+    h.go(p, "harbour");
+    assert_eq!(h.status(p).running, 0, "ended");
+    assert_eq!(
+        h.spawned(p),
+        raider,
+        "an event's NPCs are its pack's to clear"
+    );
+}
+
+#[test]
+fn a_named_quest_spawn_the_room_refused_comes_once_there_is_room() {
+    let mut h = H::new();
+    let p = h.join("berth-pilot", false, "berth");
+    let a = h.arena_of(p);
+    // the warden and a skiff fill the berth's two places
+    h.start(a, p, "duel");
+    assert_eq!(h.status(p).running, 1);
+    assert!(h.spawned(p).is_empty(), "refused: no room");
+    h.tick(300);
+    assert!(h.spawned(p).is_empty(), "still no room");
+    // the berth's own skiff sinks: its place is the foe's within a second
+    let own = h.npcs(p, "skiff");
+    assert_eq!(own.len(), 1);
+    h.sink(p, own[0], None);
+    h.tick(100);
+    let foe = h.spawned(p);
+    assert_eq!(foe.len(), 1, "the foe, once there was room");
+    // and its `@foe` goal and rule meet it
+    h.chats(p);
+    h.sink(p, foe[0], Some(p));
+    let said = h.chats(p);
+    assert!(has(&said, "The foe went down."), "{said:?}");
+    assert!(has(&said, "Harbour Duel: Foe sunk: 1/2."), "{said:?}");
 }
 
 #[test]
@@ -4554,9 +4670,11 @@ fn a_reward_earned_in_the_tick_its_member_disconnects_is_kept_for_their_name() {
     let mut h = H::new();
     let (p, a) = h.mint("parting-pilot");
     assert_eq!(h.xp(p), 0);
-    // both quests complete in the step of the tick they leave in
+    let before = h.money(p);
+    // the quests complete in the step of the tick they leave in
     start_quietly(&mut h, a, p, "wages");
     start_quietly(&mut h, a, p, "pass");
+    start_quietly(&mut h, a, p, "purse");
     oss_server::modules::core::kick(&mut h.zone, p);
     h.tick(5);
     assert!(
@@ -4569,6 +4687,7 @@ fn a_reward_earned_in_the_tick_its_member_disconnects_is_kept_for_their_name() {
     let (p, _) = h.mint("parting-pilot");
     assert_eq!(h.xp(p), 40, "the experience");
     assert_eq!(h.flags_of(p), vec!["pass".to_owned()], "the flag");
+    assert_eq!(h.money(p), before + 75, "the credits, in the wallet");
 }
 
 #[test]

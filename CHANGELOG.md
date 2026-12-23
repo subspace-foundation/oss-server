@@ -29,6 +29,15 @@ notes on GitHub cover what is listed under its version here.
 
 ### Fixed
 
+- **A quest attempt's NPCs go with it** (oss-server#480). When the last
+  player leaves a quest's attempt, the NPCs it spawned are despawned
+  (an event's stay: it goes on with nobody in it). A spawn with a `ref` that
+  the arena's room refused is tried again once a second while its attempt
+  runs, never taking the boss reserve, so a goal on `@ref` can still be met.
+- **An arena's record makes its owner and co-mods staff for `[Rpg] EntryFlag`
+  and the quest host's notices** (oss-server#509): whatever group they are
+  in, also after the arena's NPC world is rebuilt while they hold a
+  `?grplogin` group.
 - **Quests: a lost ball is no `ball_drop`** (oss-server#512, npc 0.19.0).
   A ball carrier who dies, changes ship or team, or leaves the arena no
   longer meets a `ball_drop` goal: only a thrown or dropped ball does, as
