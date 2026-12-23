@@ -63,5 +63,6 @@ goals = [
 
 [rewards]
 on_complete = [
+  { do = "banner", text = "Hail the Keeper again for your next job" },
   { do = "message", text = "Keeper: The lamp burns! One wrecker is left, their captain. Hail me again." },
 ]

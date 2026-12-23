@@ -1,5 +1,6 @@
 # 4 of 6 - Wreckers at Gull Rock. Teaches combat: the quest spawns three
-# wreckers of its own, who shoot back, and asks for three wrecker kills.
+# wreckers of its own, who shoot back, and asks for each of them sunk
+# (`npc_death` on its ref, so a kill by another player counts too).
 # Going down there fails the quest and takes the wreckers away, so the next
 # try starts clean.
 format = 1
@@ -25,7 +26,9 @@ rules = [
   ] },
 ]
 goals = [
-  { id = "sunk", on = "kill", npc = "wrecker", count = 3, text = "Wreckers sunk" },
+  { id = "w1", on = "npc_death", npc = "@w1", text = "First wrecker sunk" },
+  { id = "w2", on = "npc_death", npc = "@w2", text = "Second wrecker sunk" },
+  { id = "w3", on = "npc_death", npc = "@w3", text = "Third wrecker sunk" },
 ]
 next = "report"
 
@@ -38,5 +41,6 @@ goals = [
 
 [rewards]
 on_complete = [
+  { do = "banner", text = "Hail the Keeper again for your next job" },
   { do = "message", text = "Keeper: Good. Now I can light the lamp, if you keep their friends off me. Hail me again." },
 ]

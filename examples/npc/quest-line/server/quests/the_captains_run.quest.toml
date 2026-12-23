@@ -1,6 +1,8 @@
 # 6 of 6 - The Captain's Run. The line's end, a chase: the quest spawns the
 # wreck captain at gull rock, who waits by his boat 8 seconds (or until
-# shot), then runs for the bar. Sink him before he reaches it; if he gets
+# shot), then runs for the bar. Sink him before he reaches it (anyone's
+# shot counts: `npc_death`, not `kill`, which credits only the top
+# damager); if he gets
 # there, or the player goes down, he is taken away and the quest fails.
 format = 1
 id = "the_captains_run"
@@ -26,7 +28,7 @@ rules = [
   ] },
 ]
 goals = [
-  { id = "sunk", on = "kill", npc = "@cap", text = "Captain sunk" },
+  { id = "sunk", on = "npc_death", npc = "@cap", text = "Captain sunk" },
 ]
 next = "report"
 

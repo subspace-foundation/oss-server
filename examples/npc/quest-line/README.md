@@ -21,11 +21,19 @@ where you spawn, asks for your help one job at a time.
 | 6 | The Captain's Run | Sink the wreck captain before he runs from Gull Rock to the bar (L9) | A chase against a moving NPC |
 
 Every job ends with "fly back to the Keeper and hail them": that is when the
-Keeper moves the story on and opens the next job.
+Keeper moves the story on and opens the next job. **After each report, hail
+the Keeper again** to take the next job; a banner reminds you.
+
+Two things the arena does by itself: a carried ball fires itself after 12
+seconds (fly over it again, or fire it ahead and follow it), and a dropped
+flag belongs to your team, so you can't take it again: take the other one,
+or with both down wait 10 seconds for them to go back to the galley.
 
 ## Talking to the Keeper
 
-Fly up to the Keeper on the jetty. When you come near, the Keeper says how
+You arrive as a spectator: press Esc, then a ship's number (1 to 8), to
+enter a ship. Then fly up to the Keeper on the jetty. When you come near,
+the Keeper says how
 to talk: type `?talk`, or send the Keeper a private message (`:Keeper:hi`).
 The Keeper answers in private messages with numbered options; answer with a
 number, and `0` or `bye` to leave. Jobs you can't take yet are shown
@@ -42,7 +50,7 @@ Every place is drawn on the map, not only named:
 - **the jetty** (H11): two long walls at the west end, where you spawn
   beside the Keeper;
 - **the storehouse** (I9) and **the galley** (I12): walled pens with a gate,
-  north-west and south-west of the jetty, holding the ball and the flags;
+  north-east and south-east of the jetty, holding the ball and the flags;
 - **the lamp house** (L10): a walled hut at the east end with a door on its
   west and east sides and the lamp inside, a square of goal tiles: a ball
   fired into it scores;
@@ -65,8 +73,8 @@ cargo run --release -p oss-server -- --zone myzone
 ```
 
 On its first start the zone prints a zone password (it also keeps it in
-`myzone/conf/passwd.conf` as `ZonePassword`). Log in to `127.0.0.1:5000` with any name and that
-password, then type `?go cove`.
+`myzone/conf/passwd.conf` as `ZonePassword`). Log in to `127.0.0.1:5000`
+with any name and that password, then type `?go cove`.
 
 What each step is for:
 
@@ -114,9 +122,12 @@ captain's run.
   reply moves the story on.
 - **Nothing shared.** The wreckers and the captain are spawned by the
   quest that needs them, with a `ref`, so two players never fight over one
-  foe and a quest can't be left with nothing to do. A quest that fails
-  (the player goes down, or the captain gets away) despawns what it
-  spawned, so the next try starts clean. A failed quest can be taken again.
+  foe. Their goals are `npc_death` on those refs, not `kill`: a `kill`
+  counts only for the player who did the most damage, so another player
+  finishing the captain would leave the goal open for ever, while
+  `npc_death` counts whoever sank him. A quest that fails (the player goes
+  down, or the captain gets away) despawns what it spawned, so the next try
+  starts clean. A failed quest can be taken again.
 - **Something in the way.** The wreckers chase and shoot; the raiders of
   quest 5 come in two waves; the captain runs a path (`patrol`, once) and
   the quest fails when he arrives (`npc_arrive`).
@@ -125,6 +136,18 @@ captain's run.
 
 Only actions the server carries out are used: `spawn`, `despawn`,
 `message`, `banner`, `bricks`, `clear_bricks` and `timer`.
+
+## Known limits
+
+- **Leaving mid-quest.** A player who leaves the arena fails their quest,
+  but a pack has no hook for that, so the NPCs the quest spawned stay until
+  someone sinks them; taking the quest again spawns fresh ones
+  (subspace-foundation/oss-server#480).
+- **Anyone's goal fills the lamp.** `ball_goal` names no player, so while
+  someone's oil stage is open, a ball any player fires into the lamp
+  completes it. `ball_carry` with `to` would name the carrier, but the
+  engine tracks that only for a ball the quest spawns itself
+  (subspace-foundation/oss-core#165).
 
 ## The test
 

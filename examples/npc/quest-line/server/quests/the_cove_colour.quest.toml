@@ -21,7 +21,7 @@ id = "plant"
 text = "Race to the channel shoal, the ring of rocks (K12). The flag drops by itself after 15 seconds: be inside the ring."
 rules = [
   { on = "flag_drop", if = "not in:channel_shoal", do = [
-    { do = "message", text = "The colour fell short of the shoal. Take a flag again and be quicker." },
+    { do = "message", text = "The colour fell short. That flag is your team's now and can't be retaken: take the other. With both down, wait 10 s for them to go back to the galley." },
   ] },
 ]
 goals = [
@@ -38,5 +38,6 @@ goals = [
 
 [rewards]
 on_complete = [
+  { do = "banner", text = "Hail the Keeper again for your next job" },
   { do = "message", text = "Keeper: The channel's marked. But someone burns false lights at Gull Rock. Hail me again." },
 ]

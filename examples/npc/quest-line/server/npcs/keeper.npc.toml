@@ -52,7 +52,7 @@ options = [
 
 [[dialogue.node]]
 id = "q2"
-text = "Dry, you say. The oil drum is the ball in the storehouse pen (I9), north of here. Fly over it to pick it up, carry it into the lamp house (L10) and fire it into the lamp, the square inside."
+text = "Dry, you say. The oil drum is the ball in the storehouse pen (I9), north of here. Fly over it to pick it up, carry it into the lamp house (L10) and fire it into the lamp, the square inside. It fires itself after 12 seconds: if it gets away, fly over it again."
 options = [
   { text = "I'll fetch the oil.", if = "quest:oil_for_the_lamp != done", else_text = "(done)", do = "start_quest", arg = "oil_for_the_lamp" },
   { text = "Back", go = "s" },
