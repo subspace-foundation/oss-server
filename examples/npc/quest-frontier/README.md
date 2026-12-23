@@ -118,8 +118,8 @@ the gate's gap that quest 2 bricks shut, and the hauler's road.
   Foreman's first node, so hailing the Foreman ends it, and the Foreman's
   reply moves the story on.
 - **Nothing shared.** The raiders, the hauler and the chief are spawned by
-  the quest that needs them, with a `ref`, so two players never fight over
-  one foe. Their goals are `npc_death` on those refs, not `kill`: a `kill`
+  the quest that needs them, with a `ref`, so each player gets their own
+  foes. Their goals are `npc_death` on those refs, not `kill`: a `kill`
   counts only for the player who did the most damage, so another player
   finishing a raider would leave the goal open for ever, while `npc_death`
   counts whoever sank it. A quest that fails despawns what it spawned, so
