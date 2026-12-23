@@ -21,7 +21,7 @@ rules = [
   ] },
 ]
 goals = [
-  { id = "down", on = "kill", npc = "@chief", text = "Chief broken" },
+  { id = "down", on = "npc_death", npc = "@chief", text = "Chief broken" },
 ]
 next = "enter"
 

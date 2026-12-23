@@ -23,8 +23,8 @@ rules = [
   ] },
 ]
 goals = [
-  { id = "first", on = "kill", npc = "@r1", text = "Raider sunk" },
-  { id = "second", on = "kill", npc = "@r2", text = "Raider sunk" },
+  { id = "first", on = "npc_death", npc = "@r1", text = "Raider sunk" },
+  { id = "second", on = "npc_death", npc = "@r2", text = "Raider sunk" },
 ]
 next = "report"
 
@@ -37,5 +37,6 @@ goals = [
 
 [rewards]
 on_complete = [
+  { do = "banner", text = "Hail the Foreman again for your next job" },
   { do = "message", text = "Foreman: Two fewer raiders. They'll want the depot next. Hail me again." },
 ]

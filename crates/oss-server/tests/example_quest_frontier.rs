@@ -1105,10 +1105,80 @@ fn the_raiders_fight_back_and_a_death_fails_the_quest_cleanly() {
     assert!(h.npcs(p, "raider").is_empty(), "the raiders are taken away");
 }
 
+/// The fights count a foe sunk by anyone: a second player who takes the
+/// kills (and so does all the damage) still ends the holder's goals, where
+/// a `kill` goal would credit only the top damager and leave them stuck.
+#[test]
+fn another_players_kill_still_counts_for_the_quest() {
+    let mut h = H::new();
+    let p = h.join("road-hand");
+    let q = h.join("passer-by");
+    assert_eq!(h.arena_of(p), h.arena_of(q), "both in the frontier");
+    play_to(&mut h, p, 2);
+
+    // 3. the road's raiders
+    h.take_job(p, 3);
+    h.drain(p);
+    for (n, _, _) in h.npcs(p, "raider") {
+        h.sink(q, n);
+    }
+    h.tick(5);
+    let said = h.chats(p);
+    assert_eq!(
+        said.iter()
+            .filter(|l| *l == "Clear the Road: Raider sunk: done.")
+            .count(),
+        2,
+        "{said:?}"
+    );
+    report(&mut h, p, 3);
+    play_to_from(&mut h, p, 4, 4);
+
+    // 5. the ambush
+    h.take_job(p, 5);
+    let said = wait_for(&mut h, p, "The Supply Run: Hauler at Beacon One: done.", 20);
+    assert!(
+        has(&said, "The Supply Run: Hauler at Beacon One: done."),
+        "{said:?}"
+    );
+    for (n, _, _) in h.npcs(p, "raider") {
+        h.sink(q, n);
+    }
+    let said = wait_for(
+        &mut h,
+        p,
+        "The Supply Run: Hauler at the Frontier: done.",
+        60,
+    );
+    assert!(
+        has(&said, "The Supply Run: Hauler at the Frontier: done."),
+        "{said:?}"
+    );
+    report(&mut h, p, 5);
+
+    // 6. the chief
+    h.take_job(p, 6);
+    h.drain(p);
+    let chief = h.npcs(p, "chief");
+    assert_eq!(chief.len(), 1, "the chief");
+    h.sink(q, chief[0].0);
+    let said = h.chats(p);
+    assert!(
+        has(&said, "Open the Frontier: Chief broken: done."),
+        "{said:?}"
+    );
+}
+
 /// Plays the first `n` quests of the line the shortest way, for the tests
 /// of a later quest.
 fn play_to(h: &mut H, p: PlayerId, n: usize) {
-    for q in 1..=n {
+    play_to_from(h, p, 1, n);
+}
+
+/// Plays quests `from` to `n` of the line the shortest way, the ones
+/// before them done.
+fn play_to_from(h: &mut H, p: PlayerId, from: usize, n: usize) {
+    for q in from..=n {
         h.take_job(p, q);
         match q {
             1 => h.at(p, px(centre("beacon_1"))),

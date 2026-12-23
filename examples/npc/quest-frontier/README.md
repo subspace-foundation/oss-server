@@ -22,12 +22,14 @@ again, one job at a time.
 | 6 | Open the Frontier | Break the raider chief in the mine, then fly into it | A tougher foe, and the ending |
 
 Every job ends with "fly back to the Foreman and hail them": that is when
-the Foreman moves the story on and opens the next job.
+the Foreman moves the story on and opens the next job. **After each report,
+hail the Foreman again** to take the next job; a banner reminds you.
 
 ## Talking to the Foreman
 
-Fly up to the Foreman in the yard. When you come near, the Foreman says how
-to talk: type `?talk`, or send the Foreman a private message
+You arrive as a spectator: press Esc, then a ship's number (1 to 8), to
+enter a ship. Then fly up to the Foreman in the yard. When you come near,
+the Foreman says how to talk: type `?talk`, or send the Foreman a private message
 (`:Foreman:hi`). The Foreman answers in private messages with numbered
 options; answer with a number, and `0` or `bye` to leave. Jobs you can't
 take yet are shown `(locked)`. A game HUD that reads NPC dialogue shows the
@@ -117,9 +119,11 @@ the gate's gap that quest 2 bricks shut, and the hauler's road.
   reply moves the story on.
 - **Nothing shared.** The raiders, the hauler and the chief are spawned by
   the quest that needs them, with a `ref`, so two players never fight over
-  one foe and a quest can't be left with nothing to do. A quest that fails
-  despawns what it spawned, so the next try starts clean. A failed quest
-  can be taken again.
+  one foe. Their goals are `npc_death` on those refs, not `kill`: a `kill`
+  counts only for the player who did the most damage, so another player
+  finishing a raider would leave the goal open for ever, while `npc_death`
+  counts whoever sank it. A quest that fails despawns what it spawned, so
+  the next try starts clean. A failed quest can be taken again.
 - **Something in the way.** The raiders and the chief chase and shoot. The
   depot's raiders come in two waves, and a `hit_taken` rule fails the hold
   at the third hit (`hits_taken >= 3`). The hauler rolls its road once
@@ -130,6 +134,16 @@ the gate's gap that quest 2 bricks shut, and the hauler's road.
 
 Only actions the server carries out are used: `spawn`, `despawn`,
 `message`, `banner`, `bricks`, `clear_bricks` and `timer`.
+
+## Known limits
+
+- **Leaving mid-quest.** A player who leaves the arena fails their quest,
+  but a pack has no hook for that, so the NPCs the quest spawned stay until
+  someone sinks them; taking the quest again spawns fresh ones
+  (subspace-foundation/oss-server#480).
+- **Hits are the client's word.** `hit_taken` counts the damage reports a
+  client sends over `watchdamage`; a client that sends none can't lose the
+  depot to hits.
 
 ## The test
 

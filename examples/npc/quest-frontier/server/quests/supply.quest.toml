@@ -51,8 +51,8 @@ rules = [
   ] },
 ]
 goals = [
-  { id = "first", on = "kill", npc = "@a1", text = "Raider sunk" },
-  { id = "second", on = "kill", npc = "@a2", text = "Raider sunk" },
+  { id = "first", on = "npc_death", npc = "@a1", text = "Raider sunk" },
+  { id = "second", on = "npc_death", npc = "@a2", text = "Raider sunk" },
 ]
 next = "deliver"
 
@@ -76,5 +76,6 @@ goals = [
 
 [rewards]
 on_complete = [
+  { do = "banner", text = "Hail the Foreman again for your next job" },
   { do = "message", text = "Foreman: Supplies through! But their chief still holds the mine. Hail me again." },
 ]
