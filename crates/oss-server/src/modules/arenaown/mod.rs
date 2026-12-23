@@ -680,6 +680,13 @@ impl ArenaWorld for World<'_> {
             .is_some_and(|cm| cm.has_capability_by_name(self.zone, player, cap))
     }
 
+    fn has_arena_cap(&mut self, player: &str, arena: &str, cap: &str) -> bool {
+        let base = crate::arena::basename(arena);
+        self.zone
+            .iface::<dyn Capabilities>()
+            .is_some_and(|cm| cm.has_capability_by_name_in_arena(self.zone, player, &base, cap))
+    }
+
     fn arenas(&mut self) -> Vec<String> {
         let mut out: BTreeSet<String> = self
             .zone

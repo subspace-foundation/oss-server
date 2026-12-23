@@ -100,3 +100,10 @@ privcmd_showmoney
 ; matchmaking staff: ?mm shows the queues and matches, and cancels a match
 cmd_mm
 matchmaking_admin
+
+; zone-link 0.28.0 arena capabilities, mod level: in an arena's scope (this
+; group zone-wide, or the staff list's group for one arena) change its owner
+; settings, run its bots and use its controls over the zone link
+arena_settings
+arena_bots
+arena_controls

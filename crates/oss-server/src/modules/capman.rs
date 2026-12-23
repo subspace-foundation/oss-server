@@ -22,6 +22,7 @@ use crate::registry::{Event, Owner, Scope};
 use crate::zone::Zone;
 
 use super::core::{Action, NewPlayer, PlayerAction};
+use super::zonelink::rights::Level;
 
 /// The default group.
 pub const DEFAULT_GROUP: &str = "default";
@@ -179,6 +180,11 @@ fn counted_groups(zone: &mut Zone, name: &str, base: Option<&str>) -> Vec<(Strin
     let Some(base) = base else {
         return counted;
     };
+    // zone-link 0.28.0: in an arena the zone-wide group counts too, and
+    // without a staff line it is `default`
+    if counted.is_empty() {
+        counted.push((DEFAULT_GROUP.to_owned(), Source::Default));
+    }
     if let Some(g) = staff.as_ref().and_then(|s| s.get(base, name)) {
         counted.push((g.to_owned(), Source::Arena));
     }
@@ -236,6 +242,73 @@ fn any_has(zone: &mut Zone, g: &GroupData, cap: &str) -> bool {
 
 fn group_has(zone: &mut Zone, group: &str, cap: &str) -> bool {
     files(zone).0.is_some_and(|g| g.get(group, cap).is_some())
+}
+
+/// Whether `group`'s definition has `cap`.
+pub fn group_has_cap(zone: &mut Zone, group: &str, cap: &str) -> bool {
+    group_has(zone, group, cap)
+}
+
+/// The zone-wide group the staff list gives `name`, or `default`.
+pub fn zone_group_of(zone: &mut Zone, name: &str) -> String {
+    files(zone)
+        .1
+        .and_then(|s| s.get(GLOBAL_SECTION, name).map(str::to_owned))
+        .unwrap_or_else(|| DEFAULT_GROUP.to_owned())
+}
+
+/// The group the staff list gives `name` in arenas with base name `base`.
+pub fn staff_group_of(zone: &mut Zone, name: &str, base: &str) -> Option<String> {
+    files(zone)
+        .1
+        .and_then(|s| s.get(base, name).map(str::to_owned))
+}
+
+/// The base names of the arenas where the staff list gives `name` a
+/// group, lower case.
+pub fn staff_arenas_of(zone: &mut Zone, name: &str) -> Vec<String> {
+    let Some(staff) = files(zone).1 else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = staff
+        .iter()
+        .filter_map(|(k, _)| {
+            let (section, who) = k.split_once(':')?;
+            (who.eq_ignore_ascii_case(name) && !section.eq_ignore_ascii_case(GLOBAL_SECTION))
+                .then(|| section.to_ascii_lowercase())
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// A group's staff level (zone-link 0.28.0): the built-in groups as named
+/// (`god` and any other group above `sysop` rank as `sysop`), `arenaowner`
+/// as `smod` and `arenacomod` as `mod` whatever their definitions say; a
+/// group of the zone's own ranks one level above the highest built-in
+/// group it has `higher_than_<group>` for, and `default` with none.
+pub fn level_of(zone: &mut Zone, group: &str) -> Level {
+    let g = group.to_ascii_lowercase();
+    match g.as_str() {
+        DEFAULT_GROUP => return Level::Default,
+        "mod" => return Level::Mod,
+        "smod" => return Level::Smod,
+        "sysop" => return Level::Sysop,
+        super::zonelink::arenas::OWNER_GROUP => return Level::Smod,
+        super::zonelink::arenas::COMOD_GROUP => return Level::Mod,
+        _ => {}
+    }
+    let above = |zone: &mut Zone, b: &str| group_has(zone, group, &format!("higher_than_{b}"));
+    if above(zone, "sysop") || above(zone, "smod") {
+        Level::Sysop
+    } else if above(zone, "mod") {
+        Level::Smod
+    } else if above(zone, DEFAULT_GROUP) {
+        Level::Mod
+    } else {
+        Level::Default
+    }
 }
 
 fn current(zone: &Zone, player: PlayerId) -> GroupData {

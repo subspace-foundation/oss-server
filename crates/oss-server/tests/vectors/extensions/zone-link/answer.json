@@ -4307,8 +4307,8 @@
     },
     {
       "id": "arena-group-overrides",
-      "description": "A player's group in an arena replaces their global group there.",
-      "section": "authorizing-a-request",
+      "description": "Since 0.28.0 a group in an arena adds to the global group and never takes away (the higher level wins): an arena group without zonelink_arena leaves the global one's in force. Before, it replaced the global group there and this was forbidden.",
+      "section": "scopes",
       "op": "answer",
       "input": {
         "zone": {
@@ -4453,9 +4453,9 @@
         "ok": {
           "type": "res",
           "id": "27",
-          "error": {
-            "code": "forbidden",
-            "message": ""
+          "ok": {
+            "arena": "base",
+            "settings": []
           }
         }
       },

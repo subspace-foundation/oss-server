@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::arenas::{Answer, ArenaWorld, Book, CAP_ARENAS, SCOPE, State, arena_name};
+use super::arenas::{Answer, ArenaWorld, Book, SCOPE, State, arena_name};
 use super::proto::{ErrorObj, Frame};
 
 /// The control ops, in the order of the spec's headings.
@@ -442,19 +442,16 @@ pub fn answer(
         Some(super::arenas::Target::Record(r)) => Some(r),
         Some(super::arenas::Target::Zone) => None,
     };
-    let staff = world.has_global_cap(&player, CAP_ARENAS);
-    let owner = r.is_some_and(|r| r.owner == player);
-    let comod = r.is_some_and(|r| r.comod_active(&player));
     // a zone arena has no record whose state to check
     let active = r.is_none_or(|r| r.state == State::Active);
     let zone_arena = r.is_none();
     // where the zone keeps them: public arenas share theirs
     let key = key(&name);
-    let may = match op {
-        "arena_controls" => owner || comod || staff,
-        "set_arena_privacy" => owner || staff,
-        _ => owner || comod || staff,
-    } && kind(op).is_none_or(|k| policy.allows(k));
+    // since 0.28.0 `arena_controls` (`arena_privacy` for
+    // `set_arena_privacy`) in the arena's scope, with the record grants,
+    // or zone-wide `zonelink_arenas`; then the operator's switch
+    let may = super::rights::allows(world, book, op, &name, &player)
+        && kind(op).is_none_or(|k| policy.allows(k));
     if !may {
         return fail(
             "forbidden",

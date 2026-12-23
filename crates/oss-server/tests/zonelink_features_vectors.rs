@@ -117,6 +117,41 @@ fn wanted(c: &Value) -> Value {
     c["expect"]["ok"].clone()
 }
 
+/// `zone_info`'s `ops` without `my_rights`. The vendored `zone_info` cases
+/// are from zone-link versions before 0.28.0, which had no `my_rights`; the
+/// 0.28.0 files list every op of the page, the owner script ops and
+/// `set_arena_npc_pack` included, which this server doesn't offer yet. So
+/// the runner compares a `zone_info` result with `my_rights` left out of
+/// its `ops`, wherever it stands in the result.
+fn before_my_rights(v: &Value) -> Value {
+    match v {
+        Value::Object(o) => {
+            let info = o.contains_key("protocol") && o["ops"].is_array();
+            Value::Object(
+                o.iter()
+                    .map(|(k, x)| {
+                        let x = if info && k == "ops" {
+                            Value::Array(
+                                x.as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter(|op| op.as_str() != Some("my_rights"))
+                                    .cloned()
+                                    .collect(),
+                            )
+                        } else {
+                            before_my_rights(x)
+                        };
+                        (k.clone(), x)
+                    })
+                    .collect(),
+            )
+        }
+        Value::Array(a) => Value::Array(a.iter().map(before_my_rights).collect()),
+        other => other.clone(),
+    }
+}
+
 /// A level whose regions are named squares, one per name.
 fn level(regions: &[String]) -> Vec<u8> {
     use oss_formats::{Chunk, Level, Metadata, Region, RegionBitmap};
@@ -1244,6 +1279,7 @@ fn stores(zone: &mut oss_server::zone::Zone, i: &Value) -> Value {
 }
 
 fn check(c: &Value, got: &Value) {
+    let got = &before_my_rights(got);
     let id = c["id"].as_str().unwrap_or("?");
     let want = &c["expect"]["ok"];
     if got != want {
@@ -1287,6 +1323,18 @@ fn owner_feature_vectors() {
         })
         .collect();
     run_all(cases, 12);
+}
+
+/// zone-link 0.28.0, Staff levels: zone-wide staff at their level remove
+/// an owner's feature (the other `staff-levels` cases run in
+/// zonelink_staff_levels and zonelink_vectors).
+#[test]
+fn staff_level_feature_vectors() {
+    let cases: Vec<Value> = load("staff-levels")
+        .into_iter()
+        .filter(|c| c["op"] == "answer" && c["input"].get("server").is_some())
+        .collect();
+    run_all(cases, 1);
 }
 
 /// zone-link 0.25.0, Zone arenas: an owner feature op on public arena `0`,
@@ -1358,7 +1406,7 @@ fn run_all(cases: Vec<Value>, count: usize) {
             continue;
         }
         let want = wanted(c);
-        let got = std::panic::catch_unwind(|| run(c));
+        let got = std::panic::catch_unwind(|| run(c)).map(|g| before_my_rights(&g));
         match got {
             Ok(g) if g == want => {}
             Ok(g) => {

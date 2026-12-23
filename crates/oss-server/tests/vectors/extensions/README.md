@@ -268,3 +268,14 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   0.26.0): `chat_token` and `check_chat_token`, which
   `oss_server::modules::zonelink::chat_token::{make, check}` implement;
   `tests/chat_token_vectors.rs` runs every case and checks the case count.
+- `zone-link/staff-levels.json` (copied at commit `072e2d6974d6c0cc7bc279051384d4787deacf5e`, zone-link
+  0.28.0), with the changed case `arena-group-overrides` of `answer.json`
+  from the same commit put in place (an arena group now adds to the global
+  group); the rest of `answer.json` and the other files are as before, so
+  their `zone_info` cases predate `my_rights` and the runners compare
+  `zone_info`'s `ops` with `my_rights` left out. Staff levels and scopes,
+  `oss_server::modules::zonelink::rights`: `tests/zonelink_staff_levels.rs`
+  runs every `rights` and `may` case, `tests/zonelink_vectors.rs` the
+  `answer` cases but `ans-zone-smod-set-script` (the owner script ops are
+  not implemented yet), and `tests/zonelink_features_vectors.rs` the one
+  with a features store, each checking its case count.

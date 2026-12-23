@@ -199,15 +199,16 @@ arena. The same goes for co-moderators and `arenacomod`.
 
 Since oss-server#483 (zone-link 0.28.0, "Staff levels"), up to three groups
 count for a player in an arena: their zone-wide group (`staff.conf`'s
-`(global)`), the staff list's group for that arena (its `[<arena>]`
+`(global)`, or `default` without a line there), the staff list's group for that arena (its `[<arena>]`
 section, which `?setgroup` writes), and `arenaowner` or `arenacomod` from
 the arena's record. No group takes away what another gives: a player has a
 capability there when any of those groups has it. A zone sysop who owns an
 arena keeps every sysop capability in it and has the owner's too; an owner
 whom the staff list makes a `mod` there keeps the record's rights.
 
-The player is reported in one of them (`?listmod`, `?setgroup`'s checks,
-what other modules see): the zone-wide group when it ranks at least as high
+The player is reported in one of them (`?listmod`, `my_rights` over the zone
+link, what other modules see), though checks look at every group: the
+zone-wide group when it ranks at least as high
 as each of the others, else the staff list's when it ranks at least as high
 as the record's, else the record's. A group ranks at least as high as
 another when it is the same group or has `higher_than_<other>`. The
@@ -231,6 +232,10 @@ Two things change for existing zones (also in the
   `higher_than_arenacomod` to its mod group). Without them its zone staff
   who own an arena are reported as `arenaowner` there, though they keep
   their own capabilities.
+- Over the zone link (oss-server#487) the owner ops need an arena
+  capability in the arena's scope, which the shipped `mod` and `smod` groups
+  have, so staff may use them at their level; see
+  [Who may use the link](zone-link.md#who-may-use-the-link).
 - A staff list line for one arena only adds, in every zone, owned arenas or
   not: it can no longer take a capability away. Demoting zone staff in one
   arena with a lower line there (say `[duel] name = default` for a zone mod)
