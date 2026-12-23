@@ -1802,7 +1802,7 @@ pub fn sent_ledger(zone: &Zone, arena: ArenaId, p: PlayerId) -> Option<J> {
 /// that never come.
 fn unwatched_line(quests: &[String]) -> String {
     // the names last, so a long list is what the cut shortens, and a cut
-    // list ends in "…"
+    // list ends in "..." (ASCII: chat goes out as Latin-1, where "…" is "?")
     let line = format!(
         "Quest warning: the watchdamage module isn't loaded, so hits don't reach these quests: {}.",
         quests.join(", ")
@@ -1810,8 +1810,8 @@ fn unwatched_line(quests: &[String]) -> String {
     if line.len() <= 200 {
         return line;
     }
-    let mut kept = String::from_utf8_lossy(&cut(&line, 200 - '…'.len_utf8())).into_owned();
-    kept.push('…');
+    let mut kept = String::from_utf8_lossy(&cut(&line, 197)).into_owned();
+    kept.push_str("...");
     kept
 }
 
@@ -3969,11 +3969,13 @@ mod tests {
         let names: Vec<String> = (0..40).map(|i| format!("Quest number {i}")).collect();
         let line = unwatched_line(&names);
         assert!(line.len() <= 200, "{line}");
+        // as a player is sent it
+        let sent = crate::config::to_latin1(&line);
         assert!(
-            line.ends_with('…'),
+            sent.ends_with(b"...") && !sent.contains(&b'?'),
             "a cut list ends in an ellipsis: {line}"
         );
-        assert!(!unwatched_line(&names[..1]).ends_with('…'));
+        assert!(!unwatched_line(&names[..1]).ends_with("..."));
         assert!(
             line.starts_with(
                 "Quest warning: the watchdamage module isn't loaded, so hits don't reach these quests: Quest number 0"

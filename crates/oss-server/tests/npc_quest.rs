@@ -5154,9 +5154,21 @@ fn a_party_is_matched_on_the_team_a_player_has_when_it_starts() {
 fn a_spectating_starter_takes_part_alone() {
     // npc 0.17.0: a spectator is never a party mate, on the zone's
     // spectator frequency (the default, 8025)
+    // two teammates, so only the spectating keeps the mate out
     let mut h = H::new();
-    let (p, a) = h.mint("watcher-1");
-    let (mate, _) = h.mint("watcher-2");
+    let ps: Vec<(PlayerId, ArenaId)> = (0..6).map(|i| h.mint(&format!("watcher-{i}"))).collect();
+    let (p, a) = ps[0];
+    let pf = h.freq(p);
+    let mate = ps[1..]
+        .iter()
+        .map(|&(x, _)| x)
+        .find(|&x| h.freq(x) == pf)
+        .expect("a teammate");
+    for &(x, _) in &ps[1..] {
+        if x != mate {
+            h.at(x, FAR);
+        }
+    }
     h.ship(p, 8);
     h.ship(mate, 8);
     assert_eq!((h.freq(p), h.freq(mate)), (8025, 8025), "both spectating");
