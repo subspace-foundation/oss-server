@@ -446,6 +446,30 @@ fn rmgroup_takes_only_the_reported_group_and_says_what_is_left() {
 }
 
 #[test]
+fn rmgroup_removes_a_staff_list_owner_line_for_good_and_says_so() {
+    // a legacy staff.conf line naming the record's group, with no record:
+    // ?rmgroup writes it away, so the reply says "Removed", not "Dropped"
+    let mut t = T::new(false, "[elsewhere]\nhandy = arenaowner\n");
+    let op = t.join("Zone Op", "elsewhere");
+    let handy = t.join("Handy", "elsewhere");
+    assert_eq!(t.group(handy), "arenaowner");
+    t.texts(op);
+    t.command(op, handy, "rmgroup");
+    let said = t.texts(op).join("\n");
+    assert!(
+        said.contains("Removed group arenaowner from Handy"),
+        "{said}"
+    );
+    assert!(!said.contains("Dropped"), "{said}");
+    let staff = t.staff_list();
+    assert!(
+        staff.contains("elsewhere:Handy = default"),
+        "written: {staff}"
+    );
+    assert!(!t.has(handy, "cmd_owner_thing"));
+}
+
+#[test]
 fn a_permanent_setgroup_replaces_only_the_group_from_its_own_source() {
     let mut t = T::new(false, "");
     let op = t.join("Zone Op", "elsewhere");
