@@ -560,26 +560,23 @@ struct ArenaView {
     staff: Staff,
 }
 
-/// `player`'s staff level in `arena` as a module there counts it: the
-/// highest of the groups capman counts for them there, `default` when they
-/// are not in it.
+/// `player`'s staff level in `arena` as a module there counts it, as
+/// capman has it ([`capman::level_now`](crate::modules::capman::level_now)),
+/// `default` when they are not in it.
 fn level_in(zone: &mut Zone, arena: ArenaId, player: PlayerId) -> Level {
-    use crate::modules::capman;
     if zone.players.get(player).and_then(|p| p.arena) != Some(arena) {
         return Level::Default;
     }
-    capman::counted_groups_of(zone, player)
-        .iter()
-        .map(|(g, _)| capman::level_of(zone, g))
-        .max()
-        .unwrap_or(Level::Default)
+    crate::modules::capman::level_now(zone, player)
 }
 
 /// A module's view of `players`' groups (lua-server-api 0.13.0): the ones
 /// capman counts for their capabilities in the arena they are in, so a
 /// session group (`?grplogin`, `?setgroup -t`) replaces the others, the
 /// staff list's entry is the one for the arena's base name, and an
-/// `active` record covers its arena's numbered copies, as in the game.
+/// `active` record covers its arena's numbered copies, as in the game. The
+/// record's place counts on its own, so its grant and level stay under a
+/// session group.
 /// Their levels and capabilities are worked out only when the module asks,
 /// from the zone's group definitions as they stood for this call.
 fn staff_view(zone: &mut Zone, players: &[PlayerInfo]) -> Staff {
@@ -598,7 +595,10 @@ fn staff_view(zone: &mut Zone, players: &[PlayerInfo]) -> Staff {
                 (g, from)
             })
             .collect();
-        staff.players.insert(p.pid, Standing::from_groups(groups));
+        let record = capman::record_of(zone, PlayerId(p.pid), None);
+        staff
+            .players
+            .insert(p.pid, Standing::from_groups(groups, record));
     }
     let groupdef = zone.cfg.open(None, "groupdef.conf").ok();
     let defs = groupdef.clone();

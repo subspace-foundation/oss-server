@@ -499,15 +499,7 @@ pub struct Shared {
 
 pub use crate::modules::zonelink::rights::Level;
 
-/// A player's place in the `active` record of the arena (or, for a numbered
-/// copy, of its base name: lua-server-api 0.13.0).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RecordRole {
-    /// Its owner: `arenaowner`, ranked `smod`.
-    Owner,
-    /// One of its co-mods: `arenacomod`, ranked `mod`.
-    Comod,
-}
+pub use crate::modules::capman::RecordRole;
 
 /// Where a group that counts for a player in the arena comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -522,24 +514,27 @@ pub enum GroupFrom {
     Record(RecordRole),
 }
 
-/// A player's groups that count in the module's arena (lua-server-api
-/// 0.13.0 "Staff levels"). Their level and capabilities are worked out only
-/// when a module asks, by [`Staff`].
+/// A player's groups that count in the module's arena, and their place in
+/// the `active` record covering it (lua-server-api 0.13.0 "Staff levels").
+/// Their level and capabilities are worked out only when a module asks, by
+/// [`Staff`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Standing {
     groups: Vec<(String, GroupFrom)>,
+    record: Option<RecordRole>,
 }
 
 impl Standing {
     /// From the groups that count, as the zone's capability manager holds
-    /// them.
-    pub fn from_groups(groups: Vec<(String, GroupFrom)>) -> Self {
-        Self { groups }
+    /// them, and the player's place in the record, which counts on its own:
+    /// a session group replaces their groups but not the record.
+    pub fn from_groups(groups: Vec<(String, GroupFrom)>, record: Option<RecordRole>) -> Self {
+        Self { groups, record }
     }
 
     /// From the zone-wide group, the staff list's group for the arena's
     /// base name, and the player's place in the `active` record that covers
-    /// the arena.
+    /// the arena (which also gives its group).
     pub fn new(zone_group: &str, arena_group: Option<&str>, record: Option<RecordRole>) -> Self {
         use crate::modules::zonelink::arenas::{COMOD_GROUP, OWNER_GROUP};
         let mut groups = vec![(zone_group.to_owned(), GroupFrom::Zone)];
@@ -555,15 +550,12 @@ impl Standing {
             }
             None => {}
         }
-        Self { groups }
+        Self { groups, record }
     }
 
-    /// Their place in the record, if a group of theirs comes from one.
+    /// Their place in the record.
     pub fn record(&self) -> Option<RecordRole> {
-        self.groups.iter().find_map(|(_, f)| match f {
-            GroupFrom::Record(r) => Some(*r),
-            _ => None,
-        })
+        self.record
     }
 }
 
@@ -601,41 +593,36 @@ impl Staff {
         self.group_has.as_ref().is_some_and(|f| f(group, cap))
     }
 
-    /// `pid`'s level: the highest of their groups' (`default` without a
-    /// standing).
+    /// `pid`'s level: the highest of their groups' and their record's
+    /// (`default` without a standing).
     pub fn level(&self, pid: u16) -> Level {
         self.players.get(&pid).map_or(Level::Default, |s| {
             s.groups
                 .iter()
                 .map(|(g, _)| self.level_of(g))
+                .chain(s.record.map(RecordRole::level))
                 .max()
                 .unwrap_or(Level::Default)
         })
     }
 
-    /// Whether `cap` holds for `pid`: any of their groups has it (the
-    /// zone-wide-only capabilities from a zone-wide group alone), or their
-    /// record's grant gives it (shared with the zone link's rules, so it
-    /// holds whatever the group definitions say).
+    /// Whether `cap` holds for `pid`, by the game's rule
+    /// ([`capman::holds`](crate::modules::capman::holds)): any of their
+    /// groups has it, or their record grants it, whatever the group
+    /// definitions say. The zone-wide-only capabilities count from a
+    /// zone-wide group alone (a record never grants them).
     pub fn has(&self, pid: u16, cap: &str) -> bool {
-        use crate::modules::zonelink::rights::{ZONE_ONLY, grant_caps};
+        use crate::modules::zonelink::rights::ZONE_ONLY;
         let Some(s) = self.players.get(&pid) else {
             return false;
         };
         let zone_only = ZONE_ONLY.contains(&cap);
-        if s.groups
+        let groups = s
+            .groups
             .iter()
-            .any(|(g, f)| (!zone_only || *f == GroupFrom::Zone) && self.group_has(g, cap))
-        {
-            return true;
-        }
-        let record = s.record();
-        !zone_only
-            && grant_caps(
-                record == Some(RecordRole::Owner),
-                record == Some(RecordRole::Comod),
-            )
-            .contains(&cap)
+            .filter(|(_, f)| !zone_only || *f == GroupFrom::Zone)
+            .map(|(g, _)| g.as_str());
+        crate::modules::capman::holds(groups, s.record, cap, &|g, c| self.group_has(g, c))
     }
 
     /// `pid`'s level for a command's `level`: theirs, or for an owner
@@ -645,11 +632,10 @@ impl Staff {
         if !owner_script {
             return self.level(pid);
         }
-        match self.players.get(&pid).and_then(Standing::record) {
-            Some(RecordRole::Owner) => Level::Smod,
-            Some(RecordRole::Comod) => Level::Mod,
-            None => Level::Default,
-        }
+        self.players
+            .get(&pid)
+            .and_then(Standing::record)
+            .map_or(Level::Default, RecordRole::level)
     }
 }
 

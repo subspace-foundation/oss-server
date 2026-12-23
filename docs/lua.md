@@ -119,14 +119,20 @@ read its own settings.
     - or, after `?grplogin` or `?setgroup -t`, that session group alone,
       which replaces all the others until it ends.
 
+    The record's place also counts on its own: its owner is at least
+    `smod` and a co-mod at least `mod`, under a session group too.
+
     `mod`, `smod` and `sysop` rank as named. A zone's own group ranks by its
     `higher_than_*` capabilities, as zone-link's `my_rights` ranks it.
   - `player.has(pid, cap)` is `true` when any of those groups has `cap` in
     `groupdef.conf`, or the record grants it (the eight smod arena
     capabilities to the owner, the three mod ones to a co-mod, whatever the
-    group definitions say). `zonelink_zone`, `zonelink_link`,
-    `zonelink_features` and `zonelink_arenas` count only from the zone-wide
-    (or session) group.
+    group definitions say). This is the game's own capability check, so
+    the grant goes with the player, not a group: it holds under a session
+    group, and `?rmgroup` on an owner or co-mod drops the record's group
+    but not its grant, which lasts while the record makes them owner or
+    co-mod. `zonelink_zone`, `zonelink_link`, `zonelink_features` and
+    `zonelink_arenas` count only from the zone-wide (or session) group.
   - Both answer `nil` for a pid not in the arena.
   - A player who logged in without a password the zone knows is in the
     `default` group alone: `default` level, with the `[default]` group's

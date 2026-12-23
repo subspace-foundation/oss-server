@@ -13,10 +13,18 @@ notes on GitHub cover what is listed under its version here.
   player in the module's arena: their zone-wide group, the staff list's
   entry for the arena's base name, the group and the arena capabilities an
   `active` record gives its owner and co-mods (also in its numbered copies),
-  or a `?grplogin` / `?setgroup -t` session group, which replaces the rest.
+  or a `?grplogin` / `?setgroup -t` session group, which replaces their
+  groups but not the record's place.
   `command.add(name, help, fn, level)` with `"mod"`, `"smod"` or `"sysop"`
   keeps a command, its listing and its `?help` to staff at that level. The
   manifest `api` stays 0.9.0. See [docs/lua.md](docs/lua.md).
+- **In the game, an arena's record grants its arena capabilities**
+  (oss-server#502). The owner of an `active` record has the `smod` arena
+  capabilities (all eight `arena_*`) and its co-mods the three
+  `mod` ones in the arena and its numbered copies, as over the zone link,
+  even when `groupdef.conf` gives `arenaowner` and `arenacomod` none. The
+  grant goes with the player: a `?grplogin` or `?setgroup -t` group adds to
+  it, and `?rmgroup` drops the record's group but not the grant.
 
 ### Changed
 

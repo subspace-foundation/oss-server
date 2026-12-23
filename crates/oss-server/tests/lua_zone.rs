@@ -14,6 +14,7 @@ use oss_proto::ext::{self, Capabilities, Caps, Frame, Message, PackEntry, Via};
 use oss_proto::s2c::{self, ChatBody, S2CChat};
 use oss_proto::wire::FixedStr;
 use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::capman::Capabilities as CapMan;
 use oss_server::modules::core as core_mod;
 use oss_server::modules::pack_archive;
 use oss_server::net::Loopback;
@@ -712,6 +713,9 @@ fn staff_levels_follow_the_groups_capman_counts() {
 command.add('call', 'Calls the match', function(p)
   server.message(p.pid, 'called')
 end, 'mod')
+command.add('judge', '', function(p)
+  server.message(p.pid, 'judged')
+end, 'smod')
 command.add('ping', '', function(p)
   server.message(p.pid, 'pong ' .. player.level(p.pid) .. ' '
     .. tostring(player.has(p.pid, 'arena_settings')) .. ' '
@@ -723,7 +727,8 @@ end)";
         std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
         std::fs::write(path, data).expect("write");
     };
-    let cmds = "cmd_go = 1\ncmd_call = 1\ncmd_ping = 1\ncmd_help = 1\ncmd_grplogin = 1\n";
+    let cmds =
+        "cmd_go = 1\ncmd_call = 1\ncmd_judge = 1\ncmd_ping = 1\ncmd_help = 1\ncmd_grplogin = 1\n";
     w(
         "conf/groupdef.conf",
         format!(
@@ -733,7 +738,8 @@ end)";
     );
     w(
         "conf/staff.conf",
-        "[duel]\ngamma-tester = mod\n[GroupPasswords]\nsmod = sesame\n".to_owned(),
+        "[duel]\ngamma-tester = mod\n[GroupPasswords]\nsmod = sesame\nmod = opensesame\n"
+            .to_owned(),
     );
     let mut passwd = "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n[users]\n".to_owned();
     for name in ["gamma-tester", "olive-tester", "coral-tester"] {
@@ -796,6 +802,68 @@ end)";
     // the record of duel covers duel2: its groups and its grant
     check(&mut h, olive, "pong smod true false", true);
     check(&mut h, coral, "pong mod true false", true);
+
+    // through capman, in duel and its numbered copy duel2 (oss-server#502):
+    // the record grants its owner and co-mod their arena capabilities,
+    // though their groups have none, and no one else
+    let d = h.join_with("delta-tester", None, Some("duel"));
+    h.take(d);
+    let arena = |h: &H, name: &str| {
+        let ids = h.zone.arenas.ids();
+        ids.into_iter()
+            .find(|i| h.zone.arenas.get(*i).is_some_and(|a| a.name == name))
+            .expect("arena")
+    };
+    let (duel, duel2) = (arena(&h, "duel"), arena(&h, "duel2"));
+    let cm = h.zone.iface::<dyn CapMan>().expect("capman");
+    for (p, cap, want) in [
+        (olive, "arena_scripts", true),
+        (olive, "arena_controls", true),
+        (coral, "arena_controls", true),
+        (coral, "arena_scripts", false),
+        (gamma, "arena_scripts", false),
+        (gamma, "arena_controls", false),
+        (alpha, "arena_scripts", false),
+        (alpha, "arena_controls", false),
+        (d, "arena_controls", false),
+    ] {
+        assert_eq!(cm.has_capability(&mut h.zone, p, cap), want, "{cap}");
+        for a in [duel, duel2] {
+            assert_eq!(
+                cm.has_capability_in_arena(&mut h.zone, p, a, cap),
+                want,
+                "{cap} in {a:?}"
+            );
+        }
+    }
+
+    // the grant goes with the player: a session group adds to it and
+    // hides none of it (the owner, now in duel itself, logs in as mod)
+    h.chat(olive, "?go duel");
+    h.tick(20);
+    assert_eq!(h.player(olive).arena, Some(duel));
+    h.take(olive);
+    h.chat(olive, "?grplogin mod opensesame");
+    let texts = h.texts(olive);
+    assert!(
+        texts.iter().any(|t| t == "You are now in group mod."),
+        "{texts:?}"
+    );
+    assert!(cm.has_capability(&mut h.zone, olive, "arena_scripts"));
+    assert!(cm.has_capability(&mut h.zone, olive, "cmd_warn"));
+    check(&mut h, olive, "pong smod true true", true);
+    // and the record's level gates commands under it: smod for the owner
+    h.chat(olive, "?judge");
+    assert_eq!(h.texts(olive), vec!["judged".to_owned()]);
+    h.chat(coral, "?judge");
+    assert!(h.texts(coral).is_empty(), "a co-mod is mod");
+    let lists = |h: &mut H, p| {
+        oss_server::modules::cmdlist::list_for(&mut h.zone, p)
+            .iter()
+            .any(|c| c.name == "judge")
+    };
+    assert!(lists(&mut h, olive), "listed to the owner");
+    assert!(!lists(&mut h, coral), "not to a co-mod");
 
     // a session group replaces the others mid-session
     h.chat(alpha, "?grplogin smod sesame");
