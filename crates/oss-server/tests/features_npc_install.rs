@@ -62,6 +62,19 @@ fn npc_bundle(version: &str, alive: u32, drone: &str) -> Bundle {
 
 /// [`npc_bundle`], with `pack`, the client half [`PACK`].
 fn npc_bundle_with(version: &str, alive: u32, drone: &str, pack: bool) -> Bundle {
+    npc_bundle_of(ID, version, alive, drone, pack, &[])
+}
+
+/// A signed data-only NPC pack of feature `id`, as [`npc_bundle_with`]
+/// makes, with `extra` more files.
+fn npc_bundle_of(
+    id: &str,
+    version: &str,
+    alive: u32,
+    drone: &str,
+    pack: bool,
+    extra: &[(&str, &str)],
+) -> Bundle {
     let zip = pack.then(|| pack_archive::build_archive(PACK, version, "", &[]));
     let pack_line = zip.as_ref().map_or(String::new(), |z| {
         format!(
@@ -70,7 +83,7 @@ fn npc_bundle_with(version: &str, alive: u32, drone: &str, pack: bool) -> Bundle
         )
     });
     let feature = format!(
-        "id = \"{ID}\"\nversion = \"{version}\"\nname = \"Rift NPCs\"\nsummary = \"The drones of the rift.\"\nlicense = \"MIT\"\nkind = \"npcs\"\n{pack_line}\n[requires]\nserver = [\"npc>=1\"]\nfeatures = []\n"
+        "id = \"{id}\"\nversion = \"{version}\"\nname = \"Rift NPCs\"\nsummary = \"The drones of the rift.\"\nlicense = \"MIT\"\nkind = \"npcs\"\n{pack_line}\n[requires]\nserver = [\"npc>=1\"]\nfeatures = []\n"
     );
     let pack_path = format!("pack/{PACK}-{version}.zip");
     let spawners = format!(
@@ -84,6 +97,9 @@ fn npc_bundle_with(version: &str, alive: u32, drone: &str, pack: bool) -> Bundle
     ];
     if let Some(z) = &zip {
         files.push((&pack_path, z));
+    }
+    for (path, text) in extra {
+        files.push((path, text.as_bytes()));
     }
     signed(&files)
 }
@@ -99,11 +115,15 @@ fn signed(files: &[(&str, &[u8])]) -> Bundle {
 }
 
 fn install_req(b: Bundle, version: &str) -> Install {
+    install_in(ID, b, version, ARENA)
+}
+
+fn install_in(id: &str, b: Bundle, version: &str, arena: &str) -> Install {
     Install {
-        id: ID.into(),
+        id: id.into(),
         version: version.into(),
         bundle: b,
-        scope: Scope::Arenas(vec![ARENA.into()]),
+        scope: Scope::Arenas(vec![arena.into()]),
         settings: BTreeMap::new(),
         pack_required: false,
     }
@@ -500,4 +520,253 @@ fn a_zone_wide_npc_pack_reaches_arenas_through_the_default_arena() {
     let a = h.arena_of(p);
     h.tick(300);
     assert_eq!(h.alive(a, "drone"), 1);
+}
+
+/// A quest that starts on a signal and waits an hour.
+const HOLD: &str = "format = 1\nid = \"hold\"\nname = \"Hold\"\nrepeat = \"always\"\nstart = { on = \"signal\", name = \"hold\" }\n[[stage]]\nid = \"s\"\ngoals = [ { id = \"wait\", on = \"elapsed\", seconds = 3600 } ]\n";
+
+const HOLD_FILE: (&str, &str) = ("server/quests/hold.quest.toml", HOLD);
+
+impl H {
+    /// Sends `p` to `arena`.
+    fn go(&mut self, p: PlayerId, arena: &str) {
+        let mut buf = Vec::new();
+        GoArena {
+            ship: 8,
+            x_res: 1024,
+            y_res: 768,
+            arena_type: c2s::arena_type::NAMED,
+            arena: FixedStr::new(arena.as_bytes()),
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(200);
+    }
+
+    fn start_quest(&mut self, p: PlayerId, quest: &str) {
+        let a = self.arena_of(p);
+        npc::quest::fire(
+            &mut self.zone,
+            a,
+            oss_npc::quest::Trigger::StartQuest {
+                pid: i64::from(p.0),
+                quest: quest.into(),
+            },
+        );
+        self.tick(2);
+    }
+}
+
+#[test]
+fn quest_state_is_kept_by_the_feature_id_across_an_update() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    h.install(install_req(
+        npc_bundle_of(ID, "1.0.0", 1, DRONE, false, &[HOLD_FILE]),
+        "1.0.0",
+    ))
+    .expect("installed");
+    let p = h.join("rift-pilot", ARENA);
+    h.tick(100);
+    h.start_quest(p, "hold");
+    let before = npc::quest::states(&h.zone, p);
+    assert!(before.contains_key("hold"), "{before:?}");
+    h.update(Update {
+        id: ID.into(),
+        version: "1.1.0".into(),
+        bundle: npc_bundle_of(ID, "1.1.0", 1, DRONE, false, &[HOLD_FILE]),
+        settings: BTreeMap::new(),
+    })
+    .expect("updated");
+    h.tick(300);
+    let after = npc::quest::states(&h.zone, p);
+    // the rebuild ends the live run, and the player's record of it stays
+    assert!(
+        after.contains_key("hold"),
+        "kept across the update: {after:?}"
+    );
+}
+
+#[test]
+fn two_features_at_one_version_keep_their_own_progress() {
+    let dir = temp_zone();
+    std::fs::create_dir_all(dir.0.join("arenas/reef")).expect("mkdir");
+    std::fs::write(
+        dir.0.join("arenas/reef/arena.conf"),
+        "[General]\nMap = reef.lvl\n",
+    )
+    .expect("write");
+    let mut h = H::new(&dir);
+    h.install(install_in(
+        ID,
+        npc_bundle_of(ID, "1.0.0", 1, DRONE, false, &[HOLD_FILE]),
+        "1.0.0",
+        ARENA,
+    ))
+    .expect("rift installed");
+    let reef = "example.npc-reef";
+    h.install(install_in(
+        reef,
+        npc_bundle_of(reef, "1.0.0", 1, DRONE, false, &[HOLD_FILE]),
+        "1.0.0",
+        "reef",
+    ))
+    .expect("reef installed");
+    let p = h.join("rift-pilot", ARENA);
+    h.tick(100);
+    h.start_quest(p, "hold");
+    assert!(npc::quest::states(&h.zone, p).contains_key("hold"));
+    h.go(p, "reef");
+    assert!(
+        npc::has_world(&h.zone, h.arena_of(p)),
+        "reef runs its own pack"
+    );
+    let there = npc::quest::states(&h.zone, p);
+    assert!(
+        there.is_empty(),
+        "the rift's quest is not the reef's: {there:?}"
+    );
+}
+
+#[test]
+fn a_pack_clashing_with_the_arenas_own_is_refused_with_nothing_changed() {
+    let dir = temp_zone();
+    std::fs::write(
+        dir.0.join(format!("arenas/{ARENA}/arena.conf")),
+        format!("{ARENA_CONF}[Npc]\nPacks = packs/own.npcs\n"),
+    )
+    .expect("write");
+    let own = dir.0.join("packs/own.npcs/server");
+    std::fs::create_dir_all(own.join("npcs")).expect("mkdir");
+    std::fs::write(own.join("places.toml"), PLACES).expect("write");
+    std::fs::write(
+        own.join("npcs/scout.npc.toml"),
+        DRONE.replace("\"drone\"", "\"scout\""),
+    )
+    .expect("write");
+    let mut h = H::new(&dir);
+    let p = h.join("rift-pilot", ARENA);
+    let a = h.arena_of(p);
+    h.tick(100);
+    assert!(npc::has_world(&h.zone, a), "the arena's own pack runs");
+    let before = tree(&dir);
+    let e = h
+        .install(install_req(npc_bundle("1.0.0", 1, DRONE), "1.0.0"))
+        .expect_err("refused");
+    assert_eq!((e.code, e.stage), ("load_failed", Some("checking")), "{e}");
+    assert_eq!(e.detail.arena.as_deref(), Some(ARENA));
+    assert!(e.message.contains("server/places.toml"), "{}", e.message);
+    assert!(tree(&dir) == before, "nothing changed");
+    h.tick(100);
+    assert!(npc::has_world(&h.zone, a), "its world still runs");
+}
+
+#[test]
+fn an_update_that_would_clash_is_refused_and_the_old_version_runs_on() {
+    let dir = temp_zone();
+    std::fs::write(
+        dir.0.join(format!("arenas/{ARENA}/arena.conf")),
+        format!("{ARENA_CONF}[Npc]\nPacks = packs/own.npcs\n"),
+    )
+    .expect("write");
+    let own = dir.0.join("packs/own.npcs/server/npcs");
+    std::fs::create_dir_all(&own).expect("mkdir");
+    let scout = DRONE.replace("\"drone\"", "\"scout\"");
+    std::fs::write(own.join("scout.npc.toml"), &scout).expect("write");
+    let mut h = H::new(&dir);
+    h.install(install_req(npc_bundle("1.0.0", 2, DRONE), "1.0.0"))
+        .expect("installed");
+    let p = h.join("rift-pilot", ARENA);
+    let a = h.arena_of(p);
+    h.tick(300);
+    assert_eq!(h.alive(a, "drone"), 2);
+    let before = tree(&dir);
+    let e = h
+        .update(Update {
+            id: ID.into(),
+            version: "1.1.0".into(),
+            bundle: npc_bundle_of(
+                ID,
+                "1.1.0",
+                3,
+                DRONE,
+                false,
+                &[("server/npcs/scout.npc.toml", &scout)],
+            ),
+            settings: BTreeMap::new(),
+        })
+        .expect_err("refused");
+    assert_eq!((e.code, e.stage), ("load_failed", Some("checking")), "{e}");
+    assert!(
+        e.message.contains("server/npcs/scout.npc.toml"),
+        "{}",
+        e.message
+    );
+    assert!(tree(&dir) == before, "nothing changed");
+    h.tick(300);
+    assert_eq!(h.alive(a, "drone"), 2, "1.0.0 runs on");
+}
+
+#[test]
+fn removing_a_pack_with_a_client_half_takes_it_off_packs() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    h.install(install_req(
+        npc_bundle_with("1.0.0", 1, DRONE, true),
+        "1.0.0",
+    ))
+    .expect("installed");
+    assert!(read(&dir, &format!("arenas/{ARENA}/arena.conf")).contains(PACK));
+    assert!(!h.remove().expect("removed"));
+    let conf = read(&dir, &format!("arenas/{ARENA}/arena.conf"));
+    assert_eq!(conf, ARENA_CONF, "no Packs line, no Npc line");
+    assert!(!read(&dir, "conf/global.conf").contains(PACK));
+}
+
+#[test]
+fn a_pack_that_only_fails_beside_the_arenas_own_is_refused_at_checking() {
+    // the bundle's spawner names `rift_home` and does not define it, which
+    // passes the bundle's own checks; the arena's own pack makes it a path,
+    // where a spawner needs an area: only the merged world fails to build
+    let dir = temp_zone();
+    std::fs::write(
+        dir.0.join(format!("arenas/{ARENA}/arena.conf")),
+        format!("{ARENA_CONF}[Npc]\nPacks = packs/own.npcs\n"),
+    )
+    .expect("write");
+    let own = dir.0.join("packs/own.npcs/server");
+    std::fs::create_dir_all(own.join("npcs")).expect("mkdir");
+    std::fs::write(
+        own.join("places.toml"),
+        "[path]\nrift_home = [[7000, 7000], [9000, 9000]]\n",
+    )
+    .expect("write");
+    std::fs::write(
+        own.join("npcs/scout.npc.toml"),
+        DRONE.replace("\"drone\"", "\"scout\""),
+    )
+    .expect("write");
+    let mut h = H::new(&dir);
+    let p = h.join("rift-pilot", ARENA);
+    let a = h.arena_of(p);
+    h.tick(100);
+    assert!(npc::has_world(&h.zone, a), "the arena's own pack runs");
+    let feature = format!(
+        "id = \"{ID}\"\nversion = \"1.0.0\"\nname = \"Rift NPCs\"\nsummary = \"The drones of the rift.\"\nlicense = \"MIT\"\nkind = \"npcs\"\n\n[requires]\nserver = [\"npc>=1\"]\nfeatures = []\n"
+    );
+    let spawners = "[[spawner]]\nnpc = \"drone\"\nregion = \"rift_home\"\nmax_alive = 1\ngroup_size = 1\nrespawn_s = 0\n";
+    let b = signed(&[
+        ("feature.toml", feature.as_bytes()),
+        ("server/npcs/drone.npc.toml", DRONE.as_bytes()),
+        ("server/spawners.toml", spawners.as_bytes()),
+    ]);
+    let before = tree(&dir);
+    let e = h.install(install_req(b, "1.0.0")).expect_err("refused");
+    assert_eq!((e.code, e.stage), ("load_failed", Some("checking")), "{e}");
+    assert_eq!(e.detail.arena.as_deref(), Some(ARENA));
+    assert!(e.message.contains("rift_home"), "{}", e.message);
+    assert!(tree(&dir) == before, "nothing changed");
+    h.tick(100);
+    assert!(npc::has_world(&h.zone, a), "its world still runs");
 }

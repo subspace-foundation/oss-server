@@ -833,6 +833,9 @@ fn checking(
         e.detail.settings = problems;
         return Err(e);
     }
+    if let Some(problem) = npc_pack_clash(zone, &checked, &arenas) {
+        return Err(problem);
+    }
     if let Some(m) = &checked.module {
         let extra = zone
             .res
@@ -991,21 +994,69 @@ fn new_record(c: &Checked, scope: &Scope, pack_required: bool) -> Record {
     }
 }
 
-/// A mode bundle's `arena/` map and level files (feature-bundle 0.9.0,
-/// "Mode bundles") are not written into arenas yet (oss-server#305): says
-/// so in the log, so an operator knows the mode runs without them.
-fn unwritten_arena_files(b: &CheckedBundle) {
-    let arena: Vec<&str> = b
+/// For a data-only NPC pack: whether some arena it reaches could not build
+/// its world from its NPC packs with this one in them (in place of an
+/// earlier version of it), as `[Npc] Packs` would list them. Two packs with
+/// the same file (`server/places.toml`, `server/spawners.toml`, an NPC
+/// file, ...), or together past the limits, or that the arena's map or
+/// settings do not fit, are refused here with nothing changed: once
+/// installed, the arena's world would not build, and it would lose its
+/// NPCs and live quests.
+fn npc_pack_clash(zone: &Zone, checked: &CheckedBundle, arenas: &[String]) -> Option<OpError> {
+    checked.npc_pack.as_ref().filter(|n| !n.hooks)?;
+    let f = &checked.feature;
+    let dir = format!("features/{}/{}", f.id, f.version);
+    let earlier = format!("features/{}/", f.id);
+    let files: BTreeMap<String, String> = checked
         .files
+        .iter()
+        .filter(|(k, _)| k.starts_with("server/"))
+        .filter_map(|(k, v)| String::from_utf8(v.clone()).ok().map(|t| (k.clone(), t)))
+        .collect();
+    for a in arenas {
+        let cfg = ConfigFile::load(zone.cfg.source(), Some(a), "arena.conf").unwrap_or_default();
+        let mut packs: Vec<String> = crate::modules::npc::limits::packs(&cfg)
+            .into_iter()
+            .filter(|p| !p.starts_with(&earlier))
+            .collect();
+        packs.push(dir.clone());
+        if let Err(problems) =
+            crate::modules::npc::world::check_packs(zone, a, &cfg, &packs, (&dir, &files))
+        {
+            let mut e = OpError::new(
+                "load_failed",
+                Some("checking"),
+                format!(
+                    "The NPC pack cannot run in arena {a} beside its other NPC packs: {}",
+                    problems.join("; ")
+                ),
+            );
+            e.detail.arena = Some(a.clone());
+            return Some(e);
+        }
+    }
+    None
+}
+
+/// A mode bundle's `arena/` map and level files (feature-bundle 0.9.0,
+/// "Mode bundles"), which are not written into arenas yet (oss-server#305).
+fn unwritten_arena_files(b: &CheckedBundle) -> Vec<String> {
+    b.files
         .keys()
         .filter(|f| f.starts_with("arena/"))
-        .map(String::as_str)
-        .collect();
-    if !arena.is_empty() {
+        .cloned()
+        .collect()
+}
+
+/// Once an install or update of `id` is done: says in the log that its
+/// `arena/` files were not written, so an operator knows the mode runs
+/// without them.
+fn warn_unwritten(id: &str, files: &[String]) {
+    if !files.is_empty() {
         tracing::warn!(
             target: "features",
-            id = %b.feature.id,
-            files = ?arena,
+            id,
+            files = ?files,
             "the bundle's arena/ files are not written into its arenas: this zone does not write a mode's map and level files yet"
         );
     }
@@ -1112,7 +1163,7 @@ pub fn install(zone: &mut Zone, who: Who, req: Install, done: Done<Record>) {
         }
     };
     let record = new_record(&c, &req.scope, req.pack_required);
-    unwritten_arena_files(&c.bundle);
+    let unwritten = unwritten_arena_files(&c.bundle);
     let old = records.clone();
     records.insert(record.id.clone(), record.clone());
     let plan = plan_for(&p, &c.bundle, &record, &old, records, Vec::new());
@@ -1131,7 +1182,12 @@ pub fn install(zone: &mut Zone, who: Who, req: Install, done: Done<Record>) {
         p,
         tx,
         plan,
-        Box::new(move |z, r| done(z, r.map(|()| r2))),
+        Box::new(move |z, r| {
+            if r.is_ok() {
+                warn_unwritten(&r2.id, &unwritten);
+            }
+            done(z, r.map(|()| r2))
+        }),
     );
 }
 
@@ -1411,6 +1467,7 @@ pub fn update(
     // owner arenas stay owner arenas, their pack Optional (zone-link 0.5.0)
     record.owner_arenas = installed.owner_arenas.clone();
     record.owner_order = installed.owner_order.clone();
+    let unwritten = unwritten_arena_files(&c.bundle);
     let old = records.clone();
     records.insert(record.id.clone(), record.clone());
     // the old version's folder goes only once the new one runs
@@ -1436,6 +1493,7 @@ pub fn update(
                 for (arena, text) in notes {
                     super::note(z, &r2.id, &arena, "warn", text);
                 }
+                warn_unwritten(&r2.id, &unwritten);
             }
             done(z, r.map(|()| (r2, migrated)))
         }),

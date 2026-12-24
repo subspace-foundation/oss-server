@@ -294,8 +294,6 @@ impl Record {
             .collect()
     }
 
-    /// Whether its pack is offered only as an owner arena's: it runs in
-    /// owner arenas only.
     /// For a data-only NPC pack, its unpacked folder as `[Npc] Packs`
     /// names it: `features/<id>/<version>`, relative to the zone's root.
     pub fn npc_pack_dir(&self) -> Option<String> {
@@ -303,6 +301,8 @@ impl Record {
             .then(|| format!("features/{}/{}", self.id, self.version))
     }
 
+    /// Whether its pack is offered only as an owner arena's: it runs in
+    /// owner arenas only.
     pub fn arena_only_pack(&self) -> bool {
         self.scope == "arena"
             && !self.owner_arenas.is_empty()
