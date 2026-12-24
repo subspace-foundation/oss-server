@@ -467,3 +467,78 @@ fn over_the_link_staff_entries_go_by_base_name() {
     assert!(names(&zero).is_empty(), "{zero}");
     assert_eq!(capman::staff_arenas_of(&mut t.zone, "duel smod"), ["duel"]);
 }
+
+/// zone-link 0.34.0 over the live link: each `my_rights` entry gives the
+/// player's staff list line for it on its own. In a numbered copy with no
+/// entry of its own (`duel2` of `duel`, public arena `1`) the capabilities
+/// that hold are exactly `zone`'s together with that line's; the line holds
+/// no zone-wide-only capability; an owner's line shows under an entry whose
+/// group is the record's; an arena with no line has `staff` `null`.
+#[test]
+fn my_rights_gives_each_arena_s_staff_line_over_the_live_link() {
+    let mut t = T::with("[(public)]\npub mod = mod\n[skyhall]\nalice = mod\n");
+    for name in ["duel", "skyhall"] {
+        t.op(
+            "b_alice",
+            "request_arena",
+            json!({"name": name, "pitch": "a place to fly"}),
+        )
+        .expect("request");
+    }
+    t.bindings.insert("b_pub".into(), "Pub Mod".into());
+
+    let strings = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .expect("list")
+            .iter()
+            .map(|c| c.as_str().expect("text").to_owned())
+            .collect()
+    };
+    for (binding, player, arena, copy, group) in [
+        ("b_duelsmod", "duel smod", "duel", "duel2", "smod"),
+        ("b_pub", "pub mod", "(public)", "1", "mod"),
+    ] {
+        let res = read(&mut t, binding, "my_rights", json!({}));
+        let ok = &res["ok"];
+        assert_eq!(ok["arenas"][0]["arena"], arena, "{res}");
+        let staff = &ok["arenas"][0]["staff"];
+        assert_eq!(staff["group"], group, "{res}");
+        assert_eq!(staff["level"], group, "{res}");
+        let caps = strings(&staff["capabilities"]);
+        assert!(!caps.is_empty(), "{res}");
+        assert!(
+            caps.iter()
+                .all(|c| !rights::ZONE_ONLY.contains(&c.as_str())),
+            "{res}"
+        );
+        let zone = strings(&ok["zone"]["capabilities"]);
+        let bindings = BTreeMap::new();
+        let mut live = LiveZone {
+            zone: &mut t.zone,
+            bindings: &bindings,
+        };
+        use oss_server::modules::zonelink::ops::ZoneView;
+        for cap in rights::PAGE_CAPS {
+            if rights::ZONE_ONLY.contains(&cap) {
+                continue;
+            }
+            let said = zone.iter().chain(&caps).any(|c| c == cap);
+            assert_eq!(
+                live.has_cap(player, Some(copy), cap),
+                said,
+                "{player} in {copy}: {cap}"
+            );
+        }
+    }
+
+    // the record outranks Alice's mod line in skyhall, which still shows;
+    // duel has no line for her
+    let alice = read(&mut t, "b_alice", "my_rights", json!({}));
+    let ok = &alice["ok"];
+    assert_eq!(ok["arenas"][0]["arena"], "duel", "{alice}");
+    assert!(ok["arenas"][0]["staff"].is_null(), "{alice}");
+    assert_eq!(ok["arenas"][1]["arena"], "skyhall", "{alice}");
+    assert_eq!(ok["arenas"][1]["from"], "owner", "{alice}");
+    assert_eq!(ok["arenas"][1]["staff"]["group"], "mod", "{alice}");
+    assert_eq!(ok["arenas"][1]["staff"]["level"], "mod", "{alice}");
+}
