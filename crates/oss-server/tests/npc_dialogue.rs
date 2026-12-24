@@ -1101,7 +1101,7 @@ fn a_window_closes_when_its_npc_is_removed_or_its_world_dropped() {
     h.pick(p, 0, None, Choice::Open);
     one(&h.windows(p), 0);
     let mut npcs = npc::take(&h.zone).expect("loaded");
-    world::despawn(&mut h.zone, npcs.arenas.get_mut(&a).expect("a world"), 0);
+    world::despawn(&mut h.zone, a, npcs.arenas.get_mut(&a).expect("a world"), 0);
     npc::put(&mut h.zone, npcs);
     h.tick(1);
     assert_eq!(h.windows(p), vec![(0, None)]);
