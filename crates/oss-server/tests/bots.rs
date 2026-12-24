@@ -1332,7 +1332,13 @@ fn the_real_launcher_keeps_how_a_program_ended() {
     let mut child = launcher.start(&launch).expect("the script starts");
     wait_for("the script to end", || !child.running());
     assert!(!child.running(), "the script ended");
-    let how = child.ended();
+    // the reader may not have read the last lines when the program ends
+    // (`ended` waits for it only a moment): ask again until they are there
+    let mut how = child.ended();
+    wait_for("the last line", || {
+        how = child.ended();
+        how.output.last().map(String::as_str) == Some("thread 'main' panicked at invented.rs:1:1")
+    });
     assert!(how.status.contains('3'), "{}", how.status);
     assert_eq!(how.output.len(), bots::ENDED_LINES, "{:?}", how.output);
     assert_eq!(
@@ -1379,7 +1385,12 @@ fn the_real_launcher_cuts_output_with_no_line_breaks() {
         !child.running(),
         "the script ended, never blocked on its pipe"
     );
-    let how = child.ended();
+    // as above: ask again until the reader has read to the end
+    let mut how = child.ended();
+    wait_for("the output", || {
+        how = child.ended();
+        !how.output.is_empty()
+    });
     assert!(how.status.contains('4'), "{}", how.status);
     assert_eq!(how.output, vec!["y".repeat(bots::ENDED_LINE_CHARS)]);
 }
