@@ -15,8 +15,9 @@
 //! from, else its `id`; it may also use the packs `npcs` names. An NPC is
 //! named by its bare id for the own pack, or `<pack_id>/<id>` for any pack
 //! it may use. The NPCs and places are those of the arena's `[Npc] Packs`
-//! directories whose last part is that pack's id, read when the module
-//! starts or reloads. A spawn's room is the arena's for an ordinary spawn,
+//! directories that name that pack (its last part, or `<id>` for a feature
+//! bundle's `features/<id>/<version>`, as the NPC module names a pack), read
+//! when the module starts or reloads. A spawn's room is the arena's for an ordinary spawn,
 //! as the host last read it; one the world still refuses when the host
 //! makes it leaves its handle dead.
 //!
@@ -877,7 +878,8 @@ const MAX_PACK_BYTES: u64 = 4 * 1024 * 1024;
 /// One `[Npc] Packs` directory as a module sees it.
 #[derive(Clone, Debug, Default)]
 pub struct PackNpcs {
-    /// The pack's id: the last part of its directory.
+    /// The pack's id, as the NPC module names it from its directory
+    /// ([`crate::modules::npc::dialogue::pack_id`]).
     pub id: String,
     /// Its valid NPCs, by bare id.
     pub npcs: BTreeMap<String, NpcInfo>,
@@ -951,12 +953,9 @@ pub fn read_pack(dir: &std::path::Path, name: &str) -> Option<PackNpcs> {
         .map(|t| places_of(t))
         .unwrap_or_default();
     Some(PackNpcs {
-        id: name
-            .trim_end_matches('/')
-            .rsplit('/')
-            .next()
-            .unwrap_or(name)
-            .to_owned(),
+        // as the NPC module names the pack (and keys its progress): a
+        // feature bundle's `features/<id>/<version>` is `<id>`
+        id: crate::modules::npc::dialogue::pack_id(&[name.to_owned()]),
         npcs,
         places,
     })

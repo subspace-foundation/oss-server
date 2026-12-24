@@ -495,7 +495,8 @@ and `rpg.set_flag`). Reads need nothing.
 **Packs.** The module's own pack has the id of the feature bundle that
 installed it, or else its own `id`. It may also use the packs `npcs`
 names. Its NPCs and places are those of the arena's `[Npc] Packs`
-directories whose last part is one of those ids, read when the module
+directories that name one of those ids (a directory's last part, or `<id>`
+for an installed bundle's `features/<id>/<version>`), read when the module
 starts or reloads. An NPC, a place or a flag is named by its bare id in the
 own pack, or `<pack_id>/<id>` in any pack the module may use.
 
@@ -534,8 +535,8 @@ player took) is not made.
 
 A reload starts the module with no handles: the NPCs its old version
 spawned stay in the world, owned by no module, until they die or the world
-is dropped. The old version's `module.unload` handlers spawn and change no
-NPCs, nor does a version that fails to load (a failed reload keeps the old
+is dropped. The old version's `module.unload` handlers see its own handles,
+not the new version's, and spawn and change no NPCs, nor does a version that fails to load (a failed reload keeps the old
 version and its handles). A spawn or action asked for just before a reload
 or a stop is not made.
 

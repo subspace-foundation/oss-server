@@ -130,9 +130,13 @@ command.add('ab', 'absent', function(p)
   say(p, npc.spawn_group, npc.spawner, npc.roll_loot, npc.on, npc.on_group_cleared, quest,
     h.set_state, h.use_skill, h.move_to, h.say, h.damage, h.set_encounter_open)
 end)
--- the old version's NPCs stay when it goes; this asks to despawn its first,
--- which a reload's new version, numbering its own from 1, must not see
-on('module.unload', function() if first then first:despawn() end end)
+-- the old version's NPCs stay when it goes; this asks to despawn its first
+-- and spawn another, which a reload's new version, numbering its own from 1,
+-- must not see
+on('module.unload', function()
+  if first then first:despawn() end
+  npc.spawn('drone', { at = 'home' })
+end)
 -- a level-up spawns a drone and wakes it: a handler that may run inside
 -- the NPC module's step (a kill's rewards)
 rpg.on('level_up', function(pid, level)
@@ -659,6 +663,9 @@ fn a_reloads_unload_changes_no_npc() {
     h.say(p, "?luareload riftmode");
     h.tick(5);
     assert_eq!(h.ids(p), ["drone", "scout"]);
+    // the new version finds only its own scout: the old version's unload
+    // answered from its own view, so none of its spawns is pending here
+    assert_eq!(h.probe(p, "?f"), "1");
 }
 
 /// A reload that fails keeps the old version and its handles, and the
@@ -705,4 +712,27 @@ fn a_module_that_fails_to_load_spawns_nothing() {
     let p = h.join("Wren");
     h.tick(5);
     assert!(h.ids(p).is_empty(), "{:?}", h.ids(p));
+}
+
+/// A feature bundle's pack, installed as `features/<id>/<version>`, is the
+/// pack `<id>` to a module, as it is to the NPC module.
+#[test]
+fn an_installed_bundles_pack_is_named_by_its_feature_id() {
+    let dir = zone_dir();
+    let conf = dir.0.join("arenas/(default)/arena.conf");
+    let arena = ARENA.replace(
+        "Packs = packs/riftmode packs/dock",
+        "Packs = packs/riftmode packs/dock features/harbor/1.0.0",
+    );
+    std::fs::write(&conf, arena).expect("write");
+    let npc = dir
+        .0
+        .join("features/harbor/1.0.0/server/npcs/skiff.npc.toml");
+    std::fs::create_dir_all(npc.parent().expect("parent")).expect("mkdir");
+    std::fs::write(npc, DRONE.replace("id = \"drone\"", "id = \"skiff\"")).expect("write");
+    let mut h = H::open(dir);
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, "?s harbor/skiff 8400,8300"), "harbor/skiff nil");
+    h.tick(5);
+    assert_eq!(h.ids(p), ["skiff"]);
 }

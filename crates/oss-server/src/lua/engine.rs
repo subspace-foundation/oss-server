@@ -342,7 +342,12 @@ impl Engine {
         if first.result.is_err() {
             return first;
         }
+        // the old version's handlers answer from its own NPC view, not the
+        // new version's (whose handles they would read and change)
+        let old = self.shared.borrow().npc_old.clone();
+        let new = std::mem::replace(&mut self.shared.borrow_mut().npc, old);
         let unload = self.fire("module.unload", &[], now_ms);
+        self.shared.borrow_mut().npc = new;
         first.effects.extend(without_hud(unload.effects));
         self.script = script;
         first.effects.extend(self.end_all_matches());

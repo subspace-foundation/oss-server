@@ -2804,9 +2804,15 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
         let step = ZONES.with(|z| {
             let mut z = z.borrow_mut();
             let r = z.get_mut(&k)?.arenas.get_mut(&arena)?.get_mut(name)?;
-            let was = std::mem::replace(&mut r.engine.shared().borrow_mut().npc, admitted);
+            {
+                let sh = r.engine.shared();
+                let mut sh = sh.borrow_mut();
+                let was = std::mem::replace(&mut sh.npc, admitted);
+                sh.npc_old = was;
+            }
             refresh(name, r, &v);
             let step = r.engine.reload_with(&source, files, now, manifest);
+            let was = r.engine.shared().borrow_mut().npc_old.take();
             // A failed reload keeps the running version, and its pack and
             // NPC handles.
             if step.result.is_ok() {

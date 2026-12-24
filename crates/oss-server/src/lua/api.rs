@@ -602,6 +602,10 @@ pub struct Shared {
     /// For a module the zone admits to NPCs (0.10.0), what its `npc` and
     /// `rpg` calls answer from; `None`: it has neither.
     pub npc: Option<Rc<RefCell<super::npc::NpcView>>>,
+    /// During a reload, the running version's `npc` view, which its
+    /// `module.unload` handlers answer from while the new version's chunk
+    /// has `npc` ([`super::engine::Engine::reload`]).
+    pub npc_old: Option<Rc<RefCell<super::npc::NpcView>>>,
 }
 
 pub use crate::modules::zonelink::rights::Level;
