@@ -443,6 +443,19 @@ impl Store {
         Ok(())
     }
 
+    /// The account's stored registration data, if any.
+    pub fn demographics(&self, id: u32) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT demographics FROM users WHERE id = ?1",
+                params![id],
+                |r| r.get::<_, Option<Vec<u8>>>(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
     /// Bans or unbans an account.
     pub fn set_banned(&self, name: &str, banned: bool) -> Result<bool> {
         Ok(self.db.execute(
