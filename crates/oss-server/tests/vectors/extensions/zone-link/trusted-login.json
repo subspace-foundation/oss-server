@@ -1,0 +1,182 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "zone-link",
+  "spec_version": "0.38.0",
+  "description": "Token logins through a biller (0.38.0): the S2B_USER_LOGIN a zone sends for a token login (trusted_login).",
+  "cases": [
+    {
+      "id": "trusted-passed",
+      "description": "A token passed: make_new 0, the password all zero, 54 5a after the timezone (here -300, sent with its sign bits ff ff), every other byte as given.",
+      "section": "token-logins-through-a-biller",
+      "op": "trusted_login",
+      "input": {
+        "login_hex": "0401c000020a6b69746520666c796572000000000000000000000000000000000000000000006c616e7465726e2d34320000000000000000000000000000000000000000000007000000cdab3412d4feffff00008600",
+        "token_passed": true
+      },
+      "expect": {
+        "ok": {
+          "login_hex": "0400c000020a6b69746520666c79657200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007000000cdab3412d4fe545a00008600"
+        }
+      }
+    },
+    {
+      "id": "trusted-passed-positive-timezone",
+      "description": "A token passed, with a timezone of +60 (sign bits 00 00): the timezone is kept and the marker takes the 2 bytes after it.",
+      "section": "token-logins-through-a-biller",
+      "op": "trusted_login",
+      "input": {
+        "login_hex": "0401c000020a6b69746520666c796572000000000000000000000000000000000000000000006c616e7465726e2d34320000000000000000000000000000000000000000000007000000cdab34123c00000000008600",
+        "token_passed": true
+      },
+      "expect": {
+        "ok": {
+          "login_hex": "0400c000020a6b69746520666c79657200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007000000cdab34123c00545a00008600"
+        }
+      }
+    },
+    {
+      "id": "trusted-passed-unused-bytes",
+      "description": "A zone that leaves the 2 bytes after the timezone 0 although the timezone is negative: the marker replaces them all the same.",
+      "section": "token-logins-through-a-biller",
+      "op": "trusted_login",
+      "input": {
+        "login_hex": "0401c000020a6b69746520666c796572000000000000000000000000000000000000000000006c616e7465726e2d34320000000000000000000000000000000000000000000007000000cdab3412d4fe000000008600",
+        "token_passed": true
+      },
+      "expect": {
+        "ok": {
+          "login_hex": "0400c000020a6b69746520666c79657200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007000000cdab3412d4fe545a00008600"
+        }
+      }
+    },
+    {
+      "id": "trusted-passed-make-new-0",
+      "description": "A login that already has make_new 0.",
+      "section": "token-logins-through-a-biller",
+      "op": "trusted_login",
+      "input": {
+        "login_hex": "0400c000020a6b69746520666c796572000000000000000000000000000000000000000000006c616e7465726e2d34320000000000000000000000000000000000000000000007000000cdab3412d4feffff00008600",
+        "token_passed": true
+      },
+      "expect": {
+        "ok": {
+          "login_hex": "0400c000020a6b69746520666c79657200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007000000cdab3412d4fe545a00008600"
+        }
+      }
+    },
+    {
+      "id": "trusted-passed-client-data",
+      "description": "A login with 64 bytes of client data after client_version: they are kept.",
+      "section": "token-logins-through-a-biller",
+      "op": "trusted_login",
+      "input": {
+        "login_hex": "0401c000020a6b69746520666c796572000000000000000000000000000000000000000000006c616e7465726e2d34320000000000000000000000000000000000000000000007000000cdab3412d4feffff00008600a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "token_passed": true
+      },
+      "expect": {
+        "ok": {
+          "login_hex": "0400c000020a6b69746520666c79657200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007000000cdab3412d4fe545a00008600a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+        }
+      }
+    },
+    {
+      "id": "trusted-not-passed",
+      "description": "No token passed: the login is sent as given, password and all.",
+      "section": "token-logins-through-a-biller",
+      "op": "trusted_login",
+      "input": {
+        "login_hex": "0401c000020a6b69746520666c796572000000000000000000000000000000000000000000006c616e7465726e2d34320000000000000000000000000000000000000000000007000000cdab3412d4feffff00008600",
+        "token_passed": false
+      },
+      "expect": {
+        "ok": {
+          "login_hex": "0401c000020a6b69746520666c796572000000000000000000000000000000000000000000006c616e7465726e2d34320000000000000000000000000000000000000000000007000000cdab3412d4feffff00008600"
+        }
+      }
+    },
+    {
+      "id": "trusted-not-passed-marker",
+      "description": "No token passed, and the 2 bytes after a negative timezone hold 54 5a: they become its sign bits, ff ff, so no other login carries the marker.",
+      "section": "token-logins-through-a-biller",
+      "op": "trusted_login",
+      "input": {
+        "login_hex": "0401c000020a6b69746520666c796572000000000000000000000000000000000000000000006c616e7465726e2d34320000000000000000000000000000000000000000000007000000cdab3412d4fe545a00008600",
+        "token_passed": false
+      },
+      "expect": {
+        "ok": {
+          "login_hex": "0401c000020a6b69746520666c796572000000000000000000000000000000000000000000006c616e7465726e2d34320000000000000000000000000000000000000000000007000000cdab3412d4feffff00008600"
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "trusted-not-passed-marker-positive",
+      "description": "The same with a positive timezone: the 2 bytes become 00 00.",
+      "section": "token-logins-through-a-biller",
+      "op": "trusted_login",
+      "input": {
+        "login_hex": "0401c000020a6b69746520666c796572000000000000000000000000000000000000000000006c616e7465726e2d34320000000000000000000000000000000000000000000007000000cdab34123c00545a00008600",
+        "token_passed": false
+      },
+      "expect": {
+        "ok": {
+          "login_hex": "0401c000020a6b69746520666c796572000000000000000000000000000000000000000000006c616e7465726e2d34320000000000000000000000000000000000000000000007000000cdab34123c00000000008600"
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "trusted-short",
+      "description": "A login of 85 bytes, one short of client_version's end, is malformed.",
+      "section": "token-logins-through-a-biller",
+      "op": "trusted_login",
+      "input": {
+        "login_hex": "0401c000020a6b69746520666c796572000000000000000000000000000000000000000000006c616e7465726e2d34320000000000000000000000000000000000000000000007000000cdab3412d4feffff000086",
+        "token_passed": true
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "trusted-short-not-passed",
+      "description": "A login that is too short is malformed whether or not a token passed.",
+      "section": "token-logins-through-a-biller",
+      "op": "trusted_login",
+      "input": {
+        "login_hex": "0401c000020a6b69746520666c796572000000000000000000000000000000000000000000006c61",
+        "token_passed": false
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "trusted-wrong-type",
+      "description": "A packet whose type byte is not 0x04 is malformed.",
+      "section": "token-logins-through-a-biller",
+      "op": "trusted_login",
+      "input": {
+        "login_hex": "0501c000020a6b69746520666c796572000000000000000000000000000000000000000000006c616e7465726e2d34320000000000000000000000000000000000000000000007000000cdab3412d4feffff00008600",
+        "token_passed": true
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}
