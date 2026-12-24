@@ -302,6 +302,75 @@ fn valid_key(k: &str) -> bool {
 
 /// Parses `module.toml` and checks its schema.
 pub fn parse_manifest(text: &str) -> Result<Manifest, SettingsError> {
+    manifest(text, true)
+}
+
+/// [`parse_manifest`] without the check of `api` against this server's: a
+/// feature bundle's module manifest is checked so (feature-bundle, step
+/// 11.2), and the zone's `server_api` decides at install whether it runs.
+pub fn parse_manifest_any_api(text: &str) -> Result<Manifest, SettingsError> {
+    manifest(text, false)
+}
+
+/// The module manifest's NPC fields (lua-server-api 0.10.0).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NpcFields {
+    /// `npc`: the server half of an NPC pack.
+    pub npc: bool,
+    /// `npcs`: the other NPC packs whose NPCs the module uses.
+    pub npcs: Vec<String>,
+    /// `npc_access`: what it may change; `["spawn"]` when absent.
+    pub npc_access: Vec<String>,
+}
+
+/// The names `npc_access` may hold.
+pub const NPC_ACCESS: [&str; 3] = ["spawn", "rewards", "quests"];
+
+/// Reads and checks `module.toml`'s `npc`, `npcs` and `npc_access`.
+pub fn npc_fields(text: &str) -> Result<NpcFields, SettingsError> {
+    let m: toml::Table = match text.parse() {
+        Ok(m) => m,
+        Err(e) => return bad(format!("not valid TOML: {}", e.message())),
+    };
+    let npc = match m.get("npc") {
+        None => false,
+        Some(toml::Value::Boolean(b)) => *b,
+        Some(_) => return bad("npc must be true or false"),
+    };
+    let names =
+        |k: &str, ok: &dyn Fn(&str) -> bool| -> Result<Option<Vec<String>>, SettingsError> {
+            let Some(v) = m.get(k) else {
+                return Ok(None);
+            };
+            let toml::Value::Array(a) = v else {
+                return bad(format!("{k} must be an array of names"));
+            };
+            let mut out: Vec<String> = Vec::new();
+            for x in a {
+                let Some(x) = x.as_str().filter(|x| ok(x)) else {
+                    return bad(format!("{k} holds a value it may not"));
+                };
+                if out.iter().any(|o| o == x) {
+                    return bad(format!("{x} is listed twice in {k}"));
+                }
+                out.push(x.to_owned());
+            }
+            Ok(Some(out))
+        };
+    let npcs = names("npcs", &|x| crate::modules::pack_archive::is_pack_id(x))?.unwrap_or_default();
+    if npcs.len() > 16 {
+        return bad("npcs lists more than 16 packs");
+    }
+    let npc_access = names("npc_access", &|x| NPC_ACCESS.contains(&x))?
+        .unwrap_or_else(|| vec!["spawn".to_owned()]);
+    Ok(NpcFields {
+        npc,
+        npcs,
+        npc_access,
+    })
+}
+
+fn manifest(text: &str, check_api: bool) -> Result<Manifest, SettingsError> {
     let m: toml::Table = match text.parse() {
         Ok(m) => m,
         Err(e) => return bad(format!("not valid TOML: {}", e.message())),
@@ -322,7 +391,7 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, SettingsError> {
     let Some(a) = semver(&api) else {
         return bad("api must be MAJOR.MINOR.PATCH");
     };
-    if a.0 != API.0 || (a.0, a.1) > (API.0, API.1) {
+    if check_api && (a.0 != API.0 || (a.0, a.1) > (API.0, API.1)) {
         return bad(format!(
             "api {api} is newer than this server's {}.{}.{}",
             API.0, API.1, API.2
