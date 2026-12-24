@@ -50,12 +50,12 @@ const INSTALL: &[&str] = &[
     "cp -R examples/npc/quest-relay/server myzone/packs/quest-relay.npcs/",
     "cp examples/npc/quest-relay/arena.conf myzone/arenas/belt/arena.conf",
     "cargo run -p oss-server --example make_quest_relay_map -- myzone/arenas/belt/belt.lvl",
-    "printf 'fg_wz\\nnpc\\nrpg\\n' >> myzone/conf/modules.conf",
+    "printf 'npc\\nrpg\\n' >> myzone/conf/modules.conf",
     "cargo run --release -p oss-server -- --zone myzone",
 ];
 
 /// The modules the README's `printf` adds to `conf/modules.conf`.
-const ADDED_MODULES: &str = "fg_wz\nnpc\nrpg\n";
+const ADDED_MODULES: &str = "npc\nrpg\n";
 
 /// The line, in order: `(id, name, Nyx's option for it)`.
 const LINE: [(&str, &str, &str); 6] = [
