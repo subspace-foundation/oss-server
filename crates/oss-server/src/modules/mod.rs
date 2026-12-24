@@ -72,6 +72,7 @@ pub mod security;
 pub mod shipvisual;
 pub mod skins;
 pub mod staffcmd;
+pub mod stafflevels;
 pub mod stats;
 pub mod titles;
 pub mod turf_reward;
