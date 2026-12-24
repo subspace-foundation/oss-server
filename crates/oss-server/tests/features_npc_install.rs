@@ -16,7 +16,7 @@ use oss_server::arena::ArenaId;
 use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::core as core_mod;
 use oss_server::modules::features::ops::{
-    self, Bundle, Install, OpError, Remove, Scope, Update, Who,
+    self, Bundle, Install, OpError, OwnerInstall, Remove, Scope, Update, Who,
 };
 use oss_server::modules::features::store;
 use oss_server::modules::{npc, pack_archive};
@@ -769,4 +769,191 @@ fn a_pack_that_only_fails_beside_the_arenas_own_is_refused_at_checking() {
     assert!(tree(&dir) == before, "nothing changed");
     h.tick(100);
     assert!(npc::has_world(&h.zone, a), "its world still runs");
+}
+
+/// A signed data-only NPC pack of feature [`ID`] with an `[owner]` table,
+/// so arena owners may install it: `server` are its NPC files.
+fn owner_npc_bundle(version: &str, server: &[(&str, &str)]) -> Bundle {
+    let feature = format!(
+        "id = \"{ID}\"\nversion = \"{version}\"\nname = \"Rift NPCs\"\nsummary = \"The drones of the rift.\"\nlicense = \"MIT\"\nkind = \"npcs\"\n\n[requires]\nserver = [\"npc>=1\"]\nfeatures = []\n\n[owner]\n"
+    );
+    let mut files: Vec<(&str, &[u8])> = vec![("feature.toml", feature.as_bytes())];
+    for (path, text) in server {
+        files.push((path, text.as_bytes()));
+    }
+    signed(&files)
+}
+
+fn rift_server() -> Vec<(&'static str, String)> {
+    vec![
+        ("server/npcs/drone.npc.toml", DRONE.to_owned()),
+        ("server/places.toml", PLACES.to_owned()),
+        (
+            "server/spawners.toml",
+            "[[spawner]]\nnpc = \"drone\"\nregion = \"rift_home\"\nmax_alive = 1\ngroup_size = 1\nrespawn_s = 0\n".to_owned(),
+        ),
+    ]
+}
+
+impl H {
+    fn owner_install(&mut self, arena: &str, b: Bundle) -> Result<store::Record, OpError> {
+        let (s, done) = slot();
+        let req = OwnerInstall {
+            arena: arena.into(),
+            id: ID.into(),
+            version: "1.0.0".into(),
+            bundle: b,
+            settings: BTreeMap::new(),
+        };
+        let who = Who {
+            binding: Some("b_owner".into()),
+            player: Some("turf owner".into()),
+        };
+        ops::owner_install(&mut self.zone, who, req, 8, Box::new(|_| true), done);
+        self.wait(&s)
+    }
+}
+
+/// The arena `name` with its own NPC pack `packs/own.npcs`, whose
+/// `server/places.toml` an NPC pack of [`rift_server`]'s files clashes with.
+fn arena_with_own_pack(dir: &TempDir, name: &str) {
+    let a = dir.0.join(format!("arenas/{name}"));
+    std::fs::create_dir_all(&a).expect("mkdir");
+    std::fs::write(
+        a.join("arena.conf"),
+        format!("{ARENA_CONF}[Npc]\nPacks = packs/own.npcs\n"),
+    )
+    .expect("write");
+    let own = dir.0.join("packs/own.npcs/server");
+    std::fs::create_dir_all(own.join("npcs")).expect("mkdir");
+    std::fs::write(own.join("places.toml"), PLACES).expect("write");
+    std::fs::write(
+        own.join("npcs/scout.npc.toml"),
+        DRONE.replace("\"drone\"", "\"scout\""),
+    )
+    .expect("write");
+}
+
+fn server_refs<'a>(v: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
+    v.iter().map(|(k, t)| (*k, t.as_str())).collect()
+}
+
+#[test]
+fn an_owner_install_that_would_clash_is_refused_with_nothing_changed() {
+    let dir = temp_zone();
+    arena_with_own_pack(&dir, ARENA);
+    let mut h = H::new(&dir);
+    let before = tree(&dir);
+    let server = rift_server();
+    let e = h
+        .owner_install(ARENA, owner_npc_bundle("1.0.0", &server_refs(&server)))
+        .expect_err("refused");
+    assert_eq!((e.code, e.stage), ("load_failed", Some("checking")), "{e}");
+    assert_eq!(e.detail.arena.as_deref(), Some(ARENA));
+    assert!(e.message.contains("server/places.toml"), "{}", e.message);
+    assert!(tree(&dir) == before, "nothing changed");
+}
+
+#[test]
+fn an_owner_adding_a_shared_pack_that_would_clash_is_refused() {
+    let dir = temp_zone();
+    arena_with_own_pack(&dir, "reef");
+    let mut h = H::new(&dir);
+    let server = rift_server();
+    let b = owner_npc_bundle("1.0.0", &server_refs(&server));
+    h.owner_install(ARENA, b.clone())
+        .expect("the rift's owner installs it");
+    assert!(read(&dir, &format!("arenas/{ARENA}/arena.conf")).contains(&unpacked("1.0.0")));
+    let before = tree(&dir);
+    let e = h.owner_install("reef", b).expect_err("refused");
+    assert_eq!((e.code, e.stage), ("load_failed", Some("checking")), "{e}");
+    assert_eq!(e.detail.arena.as_deref(), Some("reef"));
+    assert!(tree(&dir) == before, "nothing changed");
+}
+
+#[test]
+fn an_owner_install_of_a_pack_with_hooks_is_refused() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let before = tree(&dir);
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/vectors/extensions/fixtures/feature-bundle/npc-npc-pack.feature.zip");
+    let mut files = bundle_files(&std::fs::read(p).expect("fixture"));
+    let feature = files.get_mut("feature.toml").expect("feature.toml");
+    feature.extend_from_slice(b"\n[owner]\n");
+    let files: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_slice()))
+        .collect();
+    let e = h.owner_install(ARENA, signed(&files)).expect_err("refused");
+    assert_eq!((e.code, e.stage), ("load_failed", Some("checking")), "{e}");
+    assert!(e.message.contains("NPC hooks"), "{}", e.message);
+    assert!(tree(&dir) == before, "nothing changed");
+}
+
+#[test]
+fn a_new_npc_feature_goes_after_those_already_listed() {
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    h.install(install_req(npc_bundle("1.0.0", 1, DRONE), "1.0.0"))
+        .expect("installed");
+    // sorts before the installed feature's id, and still goes after it
+    let early = "aaa.npcs";
+    let scout = DRONE.replace("\"drone\"", "\"scout\"");
+    let b = signed(&[
+        (
+            "feature.toml",
+            format!("id = \"{early}\"\nversion = \"1.0.0\"\nname = \"Scouts\"\nsummary = \"A scout.\"\nlicense = \"MIT\"\nkind = \"npcs\"\n\n[requires]\nserver = [\"npc>=1\"]\nfeatures = []\n").as_bytes(),
+        ),
+        ("server/npcs/scout.npc.toml", scout.as_bytes()),
+    ]);
+    h.install(install_in(early, b, "1.0.0", ARENA))
+        .expect("installed");
+    let line = |dir: &TempDir| {
+        read(dir, &format!("arenas/{ARENA}/arena.conf"))
+            .lines()
+            .find(|l| l.starts_with("Npc:Packs"))
+            .map(str::to_owned)
+    };
+    assert_eq!(
+        line(&dir).as_deref(),
+        Some("Npc:Packs = features/example.npc-rift/1.0.0 features/aaa.npcs/1.0.0")
+    );
+    h.update(Update {
+        id: ID.into(),
+        version: "1.1.0".into(),
+        bundle: npc_bundle("1.1.0", 1, DRONE),
+        settings: BTreeMap::new(),
+    })
+    .expect("updated");
+    assert_eq!(
+        line(&dir).as_deref(),
+        Some("Npc:Packs = features/example.npc-rift/1.1.0 features/aaa.npcs/1.0.0"),
+        "the update keeps its place"
+    );
+}
+
+#[test]
+fn a_pack_clashing_with_a_zone_wide_one_the_store_would_add_is_refused() {
+    // the arena takes no lines from the default arena, but once an arena
+    // feature reaches it the store writes the zone-wide features' folders
+    // into its own list too
+    let dir = temp_zone();
+    let mut h = H::new(&dir);
+    let wide = "example.npc-wide";
+    let mut req = install_in(
+        wide,
+        npc_bundle_of(wide, "1.0.0", 1, DRONE, false, &[]),
+        "1.0.0",
+        ARENA,
+    );
+    req.scope = Scope::Zone;
+    h.install(req).expect("installed zone-wide");
+    let before = tree(&dir);
+    let e = h
+        .install(install_req(npc_bundle("1.0.0", 1, DRONE), "1.0.0"))
+        .expect_err("refused");
+    assert_eq!((e.code, e.stage), ("load_failed", Some("checking")), "{e}");
+    assert_eq!(e.detail.arena.as_deref(), Some(ARENA));
+    assert!(tree(&dir) == before, "nothing changed");
 }

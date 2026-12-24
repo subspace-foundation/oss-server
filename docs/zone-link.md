@@ -213,7 +213,8 @@ through the same fetch, signature and journal as any bundle:
   the file and the inner code (`wrong_type`, `unknown_key`, ...).
 - **Installing** unpacks it under `features/<id>/<version>/` and adds that
   folder to `[Npc] Packs` of each arena it reaches, after the arena's own
-  packs. The arena's NPC world is built again from the new list with no
+  packs and after the features' folders already listed there, which keep
+  their places. The arena's NPC world is built again from the new list with no
   restart, and the pack's `server/spawners.toml` fills it; its NPCs stay in
   that arena. Installed zone-wide, it goes in the default arena's list, and
   an arena that includes `arenas/(default)/arena.conf` with no `[Npc] Packs`
@@ -225,17 +226,27 @@ through the same fetch, signature and journal as any bundle:
   together, as one pack. They may not share a file: two packs with the same
   `server/places.toml`, `server/spawners.toml`, `server/rewards.toml` or NPC
   file would leave the arena with no world. So **checking** builds, for each
-  arena the install or update reaches, a throwaway world from the arena's
-  packs with this one in them (in place of an earlier version of it), with
-  the arena's map, limits, reserved ships and settings. If it does not build,
-  the install or update is refused (`load_failed`, at `checking`, with the
-  arena and the problem) and nothing changes. Places and spawners are not
+  arena the install or update reaches, a throwaway world from the
+  `[Npc] Packs` the store would write there: the arena's own packs, the
+  features' folders in their order with this one in them (in place of an
+  earlier version of it), and the zone-wide features' folders the store adds
+  to an arena once a feature reaches it. The build uses the arena's map,
+  limits, reserved ships and settings, as the arena's own build does. If it
+  does not build, the install or update is refused (`load_failed`, at
+  `checking`, with the arena and the problem) and nothing changes. An arena
+  owner's `install_arena_feature` is checked the same way for the owner's
+  arena, whether it installs the pack or adds the arena to one installed,
+  and refuses an NPC pack with hooks. Places and spawners are not
   merged or renamed: give each pack its own files.
 - **Progress** (experience, flags, standings, quest state, the HUD track) is
-  kept by the pack id of the arena's first NPC pack. A feature's folder gives
-  its feature id, not its version, so progress carries across updates, and
-  two features keep theirs apart. An arena's own pack listed first gives its
-  id to the arena's world, as before.
+  kept by the pack id of the arena's first NPC pack. A feature's NPC pack id
+  is its feature id: its folder `features/<id>/<version>` gives `<id>`, not
+  the version, so progress carries across updates, and two features keep
+  theirs apart. An arena's own pack listed first gives its id to the arena's
+  world, as before. Installing another feature never changes an arena's
+  pack id, since the new folder goes last. Removing the arena's first pack
+  does: the next one names the world, and progress kept under the old id
+  waits for that pack's return.
 - **Updating** puts the new version's folder in place of the old in
   `[Npc] Packs`, and the world is built again from it. The rebuild ends the
   arena's live NPCs and quest runs, as any change to `[Npc] Packs` does: a
