@@ -676,6 +676,29 @@ fn reason_of(reason: &str) -> Reason {
     }
 }
 
+/// A player reached a new level in a pack's progress, by any gain (a kill,
+/// a quest, a dialogue or a Lua module's `rpg.grant`), before it is shown
+/// to them. Lua modules hear it as `rpg.on("level_up")`.
+#[derive(Debug, Clone)]
+pub struct LevelUp {
+    /// The player's arena, if they are in one.
+    pub arena: Option<ArenaId>,
+    /// Player.
+    pub player: PlayerId,
+    /// The pack whose progress it is.
+    pub pack: String,
+    /// The level reached.
+    pub level: i64,
+    /// Their experience now.
+    pub xp: u64,
+}
+
+impl crate::registry::Event for LevelUp {
+    fn arena(&self) -> Option<ArenaId> {
+        self.arena
+    }
+}
+
 /// Experience stored for a player, to be shown ([`announce`]).
 struct Gain {
     track: Track,
@@ -716,6 +739,15 @@ fn store_xp(zone: &Zone, player: PlayerId, amount: i64, reason: &str) -> Option<
 /// Shows `player` a [`Gain`]: on the HUD, and a new level in a chat
 /// message when it couldn't go there.
 fn announce(zone: &mut Zone, player: PlayerId, g: &Gain, reason: &str) {
+    if let Some(level) = g.up {
+        zone.fire(&LevelUp {
+            arena: zone.players.get(player).and_then(|p| p.arena),
+            player,
+            pack: g.track.key.pack.clone(),
+            level: i64::from(level),
+            xp: g.xp,
+        });
+    }
     let by_hud = send(
         zone,
         player,
@@ -739,6 +771,21 @@ fn announce(zone: &mut Zone, player: PlayerId, g: &Gain, reason: &str) {
 /// it says: per arena group, that of the player's arena; the zone's when
 /// it keeps progress zone-wide, or no arena runs it (warned of).
 fn key_for(zone: &Zone, p: PlayerId, pack: &str) -> Key {
+    key_with(zone, p, pack, true)
+}
+
+/// [`Progression::flags`] without the warning for a pack no arena runs:
+/// for the Lua host, which reads every pack a module may use before each
+/// call into it, so a pack no arena runs would warn at every call.
+pub fn read_flags(zone: &Zone, player: PlayerId, pack: &str) -> BTreeSet<String> {
+    let key = key_with(zone, player, pack, false);
+    with_held(zone, player, |h| h.recs.get(&key).map(|r| r.flags.clone()))
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// [`key_for`], warning of a pack no arena runs only with `warn`.
+fn key_with(zone: &Zone, p: PlayerId, pack: &str, warn: bool) -> Key {
     let arena = zone.players.get(p).and_then(|x| x.arena);
     if let Some(t) = arena.and_then(|a| track_in(zone, a))
         && t.key.pack == pack
@@ -751,7 +798,7 @@ fn key_for(zone: &Zone, p: PlayerId, pack: &str) -> Key {
         runs.peek()?;
         Some(runs.any(|t| t.per_arena))
     });
-    if per_arena.is_none() {
+    if warn && per_arena.is_none() {
         tracing::warn!(target: "npc", pid = p.0, pack, "progress for a pack no arena runs: kept as the zone's");
     }
     let scope = per_arena

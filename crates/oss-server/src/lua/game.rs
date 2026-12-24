@@ -140,6 +140,7 @@ fn player_full(lua: &Lua, p: &PlayerInfo) -> mlua::Result<Table> {
     t.raw_set("alive", p.alive)?;
     t.raw_set("flags", p.flags)?;
     t.raw_set("bot", p.bot)?;
+    t.raw_set("npc", p.npc.as_deref())?;
     Ok(t)
 }
 

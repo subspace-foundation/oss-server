@@ -21,4 +21,5 @@ pub mod hud;
 pub mod ledger;
 pub mod map;
 pub mod matchmaking;
+pub mod npc;
 pub mod settings;
