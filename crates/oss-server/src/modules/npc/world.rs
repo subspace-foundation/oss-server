@@ -855,7 +855,8 @@ fn on_spawn(
 }
 
 /// Removes NPC `n` now, without a death.
-pub fn despawn(zone: &mut Zone, st: &mut ArenaNpcs, n: usize) {
+pub fn despawn(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize) {
+    quest::npc_gone(zone, arena, st, n);
     st.world.despawn(n);
     hud::gone(zone, st, n);
     encounter::lift(zone, st, n);
