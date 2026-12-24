@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use oss_npc::engine::KillMode;
-use oss_npc::quest::Trigger;
+use oss_npc::quest::{ARENA_FLAG, Trigger};
 use oss_proto::Packet;
 use oss_proto::c2s::{self, GoArena, Login};
 use oss_proto::common::chat_type;
@@ -3779,13 +3779,15 @@ impl H {
         sink.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
-    /// How many `flag_lost`s the quest host feeds its engines while `f` runs.
-    fn flag_losts(&mut self, f: impl FnOnce(&mut Self)) -> usize {
+    /// The engine flag index of each `flag_lost` the quest host feeds its
+    /// engines while `f` runs (logged as it is fed; the tests check its
+    /// effect on goals too).
+    fn flag_losts(&mut self, f: impl FnOnce(&mut Self)) -> Vec<u64> {
         // the subscriber `warned` installs sees every event
         self.warned(|_| {});
-        THREAD_LOST.with(|n| n.set(0));
+        THREAD_LOST.with(|n| n.borrow_mut().clear());
         f(self);
-        THREAD_LOST.with(|n| n.get())
+        THREAD_LOST.with(|n| n.borrow_mut().split_off(0))
     }
 
     /// The arena's balls, as `(state, x, y)`.
@@ -3809,10 +3811,10 @@ struct ThreadWarn;
 impl<S: tracing::Subscriber> Layer<S> for ThreadWarn {
     fn on_event(&self, ev: &tracing::Event<'_>, cx: Context<'_, S>) {
         if ev.metadata().target() == "npc" && *ev.metadata().level() == tracing::Level::DEBUG {
-            let mut m = WarnMessage(String::new());
+            let mut m = LostFlag(String::new(), None);
             ev.record(&mut m);
-            if m.0 == "flag_lost" {
-                THREAD_LOST.with(|n| n.set(n.get() + 1));
+            if let (true, Some(flag)) = (m.0 == "flag_lost", m.1) {
+                THREAD_LOST.with(|n| n.borrow_mut().push(flag));
             }
         }
         THREAD_WARN.with(|s| {
@@ -3824,9 +3826,25 @@ impl<S: tracing::Subscriber> Layer<S> for ThreadWarn {
 }
 
 thread_local! {
-    /// How many `flag_lost`s the quest host fed on this thread, for
-    /// [`H::flag_losts`].
-    static THREAD_LOST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The engine flag index of each `flag_lost` the quest host fed on this
+    /// thread, for [`H::flag_losts`].
+    static THREAD_LOST: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A debug line's message and `flag` field.
+struct LostFlag(String, Option<u64>);
+
+impl tracing::field::Visit for LostFlag {
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        if field.name() == "flag" {
+            self.1 = Some(value);
+        }
+    }
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0 = format!("{value:?}");
+        }
+    }
 }
 
 /// A quest ball at rest at the mooring.
@@ -4153,6 +4171,8 @@ fn a_flag_games_reset_or_victory_ends_a_game_flags_carry_once() {
         let mut h = H::new();
         let p = h.join("flag-bearer", false, "pier");
         let a = h.arena_of(p);
+        h.at(p, IN_DROP_ZONE);
+        h.start(a, p, "flagdrop");
         h.at(p, FAR_OFF);
         h.start(a, p, "flagto");
         h.got(p);
@@ -4165,10 +4185,15 @@ fn a_flag_games_reset_or_victory_ends_a_game_flags_carry_once() {
         h.tick(2);
         let lost = h.flag_losts(|h| {
             flagcore::flag_reset(&mut h.zone, a, freq, 10);
-            h.tick(2);
+            h.tick(5);
         });
+        assert!(
+            !has(&h.chats(p), "Flag Drop: complete."),
+            "freq {freq}: a reset is no drop"
+        );
         assert_eq!(
-            lost, 1,
+            lost.len(),
+            1,
             "freq {freq}: one flag_lost for the one carried flag"
         );
         // the carry ended: the zone is reached with no flag
@@ -4185,6 +4210,70 @@ fn a_flag_games_reset_or_victory_ends_a_game_flags_carry_once() {
         h.tick(5);
         assert!(has(&h.chats(p), "Flag To: complete."), "freq {freq}");
     }
+}
+
+#[test]
+fn a_flag_reset_with_no_quest_running_still_ends_a_carry_an_attempt_saw() {
+    // the flag is taken during an attempt, which then ends; the reset comes
+    // with nothing running, and a later quest must not count the flag
+    let mut h = H::new();
+    let p = h.join("flag-bearer", false, "pier");
+    let a = h.arena_of(p);
+    h.at(p, FAR_OFF);
+    h.start(a, p, "flagto");
+    h.zone.fire(&FlagGain {
+        arena: a,
+        player: p,
+        fid: 3,
+        how: GainHow::Pickup,
+    });
+    h.tick(2);
+    h.at(p, IN_DROP_ZONE);
+    h.tick(5);
+    assert!(has(&h.chats(p), "Flag To: complete."), "the first attempt");
+    assert_eq!(h.status(p).running, 0);
+    h.at(p, FAR_OFF);
+    h.tick(2);
+    flagcore::flag_reset(&mut h.zone, a, -1, 0);
+    h.tick(2);
+    h.start(a, p, "flagto");
+    h.got(p);
+    h.at(p, IN_DROP_ZONE);
+    h.tick(5);
+    assert!(
+        !has(&h.chats(p), "Flag To: complete."),
+        "the flag was lost before"
+    );
+}
+
+#[test]
+fn a_quest_flag_taken_back_at_its_attempts_end_is_lost_under_its_own_index() {
+    // the attempt ends with its flag carried: the take-back is a flag_lost
+    // of the quest flag's index, not an arena flag's
+    let mut h = H::new();
+    let p = h.join("flag-bearer", false, "harbour");
+    let a = h.arena_of(p);
+    h.at(p, FAR_OFF);
+    h.start(a, p, "flaghold");
+    h.got(p);
+    flagcore::set_flag(&mut h.zone, a, 0, flagcore::FlagInfo::carried(p));
+    h.zone.fire(&FlagGain {
+        arena: a,
+        player: p,
+        fid: 0,
+        how: GainHow::Pickup,
+    });
+    h.tick(2);
+    let lost = h.flag_losts(|h| {
+        h.at(p, IN_DROP_ZONE);
+        h.tick(5);
+    });
+    assert!(has(&h.chats(p), "Flag Hold: complete."));
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert!(
+        lost[0] < ARENA_FLAG as u64,
+        "the quest flag's own index: {lost:?}"
+    );
 }
 
 #[test]
@@ -4207,12 +4296,23 @@ fn a_flag_dropped_before_a_reset_is_not_lost_again() {
         fid: 3,
         reason: Cleanup::Dropped,
     });
+    // the drop is reported where the flag is put
+    h.zone.fire(&FlagOnMap {
+        arena: a,
+        fid: 3,
+        x: 100,
+        y: 100,
+        freq: -1,
+    });
     h.tick(2);
     let lost = h.flag_losts(|h| {
         flagcore::flag_reset(&mut h.zone, a, -1, 0);
         h.tick(2);
     });
-    assert_eq!(lost, 0, "no longer carried");
+    assert!(lost.is_empty(), "no longer carried: {lost:?}");
+    h.at(p, IN_DROP_ZONE);
+    h.tick(5);
+    assert!(!has(&h.chats(p), "Flag To: complete."));
 }
 
 #[test]
@@ -4238,7 +4338,7 @@ fn a_flag_games_reset_leaves_a_held_flags_carry_alone() {
         flagcore::flag_reset(&mut h.zone, a, -1, 0);
         h.tick(2);
     });
-    assert_eq!(lost, 1, "the game's flag only");
+    assert_eq!(lost, [ARENA_FLAG as u64 + 3], "the game's flag only");
     // the held flag is still carried, so the zone is reached carrying it
     h.at(p, IN_DROP_ZONE);
     h.tick(5);
@@ -4247,8 +4347,8 @@ fn a_flag_games_reset_leaves_a_held_flags_carry_alone() {
 
 #[test]
 fn a_standalone_reset_ends_a_quest_flags_carry_once() {
-    // no flag game: the reset reports its carriers' flags as lost
-    // (Cleanup::Other), and the FlagReset after it loses nothing twice
+    // no flag game: a standalone reset reports each carried flag as lost
+    // (Cleanup::Other) and fires no FlagReset; exactly one flag_lost
     let mut h = H::new();
     let p = h.join("flag-bearer", false, "harbour");
     let a = h.arena_of(p);
@@ -4267,7 +4367,11 @@ fn a_standalone_reset_ends_a_quest_flags_carry_once() {
         flagcore::flag_reset(&mut h.zone, a, -1, 0);
         h.tick(2);
     });
-    assert_eq!(lost, 1);
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert!(
+        lost[0] < ARENA_FLAG as u64,
+        "the quest flag's own index: {lost:?}"
+    );
     h.at(p, IN_DROP_ZONE);
     h.tick(5);
     assert!(!has(&h.chats(p), "Flag Hold: complete."));
@@ -4307,7 +4411,7 @@ fn a_flag_taken_back_by_another_module_ends_its_carry_and_is_no_drop() {
         });
         h.tick(2);
     });
-    assert_eq!(lost, 1);
+    assert_eq!(lost, [ARENA_FLAG as u64 + 2]);
     // no drop, though the flag lies in the drop zone; and no carry, so
     // reaching the zone meets nothing
     h.at(p, IN_DROP_ZONE);

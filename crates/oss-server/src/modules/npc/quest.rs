@@ -179,9 +179,11 @@
 //!   plus its id, npc 0.25.0), so a goal on a `@ref` counts only the one it
 //!   names, and the engine follows the carrier of a zone ball or flag as of
 //!   a quest's. A flag the carrier's client drops, by hand or by its drop
-//!   timer, is a `flag_drop`. A flag game reset takes flags back with no
-//!   drop and ends no quest carry yet: that waits for npc 0.26.0's
-//!   `flag_lost`.
+//!   timer, is a `flag_drop`. A flag that leaves its carrier with no drop
+//!   is a `flag_lost` (npc 0.26.0): a flag game's reset or victory, for
+//!   each flag still carried that no module holds, and any other take-back
+//!   (`Cleanup::Other`), such as a standalone reset or a quest flag taken
+//!   back when its attempt ends.
 //! - **Other world actions.** `prize` gives each
 //!   participant in a ship the prize, as a purchase does; `warp` sends them
 //!   to the place's point. A ball's `lvz` has no host call to draw an object
@@ -727,8 +729,10 @@ fn kind(t: &Trigger) -> &'static str {
 pub fn fire(zone: &mut Zone, arena: ArenaId, t: Trigger) {
     let k = kind(&t);
     // a freq_change is no quest's trigger, but what parties match on
-    // (npc 0.17.0), so it always goes
-    if k == "start_quest" || k == "freq_change" || wants(zone, arena, k) {
+    // (npc 0.17.0), so it always goes; so does a flag_lost (npc 0.26.0),
+    // which only ends a carry: with no quest running it ends one an earlier
+    // attempt saw begin, which a later quest would otherwise still count
+    if k == "start_quest" || k == "freq_change" || k == "flag_lost" || wants(zone, arena, k) {
         push(zone, In::Fire(arena, t));
     }
 }
@@ -915,12 +919,15 @@ pub fn on_flag_gain(zone: &mut Zone, ev: &flagcore::FlagGain) {
             q.drops.remove(&ev.fid);
         }
     });
+    // the engine's index for the flag, kept: a quest flag's is gone from
+    // `flags` by the time its attempt's end takes it back
+    let flag = flag_index(zone, ev.arena, ev.fid);
     zone.res
         .get_or_default::<FlagCarriers>()
         .0
         .entry(ev.arena)
         .or_default()
-        .insert(ev.fid, ev.player);
+        .insert(ev.fid, (ev.player, flag));
     fire(
         zone,
         ev.arena,
@@ -939,15 +946,14 @@ pub fn on_flag_gain(zone: &mut Zone, ev: &flagcore::FlagGain) {
 /// other take-back (`Cleanup::Other`) is a `flag_lost` (npc 0.26.0): the
 /// carry ends with no drop and no trigger.
 pub fn on_flag_lost(zone: &mut Zone, ev: &flagcore::FlagLost) {
-    if let Some(c) = zone
+    let carried = zone
         .res
         .get_mut::<FlagCarriers>()
         .and_then(|c| c.0.get_mut(&ev.arena))
-    {
-        c.remove(&ev.fid);
-    }
+        .and_then(|c| c.remove(&ev.fid));
     if ev.reason == flagcore::Cleanup::Other {
-        lose_flag(zone, ev.arena, ev.player, ev.fid);
+        let flag = carried.map_or_else(|| flag_index(zone, ev.arena, ev.fid), |(_, f)| f);
+        lose_flag(zone, ev.arena, ev.player, flag);
         return;
     }
     if !matches!(
@@ -969,16 +975,17 @@ pub fn on_flag_lost(zone: &mut Zone, ev: &flagcore::FlagLost) {
 /// `FlagReset`: a flag game was reset, by a victory or with no winner, and
 /// every flag no module holds left its carrier with no `FlagLost`: each is a
 /// `flag_lost` (npc 0.26.0). Only flags still carried by the quest host's
-/// own count go, so one a standalone reset already reported as lost is not
-/// lost twice.
+/// own count go, so one already dropped, handed over or lost is not lost
+/// again. (A standalone reset fires no `FlagReset`: it reports each carried
+/// flag as `FlagLost` with `Cleanup::Other`.)
 pub fn on_flag_reset(zone: &mut Zone, ev: &flagcore::FlagReset) {
-    let carried: Vec<(usize, PlayerId)> = zone
+    let carried: Vec<(usize, (PlayerId, usize))> = zone
         .res
         .get::<FlagCarriers>()
         .and_then(|c| c.0.get(&ev.arena))
-        .map(|c| c.iter().map(|(&f, &p)| (f, p)).collect())
+        .map(|c| c.iter().map(|(&f, &e)| (f, e)).collect())
         .unwrap_or_default();
-    for (fid, player) in carried {
+    for (fid, (player, flag)) in carried {
         if flagcore::is_held(zone, ev.arena, fid) {
             continue;
         }
@@ -989,22 +996,23 @@ pub fn on_flag_reset(zone: &mut Zone, ev: &flagcore::FlagReset) {
         {
             c.remove(&fid);
         }
-        lose_flag(zone, ev.arena, player, fid);
+        lose_flag(zone, ev.arena, player, flag);
     }
 }
 
-/// Feeds `arena`'s engine a `flag_lost` of flag `fid` by `player`.
-fn lose_flag(zone: &mut Zone, arena: ArenaId, player: PlayerId, fid: usize) {
-    let flag = flag_index(zone, arena, fid);
+/// Feeds `arena`'s engine a `flag_lost` by `player` of the flag the engine
+/// knows as `flag`.
+fn lose_flag(zone: &mut Zone, arena: ArenaId, player: PlayerId, flag: usize) {
     let pid = i64::from(player.0);
     tracing::debug!(target: "npc", arena = arena.0, pid, flag, "flag_lost");
     fire(zone, arena, Trigger::FlagLost { pid, flag });
 }
 
 /// Each arena's carried flags, by flag id, as the quest host last heard of
-/// them from `FlagGain` and `FlagLost`, so a reset reports only real carries.
+/// them from `FlagGain` and `FlagLost`, so a reset reports only real carries:
+/// the carrier and the engine's index for the flag at its pickup.
 #[derive(Default)]
-struct FlagCarriers(HashMap<ArenaId, BTreeMap<usize, PlayerId>>);
+struct FlagCarriers(HashMap<ArenaId, BTreeMap<usize, (PlayerId, usize)>>);
 
 /// `FlagOnMap`: a flag `ev.fid` was placed; if it was just dropped, that
 /// drop is `flag_drop`, at the place the flag was put. A turf flag's owner
