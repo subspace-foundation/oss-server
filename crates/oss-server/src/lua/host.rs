@@ -11,6 +11,11 @@
 //! Modules = greeting hud:example.hud   ; name, or name:pack to tie it to a pack
 //! ```
 //!
+//! `grants` (lua-server-api 0.11.0) reaches only the grant kinds the zone
+//! lists in global.conf's `[Grants] ScriptKinds` (words separated by spaces,
+//! say `banner skin`), which is empty by default: then every `grants` call
+//! answers `not_allowed`. An arena's own configuration can't list a kind.
+//!
 //! Paths are relative to the zone directory. A module ties to at most one
 //! pack: its `server.send` goes to players holding that pack, and that
 //! pack's `DATA` reaches its `ext.data` handlers. A module without one sends
@@ -28,7 +33,7 @@
 
 use crate::modules::features::NativeCapabilities;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -54,13 +59,13 @@ use crate::modules::flagcore::{
     self, CARRY_ALL, Cleanup, FlagGain, FlagGame, FlagInfo, FlagLost, FlagResetDone, FlagState,
 };
 use crate::modules::game::{ChangeAdvisor, Kill, RegionChange, ShipFreqChange};
-use crate::modules::items;
 use crate::modules::matchmaking::{
     self as mm, EndReason, Events, MatchEnd, MatchId, MatchInfo, Mode,
 };
 use crate::modules::persist;
 use crate::modules::stats::{Stats, stat};
 use crate::modules::{anticheat, mapdata};
+use crate::modules::{grants, items};
 use crate::net::SendFlags;
 use oss_proto::Packet;
 use oss_proto::common::chat_type;
@@ -71,6 +76,7 @@ use super::api::{
     Standing, Target,
 };
 use super::engine::{Engine, Step};
+use super::grants::{GrantItem, GrantView};
 use super::hud;
 use super::ledger::{Access, Cap, PlayerStore, Store};
 use super::map::{Region, Regions};
@@ -558,6 +564,9 @@ struct ArenaView {
     large: Rc<RefCell<LargeSends>>,
     /// The players' staff standing in the arena (0.12.0).
     staff: Staff,
+    /// The grant store as `grants` sees it (0.11.0), one for every module
+    /// of the call, so what one module gives the next sees.
+    grant_view: Rc<RefCell<GrantView>>,
 }
 
 /// `player`'s staff level in `arena` as a module there counts it, as
@@ -825,6 +834,7 @@ fn view_for(
     let players = players(zone, arena, except);
     let staff = staff_view(zone, &players);
     let zone = &*zone;
+    let grant_view = Rc::new(RefCell::new(grant_view(zone, &players)));
     let a = zone.arenas.get(arena);
     let flags = (0..flagcore::flag_count(zone, arena))
         .filter_map(|fid| flagcore::get_flag(zone, arena, fid).map(|f| flag_view(fid, &f)))
@@ -897,7 +907,97 @@ fn view_for(
         regions: regions(zone, arena),
         large: with_zone(zone, |zl| zl.large.clone()).unwrap_or_default(),
         staff,
+        grant_view,
     }
+}
+
+/// The grant kinds Lua modules may use: global.conf's `[Grants]
+/// ScriptKinds`, words separated by spaces. Empty by default.
+pub fn script_kinds(zone: &Zone) -> BTreeSet<String> {
+    zone.cfg
+        .global()
+        .get("Grants", "ScriptKinds")
+        .unwrap_or("")
+        .split_ascii_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+/// The grant store as the arena's modules' `grants` calls see it: the kinds
+/// `[Grants] ScriptKinds` lists, their items, and what `players` hold of
+/// them. Nothing is read when no kind is listed.
+fn grant_view(zone: &Zone, players: &[PlayerInfo]) -> GrantView {
+    let script_kinds = script_kinds(zone);
+    if script_kinds.is_empty() {
+        return GrantView::default();
+    }
+    let items = script_kinds
+        .iter()
+        .map(|kind| {
+            let items = grants::items(zone, kind)
+                .into_iter()
+                .map(|l| GrantItem {
+                    id: l.id,
+                    name: l.name,
+                    by_key: l.by_key,
+                })
+                .collect();
+            (kind.clone(), items)
+        })
+        .collect();
+    let held = players
+        .iter()
+        .map(|p| {
+            let held = script_kinds
+                .iter()
+                .flat_map(|kind| {
+                    grants::held(zone, PlayerId(p.pid), kind)
+                        .into_iter()
+                        .map(|id| (kind.clone(), id))
+                })
+                .collect();
+            (grants::name_key(&p.name), held)
+        })
+        .collect();
+    GrantView {
+        script_kinds,
+        items,
+        held,
+        db: persist::db_handle(zone),
+    }
+}
+
+/// What follows a module's `grants.give` or `grants.take`, which the call
+/// wrote to the grant store already: the player's cached grants are brought
+/// up to date and the kind's module hears of it, as for any grant.
+fn grant_stored(zone: &mut Zone, arena: &str, module: &str, out: &Out) {
+    let (give, pid, kind, item, id, reason) = match out {
+        Out::GrantGive {
+            pid,
+            kind,
+            item,
+            id,
+            reason,
+        } => (true, *pid, kind, item, *id, reason),
+        Out::GrantTake {
+            pid,
+            kind,
+            item,
+            id,
+            reason,
+        } => (false, *pid, kind, item, *id, reason),
+        _ => return,
+    };
+    let reason = reason.as_deref().unwrap_or_default();
+    let call = if give { "grants.give" } else { "grants.take" };
+    // the call ran this tick, so the player is still here; one who is not
+    // has no cache to update and is told nothing
+    let Some(name) = zone.players.get(PlayerId(pid)).map(|p| p.name.clone()) else {
+        tracing::info!(target: "lua", arena, module, kind, item, reason, "{call} (player gone)");
+        return;
+    };
+    tracing::info!(target: "lua", arena, module, name = %name, kind, item, reason, "{call}");
+    grants::stored(zone, kind, &name, id, give);
 }
 
 /// Brings a module's view of its arena up to date before a call.
@@ -944,6 +1044,7 @@ fn fill(name: &str, own: &BTreeMap<String, String>, sh: &mut Shared, v: &ArenaVi
     sh.cap = cap(&v.cfg);
     sh.large = v.large.clone();
     sh.staff = v.staff.clone();
+    sh.grants = v.grant_view.clone();
     if let Some(ps) = v.pstores.get(name) {
         sh.pstore = ps.clone();
     }
@@ -1089,6 +1190,14 @@ fn apply(zone: &mut Zone, mut d: Done) {
     // a load error comes after what the chunk printed before it failed
     let load_error = error.clone();
     let effects = std::mem::take(&mut d.step.effects);
+    // grant changes first: they are stored already, so the cached grants
+    // catch up before anything below can set off another module's call,
+    // whose view is read from them
+    for out in &effects {
+        if matches!(out, Out::GrantGive { .. } | Out::GrantTake { .. }) {
+            grant_stored(zone, &arena_name, &d.module, out);
+        }
+    }
     // players the run's ledger changes reached, in order, and whether their
     // items changed: told once when the run is over (0.7.0), errors or not
     let mut told: Vec<(PlayerId, bool)> = Vec::new();
@@ -1191,6 +1300,8 @@ fn apply(zone: &mut Zone, mut d: Done) {
                     changed(p, true);
                 }
             }
+            // done first, above
+            Out::GrantGive { .. } | Out::GrantTake { .. } => {}
             out => game_action(zone, d.arena, &d.module, out),
         }
     }
@@ -1608,8 +1719,8 @@ fn prize(zone: &mut Zone, to: &[PlayerId], prize: i8, count: u8) {
 /// again here: the module saw the arena as it was when its call began.
 fn game_action(zone: &mut Zone, arena: ArenaId, module: &str, out: Out) {
     match out {
-        // ledger changes are committed in `apply`
-        Out::Wallet { .. } | Out::Item { .. } => {}
+        // ledger and grant changes are stored during the call, and told in `apply`
+        Out::Wallet { .. } | Out::Item { .. } | Out::GrantGive { .. } | Out::GrantTake { .. } => {}
         // the module's own matches only: an id it holds may since name
         // another mode's match (matchmaking reloaded), or none
         Out::MmScore { id, .. } | Out::MmLives { id, .. } | Out::MmEnd { id, .. }

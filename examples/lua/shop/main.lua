@@ -21,6 +21,11 @@
 -- each, answered with RESULT; the ledger then sends INVENTORY. USE is
 -- answered not_usable: abilities stay with the native shop for now. Players
 -- without the pack use ?shop, ?buy and ?sell.
+--
+-- The catalogue's banners are sold by chat command (?buy <banner>): the
+-- price is debited from the wallet and the banner given with grants.give
+-- (lua-server-api 0.11), where the zone lists banner in [Grants]
+-- ScriptKinds.
 
 local catalog = require('catalog')
 local bytes = require('bytes')
@@ -194,6 +199,52 @@ local function encode_catalog()
 end
 
 local CATALOG = encode_catalog()
+
+-- The banners the shop sells (catalog.banners): checked when the module
+-- starts, like the items.
+local function load_banners()
+  local list, by_key = {}, {}
+  local entries = catalog.banners or {}
+  if type(entries) ~= 'table' or #entries > 256 then
+    error('catalog.banners must be a list of at most 256 banners', 0)
+  end
+  for i, b in ipairs(entries) do
+    local function bad(why)
+      error('catalogue banner ' .. i .. " ('" .. tostring(b.ref) .. "'): " .. why, 0)
+    end
+    local key = type(b.ref) == 'string' and #b.ref <= 96 and b.ref:match('^[%w._-]+/([%w._-]+)$')
+    if not key then
+      bad('the ref must be <pack_id>/<key>')
+    end
+    if type(b.name) ~= 'string' or #b.name < 1 or #b.name > 32 then
+      bad('the name must be 1 to 32 bytes')
+    end
+    if not whole(b.price, 1, MAX_U32) then
+      bad('the price must be a whole number from 1 to ' .. MAX_U32)
+    end
+    key = key:lower()
+    if by_key[key] then
+      bad('a banner with this key is listed already')
+    end
+    local banner = { ref = b.ref, key = key, name = b.name, price = b.price }
+    list[#list + 1] = banner
+    by_key[key] = banner
+  end
+  return list, by_key
+end
+
+local BANNERS, BANNER_BY_KEY = load_banners()
+
+-- Whether the zone lets this module give banners: [Grants] ScriptKinds
+-- lists banner. The kind is checked before anything else, so any player id
+-- and item tell.
+local function banners_sold()
+  if #BANNERS == 0 then
+    return false
+  end
+  local _, code = grants.has(0, 'banner', BANNERS[1].ref)
+  return code ~= 'not_allowed'
+end
 
 -- ---- per-player state ------------------------------------------------------
 
@@ -378,6 +429,52 @@ local function result(pid, req, action, status, item_id, message)
     :str8(message or '', 255):done())
 end
 
+-- Sells banner b to p: checks they don't hold it and can pay, debits the
+-- price, then gives it. Returns the message for the player.
+local function buy_banner(p, b)
+  local pid = p.pid
+  if p.bot then
+    return "Bots can't trade."
+  end
+  local held, code = grants.has(pid, 'banner', b.ref)
+  if held == nil then
+    if code == 'not_allowed' then
+      return "Banners aren't sold in this zone."
+    end
+    return 'The ' .. b.name .. " banner isn't in this zone."
+  end
+  if held then
+    return 'You have the ' .. b.name .. ' banner already.'
+  end
+  if not in_store(pid) then
+    return 'You need to be at the store to trade.'
+  end
+  local money, why = wallet.get(pid)
+  if not money then
+    local _, message = refusal(BUY, why)
+    return message
+  end
+  if b.price > money then
+    return 'That costs ' .. b.price .. '; you have ' .. money .. '.'
+  end
+  local paid, debit_code = wallet.debit(pid, { money = b.price }, 'banner ' .. b.key)
+  if not paid then
+    local _, message = refusal(BUY, debit_code)
+    return message
+  end
+  local given, give_code = grants.give(pid, 'banner', b.ref, 'shop')
+  if given then
+    return 'Bought the ' .. b.name .. ' banner for ' .. b.price .. '.'
+  end
+  -- held after all (false), or refused: the money goes back
+  local refunded = wallet.credit(pid, { money = b.price }, 'banner refund')
+  local why_not = given == false and 'you have it already' or tostring(give_code)
+  if refunded then
+    return "The banner couldn't be given (" .. why_not .. '). Your money was refunded.'
+  end
+  return "The banner couldn't be given (" .. why_not .. ') and the refund failed: ask staff.'
+end
+
 -- ---- the pack --------------------------------------------------------------
 
 on('player.enter', function(p)
@@ -445,6 +542,20 @@ local function find(text)
   return nil
 end
 
+-- A banner by key or by (the start of) its name, case ignored.
+local function find_banner(text)
+  text = text:lower()
+  if BANNER_BY_KEY[text] then
+    return BANNER_BY_KEY[text]
+  end
+  for _, b in ipairs(BANNERS) do
+    if b.name:lower():sub(1, #text) == text then
+      return b
+    end
+  end
+  return nil
+end
+
 -- "?buy cell 2": the item and the count (1 if none given).
 local function chat_trade(p, args, action)
   args = args or ''
@@ -465,7 +576,17 @@ local function chat_trade(p, args, action)
   end
   local it = find(what)
   local count = math.floor(tonumber(n) or 1)
-  if not it then
+  local banner = not it and banners_sold() and find_banner(what)
+  if banner then
+    if action == SELL then
+      say(p.pid, "Banners can't be sold back.")
+      return
+    end
+    if count ~= 1 then
+      say(p.pid, 'A banner is bought one at a time.')
+      return
+    end
+  elseif not it then
     say(p.pid, "There's no item called " .. clip(what, 32) .. '. ?shop lists the items.')
     return
   end
@@ -480,6 +601,10 @@ local function chat_trade(p, args, action)
     end
     return
   end
+  if banner then
+    say(p.pid, buy_banner(p, banner))
+    return
+  end
   local _, message = trade(p, action, it.id, count)
   say(p.pid, message)
 end
@@ -491,6 +616,11 @@ command.add('shop', 'Lists what the shop sells', function(p)
       price = price .. ', sell ' .. it.sell
     end
     say(p.pid, string.format('%s (%s): %s. %s', it.name, it.key, price, it.description))
+  end
+  if banners_sold() then
+    for _, b in ipairs(BANNERS) do
+      say(p.pid, string.format('Banner %s (%s): buy %d.', b.name, b.key, b.price))
+    end
   end
 end)
 

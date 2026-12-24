@@ -423,6 +423,34 @@ pub enum Out {
         /// zone's unrated draws.
         rated: bool,
     },
+    /// `grants.give` (0.11.0) gave a player an item they did not hold; the
+    /// host stores it.
+    GrantGive {
+        /// Player.
+        pid: u16,
+        /// Grant kind.
+        kind: String,
+        /// The item's name, in full.
+        item: String,
+        /// The item's id in the grant store.
+        id: u32,
+        /// The module's reason, if it gave one.
+        reason: Option<String>,
+    },
+    /// `grants.take` (0.11.0) took an item a player held; the host stores
+    /// it.
+    GrantTake {
+        /// Player.
+        pid: u16,
+        /// Grant kind.
+        kind: String,
+        /// The item's name, in full.
+        item: String,
+        /// The item's id in the grant store.
+        id: u32,
+        /// The module's reason, if it gave one.
+        reason: Option<String>,
+    },
 }
 
 /// The module's data that outlives a version of its script: saved data, the
@@ -495,6 +523,9 @@ pub struct Shared {
     /// `player.level` nor `player.has`, and a command's level counts only
     /// the arena's record (0.12.0).
     pub owner_script: bool,
+    /// The zone's grant store as `grants` sees it (0.11.0), shared by the
+    /// arena's modules for the call.
+    pub grants: Rc<RefCell<super::grants::GrantView>>,
 }
 
 pub use crate::modules::zonelink::rights::Level;
@@ -730,8 +761,9 @@ impl ServerApi {
     /// After a runaway (`budget` or `memory`) only the prints are kept: what
     /// the module asked of the zone before it was stopped is not done. Its
     /// ledger changes are kept, though: they were stored during the call, so
-    /// the player is still told. So is a match it finished: the match is
-    /// over for the module already.
+    /// the player is still told. So are its grant changes, which it was
+    /// answered as made (a module may have charged for one), and a match it
+    /// finished: the match is over for the module already.
     pub fn take(&self, effects: &[Effect], hard: bool) -> Vec<Out> {
         let mine = std::mem::take(&mut self.version.borrow_mut().effects);
         effects
@@ -744,7 +776,11 @@ impl ServerApi {
                         !hard
                             || matches!(
                                 o,
-                                Out::Wallet { .. } | Out::Item { .. } | Out::MmEnd { .. }
+                                Out::Wallet { .. }
+                                    | Out::Item { .. }
+                                    | Out::MmEnd { .. }
+                                    | Out::GrantGive { .. }
+                                    | Out::GrantTake { .. }
                             )
                     })
                     .cloned(),
@@ -1001,6 +1037,7 @@ impl Api for ServerApi {
         env.raw_set("store", store)?;
         super::ledger::install(self, lua, env, host)?;
         super::matchmaking::install(self, lua, env, host)?;
+        super::grants::install(self, lua, env, host)?;
         super::game::install(self, lua, env, host)
     }
 }
