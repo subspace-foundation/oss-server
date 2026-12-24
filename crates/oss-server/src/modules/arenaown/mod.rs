@@ -1103,9 +1103,14 @@ pub fn begin_write(
             .and_then(|_| owner::stage_dir(zone, &plan.arena)),
         Begun::Done(res) => {
             // answered at once: a refusal, arena_content or a dry run; a
-            // write that goes on is kept when it ends (finish_write)
-            let code = res_code(res);
-            audit_zone_arena(zone, bindings, binding, op, args, code.as_deref());
+            // write that goes on is kept when it ends (finish_write). A dry
+            // run changes nothing and goes in no audit log, answered or
+            // refused
+            let dry_run = args.get("dry_run") == Some(&Value::Bool(true));
+            if !dry_run {
+                let code = res_code(res);
+                audit_zone_arena(zone, bindings, binding, op, args, code.as_deref());
+            }
             None
         }
     };
