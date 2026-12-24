@@ -1,0 +1,63 @@
+format = 1
+id = "keel"
+name = "Keel"
+attitude = "hostile"
+# turns at once, so it fires every volley: the bench loads the emit budget, not flight
+flight = "drone"
+prominence = 4
+elite = true
+
+[stats]
+ship = 2
+hp = 10000000
+radius = 18
+position_hz = 20
+
+[behaviour]
+initial = "guard"
+aggro_radius = 900
+states = [ { id = "guard", kind = "idle" } ]
+
+[[part]]
+id = "plate0"
+offset = [-40, -40]
+radius = 10
+mult = 2.0
+
+[[part]]
+id = "plate1"
+offset = [0, -40]
+radius = 10
+mult = 2.0
+
+[[part]]
+id = "plate2"
+offset = [40, -40]
+radius = 10
+mult = 2.0
+
+[[emitter]]
+id = "port0"
+ship = 2
+at = [8300, 8160]
+
+[[emitter]]
+id = "port1"
+ship = 2
+at = [8340, 8160]
+
+[[emitter]]
+id = "port2"
+ship = 2
+at = [8380, 8160]
+
+[[emitter]]
+id = "port3"
+ship = 2
+at = [8420, 8160]
+
+[[skill]]
+id = "pulse"
+cooldown_ms = 200
+emitters = ["port0", "port1", "port2", "port3"]
+steps = [ { at_ms = 0, do = "emit", pattern = "aimed", target = "top_threat", weapon = "bullet" } ]

@@ -182,8 +182,8 @@ one into the book:
    entry for either group: a password for them gives the group to whoever
    types it. Restart the zone; no warnings remain.
 
-A line in an arena's section has to go: while it is there it comes first,
-so a different owner the book names would not get the group in that arena.
+A line in an arena's section has to go: while it is there, the player it
+names has the group in that arena whoever the book names as owner.
 
 An operator of a live zone should check their own `conf/staff.conf` for
 such entries before relying on the site's owner tools: a player an entry
@@ -193,8 +193,55 @@ groups; no player name or password is ever logged or copied anywhere. The
 example zone's `staff.conf` has none.
 
 The owner's group applies only while the record is active, and only in that
-arena. A line for the owner in that arena's section of `conf/staff.conf`
-comes first. The same goes for co-moderators and `arenacomod`.
+arena. The same goes for co-moderators and `arenacomod`.
+
+### Groups in an owned arena
+
+Since oss-server#483 (zone-link 0.28.0, "Staff levels"), up to three groups
+count for a player in an arena: their zone-wide group (`staff.conf`'s
+`(global)`, or `default` without a line there), the staff list's group for that arena (its `[<arena>]`
+section, which `?setgroup` writes), and `arenaowner` or `arenacomod` from
+the arena's record. No group takes away what another gives: a player has a
+capability there when any of those groups has it. A zone sysop who owns an
+arena keeps every sysop capability in it and has the owner's too; an owner
+whom the staff list makes a `mod` there keeps the record's rights.
+
+The player is reported in one of them (`?listmod`, `my_rights` over the zone
+link, what other modules see), though checks look at every group: the
+zone-wide group when it ranks at least as high
+as each of the others, else the staff list's when it ranks at least as high
+as the record's, else the record's. A group ranks at least as high as
+another when it is the same group or has `higher_than_<other>`. The
+shipped `groupdef.conf` ranks an owner as an smod and a co-moderator as a
+mod: smods (and so sysops) have `higher_than_arenaowner`, and mods (and so
+smods and sysops) `higher_than_arenacomod`. So a mod who owns an arena is
+reported as its owner, and a mod can't `?setgroup` or `?rmgroup` an owner.
+
+To change another player's groups (`?setgroup`, `?rmgroup`), or to kick or
+ban them, a player needs `higher_than_<group>` for every group that counts
+for them, not only the one they are reported in. `?rmgroup` takes away the
+reported group and says which of their other groups still count; a
+permanent `?setgroup` replaces only the group from the same place
+(zone-wide with `-a`, else the arena's line).
+
+Two things change for existing zones (also in the
+[changelog](../CHANGELOG.md)):
+
+- A zone with its own `groupdef.conf` gets the ranking only once it adds
+  those lines (`higher_than_arenaowner` to its smod group,
+  `higher_than_arenacomod` to its mod group). Without them its zone staff
+  who own an arena are reported as `arenaowner` there, though they keep
+  their own capabilities.
+- Over the zone link (oss-server#487) the owner ops need an arena
+  capability in the arena's scope, which the shipped `mod` and `smod` groups
+  have, so staff may use them at their level; see
+  [Who may use the link](zone-link.md#who-may-use-the-link).
+- A staff list line for one arena only adds, in every zone, owned arenas or
+  not: it can no longer take a capability away. Demoting zone staff in one
+  arena with a lower line there (say `[duel] name = default` for a zone mod)
+  no longer works; their zone-wide group still counts. Change their
+  zone-wide group instead.
+  `?setgroup -t` still replaces every group for the session.
 
 ### Names with a space at either end
 
@@ -243,9 +290,13 @@ co-moderator doesn't count towards `PerPlayer`.
 Since zone-link 0.16.0 an arena's owner can run the arena from the site:
 who may enter it, a restart, and its greeting and timed messages. The
 operator allows each kind with `OwnerControls`. The owner may use every
-kind allowed; co-moderators of an active arena all but the privacy; staff
-with global `zonelink_arenas` every kind allowed, on any arena with a
-record. Each change is a `changed` event in the arena log, and counts
+kind allowed; co-moderators of an active arena all but the privacy; since
+zone-link 0.28.0 also anyone with `arena_controls` in that arena (every
+kind but the privacy, which needs `arena_privacy`), as the shipped `mod`
+and `smod` groups have, zone-wide or from the staff list's line for that
+arena; and staff with global `zonelink_arenas` every kind allowed, on any
+arena with a record. See
+[Who may use the link](zone-link.md#who-may-use-the-link). Each change is a `changed` event in the arena log, and counts
 towards the arena's `WritesPerMinute` with the owner writes.
 
 - **Privacy** (`set_arena_privacy`). `open` is the default. A `hidden` arena
@@ -329,14 +380,43 @@ Sources = https://subspacefoundation.com
 
 | Key | Meaning |
 |---|---|
-| `OwnerWrites` | Which kinds of write the zone takes, comma-separated: `settings`, `map`, `files`, `pack`, `bots`. Empty takes none. A kind not listed is refused for staff too, except `bots`: staff with `zonelink_arenas` manage bots from the site whatever it says ([the zone link](zone-link.md#bots)). |
-| `OwnerSettings` | The settings owners may change, comma-separated, each `Section:Key int <min> <max>`, `Section:Key text <max>`, and since zone-link 0.14.0 `Section:Key bool` (`0` or `1`) or `Section:Key choice <a|b|c>` (2–32 options of `A–Z a–z 0–9 _ - .`, matched exactly) (for example `Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000, Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3`). Settings the link never sends (`[Modules]`, `General:Map`, `General:LevelFiles`, `General:ScoreGroup`, `General:NeedCap`, `Misc:LevelFiles`) and anything in `[Packs]` are ignored with a warning. |
+| `OwnerWrites` | Which kinds of write the zone takes, comma-separated: `settings`, `map`, `files`, `pack`, `bots`, `scripts` ([Owner scripts](#owner-scripts)). Empty takes none. A kind not listed is refused for staff too, except `bots`: staff with `zonelink_arenas` manage bots from the site whatever it says ([the zone link](zone-link.md#bots)). |
+| `OwnerSettings` | The settings owners may change, comma-separated, each `Section:Key int <min> <max>`, `Section:Key text <max>`, and since zone-link 0.14.0 `Section:Key bool` (`0` or `1`) or `Section:Key choice <a|b|c>` (2–32 options of `A–Z a–z 0–9 _ - .`, matched exactly) (for example `Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000, Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3`). Settings the link never sends (`[Modules]`, `General:Map`, `General:LevelFiles`, `General:ScoreGroup`, `General:NeedCap`, `Misc:LevelFiles`) and anything in `[Packs]` are ignored with a warning. Since zone-link 0.31.0 the list may go on in `OwnerSettings2`, `OwnerSettings3` and so on up to `OwnerSettings16` ([Several keys](#several-keys)). |
 | `WritesPerMinute` | Writes begun for one arena in any 60 seconds, refused ones and staff ones included (0–65535). |
 | `FeaturesMax` | Most owner features one arena may have (0–64). |
 | `MapMaxBytes` | Largest map (at most 2 MiB). |
 | `FilesMax` | Most level files an owner adds to one arena (0–65535). |
 | `FileMaxBytes` | Largest level file (at most 8 MiB). |
 | `Sources` | The `https` origins the zone fetches owners' files from, comma-separated, as for `[Features] Sources`. The zone dials a listed host at whatever address its name resolves to, so list only public hosts you trust. For testing, an `http://` origin on the zone's own machine (`localhost`, `127.0.0.1` or `[::1]`, with an optional port) is taken too, as for `[Features] Sources` ([the zone link](zone-link.md#feature-bundles)). |
+
+### Several keys
+
+A configuration line holds at most 4096 bytes, about 120 owner settings.
+To offer more, go on in `OwnerSettings2`, then `OwnerSettings3`, and so on
+up to `OwnerSettings16` (zone-link 0.31.0). The zone reads them in that
+order as one list, as if they were one key with commas between:
+
+```ini
+[Arenas]
+OwnerSettings = Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000
+OwnerSettings2 = Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3
+```
+
+- Reading stops at the first key that is absent, and the zone warns about
+  any later key it skipped: with `OwnerSettings` absent, no key is read;
+  with `OwnerSettings2` absent, `OwnerSettings3` is not read. An empty key
+  (`OwnerSettings2 =`) is present: it adds nothing, and reading goes on.
+- `OwnerSettings1`, any key above 16 (`OwnerSettings17`, `OwnerSettings100`)
+  and a number written with a leading zero (`OwnerSettings02`) are never
+  read; the zone warns about each one set.
+- An entry for a setting an earlier entry already lists, in the same key
+  or an earlier one, is ignored with a warning: the first, with its range,
+  wins.
+- `all` in `OwnerSettings2` or a later key is an ignored entry, with a
+  warning (zone-link keeps `all` for the start of `OwnerSettings`, which
+  this server doesn't offer yet).
+
+The site sees one list either way, in the same order.
 
 ### Words for the settings
 
@@ -369,8 +449,12 @@ owner the difference before they save.
 
 ### In game: `?ownerset`
 
-An arena's owner, an active co-moderator or staff (`zonelink_arenas`) can
-also list and change the owner settings in game, in the arena they are in:
+Anyone who may change the arena's owner settings from the site, and has
+`cmd_ownerset`, can also list and change them in game, in the arena they
+are in: its owner, an active co-moderator, since zone-link 0.28.0 anyone
+with `arena_settings` in that arena (the shipped `mod` and `smod` groups,
+zone-wide or from the staff list's line for it), and staff with
+`zonelink_arenas`:
 
 - `?ownerset` lists each setting on `OwnerSettings` with its value, marking
   the ones the owner set;
@@ -407,7 +491,14 @@ In the arena's folder the zone keeps:
   owner's. Edits to
   it are lost at the next owner write; change `arena.conf` instead;
 - `owner/`: the owner's map and level files, and `owner/pending/` a new map
-  waiting for the arena to empty.
+  waiting for the arena to empty;
+- `scripts.json`: the arena's [owner scripts](#owner-scripts), their saved
+  data and their log. It is no part of the configuration, so a script op
+  reads nothing again. A damaged one is moved aside before a script write
+  replaces it, to `scripts.json.damaged` (then `.damaged.2`, `.damaged.3`
+  and so on, keeping earlier ones). `{}`, or an object of only fields this
+  server doesn't know, is not damaged: it reads as no scripts and is
+  replaced as before.
 
 ### How a write is checked
 
@@ -518,6 +609,65 @@ signature is checked as for any install. Each arena holds at most
 Since zone-link 0.5.0, an owner's use of the old route (the feature ops of
 scope `features`) is refused with `owner_route_removed`. Staff use is
 unchanged.
+
+## Owner scripts
+
+Since zone-link 0.27.0 the owner of an active arena, and staff, may keep up
+to 8 Lua scripts in it from the site. They are off until the operator
+turns them on, in `conf/global.conf`:
+
+```ini
+[Arenas]
+OwnerWrites = settings, scripts
+OwnerScripts = on
+ScriptStoreMaxBytes = 65536
+```
+
+| Key | Meaning |
+|---|---|
+| `OwnerScripts` | `on` lets owners keep scripts, when `OwnerWrites` also names `scripts`; `off` (the default) doesn't. Case and spaces around it don't matter; any other value is `off`, with a warning. |
+| `ScriptStoreMaxBytes` | The most bytes of saved data one arena's scripts keep together (0–1048576). |
+
+The script ops are in scope `arenas`. `set_arena_script`,
+`remove_arena_script`, `set_arena_script_enabled` and
+`wipe_arena_script_data` are owner writes: checked and counted as the
+others ([How a write is checked](#how-a-write-is-checked)), each appending a
+`changed` event (the event never holds a script's source), and refused to
+co-moderators. `list_arena_scripts`, `get_arena_script` and
+`arena_script_log` only read, and anyone who may read the arena's content
+(co-moderators too) may use them in any state of its record.
+
+- A script's name is `game`, or 1–32 of `a–z 0–9 _ -` starting with a
+  letter, in any case. Its source is Lua text of at most 64 KiB; the zone
+  compiles it, without running it, before keeping it, and a source that
+  doesn't compile is refused with the line of its first error.
+- While owner scripts are off, no script is added, changed or enabled,
+  staff's included; an owner may still disable or remove scripts and wipe
+  the data.
+- `transfer_arena` disables every script of the arena, keeping its data, so
+  the new owner sees what they do before enabling them again; when they
+  can't be disabled, the transfer is refused.
+- `wipe_arena_script_data` takes the arena's name as `confirm`.
+
+This server keeps the scripts, their data and log in `scripts.json` ([Where
+it goes](#where-it-goes)). While that file can't be read (other than being
+missing, or damaged, which is logged and reads as no scripts), the script
+ops answer `internal` and write nothing over it. A damaged file is not
+lost: the next script write first moves it to `scripts.json.damaged`, or
+`scripts.json.damaged.2` and so on when that is taken, and logs where it
+went. If it can't be read again or moved, the write answers `internal` and
+changes nothing.
+
+To put it back, repair it and move it over `scripts.json`. That replaces
+the file whole, so it drops every script write made since it was moved
+aside. And it brings back the scripts as they were then: after a
+`transfer_arena`, which disables every script, a repaired file from before
+the transfer has its scripts marked enabled again, for the new owner. Set
+them as they should be before putting it back.
+
+The server does not run owner scripts yet: an enabled script is
+`stopped`, never `running`, and its log and data hold only what is there
+already.
 
 ## Known limits
 

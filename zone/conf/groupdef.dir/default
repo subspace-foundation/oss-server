@@ -26,6 +26,8 @@ cmd_skin
 cmd_nameeffect
 ; the npc module: talk to the nearest NPC that will talk
 cmd_talk
+; the npc module: your running quests and their stages
+cmd_quest
 cmd_cheater
 ; the assistant module: ask the arena settings assistant
 cmd_ai

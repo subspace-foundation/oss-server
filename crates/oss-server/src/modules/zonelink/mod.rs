@@ -18,6 +18,7 @@
 //! [ZoneLink]
 //! Site = wss://site.example/link/v1   ; required
 //! Scopes = read, features, arenas     ; default: read
+//! ChatTokens = 0                      ; 1: chat logins with a site's chat token (chat_token)
 //!
 //! [Features]
 //! Sources = https://subspacefoundation.com   ; default; comma-separated origins
@@ -34,6 +35,7 @@
 
 pub mod arenas;
 pub mod botops;
+pub mod chat_token;
 pub mod conn;
 pub mod controls;
 pub mod features;
@@ -41,6 +43,8 @@ pub mod fetch;
 pub mod live;
 pub mod ops;
 pub mod proto;
+pub mod rights;
+pub mod scripts;
 pub mod serve;
 pub mod store;
 pub mod writes;
@@ -393,6 +397,8 @@ impl Module for ZoneLinkModule {
             tx,
             rx: Mutex::new(Some(rx)),
         });
+        zone.res
+            .insert(chat_token::ChatTokens::new(chat_token::now_secs()));
         zone.on::<ZoneStarted>(me, Scope::Global, |z, _| start(z));
         zone.on::<ZoneStopping>(me, Scope::Global, |z, _| {
             if let Some(l) = z.res.get::<ZoneLink>() {
@@ -427,6 +433,7 @@ impl Module for ZoneLinkModule {
         if let Some(l) = zone.res.remove::<ZoneLink>() {
             l.send(Ctl::Shutdown);
         }
+        zone.res.remove::<chat_token::ChatTokens>();
     }
 }
 

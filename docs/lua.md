@@ -104,6 +104,46 @@ read its own settings.
   `privcmd_<name>`) to use it, so grant it in `groupdef.conf`, for example
   `cmd_join = 1` under `[default]`. A name the server already has, such as
   `go`, can't be added. A reload that drops a command removes it.
+- Staff levels (lua-server-api 0.13.0 "Staff levels"; the manifest `api`
+  stays 0.9.0, since this server doesn't have 0.10.0's NPCs or 0.11.0's
+  grants yet):
+  - `player.level(pid)` is the player's staff level in the module's arena,
+    `"default"`, `"mod"`, `"smod"` or `"sysop"`: the highest level among the
+    groups that count for their capabilities there, as the game counts them:
+    - their zone-wide group;
+    - the staff list's group for the arena's base name (`[duel]` covers
+      `duel2`; public arenas take `[(public)]`);
+    - the group the `active` record of the arena, or of its base name, gives
+      them: `arenaowner` (ranked `smod`) for its owner and `arenacomod`
+      (ranked `mod`) for a co-mod, so a record covers its numbered copies;
+    - or, after `?grplogin` or `?setgroup -t`, that session group alone,
+      which replaces all the others until it ends.
+
+    The record's place also counts on its own: its owner is at least
+    `smod` and a co-mod at least `mod`, under a session group too.
+
+    `mod`, `smod` and `sysop` rank as named. A zone's own group ranks by its
+    `higher_than_*` capabilities, as zone-link's `my_rights` ranks it.
+  - `player.has(pid, cap)` is `true` when any of those groups has `cap` in
+    `groupdef.conf`, or the record grants it (the eight smod arena
+    capabilities to the owner, the three mod ones to a co-mod, whatever the
+    group definitions say). This is the game's own capability check, so
+    the grant goes with the player, not a group: it holds under a session
+    group, and `?rmgroup` on an owner or co-mod drops the record's group
+    but not its grant, which lasts while the record makes them owner or
+    co-mod. `zonelink_zone`, `zonelink_link`, `zonelink_features` and
+    `zonelink_arenas` count only from the zone-wide (or session) group.
+  - Both answer `nil` for a pid not in the arena.
+  - A player who logged in without a password the zone knows is in the
+    `default` group alone: `default` level, with the `[default]` group's
+    capabilities.
+  - `command.add(name, help, fn, level)` with a level of `"mod"`, `"smod"` or
+    `"sysop"` runs `fn` only for players at that level or above. Others are
+    answered as for a server command they may not run (with nothing).
+    Command discovery lists the command, and `?help name` describes it, only
+    to players at the level. The player still needs `cmd_<name>` as well.
+    Adding the name again replaces its level, and leaving the level out sets
+    it back to every player.
 - `flags.take(count)` makes the module the arena's flag game in place of the
   one the configuration gives. Players may carry any number of flags. When the
   module stops, its flags are removed and the configured flag game returns.
@@ -359,6 +399,62 @@ strings (any bytes) per player and module, keyed by the player's name, in the pe
 database (`lua_pstore`), so a streak or a chosen look follows the player
 into any arena the module runs in.
 
+## Grants
+
+Since API 0.11.0 a module can give players things the zone hands out by
+name, such as a banner of one of the zone's banner packs, through the
+zone's grant store (the `grants` module, which keeps grants under the
+player's name, so they last past the session and the arena):
+
+- `grants.give(pid, kind, item[, reason])` gives it: `true`, or `false` when
+  they held it already;
+- `grants.take(pid, kind, item[, reason])` takes it back: `true`, or `false`
+  when they didn't hold it;
+- `grants.has(pid, kind, item)` answers whether they hold it.
+
+A module may use only the kinds the zone lists in global.conf, which lists
+none by default:
+
+```ini
+; global.conf
+[Grants]
+ScriptKinds = banner         ; grant kinds, separated by spaces
+```
+
+An arena's configuration can't list a kind, and a zone that lists one
+trusts every module it runs with it. Load `persist`, then `grants`, then
+the module that registers the kind (`banners` for `banner`, `skins` for
+`skin`, `nameeffects` for `name-effect`, `titles` for `title`).
+
+`item` names the item, case ignored:
+
+- what a pack brings is named `<pack_id>/<local id>`: a banner of a banner
+  pack (`example.banners/lanternkeeper`), and the titles, looks (`skin`) and
+  banners of a pack's rewards (`example.quest/win`);
+- a banner pack's banner may also be named by its bare key where no other
+  banner pack has that key; nothing else is named by a bare key;
+- a skin of the zone's `[Skins]` settings and a name effect are named by
+  their name.
+
+A name two items of the kind share names neither. `reason`, up to 64 bytes,
+goes to the zone's log with the change. A refused call answers `nil` and a
+code and changes nothing: `not_allowed` (the kind isn't listed; `has` too),
+`unknown` (no such player in the arena, or no such item), `bot` (`give` to
+a bot; `has` answers `false` for one), `quota`, or `failed` (the grant store
+couldn't write the change). `give` and `take` share the 100 a second of the
+other actions (`score.add`, `player.*`, ...), and cost one each once the
+kind is allowed, whatever they answer; `has` costs nothing.
+
+A change is written to the grant store before the call answers, so a module
+that charges for an item can give it first and charge only on `true`, or
+refund on a refusal, as the shop example does. The kind's module hears of
+the change when the call ends (the module's top level, a handler, timer or
+command), even if the call then fails, and before any event the call set
+off reaches the arena's modules; so a player granted a banner while wearing
+only a still banner wears it at once. Every change is logged at info level
+(target `lua`) with the module, the player, the item and the reason; one
+that can't be written is logged as a warning.
+
 ## Example
 
 [`examples/lua/flag-announcer`](../examples/lua/flag-announcer/README.md)
@@ -419,14 +515,19 @@ pack's shop on the ledger (API 0.7) in an arena with `[Items] Shop = 0`: it
 sends the catalogue with `server.send_large`, checks `BUY` and `SELL` in the
 shop page's order and applies each as one `ledger.transact`, and adds `?shop`,
 `?buy` and `?sell` for players without the pack. Its catalogue is a Lua file
-(`scripts/catalog.lua`) naming the zone's items by key. The init zone has it
-in `lua/shop`, switched off.
+(`scripts/catalog.lua`) naming the zone's items by key, and the banners it
+sells by chat command with `grants.give` (API 0.11) where the zone lists
+`banner` in `[Grants] ScriptKinds`. The init zone has it in `lua/shop`,
+switched off.
 
 ## Tests
 
 `crates/oss-server/tests/lua_vectors.rs` runs the spec's conformance vectors
-for the server API, and `crates/oss-server/tests/gamehud_vectors.rs` those of
+for the server API (`settings/api-newer-patch`, written for a 0.13 host, is
+checked at this server's API version instead), and `crates/oss-server/tests/gamehud_vectors.rs` those of
 the game HUD messages. `crates/oss-server/tests/lua_zone.rs` runs modules in a
 test zone, and `crates/oss-server/tests/lua_ledger.rs` a module using the
 ledger and per-player data. `crates/oss-server/tests/lua_shop.rs` runs the
-shop example against the shop pack's messages.
+shop example against the shop pack's messages, and
+`crates/oss-server/tests/lua_grants.rs` runs `grants` against the zone's
+grant store, the shop selling a banner with it.

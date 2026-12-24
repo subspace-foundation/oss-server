@@ -40,7 +40,7 @@ use super::arenaman::{ArenaAction, ArenaActionKind};
 use super::capman::{DEFAULT_GROUP, GroupChanged, Groups};
 use super::chat::{message, wrapped_message};
 use super::core::{Action, PlayerAction, SquadChanged};
-use super::{extension, grants, pack_archive, persist};
+use super::{extension, grants, pack_archive, packrewards, persist};
 
 /// Bytes in a banner: 12x8 pixels of palette indices.
 pub const BANNER_LEN: usize = 96;
@@ -589,6 +589,50 @@ fn item(z: &Zone, id: u32) -> Option<&Item> {
     items(z).iter().find(|i| i.id == id)
 }
 
+/// The `banner` grant kind's id for `text`: a banner of a banner pack (its
+/// reference, or a key only one has), else a banner a pack's
+/// `rewards.toml` registered. Whichever of this module and `titles`
+/// registered the kind last asks this, so both kinds of banner are found
+/// whatever the load order.
+pub(super) fn kind_find(z: &Zone, text: &str) -> Option<u32> {
+    find(z, text).or_else(|| packrewards::find(z, KIND, text))
+}
+
+/// The `banner` grant kind's name for `id`, as [`kind_find`] finds it.
+pub(super) fn kind_describe(z: &Zone, id: u32) -> Option<String> {
+    item(z, id)
+        .map(|i| i.reference.clone())
+        .or_else(|| packrewards::describe(z, KIND, id))
+}
+
+/// The `banner` grant kind's items: each banner pack banner by its ref
+/// (which its bare key may stand for), then the banners packs'
+/// `rewards.toml` registered, as `<pack>/<local id>`.
+pub(super) fn kind_list(z: &Zone) -> Vec<grants::Listed> {
+    let mut out: Vec<grants::Listed> = items(z)
+        .iter()
+        .map(|i| grants::Listed {
+            id: i.id,
+            name: i.reference.clone(),
+            by_key: true,
+        })
+        .collect();
+    out.extend(packrewards::list(z, KIND));
+    out
+}
+
+/// The `banner` grant kind's change hook, as [`kind_find`]: only banner
+/// pack banners are worn, so a pack reward's banner leaves the choice alone.
+pub(super) fn kind_changed(z: &mut Zone, p: PlayerId, id: u32, given: bool) {
+    changed(z, p, id, given);
+}
+
+/// The reference (`<pack>/<key>`) of banner pack banner `id`, while this
+/// module has it.
+pub(crate) fn reference(z: &Zone, id: u32) -> Option<&str> {
+    item(z, id).map(|i| i.reference.as_str())
+}
+
 fn allowed(z: &Zone, p: PlayerId, id: u32) -> bool {
     let Some(pl) = z.players.get(p) else {
         return false;
@@ -748,6 +792,10 @@ fn change(z: &mut Zone, p: PlayerId, choice: Choice) {
 }
 
 fn changed(z: &mut Zone, p: PlayerId, id: u32, given: bool) {
+    // a pack reward's banner is kept, not worn: never the choice
+    if item(z, id).is_none() {
+        return;
+    }
     if given && selected(z, p).is_none() {
         change(z, p, Choice::Pack(id));
     } else if !given && state(z, p).is_some_and(|s| s.choice == Choice::Pack(id)) {
@@ -1147,8 +1195,9 @@ fn load_sequences(z: &mut Zone, me: Owner) -> Result<(), ModuleError> {
         KIND,
         grants::Kind {
             owner: me,
-            find,
-            describe: |z, id| item(z, id).map(|i| i.reference.clone()),
+            find: kind_find,
+            describe: kind_describe,
+            list: kind_list,
             changed,
         },
     )

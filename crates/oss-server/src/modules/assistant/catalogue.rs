@@ -2,7 +2,40 @@
 //! (`[Arenas] OwnerSettings`, with `[OwnerSettingText]`'s words), and
 //! nothing when the zone doesn't allow settings writes.
 
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+use crate::clientset::names::SHIP_NAMES;
 use crate::modules::zonelink::writes::{OwnerPolicy, Ty};
+
+// cfghelp's parser is private. Index its arena rows once across requests.
+static ARENA_HELP: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
+    let mut help = HashMap::new();
+    for line in include_str!("../cfghelp/settings.tsv").lines() {
+        let fields: Vec<_> = line.split('\t').collect();
+        if let [section, key, "Arena", ty, range, _, _, description] = fields.as_slice() {
+            let name = format!("{section}:{key}").to_ascii_lowercase();
+            let kind = format!("{ty} {range}");
+            help.insert(name, format!("{} | {description}", kind.trim_end()));
+        }
+    }
+    help
+});
+
+fn cfg_help(section: &str, key: &str) -> Option<&'static str> {
+    // Ship settings share the All section.
+    let section = if SHIP_NAMES
+        .iter()
+        .any(|ship| ship.eq_ignore_ascii_case(section))
+    {
+        "All"
+    } else {
+        section
+    };
+    ARENA_HELP
+        .get(&format!("{section}:{key}").to_ascii_lowercase())
+        .map(String::as_str)
+}
 
 /// One setting the assistant may propose.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,6 +44,8 @@ pub struct Entry {
     pub section: String,
     pub key: String,
     pub ty: Ty,
+    pub cfg_help: Option<&'static str>,
+    pub group: Option<String>,
     /// The operator's label and help, when set.
     pub label: Option<String>,
     pub help: Option<String>,
@@ -37,6 +72,8 @@ impl Catalogue {
                     section: s.section.clone(),
                     key: s.key.clone(),
                     ty: s.ty.clone(),
+                    cfg_help: cfg_help(&s.section, &s.key),
+                    group: s.group.clone(),
                     label: s.label.clone(),
                     help: s.help.clone(),
                 })

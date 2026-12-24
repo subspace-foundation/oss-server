@@ -517,6 +517,31 @@ pub struct Book {
     pub limits: BTreeMap<String, u32>,
 }
 
+/// What an owner write, `arena_content`, an owner feature op or a control
+/// op names (zone-link 0.25.0).
+#[derive(Debug, Clone, Copy)]
+pub enum Target<'b> {
+    /// An arena with a record: an active one, any other that is not
+    /// declined, or a declined one when the arena doesn't exist.
+    Record(&'b Record),
+    /// A zone arena: one that exists and has no record but declined ones,
+    /// which only staff run.
+    Zone,
+}
+
+/// The arena `name` as the ops that take a zone arena see it; `None` when
+/// it neither has a record nor exists (`not_found`, at step 5).
+pub fn target<'b>(book: &'b Book, world: &mut dyn ArenaWorld, name: &str) -> Option<Target<'b>> {
+    let record = book.records.get(name);
+    if let Some(r) = record.filter(|r| r.state != State::Declined) {
+        return Some(Target::Record(r));
+    }
+    if world.exists(name) {
+        return Some(Target::Zone);
+    }
+    record.map(Target::Record)
+}
+
 impl Book {
     /// `player`'s (lower case) limit (0.21.0): `None` for staff, who have
     /// none; otherwise their own limit, or else `PerPlayer`.
@@ -652,8 +677,23 @@ pub trait ArenaWorld {
     fn binding(&mut self, id: &str) -> Option<String>;
     /// Whether `player`'s global group has `cap`.
     fn has_global_cap(&mut self, player: &str, cap: &str) -> bool;
+    /// Since zone-link 0.28.0: whether any of `player`'s groups that count
+    /// in `arena` (lower case) has `cap`: the zone-wide group, the staff
+    /// list's group for the arena, and an `active` record's group there.
+    /// A world that knows no arena groups answers with the global group.
+    fn has_arena_cap(&mut self, player: &str, arena: &str, cap: &str) -> bool {
+        let _ = arena;
+        self.has_global_cap(player, cap)
+    }
     /// Every arena that exists (a configuration folder or running), lower case.
     fn arenas(&mut self) -> Vec<String>;
+    /// Whether `arena` (lower case) exists: a configuration folder for it,
+    /// or it is running now. Since zone-link 0.25.0 the owner writes,
+    /// `arena_content`, the owner feature ops and the control ops take such
+    /// an arena with no record, a zone arena.
+    fn exists(&mut self, arena: &str) -> bool {
+        self.arenas().iter().any(|a| a == arena)
+    }
     /// Whether players are in `arena`.
     fn occupied(&mut self, arena: &str) -> bool;
     /// Whether the zone knows a player of this name (lower case): one who
@@ -706,6 +746,13 @@ pub trait ArenaWorld {
         new: &super::controls::Controls,
     ) {
         let _ = (arena, old, new);
+    }
+    /// Since 0.27.0: `transfer_arena` disables every owner script of the
+    /// arena, keeping their data, so its new owner sees what they do
+    /// before any runs again. An error refuses the transfer.
+    fn disable_scripts(&mut self, arena: &str) -> Result<(), String> {
+        let _ = arena;
+        Ok(())
     }
 }
 
@@ -917,10 +964,11 @@ pub fn answer(
         return fail("forbidden", "Only the zone's staff may do that.");
     }
     if matches!(op, "add_arena_comod" | "remove_arena_comod") {
-        let r = &book.records[&name];
+        // since 0.28.0 `arena_comods` in the arena's scope (the owner's
+        // record grant, or a group there), or zone-wide `zonelink_arenas`;
+        // a co-mod may still remove themself
         let named = a.player.as_deref().unwrap_or_default();
-        let may = r.owner == player
-            || world.has_global_cap(&player, CAP_ARENAS)
+        let may = super::rights::allows(world, book, op, &name, &player)
             || (op == "remove_arena_comod" && named.trim().eq_ignore_ascii_case(&player));
         if !may {
             return fail(
@@ -1323,6 +1371,14 @@ pub fn answer(
             // 0.21.0: no limit, as staff move the arena on purpose
             if !world.knows(&to) {
                 return fail("unknown_player", "This zone knows no player of that name.");
+            }
+            // 0.27.0: the scripts first, so a transfer never leaves them
+            // enabled for the new owner
+            if world.disable_scripts(&name).is_err() {
+                return fail(
+                    "internal",
+                    "The arena's scripts couldn't be disabled, so it was not transferred.",
+                );
             }
             hand_over(book, now, &name, &to, &player);
             record(book, &name)

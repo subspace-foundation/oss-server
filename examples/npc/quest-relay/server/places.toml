@@ -1,0 +1,18 @@
+# The places of the Belt the map's regions don't give, in pixels. The
+# regions (cradle, signal_depot, the four relays, debris_field, pit, the
+# three gates and finish) come from the map; these are points and paths,
+# each on an open tile.
+
+[point]
+# where the scrap drones of "Clear the Belt" work, inside the debris field
+scrap_a = [7944, 7240]
+scrap_b = [8200, 7144]
+scrap_c = [8136, 7592]
+# the drones guarding Relay Delta in "Relight the Belt"
+delta_a = [10024, 7400]
+delta_b = [10152, 7528]
+
+[path]
+# Rive's line in "Race Rive": from the start line through gates A, B and C
+# to the finish
+race = [[8136, 8968], [8584, 8968], [9096, 8968], [9608, 8968], [10216, 8968]]

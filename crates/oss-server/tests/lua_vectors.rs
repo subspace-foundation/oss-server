@@ -7,8 +7,11 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use oss_sandbox::{Limits, Value};
-use oss_server::lua::api::{BallView, FlagView, Out, PlayerInfo, Shared, Target};
+use oss_server::lua::api::{
+    BallView, FlagView, Level, Out, PlayerInfo, RecordRole, Shared, Standing, Target,
+};
 use oss_server::lua::engine::{Engine, Step, chat_kind};
+use oss_server::lua::grants::{GrantItem, GrantView};
 use oss_server::lua::ledger::{Access, Book, Cap, Purse};
 use oss_server::lua::map::Region;
 use oss_server::lua::matchmaking::{MatchStart, MmEvent};
@@ -16,6 +19,7 @@ use oss_server::lua::settings::{self, SettingsError};
 use serde_json::{Value as Json, json};
 
 const API: &str = include_str!("vectors/extensions/lua-server-api/api.json");
+const STAFF_LEVELS: &str = include_str!("vectors/extensions/lua-server-api/staff-levels.json");
 const GAME_EVENTS: &str = include_str!("vectors/extensions/lua-server-api/game-events.json");
 const GAME_MODES: &str = include_str!("vectors/extensions/lua-server-api/game-modes.json");
 const API_0_4: &str = include_str!("vectors/extensions/lua-server-api/api-0-4.json");
@@ -24,6 +28,10 @@ const API_0_6: &str = include_str!("vectors/extensions/lua-server-api/api-0-6.js
 const API_0_7: &str = include_str!("vectors/extensions/lua-server-api/api-0-7.json");
 const SETTINGS: &str = include_str!("vectors/extensions/lua-server-api/settings.json");
 const MATCHMAKING: &str = include_str!("vectors/extensions/lua-server-api/matchmaking.json");
+/// Copied unchanged from subspace-extensions at commit
+/// `cd73289d385b557ccd316e006d39bc3e75300acd` (lua-server-api 0.11.1).
+const GRANTS: &str = include_str!("vectors/extensions/lua-server-api/grants.json");
+const GRANTS_FAILED: &str = include_str!("vectors/extensions/lua-server-api/grants-failed.json");
 const SANDBOX: [(&str, &str, usize); 5] = [
     (
         "globals",
@@ -151,6 +159,7 @@ fn out_json(o: &Out) -> Json {
         Out::FlagRemove(id) => json!({ "flag_remove": id }),
         Out::BallPlace { id, x, y } => json!({ "ball_place": { "id": id, "x": x, "y": y } }),
         Out::CommandAdd(name) => json!({ "command_add": name }),
+        Out::CommandDenied { to, name } => json!({ "command_denied": { "to": to, "name": name } }),
         Out::Hud(payload) | Out::HudMark { payload, .. } => json!({ "hud": hex(payload) }),
         Out::HudState(state) => json!({ "hud": hex(&state.encode()) }),
         Out::MmScore { id, freq, score } => {
@@ -199,6 +208,20 @@ fn out_json(o: &Out) -> Json {
             }
             json!({ "item": i })
         }
+        Out::GrantGive {
+            pid,
+            kind,
+            item,
+            reason,
+            ..
+        } => json!({ "grant_give": { "pid": pid, "kind": kind, "item": item, "reason": reason } }),
+        Out::GrantTake {
+            pid,
+            kind,
+            item,
+            reason,
+            ..
+        } => json!({ "grant_take": { "pid": pid, "kind": kind, "item": item, "reason": reason } }),
     }
 }
 
@@ -255,12 +278,71 @@ fn arg(j: &Json) -> Value {
     }
 }
 
+/// The test host's staff (0.12.0, `record_arena` 0.13.0): `host.groups` and each player's
+/// `group`, `arena_group` and `record`, and `host.owner_script`.
+fn staff(host: &Json, s: &mut Shared) {
+    let groups = host["groups"].as_object().cloned().unwrap_or_default();
+    // 0.13.0: the record counts when it names the arena or its base name
+    let arena = host["arena"].as_str().unwrap_or("test");
+    let record_arena = host["record_arena"].as_str().unwrap_or(arena);
+    let record_counts = record_arena == arena || record_arena == oss_server::arena::basename(arena);
+    for p in host["players"].as_array().into_iter().flatten() {
+        let record = match p["record"].as_str() {
+            Some("owner") => Some(RecordRole::Owner),
+            Some("comod") => Some(RecordRole::Comod),
+            Some(other) => panic!("record {other}"),
+            None => None,
+        }
+        .filter(|_| record_counts);
+        // since 0.12.1 `host.staff` may give the arena group instead, by
+        // the entry for the arena's base name
+        let pid = p["pid"].as_u64().unwrap().to_string();
+        let base = oss_server::arena::basename(arena);
+        let from_staff = host["staff"][base.as_str()][pid.as_str()].as_str();
+        let standing = Standing::new(
+            p["group"].as_str().unwrap_or("default"),
+            p["arena_group"].as_str().or(from_staff),
+            record,
+        );
+        s.staff
+            .players
+            .insert(p["pid"].as_u64().unwrap() as u16, standing);
+    }
+    let levels: BTreeMap<String, Level> = groups
+        .iter()
+        .filter_map(|(g, d)| Some((g.clone(), Level::parse(d["level"].as_str()?)?)))
+        .collect();
+    s.staff.level_of = Some(Rc::new(move |g: &str| match g {
+        "mod" | "arenacomod" => Level::Mod,
+        "smod" | "arenaowner" => Level::Smod,
+        "sysop" => Level::Sysop,
+        _ => levels.get(g).copied().unwrap_or(Level::Default),
+    }));
+    let caps: BTreeMap<String, Vec<String>> = groups
+        .iter()
+        .map(|(g, d)| {
+            let caps = d["caps"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c.as_str().map(str::to_owned))
+                .collect();
+            (g.clone(), caps)
+        })
+        .collect();
+    s.staff.group_has = Some(Rc::new(move |g: &str, cap: &str| {
+        caps.get(g).is_some_and(|c| c.iter().any(|x| x == cap))
+    }));
+    s.owner_script = host["owner_script"].as_bool().unwrap_or(false);
+}
+
 fn shared(host: &Json) -> Rc<RefCell<Shared>> {
     let mut s = Shared::default();
     s.players = host["players"]
         .as_array()
         .map(|a| a.iter().map(player).collect())
         .unwrap_or_default();
+    staff(host, &mut s);
     s.arena = host["arena"].as_str().unwrap_or("test").to_owned();
     s.flags = host["flags"]
         .as_array()
@@ -326,6 +408,7 @@ fn shared(host: &Json) -> Rc<RefCell<Shared>> {
             .map(|a| a.iter().map(|t| t.as_str().unwrap().to_owned()).collect())
             .unwrap_or_default();
     }
+    s.grants = Rc::new(RefCell::new(grant_view(host, &s.players)));
     if let Some(store) = host["store"].as_object() {
         s.store = store
             .iter()
@@ -333,6 +416,57 @@ fn shared(host: &Json) -> Rc<RefCell<Shared>> {
             .collect();
     }
     Rc::new(RefCell::new(s))
+}
+
+/// The test zone's grant store (0.11.0), `host.grants`: `items` (kind → the
+/// items' full names, numbered from 1 in order), `script_kinds`, and `held`
+/// (pid → `<kind>:<item>`), kept under the player's name as the zone keeps
+/// it. With `write_fails` (0.15.0) the store cannot write: the view keeps
+/// its table in a database that has none, so every give or take that would
+/// change something fails.
+fn grant_view(host: &Json, players: &[PlayerInfo]) -> GrantView {
+    let g = &host["grants"];
+    let strings = |j: &Json| -> Vec<String> {
+        j.as_array()
+            .into_iter()
+            .flatten()
+            .map(|s| s.as_str().unwrap().to_owned())
+            .collect()
+    };
+    let mut view = GrantView {
+        script_kinds: strings(&g["script_kinds"]).into_iter().collect(),
+        ..GrantView::default()
+    };
+    if g["write_fails"].as_bool().unwrap_or(false) {
+        let db = rusqlite::Connection::open_in_memory().expect("database");
+        view.db = Some(std::sync::Arc::new(std::sync::Mutex::new(db)));
+    }
+    for (kind, names) in g["items"].as_object().into_iter().flatten() {
+        let items = strings(names)
+            .into_iter()
+            .zip(1..)
+            .map(|(name, id)| GrantItem {
+                id,
+                name,
+                // a bare key is matched against the banner ids
+                by_key: kind == "banner",
+            })
+            .collect();
+        view.items.insert(kind.clone(), items);
+    }
+    for (pid, held) in g["held"].as_object().into_iter().flatten() {
+        let pid: u16 = pid.parse().unwrap();
+        let name = players.iter().find(|p| p.pid == pid).unwrap().name.clone();
+        for entry in strings(held) {
+            let (kind, item) = entry.split_once(':').unwrap();
+            let id = view.find(kind, item).unwrap().id;
+            view.held
+                .entry(oss_server::modules::grants::name_key(&name))
+                .or_default()
+                .insert((kind.to_owned(), id));
+        }
+    }
+    view
 }
 
 /// The test ledger (0.5.0): `ledger`, `pstore` and `store_mode`.
@@ -599,10 +733,33 @@ fn parse_settings(input: &Json) -> Result<Json, SettingsError> {
     }))
 }
 
-/// A case that names API 0.9.0 as newer than the host's, from before
+/// Cases that assume another API version than this server's:
+/// `run-bad-manifest` names API 0.9.0 as newer than the host's, from before
 /// lua-server-api 0.9.0 (owners' rectangle regions), which this server
-/// implements: skipped until the vector moves past it.
-const STALE_API: &[&str] = &["run-bad-manifest"];
+/// implements; `api-newer-patch` takes `api = "0.13.1"` as no newer, which
+/// holds for a 0.13 host. This server has 0.11.0's grants and 0.13.0's
+/// staff level calls but not 0.10.0's NPCs, so its manifests stay at API
+/// 0.9.0 (`settings::API`); [`a_newer_patch_of_this_servers_api_is_accepted`]
+/// checks the same rule at that version.
+const STALE_API: &[&str] = &["run-bad-manifest", "api-newer-patch"];
+
+/// `api-newer-patch` at this server's own API: a newer patch is accepted.
+#[test]
+fn a_newer_patch_of_this_servers_api_is_accepted() {
+    let (maj, min, patch) = settings::API;
+    let manifest = format!(
+        "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"{maj}.{min}.{}\"\n",
+        patch + 1
+    );
+    let got = parse_settings(&json!({ "manifest": manifest })).expect("accepted");
+    assert_eq!(got, json!({ "values": {}, "warnings": [] }));
+    let manifest = format!(
+        "id = \"testmode\"\nname = \"Test mode\"\nversion = \"1.2.3\"\napi = \"{maj}.{}.0\"\n",
+        min + 1
+    );
+    let err = parse_settings(&json!({ "manifest": manifest })).expect_err("newer minor");
+    assert_eq!(err.code(), "bad_manifest");
+}
 
 fn check(name: &str, text: &str, count: usize) {
     let file: Json = serde_json::from_str(text).unwrap();
@@ -676,6 +833,21 @@ fn server_api_0_7_vectors() {
 #[test]
 fn server_matchmaking_vectors() {
     check("matchmaking", MATCHMAKING, 81);
+}
+
+#[test]
+fn server_grants_vectors() {
+    check("grants", GRANTS, 18);
+}
+
+#[test]
+fn server_grants_failed_vectors() {
+    check("grants-failed", GRANTS_FAILED, 6);
+}
+
+#[test]
+fn server_staff_level_vectors() {
+    check("staff-levels", STAFF_LEVELS, 35);
 }
 
 #[test]

@@ -12,7 +12,10 @@
 //!   files (the arena's own, then the owner's) and the owner pack (after
 //!   the arena's other optional packs);
 //! - `owner/`: the owner's map and level files; `owner/pending/` a map
-//!   waiting for the arena to empty.
+//!   waiting for the arena to empty;
+//! - `scripts.json` (zone-link 0.27.0): the arena's owner scripts, their
+//!   saved data and their log, written whole like `owner.json`; it is no
+//!   part of the configuration, so writing it reloads nothing.
 //!
 //! A write never touches `global.conf`. Its file is fetched, checked and
 //! written to a staging file off the game thread; on the game thread the
@@ -29,10 +32,12 @@ use serde_json::Value;
 use super::{ArenaOwn, World, write_durably};
 use crate::config::search::{LVL_SEARCH_PATH, is_valid_path};
 use crate::modules::zonelink::arenas::ArenaWorld;
+use crate::modules::zonelink::scripts::Scripts;
 use crate::modules::zonelink::writes::{Change, Content, FileInfo, OwnerWorld, PackInfo};
 use crate::zone::Zone;
 
 const STATE: &str = "owner.json";
+const SCRIPTS: &str = "scripts.json";
 const CONF: &str = "owner.conf";
 const INCLUDE: &str = "#include owner.conf";
 /// The owner's files, in the arena's folder.
@@ -56,10 +61,104 @@ pub struct OwnerState {
     pub pack: Option<PackInfo>,
 }
 
-/// `arenas/<name>/`, for a name that passed the arena-name check.
+/// The base name the zone loads the arena `name` by: the name itself, or
+/// for a public arena (a name of digits only, such as `0`) the public
+/// arenas' `(public)`, as ASSS does.
+pub fn base_of(name: &str) -> String {
+    if !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) {
+        crate::arena::PUBLIC_BASENAME.to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// The arena's folder, `arenas/<base>/`, and its base name, when it has an
+/// `arena.conf` of its own.
+fn place(zone: &Zone, name: &str) -> Option<(PathBuf, String)> {
+    let root = zone.dir.as_ref()?.root();
+    let mut bases = vec![name.to_owned()];
+    let base = base_of(name);
+    if base != name {
+        bases.push(base);
+    }
+    bases.into_iter().find_map(|b| {
+        let dir = root.join("arenas").join(&b);
+        (is_valid_path(&b) && dir.join("arena.conf").is_file()).then_some((dir, b))
+    })
+}
+
+/// `arenas/<name>/`, for a name that passed the arena-name check; for a
+/// public arena the public arenas' folder (zone-link 0.25.0).
 pub fn arena_dir(zone: &Zone, name: &str) -> Option<PathBuf> {
-    let dir = zone.dir.as_ref()?.root().join("arenas").join(name);
-    (is_valid_path(name) && dir.join("arena.conf").is_file()).then_some(dir)
+    place(zone, name).map(|(d, _)| d)
+}
+
+/// The folder a write to the arena `name` stages its fetched file in
+/// ([`stage`] makes it): the arena's own, or for a public arena with no
+/// `arena.conf` yet the public arenas' folder, which gets its configuration
+/// only when a write is put in place ([`write_dir`], from [`apply`]), so a
+/// write refused after its fetch leaves none behind.
+pub fn stage_dir(zone: &Zone, name: &str) -> Option<PathBuf> {
+    if let Some((d, _)) = place(zone, name) {
+        return Some(d);
+    }
+    let base = base_of(name);
+    if base != crate::arena::PUBLIC_BASENAME {
+        return None;
+    }
+    Some(zone.dir.as_ref()?.root().join("arenas").join(base))
+}
+
+/// The folder a write to the arena `name` lands in. A public arena whose
+/// folder has no `arena.conf` yet loads the configuration the search path
+/// finds for it instead (the default arena's, usually); it gets one of its
+/// own here that includes that one, so the public arenas read the same
+/// settings as before, then the write's.
+pub fn write_dir(zone: &mut Zone, name: &str) -> Option<PathBuf> {
+    if let Some((d, _)) = place(zone, name) {
+        return Some(d);
+    }
+    let base = base_of(name);
+    if base != crate::arena::PUBLIC_BASENAME {
+        return None;
+    }
+    let root = zone.dir.as_ref()?.root().to_path_buf();
+    let repls = [('n', "arena.conf"), ('b', base.as_str())];
+    let from = crate::config::search::find_on_path(
+        crate::config::search::CONFIG_SEARCH_PATH,
+        &repls,
+        |rel| root.join(rel).is_file(),
+    )?;
+    let dir = root.join("arenas").join(&base);
+    // an `arena.conf` at the zone's root would include itself
+    if from == "arena.conf" {
+        return None;
+    }
+    let text = format!(
+        "; Made by arenaown for the public arenas: the configuration they\n; loaded until staff changed them, then what staff set.\n#include {from}\n"
+    );
+    std::fs::create_dir_all(&dir).ok()?;
+    write_durably(&dir.join("arena.conf"), text.as_bytes()).ok()?;
+    // the zone looks the public arenas' configuration up again, and finds
+    // this one; running public arenas move to it once it is written
+    zone.cfg.forget_resolved(&base);
+    Some(dir)
+}
+
+/// The arena's configuration, read now; a public arena with no folder of
+/// its own reads what the search path finds for it, without keeping that
+/// lookup, so a folder made later is found.
+fn arena_cfg(
+    zone: &mut Zone,
+    base: &str,
+    own: bool,
+) -> Option<std::sync::Arc<crate::config::ConfigFile>> {
+    if own {
+        zone.cfg.open_arena(base).ok()
+    } else {
+        crate::config::ConfigFile::load(zone.cfg.source(), Some(base), "arena.conf")
+            .map(std::sync::Arc::new)
+    }
 }
 
 /// What the owner of `name` set; nothing when the file is missing or
@@ -72,6 +171,109 @@ pub fn load(dir: &Path) -> OwnerState {
             OwnerState::default()
         }),
     }
+}
+
+/// The arena's owner scripts, their data and log; none when the file is
+/// missing, or damaged (that is logged, and the next script write moves it
+/// aside before replacing it). Any other error reading it is an error, so
+/// a write never replaces scripts it couldn't read.
+pub fn load_scripts(dir: &Path) -> Result<Scripts, String> {
+    match std::fs::read(dir.join(SCRIPTS)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Scripts::default()),
+        Err(e) => Err(e.to_string()),
+        Ok(b) => Ok(serde_json::from_slice(&b).unwrap_or_else(|e| {
+            tracing::error!(target: "arenaown", file = %dir.join(SCRIPTS).display(), "the arena's owner scripts are damaged and left out: {e}");
+            Scripts::default()
+        })),
+    }
+}
+
+/// The owner scripts of the arena `name`, from its folder.
+pub fn scripts_of(zone: &Zone, name: &str) -> Result<Scripts, String> {
+    match arena_dir(zone, name) {
+        Some(d) => load_scripts(&d),
+        None => Ok(Scripts::default()),
+    }
+}
+
+/// Writes the arena's owner scripts whole, in the folder a write to it
+/// lands in. A `scripts.json` there that doesn't parse is first moved
+/// aside ([`move_damaged_aside`]), so the write never loses it.
+fn save_scripts(zone: &mut Zone, name: &str, s: &Scripts) -> Result<(), String> {
+    let dir = write_dir(zone, name).ok_or("the arena has no folder")?;
+    let json = serde_json::to_vec_pretty(s).map_err(|e| e.to_string())?;
+    move_damaged_aside(&dir)?;
+    write_durably(&dir.join(SCRIPTS), &json).map_err(|e| e.to_string())
+}
+
+/// The name a damaged `scripts.json` is moved to: `scripts.json.damaged`,
+/// or with `.2`, `.3` and so on after it when that is taken, so an earlier
+/// one is kept. An error checking a name is an error, never a free name.
+fn damaged_name(dir: &Path) -> Result<PathBuf, String> {
+    let first = dir.join(format!("{SCRIPTS}.damaged"));
+    for p in
+        std::iter::once(first).chain((2u32..).map(|n| dir.join(format!("{SCRIPTS}.damaged.{n}"))))
+    {
+        match p.try_exists() {
+            Ok(false) => return Ok(p),
+            Ok(true) => {}
+            Err(e) => return Err(format!("{}: {e}", p.display())),
+        }
+    }
+    Err("no free name for the damaged owner scripts".into())
+}
+
+/// Moves `dir`'s `scripts.json` aside when it is there and doesn't parse
+/// (oss-server#526), and logs where it went, so an operator can repair it
+/// and put it back. "Doesn't parse" is as [`load_scripts`] reads it: `{}`,
+/// or an object of only unknown fields, parses as no scripts and is
+/// replaced as before. A missing file needs nothing; any other error
+/// reading it, or moving it, refuses the write (oss-server#536), so a file
+/// [`load_scripts`] read as damaged is never replaced unkept because a
+/// second read failed.
+fn move_damaged_aside(dir: &Path) -> Result<(), String> {
+    let file = dir.join(SCRIPTS);
+    let bytes = match std::fs::read(&file) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(format!(
+                "the arena's owner scripts couldn't be read again before this write: {e}"
+            ));
+        }
+    };
+    let Err(e) = serde_json::from_slice::<Scripts>(&bytes) else {
+        return Ok(());
+    };
+    let aside = damaged_name(dir).map_err(|why| {
+        format!("the arena's damaged owner scripts couldn't be moved aside: {why}")
+    })?;
+    rename_in(&file, &aside).map_err(|why| {
+        format!(
+            "the arena's damaged owner scripts couldn't be moved aside to {}: {why}",
+            aside.display()
+        )
+    })?;
+    tracing::error!(target: "arenaown", file = %file.display(), moved_to = %aside.display(), "the arena's owner scripts were damaged ({e}): moved aside before this write replaced them");
+    Ok(())
+}
+
+/// `transfer_arena`'s part (zone-link 0.27.0): every owner script of the
+/// arena disabled, their data kept. An error (logged) refuses the transfer.
+pub fn disable_scripts(zone: &mut Zone, name: &str) -> Result<(), String> {
+    let r = scripts_of(zone, name).and_then(|mut s| {
+        if !s.scripts.iter().any(|x| x.enabled) {
+            return Ok(());
+        }
+        for x in &mut s.scripts {
+            x.enabled = false;
+        }
+        save_scripts(zone, name, &s)
+    });
+    if let Err(e) = &r {
+        tracing::error!(target: "arenaown", arena = %name, "can't disable the arena's owner scripts: {e}");
+    }
+    r
 }
 
 /// The zone's pack folder.
@@ -128,9 +330,16 @@ fn packs(cfg: &crate::config::ConfigFile) -> Result<Vec<(bool, String, String)>,
 
 /// The arena's content as the owner writes see it.
 pub fn content(zone: &mut Zone, name: &str) -> Option<Content> {
-    let dir = arena_dir(zone, name)?;
-    let st = load(&dir);
-    let cfg = zone.cfg.open_arena(name).ok()?;
+    let (st, base, own) = match place(zone, name) {
+        Some((dir, base)) => (load(&dir), base, true),
+        // a public arena without a folder of its own (zone-link 0.25.0)
+        None if base_of(name) == crate::arena::PUBLIC_BASENAME => {
+            (OwnerState::default(), base_of(name), false)
+        }
+        None => return None,
+    };
+    let cfg = arena_cfg(zone, &base, own)?;
+    let name = base.as_str();
     let settings = cfg
         .iter()
         .filter_map(|(k, v)| {
@@ -309,7 +518,12 @@ pub fn apply(
     change: &Change,
     staged: Option<&Path>,
 ) -> Result<(), String> {
-    let dir = arena_dir(zone, name).ok_or("the arena has no folder")?;
+    if let Change::Scripts(s) = change {
+        return save_scripts(zone, name, s);
+    }
+    let dir = write_dir(zone, name).ok_or("the arena has no folder")?;
+    let base = place(zone, name).map_or_else(|| base_of(name), |(_, b)| b);
+    let name = base.as_str();
     let old = load(&dir);
     let mut st = old.clone();
     let mut drop_after: Vec<PathBuf> = Vec::new();
@@ -367,6 +581,8 @@ pub fn apply(
             st.files.retain(|f| f.name != *file);
             drop_after.push(dir.join(FILES).join(file));
         }
+        // written above, without the configuration
+        Change::Scripts(_) => {}
         Change::Pack(None) => st.pack = None,
         Change::Pack(Some((p, _))) => {
             let to = pack_dir(zone)
@@ -406,6 +622,27 @@ fn write_state(
     write_durably(&dir.join(CONF), &crate::config::to_latin1(&text)).map_err(|e| e.to_string())?;
     include(dir).map_err(|e| e.to_string())?;
     crate::modules::arenaman::reload_config(zone);
+    // running arenas of this base name that still read another file (the
+    // public arenas, before their folder had an `arena.conf` of their own)
+    // read this one from now on
+    let cfg = zone.cfg.open_arena(name).map_err(|e| e.to_string())?;
+    let stale: Vec<(crate::arena::ArenaId, bool)> = zone
+        .arenas
+        .iter()
+        .filter(|a| a.basename.eq_ignore_ascii_case(name) && !std::sync::Arc::ptr_eq(&a.cfg, &cfg))
+        .map(|a| (a.id, a.status == crate::arena::ArenaStatus::Running))
+        .collect();
+    for (id, running) in stale {
+        if let Some(a) = zone.arenas.get_mut(id) {
+            a.cfg = cfg.clone();
+        }
+        if running {
+            zone.fire(&crate::modules::arenaman::ArenaAction {
+                arena: id,
+                action: crate::modules::arenaman::ArenaActionKind::ConfChanged,
+            });
+        }
+    }
     Ok(())
 }
 
@@ -419,11 +656,12 @@ pub fn apply_pending(zone: &mut Zone, name: &str) -> bool {
     let Some(p) = old.pending_map.clone() else {
         return false;
     };
+    let base = place(zone, name).map_or_else(|| base_of(name), |(_, b)| b);
     if (World {
         zone,
         bindings: &Default::default(),
     })
-    .occupied(name)
+    .occupied(&base)
     {
         return false;
     }
@@ -441,7 +679,7 @@ pub fn apply_pending(zone: &mut Zone, name: &str) -> bool {
     }
     st.map = Some(p);
     st.pending_map = None;
-    match write_state(zone, name, &dir, &st, &old) {
+    match write_state(zone, &base, &dir, &st, &old) {
         Ok(()) => {
             tracing::info!(target: "arenaown", arena = %name, "the owner's new map is in place");
             true
@@ -475,11 +713,20 @@ impl ArenaWorld for Live<'_> {
     fn has_global_cap(&mut self, player: &str, cap: &str) -> bool {
         self.w.has_global_cap(player, cap)
     }
+    fn has_arena_cap(&mut self, player: &str, arena: &str, cap: &str) -> bool {
+        self.w.has_arena_cap(player, arena, cap)
+    }
     fn arenas(&mut self) -> Vec<String> {
         self.w.arenas()
     }
+    fn exists(&mut self, arena: &str) -> bool {
+        self.w.exists(arena)
+    }
     fn occupied(&mut self, arena: &str) -> bool {
-        self.w.occupied(arena)
+        // the arenas that load this one's configuration: every public
+        // arena, for a public arena's
+        let base = place(self.w.zone, arena).map_or_else(|| base_of(arena), |(_, b)| b);
+        self.w.occupied(&base)
     }
     fn knows(&mut self, name: &str) -> bool {
         self.w.knows(name)
@@ -492,6 +739,9 @@ impl ArenaWorld for Live<'_> {
     }
     fn begin(&mut self, arena: &str, at: u64) {
         self.w.begin(arena, at);
+    }
+    fn arena_live(&mut self, arena: &str) -> bool {
+        self.w.arena_live(arena)
     }
 }
 
@@ -513,6 +763,9 @@ impl OwnerWorld for Live<'_> {
             .map(|d| load(&d).settings)
             .unwrap_or_default()
     }
+    fn scripts(&mut self, arena: &str) -> Result<Scripts, String> {
+        scripts_of(self.w.zone, arena)
+    }
     fn apply(&mut self, arena: &str, change: &Change) -> Result<(), String> {
         let r = apply(self.w.zone, arena, change, self.staged.as_deref());
         if r.is_ok() {
@@ -527,5 +780,60 @@ impl OwnerWorld for Live<'_> {
             }
         }
         r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fresh folder for one test, removed after it.
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Self {
+            let d = std::env::temp_dir().join(format!("owner-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).expect("mkdir");
+            Dir(d)
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_missing_or_sound_file_is_left_alone() {
+        let d = Dir::new("sound");
+        assert_eq!(move_damaged_aside(&d.0), Ok(()));
+        std::fs::write(d.0.join(SCRIPTS), b"{}").expect("write");
+        assert_eq!(move_damaged_aside(&d.0), Ok(()));
+        assert_eq!(
+            std::fs::read(d.0.join(SCRIPTS)).ok().as_deref(),
+            Some(&b"{}"[..])
+        );
+        assert!(!d.0.join(format!("{SCRIPTS}.damaged")).exists());
+    }
+
+    // an unreadable file is a Unix permission
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cant_be_read_again_refuses_the_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = Dir::new("unreadable");
+        let file = d.0.join(SCRIPTS);
+        std::fs::write(&file, b"{ not json").expect("write");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        let r = move_damaged_aside(&d.0);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let e = r.expect_err("a read error refuses the write");
+        assert!(e.contains("couldn't be read again"), "{e}");
+        assert_eq!(
+            std::fs::read(&file).ok().as_deref(),
+            Some(&b"{ not json"[..])
+        );
     }
 }

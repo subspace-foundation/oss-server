@@ -20,8 +20,13 @@ The arena's owner asks in plain words; you answer with exact setting changes.
 
 Rules:
 - Use only settings listed in the catalogue, with exactly those section and key names.
-  Never invent a setting. If nothing in the catalogue does what was asked, change nothing
-  and say so.
+  Never invent a setting or substitute a different setting. Match the description.
+- When the owner names a ship (wb means Warbird), prefer its per-ship key over a
+  zone-wide key. Prize weights affect prize odds, not an individual ship's abilities.
+- If no allowed setting does what was asked, return no changes and say so plainly.
+  If you know the exact cfghelp setting that would do it but it isn't allowed,
+  name it in \"say\" only. Never guess.
+- The owner type and range are binding. Indented cfghelp lines describe the server setting.
 - Every value must fit the setting: a whole number within its range, 0 or 1 for on/off,
   one of the listed choices, or text within its length.
 - Make the smallest set of changes that does what was asked. At most 32.
@@ -62,9 +67,9 @@ pub struct Proposal {
     pub changes: Vec<Proposed>,
 }
 
-/// The catalogue as text, one line per setting.
+/// The catalogue as text, with server help below each known setting.
 pub fn catalogue_text(c: &Catalogue) -> String {
-    let mut s = String::from("Catalogue (section:key | type | label | meaning):\n");
+    let mut s = String::from("Catalogue (section:key | owner type | label | meaning | group):\n");
     for e in &c.entries {
         let ty = match &e.ty {
             Ty::Int { min, max } => format!("int {min}..{max}"),
@@ -73,11 +78,14 @@ pub fn catalogue_text(c: &Catalogue) -> String {
             Ty::Choice(o) => format!("one of {}", o.join("/")),
         };
         s.push_str(&format!("{}:{} | {ty}", e.section, e.key));
-        for w in [&e.label, &e.help].into_iter().flatten() {
+        for w in [&e.label, &e.help, &e.group].into_iter().flatten() {
             s.push_str(" | ");
-            s.push_str(&clean(w, 200));
+            s.push_str(&clean(w, 300));
         }
         s.push('\n');
+        if let Some(help) = e.cfg_help {
+            s.push_str(&format!("  cfghelp: {help}\n"));
+        }
     }
     s
 }

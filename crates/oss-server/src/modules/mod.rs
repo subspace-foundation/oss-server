@@ -72,6 +72,7 @@ pub mod security;
 pub mod shipvisual;
 pub mod skins;
 pub mod staffcmd;
+pub mod stafflevels;
 pub mod stats;
 pub mod titles;
 pub mod turf_reward;
@@ -217,6 +218,7 @@ pub fn builtin_catalog() -> ModuleCatalog {
     c.register("fake", &[], || fake::FakeModule);
     c.register("assistant", &[], || assistant::bot::AssistantModule);
     c.register("npc", &[], || npc::NpcModule);
+    c.register("rpg", &[], || npc::rpg::RpgModule);
     c.register("autoturret", &["funky:autoturret"], || {
         autoturret::AutoTurretModule
     });

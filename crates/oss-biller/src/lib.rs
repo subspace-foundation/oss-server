@@ -15,14 +15,25 @@
 //!   `?squadleave`, `?squadgrant=player`, `?squadkick=player`,
 //!   `?squadpassword=password`, `?squaddissolve`, `?squadlist[=squad]`,
 //!   `?squad[=player]` (changes show at the next login, as with SSC);
-//! - `?find player`, `?password=new`.
+//! - `?find player`, `?password=new`;
+//! - trusted logins (zone-link "Token logins through a biller"): from a zone
+//!   on its list of trusted zones ([`BillerConfig::trusted_zones`], or
+//!   [`BillerConfig::trust_password_zone`]; none by default), a login with an
+//!   empty password and [`TRUSTED_LOGIN_MARKER`] after the timezone is let
+//!   in without a password check. Bans still apply, and no account is made
+//!   for an unknown name from any zone, whatever [`Registration`] says. The
+//!   session may only read ([`trusted_may_run`]: `?find`, `?squad`,
+//!   `?squadlist`, a bare `?chat`), and its banner and demographics are not
+//!   kept. A zone that connected with an empty password, or that shares its
+//!   password or key with another connected zone, is not trusted while it
+//!   does. From any other zone it is a login with an empty password.
 //!
 //! It is meant for private and test zones on a LAN or localhost. The engine
 //! ([`Biller`]) does no I/O itself; [`run`] drives it on a UDP socket.
 
 pub mod db;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -120,7 +131,23 @@ pub struct BillerConfig {
     /// Per-zone passwords. When set, a connecting zone is let in only if
     /// this knows its password, and [`BillerConfig::password`] is not used.
     pub zones: Option<ZoneCheck>,
+    /// The zones whose trusted logins are honoured (zone-link "Token logins
+    /// through a biller"), by the key [`ZonePasswords::zone_for`] gives
+    /// their password: so a zone is trusted only by the secret it alone
+    /// holds. Give each its own password. Empty by default: no zone is
+    /// trusted. Used only with [`BillerConfig::zones`].
+    pub trusted_zones: BTreeSet<String>,
+    /// Without [`BillerConfig::zones`]: whether the zone that connects with
+    /// [`BillerConfig::password`] is trusted. Turn it on only when one zone
+    /// alone holds that password. Never with no password. Off by default.
+    pub trust_password_zone: bool,
 }
+
+/// The trusted-login marker: in a user login, the 2 bytes right after the
+/// 16-bit timezone (the field oss-proto calls `timezone_high`), `54 5a`.
+/// With an empty password, from a trusted zone, it stands in for the
+/// password check (zone-link "Token logins through a biller").
+pub const TRUSTED_LOGIN_MARKER: u16 = 0x5A54;
 
 /// Looks up the zone a connect password belongs to, so every zone can have
 /// its own password and be refused on its own.
@@ -153,6 +180,8 @@ impl Default for BillerConfig {
             registration: Registration::Ask,
             identity: b"oss-biller".to_vec(),
             zones: None,
+            trusted_zones: BTreeSet::new(),
+            trust_password_zone: false,
         }
     }
 }
@@ -167,6 +196,23 @@ struct Online {
     squad: String,
     chats: Vec<String>,
     since: u64,
+    /// Logged in by a trusted login: it may only read
+    /// ([`trusted_may_run`]), and its banner and demographics are not kept.
+    trusted: bool,
+}
+
+/// Whether a session that logged in by a trusted login may run the command
+/// `name` (lower case, as the command line splits it) with `params`: only
+/// the ones that read, `find`, `squad`, `squadlist` and a bare `chat`. A
+/// token login never changes the account (zone-link "Token logins through
+/// a biller"): not its password, squad or chat channels.
+pub fn trusted_may_run(name: &str, line: &str, params: &str) -> bool {
+    match name {
+        "find" | "squad" | "squadlist" => true,
+        // exactly `chat`: `command` reads `chat ` as setting no channels
+        "chat" => params.is_empty() && line.len() == 4,
+        _ => false,
+    }
 }
 
 #[derive(Debug, Default)]
@@ -179,6 +225,8 @@ struct ZoneConn {
     players: HashMap<u32, Online>,
     /// The zone's key from [`BillerConfig::zones`], if per-zone passwords are on.
     key: Option<String>,
+    /// The zone connected with an empty password: never trusted.
+    empty_password: bool,
 }
 
 /// The biller engine, over an account store ([`Store`] unless given).
@@ -430,6 +478,7 @@ impl<S: UserStore> Biller<S> {
                 tracing::info!(target: "biller", %addr, server_id, score_id, zone = ?key, "zone logged in: {name}");
                 let z = self.zones.entry(addr).or_default();
                 z.key = key;
+                z.empty_password = pw.is_empty();
                 z.logged_in = true;
                 z.server_id = server_id;
                 z.score_id = score_id;
@@ -475,7 +524,8 @@ impl<S: UserStore> Biller<S> {
                 connection_id,
                 banner,
             } => {
-                if let Some(o) = self.online(addr, connection_id) {
+                // a token login never writes to the account
+                if let Some(o) = self.online(addr, connection_id).filter(|o| !o.trusted) {
                     let _ = self.store.set_banner(o.user_id, &banner.0);
                 }
             }
@@ -492,7 +542,7 @@ impl<S: UserStore> Biller<S> {
                 connection_id,
                 data,
             } => {
-                if let Some(o) = self.online(addr, connection_id) {
+                if let Some(o) = self.online(addr, connection_id).filter(|o| !o.trusted) {
                     let _ = self.store.set_demographics(o.user_id, &data);
                 }
             }
@@ -527,10 +577,49 @@ impl<S: UserStore> Biller<S> {
         })
     }
 
+    /// Whether the zone at `addr` is one whose trusted logins are honoured:
+    /// known by a password of its own that the operator named trusted. It
+    /// fails closed: never a zone that connected with an empty password, and
+    /// never while another connected zone holds the same password or key,
+    /// since then the biller cannot tell which zone sent the login.
+    fn zone_trusted(&self, addr: SocketAddr) -> bool {
+        let Some(z) = self
+            .zones
+            .get(&addr)
+            .filter(|z| z.logged_in && !z.empty_password)
+        else {
+            return false;
+        };
+        let sharing = |same: &dyn Fn(&ZoneConn) -> bool| {
+            self.zones
+                .iter()
+                .filter(|(a, o)| **a != addr && o.logged_in && same(o))
+                .count()
+        };
+        match &self.cfg.zones {
+            Some(_) => z.key.as_ref().is_some_and(|k| {
+                self.cfg.trusted_zones.contains(k) && sharing(&|o| o.key.as_ref() == Some(k)) == 0
+            }),
+            None => {
+                self.cfg.trust_password_zone
+                    && self.cfg.password.as_ref().is_some_and(|p| !p.is_empty())
+                    && sharing(&|_| true) == 0
+            }
+        }
+    }
+
     fn login(&mut self, addr: SocketAddr, l: &oss_proto::billing::UserLogin) {
         let name = latin1(l.name.as_bytes()).trim().to_owned();
         let password = latin1(l.password.as_bytes());
         let cid = l.connection_id;
+        // a trusted login stands in for the password check and nothing else:
+        // bans still apply, and it makes no account. From any other zone it
+        // is what it looks like, a login with an empty password.
+        let marked = l.timezone_high == TRUSTED_LOGIN_MARKER && password.is_empty();
+        let trusted = marked && self.zone_trusted(addr);
+        if marked && !trusted {
+            tracing::info!(target: "biller", %addr, "trusted login from a zone that is not trusted: an empty password");
+        }
         let deny = |result: u8| {
             BillerToServer::UserLogin(BillerLogin {
                 result,
@@ -565,11 +654,19 @@ impl<S: UserStore> Biller<S> {
                     self.send(addr, &deny(login_result::BANNED));
                     return;
                 }
-                if !self.store.check_password(u.id, &password).unwrap_or(false) {
+                if trusted {
+                    tracing::info!(target: "biller", %addr, "trusted login for {} ({})", u.name, u.id);
+                } else if !self.store.check_password(u.id, &password).unwrap_or(false) {
                     self.send(addr, &deny(login_result::INVALID_PASSWORD));
                     return;
                 }
                 u
+            }
+            // a marked login never makes an account, trusted or not, whatever
+            // the registration policy: it has no password to give one
+            Ok(None) if marked => {
+                self.send(addr, &deny(login_result::NEW_USER));
+                return;
             }
             Ok(None) => {
                 if new_name_refused(&name) {
@@ -657,6 +754,7 @@ impl<S: UserStore> Biller<S> {
                     squad: user.squad.clone(),
                     chats,
                     since: ms,
+                    trusted,
                 },
             );
         }
@@ -785,6 +883,15 @@ impl<S: UserStore> Biller<S> {
         let line = text.strip_prefix('?').unwrap_or(text);
         let (name, params) = split_command(line);
         let params = params.trim();
+        if o.trusted && !trusted_may_run(&name, line, params) {
+            tracing::info!(target: "biller", %addr, "?{name} from a token login refused: it may only read");
+            self.reply(
+                addr,
+                cid,
+                "A token login cannot change the account: log in with your password for that.",
+            );
+            return;
+        }
         let mut out: Vec<String> = Vec::new();
         match name.as_str() {
             "chat" => {
@@ -1172,5 +1279,257 @@ mod tests {
         );
         assert!(zone_password("\u{e9}".repeat(16).as_bytes()).is_err());
         assert_eq!(zone_password(&[0xe9; 31]), Ok("\u{e9}".repeat(31)));
+    }
+
+    // ---- trusted logins, fed to the engine as the zone's packets ----------
+
+    struct Keys(&'static [(&'static str, &'static str)]);
+
+    impl ZonePasswords for Keys {
+        fn zone_for(&self, password: &str) -> Option<String> {
+            self.0
+                .iter()
+                .find(|(p, _)| *p == password)
+                .map(|(_, k)| (*k).to_owned())
+        }
+    }
+
+    fn addr(n: u8) -> SocketAddr {
+        ([127, 0, 0, n], 5000).into()
+    }
+
+    fn biller(cfg: BillerConfig) -> Biller {
+        let store = Store::in_memory().expect("db");
+        store.create_user("Nova", "novapw", 0).expect("nova");
+        Biller::new(store, cfg)
+    }
+
+    fn connect(b: &mut Biller, from: SocketAddr, password: &str) {
+        let pkt = ServerToBiller::ServerConnect {
+            server_id: 1,
+            group_id: 1,
+            score_id: 1,
+            name: FixedStr::new(b"zone"),
+            port: 5000,
+            password: FixedStr::new(password.as_bytes()),
+        };
+        b.packet(from, &pkt.to_bytes());
+    }
+
+    /// A login with the trusted-login marker and no password.
+    fn marked_login(b: &mut Biller, from: SocketAddr, name: &str, cid: u32) {
+        let pkt = ServerToBiller::UserLogin(oss_proto::billing::UserLogin {
+            name: FixedStr::new(name.as_bytes()),
+            connection_id: cid,
+            timezone_high: TRUSTED_LOGIN_MARKER,
+            ..Default::default()
+        });
+        b.packet(from, &pkt.to_bytes());
+    }
+
+    fn session(b: &Biller, from: SocketAddr, cid: u32) -> Option<Online> {
+        b.online(from, cid)
+    }
+
+    fn trust_password_zone() -> BillerConfig {
+        BillerConfig {
+            password: Some("zonepw".into()),
+            trust_password_zone: true,
+            ..BillerConfig::default()
+        }
+    }
+
+    #[test]
+    fn a_trusted_login_reads_but_never_changes_the_account() {
+        let mut b = biller(trust_password_zone());
+        connect(&mut b, addr(1), "zonepw");
+        marked_login(&mut b, addr(1), "Nova", 7);
+        assert!(session(&b, addr(1), 7).expect("logged in").trusted);
+        let nova = b.store().user("Nova").expect("lookup").expect("nova").id;
+        b.store().set_chats(nova, "keep").expect("set");
+        for text in [
+            "?password=taken",
+            "?PASSWORD=taken",
+            "?squadcreate=Evil:pw",
+            "?squadjoin=Evil:pw",
+            "?squadpassword=x",
+            "?squadgrant=Nova",
+            "?squadkick=Nova",
+            "?squadleave",
+            "?squaddissolve",
+            "?chat=evil",
+            "?chat ",
+        ] {
+            b.packet(
+                addr(1),
+                &ServerToBiller::UserCommand {
+                    connection_id: 7,
+                    text: text.as_bytes().to_vec(),
+                }
+                .to_bytes(),
+            );
+        }
+        b.packet(
+            addr(1),
+            &ServerToBiller::UserBanner {
+                connection_id: 7,
+                banner: Raw([9; 96]),
+            }
+            .to_bytes(),
+        );
+        b.packet(
+            addr(1),
+            &ServerToBiller::UserDemographics {
+                connection_id: 7,
+                data: vec![5; 40],
+            }
+            .to_bytes(),
+        );
+        let u = b.store().user("Nova").expect("lookup").expect("nova");
+        assert_eq!(
+            b.store().demographics(u.id).expect("read"),
+            None,
+            "no demographics kept"
+        );
+        assert!(b.store().check_password(u.id, "novapw").expect("check"));
+        assert!(!b.store().check_password(u.id, "taken").expect("check"));
+        assert_eq!(u.squad, "");
+        assert!(b.store().squad("Evil").expect("lookup").is_none());
+        assert_eq!(u.chats, "keep", "its channels kept");
+        assert!(u.banner.iter().all(|&x| x == 0), "no banner kept");
+        assert!(session(&b, addr(1), 7).expect("session").chats.is_empty());
+    }
+
+    #[test]
+    fn the_read_only_commands_a_trusted_login_may_run() {
+        for (name, line, params, ok) in [
+            ("find", "find Nova", "Nova", true),
+            ("squad", "squad", "", true),
+            ("squadlist", "squadlist=Hawks", "Hawks", true),
+            ("chat", "chat", "", true),
+            ("chat", "chat ", "", false),
+            ("chat", " chat", "", false),
+            ("chat", "chat=", "", false),
+            ("chat", "chat=evil", "evil", false),
+            ("password", "password=x", "x", false),
+            ("squadcreate", "squadcreate=a:b", "a:b", false),
+            ("usage", "usage", "", false),
+        ] {
+            assert_eq!(trusted_may_run(name, line, params), ok, "{line}");
+        }
+    }
+
+    #[test]
+    fn an_ordinary_session_still_changes_its_password() {
+        let mut b = biller(trust_password_zone());
+        connect(&mut b, addr(1), "zonepw");
+        let pkt = ServerToBiller::UserLogin(oss_proto::billing::UserLogin {
+            name: FixedStr::new(b"Nova"),
+            password: FixedStr::new(b"novapw"),
+            connection_id: 7,
+            ..Default::default()
+        });
+        b.packet(addr(1), &pkt.to_bytes());
+        assert!(!session(&b, addr(1), 7).expect("logged in").trusted);
+        b.packet(
+            addr(1),
+            &ServerToBiller::UserCommand {
+                connection_id: 7,
+                text: b"?password=newpw".to_vec(),
+            }
+            .to_bytes(),
+        );
+        b.packet(
+            addr(1),
+            &ServerToBiller::UserDemographics {
+                connection_id: 7,
+                data: vec![5; 40],
+            }
+            .to_bytes(),
+        );
+        let u = b.store().user("Nova").expect("lookup").expect("nova");
+        assert!(b.store().check_password(u.id, "newpw").expect("check"));
+        assert_eq!(
+            b.store().demographics(u.id).expect("read"),
+            Some(vec![5; 40])
+        );
+    }
+
+    #[test]
+    fn an_empty_zone_password_is_never_trusted() {
+        // one password for every zone, and it is empty
+        let mut b = biller(BillerConfig {
+            password: Some(String::new()),
+            trust_password_zone: true,
+            ..BillerConfig::default()
+        });
+        connect(&mut b, addr(1), "");
+        marked_login(&mut b, addr(1), "Nova", 7);
+        assert!(session(&b, addr(1), 7).is_none(), "an empty password");
+        // per-zone passwords, where the empty one names a trusted zone
+        let mut b = biller(BillerConfig {
+            zones: Some(ZoneCheck(Arc::new(Keys(&[("", "z_open")])))),
+            trusted_zones: ["z_open".to_owned()].into(),
+            ..BillerConfig::default()
+        });
+        connect(&mut b, addr(1), "");
+        assert!(b.zones.get(&addr(1)).is_some_and(|z| z.logged_in));
+        marked_login(&mut b, addr(1), "Nova", 7);
+        assert!(session(&b, addr(1), 7).is_none(), "an empty password");
+    }
+
+    #[test]
+    fn a_shared_password_or_key_is_not_trusted_while_shared() {
+        let mut b = biller(trust_password_zone());
+        connect(&mut b, addr(1), "zonepw");
+        connect(&mut b, addr(2), "zonepw");
+        marked_login(&mut b, addr(1), "Nova", 7);
+        assert!(session(&b, addr(1), 7).is_none(), "two zones hold it");
+        // the second goes: the one zone left holds it alone
+        b.zones.remove(&addr(2));
+        marked_login(&mut b, addr(1), "Nova", 8);
+        assert!(session(&b, addr(1), 8).is_some());
+
+        let mut b = biller(BillerConfig {
+            zones: Some(ZoneCheck(Arc::new(Keys(&[
+                ("a-pw", "z_a"),
+                ("a-pw-too", "z_a"),
+                ("b-pw", "z_b"),
+            ])))),
+            trusted_zones: ["z_a".to_owned()].into(),
+            ..BillerConfig::default()
+        });
+        connect(&mut b, addr(1), "a-pw");
+        connect(&mut b, addr(2), "b-pw");
+        marked_login(&mut b, addr(1), "Nova", 7);
+        assert!(session(&b, addr(1), 7).is_some(), "its key alone");
+        connect(&mut b, addr(3), "a-pw-too");
+        marked_login(&mut b, addr(1), "Nova", 9);
+        assert!(
+            session(&b, addr(1), 9).is_none(),
+            "another zone has its key"
+        );
+    }
+
+    #[test]
+    fn a_marked_login_never_makes_an_account() {
+        for (pw, trusted) in [("zonepw", true), ("other", false)] {
+            let mut b = biller(BillerConfig {
+                registration: Registration::Auto,
+                zones: Some(ZoneCheck(Arc::new(Keys(&[
+                    ("zonepw", "z_t"),
+                    ("other", "z_o"),
+                ])))),
+                trusted_zones: ["z_t".to_owned()].into(),
+                ..BillerConfig::default()
+            });
+            connect(&mut b, addr(1), pw);
+            marked_login(&mut b, addr(1), "Comet", 7);
+            assert!(
+                b.store().user("Comet").expect("lookup").is_none(),
+                "trusted zone: {trusted}"
+            );
+            assert!(session(&b, addr(1), 7).is_none());
+        }
     }
 }

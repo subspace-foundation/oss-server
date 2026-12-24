@@ -118,12 +118,16 @@ impl T {
     /// Alice's arena `duel`, and the fake provider installed when the module
     /// turned on.
     fn new(assistant: Option<&str>) -> T {
+        Self::with_global(assistant, GLOBAL)
+    }
+
+    fn with_global(assistant: Option<&str>, global: &str) -> T {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("assistant-bot-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let w = |p: &str, data: &[u8]| write(&dir, p, data);
         let section = assistant.map_or(String::new(), |a| format!("[Assistant]\n{a}\n"));
-        w("conf/global.conf", format!("{GLOBAL}{section}").as_bytes());
+        w("conf/global.conf", format!("{global}{section}").as_bytes());
         // not a real key: the fake provider never sends it anywhere
         w("conf/assistant.key", b"test-key-not-real\n");
         w(
@@ -135,7 +139,10 @@ impl T {
             "conf/passwd.conf",
             b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n",
         );
-        w("arenas/(default)/arena.conf", b"[Lua]\nModules =\n");
+        w(
+            "arenas/(default)/arena.conf",
+            b"[Lua]\nModules =\n[Misc]\nGreetMessage = Hello.\n",
+        );
         w(
             "arena-templates/default/arena.conf",
             b"; the default template\n[Misc]\nGreetMessage = Hello.\n[Lua]\nModules =\n",
@@ -210,6 +217,32 @@ impl T {
         cfg.get(section, key).map(str::to_owned)
     }
 
+    /// The base name of the arena `p` is in.
+    fn basename(&self, p: PlayerId) -> String {
+        self.zone
+            .players
+            .get(p)
+            .and_then(|p| p.arena)
+            .and_then(|a| self.zone.arenas.get(a))
+            .map(|a| a.basename.clone())
+            .expect("in an arena")
+    }
+
+    /// The value the arena `p` is in reads for `section:key`.
+    fn live_setting(&mut self, p: PlayerId, section: &str, key: &str) -> Option<String> {
+        let a = self.arena_of(p);
+        self.zone
+            .arenas
+            .get(a)
+            .and_then(|a| a.cfg.get(section, key))
+            .map(str::to_owned)
+    }
+
+    /// What is in the file `rel` of the zone's folder.
+    fn file(&self, rel: &str) -> String {
+        std::fs::read_to_string(self.dir.join(rel)).expect("read")
+    }
+
     fn log_len(&mut self) -> usize {
         let book = arenaown::take_book(&mut self.zone);
         let n = book.log.len();
@@ -266,6 +299,15 @@ impl T {
         if let Some(pl) = self.zone.players.get_mut(p) {
             pl.authenticated = true;
         }
+        p
+    }
+
+    /// A player whose group is the one the staff list gives them, as it is
+    /// after a real login: `member` is authenticated after the fact, so its
+    /// group is still the default one.
+    fn staff(&mut self, name: &str, arena: &str) -> PlayerId {
+        let p = self.member(name, arena);
+        oss_server::modules::capman::regroup(&mut self.zone, p);
         p
     }
 
@@ -717,7 +759,221 @@ fn co_moderators_ask_only_when_the_zone_lets_them() {
     assert_eq!(t.sent(), sent, "inactive");
 }
 
+// ---- an arena with no owner record ------------------------------------------------
+
+/// `(public)` has no owner record, so it has no owner to ask: only staff may
+/// change it, and its changes go to the settings file its arena reads as
+/// `?seta` does (oss-server#441).
+#[test]
+fn staff_may_change_an_arena_with_no_owner_record() {
+    let mut t = T::new(Some("KeyFile = conf/assistant.key"));
+    let op = t.staff("zone op", "0");
+    assert_eq!(t.basename(op), "(public)");
+    assert!(!arenaown::has_record(&t.zone, "(public)"));
+
+    let said = t.pm(op, "make the greeting warmer");
+    assert!(
+        has(&said, "Misc:GreetMessage  Hello. -> Welcome"),
+        "{said:?}"
+    );
+    assert!(has(&said, "Reply yes"));
+    let said = t.pm(op, "yes");
+    assert!(has(&said, "Applied in (public)"), "{said:?}");
+    assert_eq!(
+        t.live_setting(op, "Misc", "GreetMessage").as_deref(),
+        Some("Welcome"),
+        "the arena reads it"
+    );
+    // as ?seta writes it, and says who asked; in the public arenas' own
+    // configuration, which includes what they read before
+    let text = t.file("arenas/(public)/arena.conf");
+    assert!(text.contains("#include "), "{text}");
+    assert!(text.contains("Misc:GreetMessage = Welcome"), "{text}");
+    assert!(
+        text.contains("set by the assistant for zone op at "),
+        "{text}"
+    );
+
+    let said = t.pm(op, "undo");
+    assert!(has(&said, "Undone in (public)"), "{said:?}");
+    assert_eq!(
+        t.live_setting(op, "Misc", "GreetMessage").as_deref(),
+        Some("Hello."),
+        "what the arena read before"
+    );
+    let said = t.pm(op, "log");
+    assert!(has(&said, "applied, undone"), "{said:?}");
+}
+
+/// The public arenas read the default arena's configuration, as other arenas
+/// with no folder of their own do: a staff change to them goes to a
+/// configuration of their own, and the others read what they did before.
+#[test]
+fn a_staff_change_in_public_leaves_other_arenas_reading_the_default_alone() {
+    let mut t = T::new(Some("KeyFile = conf/assistant.key"));
+    let default_before = t.file("arenas/(default)/arena.conf");
+    let other = t.join("Mallory", "elsewhere");
+    assert_eq!(t.basename(other), "elsewhere");
+    let op = t.staff("zone op", "0");
+    t.pm(op, "make the greeting warmer");
+    let said = t.pm(op, "yes");
+    assert!(has(&said, "Applied in (public)"), "{said:?}");
+    assert_eq!(
+        t.live_setting(op, "Misc", "GreetMessage").as_deref(),
+        Some("Welcome")
+    );
+    assert_eq!(
+        t.live_setting(other, "Misc", "GreetMessage").as_deref(),
+        Some("Hello."),
+        "another arena reading the default is unchanged"
+    );
+    assert_eq!(
+        t.file("arenas/(default)/arena.conf"),
+        default_before,
+        "the default arena's configuration is unchanged"
+    );
+    let said = t.pm(op, "undo");
+    assert!(has(&said, "Undone in (public)"), "{said:?}");
+    assert_eq!(
+        t.file("arenas/(default)/arena.conf"),
+        default_before,
+        "and undo leaves it alone too"
+    );
+}
+
+#[test]
+fn nobody_else_may_change_an_arena_with_no_owner_record() {
+    let mut t = T::new(Some("KeyFile = conf/assistant.key"));
+    let bob = t.member("Bob", "0");
+    assert_eq!(t.pm(bob, "make the greeting warmer"), [NOT_ALLOWED]);
+    assert!(t.pm(bob, "please?").is_empty(), "at most every ten minutes");
+    assert_eq!(t.sent(), 0, "nothing sent for Bob");
+
+    let anon = t.join("Mallory", "0");
+    assert_eq!(t.pm(anon, "make the greeting warmer"), [NOT_ALLOWED]);
+    assert_eq!(t.sent(), 0, "and nothing for one not logged in");
+}
+
+/// A settings file only gains a value, so a change to a setting the arena
+/// had no value of can't be taken back: the bot says so and leaves it.
+#[test]
+fn a_change_to_a_setting_the_arena_had_no_value_of_stays() {
+    let mut t = T::new(Some("KeyFile = conf/assistant.key"));
+    *t.provider.next.lock().expect("lock") = Proposal {
+        say: "Quicker.".into(),
+        changes: vec![Proposed {
+            section: "Ship1".into(),
+            key: "InitialSpeed".into(),
+            value: "2500".into(),
+            why: "a quicker start".into(),
+        }],
+    };
+    let op = t.staff("zone op", "0");
+    t.pm(op, "make it faster");
+    let said = t.pm(op, "yes");
+    assert!(has(&said, "Applied in (public)"), "{said:?}");
+    assert_eq!(
+        t.live_setting(op, "Ship1", "InitialSpeed").as_deref(),
+        Some("2500")
+    );
+    let said = t.pm(op, "undo");
+    assert!(
+        has(&said, "Ship1:InitialSpeed had no value here before"),
+        "{said:?}"
+    );
+    assert_eq!(
+        t.live_setting(op, "Ship1", "InitialSpeed").as_deref(),
+        Some("2500"),
+        "left as it is"
+    );
+}
+
+/// An owned arena is unchanged: staff asking in one still goes through the
+/// owner's own write path, and the reply names no arena.
+#[test]
+fn an_owned_arena_still_takes_a_staff_change_through_its_owner() {
+    let mut t = T::new(Some("KeyFile = conf/assistant.key"));
+    let op = t.staff("zone op", "duel");
+    t.pm(op, "make the greeting warmer");
+    let said = t.pm(op, "yes");
+    assert!(has(&said, "Applied:"), "{said:?}");
+    assert!(!has(&said, "in ("), "{said:?}");
+    let dir = arenaown::owner::arena_dir(&t.zone, "duel").expect("dir");
+    assert!(
+        arenaown::owner::load(&dir)
+            .settings
+            .iter()
+            .any(|(s, k, v)| s == "Misc" && k == "GreetMessage" && v == "Welcome"),
+        "the owner's own value"
+    );
+    assert_eq!(
+        t.setting("Misc", "GreetMessage").as_deref(),
+        Some("Welcome")
+    );
+}
+
 // ---- what reaches the provider -------------------------------------------------
+
+#[test]
+fn ship_bounce_requests_distinguish_bombs_from_prize_weights() {
+    let global = "[Arenas]\nOwnerWrites = settings\nOwnerSettings = Warbird:InitialBounty int 0 1000, Warbird:BombBounceCount int 0 3, PrizeWeight:BouncingBullets int 0 255\n";
+    let mut t = T::with_global(Some("KeyFile = conf/assistant.key"), global);
+    let alice = t.member("Alice", "duel");
+    let bombs = "make bombs bounce once in warbird";
+    *t.provider.next.lock().expect("lock") = Proposal {
+        say: "One bounce.".into(),
+        changes: vec![Proposed {
+            section: "Warbird".into(),
+            key: "BombBounceCount".into(),
+            value: "1".into(),
+            why: "Bounce once".into(),
+        }],
+    };
+    let said = t.pm(alice, bombs);
+    assert!(has(&said, "BombBounceCount"), "{said:?}");
+    t.pm(alice, "yes");
+    assert_eq!(
+        t.setting("Warbird", "BombBounceCount").as_deref(),
+        Some("1")
+    );
+    let said = t.pm(alice, "undo. thats not the correct setting");
+    assert!(has(&said, "Undone"), "{said:?}");
+    assert_eq!(t.sent(), 1);
+
+    let bullets = "make bullets in wb not bounce";
+    let refusal = "No allowed setting controls Warbird bullet bounce.";
+    *t.provider.next.lock().expect("lock") = Proposal {
+        say: refusal.into(),
+        changes: vec![],
+    };
+    let said = t.pm(alice, bullets);
+    assert!(has(&said, refusal), "{said:?}");
+    let seen = t.provider.seen.lock().expect("lock");
+    assert!(seen[0].input.ends_with(bombs));
+    assert!(seen[0].catalogue.contains("Warbird:BombBounceCount | int 0..3\n  cfghelp: Integer | Number of times a ship's bombs bounce"));
+    assert!(
+        seen[0]
+            .catalogue
+            .contains("Number of 'Greens' given to ships when they start")
+    );
+    assert!(seen[1].input.ends_with(bullets));
+    assert!(
+        seen[1]
+            .catalogue
+            .contains("Likelihood of 'Bouncing Bullets' prize appearing")
+    );
+    assert!(seen[1].instructions.contains("prefer its per-ship key"));
+    assert!(
+        seen[1]
+            .instructions
+            .contains("Never invent a setting or substitute")
+    );
+    assert!(
+        seen[1]
+            .instructions
+            .contains("return no changes and say so plainly")
+    );
+}
 
 #[test]
 fn names_never_reach_the_provider() {

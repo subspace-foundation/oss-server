@@ -1,0 +1,42 @@
+# 3 of 6 - Clear the Road. Builds on 2: the first fight, on the road the
+# beacons light. The quest spawns its own two raiders, so another player's
+# fight can't take them; they shoot back. Going down fails it and takes the
+# raiders away, and the Foreman gives the job again.
+format = 1
+id = "clear"
+name = "Clear the Road"
+requires = "quest:beacons = done"
+start = { on = "signal", name = "clear" }
+
+[[stage]]
+id = "hunt"
+text = "Sink the two raiders on the road between Beacon Two and the gate (K11)."
+on_enter = [
+  { do = "spawn", npc = "raider", at = "road_a", ref = "r1" },
+  { do = "spawn", npc = "raider", at = "road_b", ref = "r2" },
+]
+rules = [
+  { on = "death", do = [
+    { do = "despawn", npc = "@r1" },
+    { do = "despawn", npc = "@r2" },
+    { do = "fail", text = "You went down. Hail the Foreman to try again." },
+  ] },
+]
+goals = [
+  { id = "first", on = "npc_death", npc = "@r1", text = "Raider sunk" },
+  { id = "second", on = "npc_death", npc = "@r2", text = "Raider sunk" },
+]
+next = "report"
+
+[[stage]]
+id = "report"
+text = "The road is clear. Fly back to the Foreman in the Colony yard (I11) and hail them: ?talk."
+goals = [
+  { id = "told", on = "talk", npc = "foreman", node = "s", text = "Foreman told" },
+]
+
+[rewards]
+on_complete = [
+  { do = "banner", text = "Hail the Foreman again for your next job" },
+  { do = "message", text = "Foreman: Two fewer raiders. They'll want the depot next. Hail me again." },
+]

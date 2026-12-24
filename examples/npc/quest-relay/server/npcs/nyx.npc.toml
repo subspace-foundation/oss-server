@@ -1,0 +1,91 @@
+# Nyx, the relay controller, in the Cradle's yard where players spawn. The
+# only way into the line: each quest is started from Nyx's dialogue, and
+# each ends by coming back to report. A quest's option stays locked until
+# the quest before it is done, so the order can't be lost.
+#
+# Classic players talk to Nyx over private messages or with ?talk; the bark
+# tells them so when they come near.
+format = 1
+id = "nyx"
+name = "Nyx"
+title = "Relay controller"
+attitude = "friendly"
+marker = "offer"
+
+[stats]
+hp = 1000
+ship = 2
+invulnerable = true
+
+[behaviour]
+initial = "watch"
+states = [ { id = "watch", kind = "idle", face = "target" } ]
+
+[dialogue]
+talk_range = 300
+barks = [
+  { when = "player_near 400", every_s = 30, lines = [
+    "Pilot! Over here in the Cradle. Type ?talk, or send me a private message, and answer with a number.",
+  ] },
+]
+start = "s"
+
+[[dialogue.node]]
+id = "s"
+text = "The Belt Relay is dark, and ships are getting lost out there. Help me light it again, relay by relay."
+options = [
+  { text = "First light", go = "q1" },
+  { text = "Carry the signal", if = "quest:first_light = done", else_text = "(locked)", go = "q2" },
+  { text = "Relay the flag", if = "quest:carry_the_signal = done", else_text = "(locked)", go = "q3" },
+  { text = "Clear the belt", if = "quest:relay_the_flag = done", else_text = "(locked)", go = "q4" },
+  { text = "Race Rive", if = "quest:clear_the_belt = done", else_text = "(locked)", go = "q5" },
+  { text = "Relight the belt", if = "quest:race_rive = done", else_text = "(locked)", go = "q6" },
+]
+
+[[dialogue.node]]
+id = "q1"
+text = "Start with Relay Alpha, the ring of rocks north-east of the Cradle (I10). Fly into the ring to wake it, then come back and tell me."
+options = [
+  { text = "On my way.", if = "quest:first_light != done", else_text = "(done)", do = "start_quest", arg = "first_light" },
+  { text = "Back", go = "s" },
+]
+
+[[dialogue.node]]
+id = "q2"
+text = "Beta needs a signal. The signal is the ball in the depot pen south-east of here (I11). Fly over it to pick it up, carry it into Relay Beta's hut (I11) through its west door, and fire it into the receiver, the square inside: press your gun key (Ctrl) to fire. It fires itself after 12 seconds: if it gets away, fly over it again."
+options = [
+  { text = "I'll carry it.", if = "quest:carry_the_signal != done", else_text = "(done)", do = "start_quest", arg = "carry_the_signal" },
+  { text = "Back", go = "s" },
+]
+
+[[dialogue.node]]
+id = "q3"
+text = "Gamma takes a flag. Take one from the depot (I11) and carry it to Relay Gamma's ring (K10). A flag drops by itself 20 seconds after you take it: be inside the ring when it does."
+options = [
+  { text = "I'll plant it.", if = "quest:relay_the_flag != done", else_text = "(done)", do = "start_quest", arg = "relay_the_flag" },
+  { text = "Back", go = "s" },
+]
+
+[[dialogue.node]]
+id = "q4"
+text = "Scrap drones are picking at the lane in the debris field (J9). Three of them, and they shoot back. Sink them all."
+options = [
+  { text = "I'll clear them.", if = "quest:clear_the_belt != done", else_text = "(done)", do = "start_quest", arg = "clear_the_belt" },
+  { text = "Back", go = "s" },
+]
+
+[[dialogue.node]]
+id = "q5"
+text = "Rive says the run is his. Meet him on the start line (J11) and race him: through gates A, B and C in order (K11, L11), then over the finish (M11). He goes three seconds after you get there. Beat him."
+options = [
+  { text = "I'll race him.", if = "quest:race_rive != done", else_text = "(done)", do = "start_quest", arg = "race_rive" },
+  { text = "Back", go = "s" },
+]
+
+[[dialogue.node]]
+id = "q6"
+text = "Last, Relay Delta, the far ring (M10). Two drones guard it. Sink them, fly into the ring, and the Belt is lit."
+options = [
+  { text = "I'll finish it.", if = "quest:relight_the_belt != done", else_text = "(done)", do = "start_quest", arg = "relight_the_belt" },
+  { text = "Back", go = "s" },
+]

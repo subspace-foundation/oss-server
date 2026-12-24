@@ -8,3 +8,10 @@ managebots
 
 ; list and change the arena's owner settings in game (?ownerset)
 cmd_ownerset
+
+; zone-link 0.28.0 arena capabilities, the mod set: change the arena's owner
+; settings, run its bots and use its controls over the zone link (the spec
+; also grants these to an active record's co-mods)
+arena_settings
+arena_bots
+arena_controls

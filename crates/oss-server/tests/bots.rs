@@ -11,14 +11,18 @@ use std::sync::{Arc, Mutex};
 
 use oss_proto::Packet;
 use oss_proto::c2s::{self, GoArena, Login};
+use oss_proto::common::chat_type;
 use oss_proto::ext::bots::{
     ArenaSenses, Behaviour, BotEntry, BotsMessage, MatchSize, State, code, kind,
 };
 use oss_proto::ext::{self, Capabilities, Caps, Frame, Message, PackEntry, Via};
+use oss_proto::s2c::{self, S2CChat};
 use oss_proto::wire::FixedStr;
 
 use oss_server::modules::DEFAULT_MODULES;
-use oss_server::modules::bots::{self, BotProcess, Launch, Launcher, PACK_ID};
+use oss_server::modules::arenaman;
+use oss_server::modules::billing_ssc::{BillerConnector, BillerLink};
+use oss_server::modules::bots::{self, BotProcess, Ended, Launch, Launcher, PACK_ID};
 use oss_server::modules::core as core_mod;
 use oss_server::modules::directory;
 use oss_server::modules::pack_archive;
@@ -45,6 +49,15 @@ static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
 /// A zone whose default group has `managebots` when `staff` is true.
 fn temp_zone(staff: bool, bots_conf: &str) -> TempDir {
+    temp_zone_with(
+        staff,
+        bots_conf,
+        "[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n[Users]\nkept-name = any\n",
+    )
+}
+
+/// [`temp_zone`] with `passwd` as its `passwd.conf`.
+fn temp_zone_with(staff: bool, bots_conf: &str, passwd: &str) -> TempDir {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -62,10 +75,7 @@ fn temp_zone(staff: bool, bots_conf: &str) -> TempDir {
     };
     let files: [(&str, &[u8]); 6] = [
         ("conf/global.conf", global.as_bytes()),
-        (
-            "conf/passwd.conf",
-            b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n[Users]\nkept-name = any\n",
-        ),
+        ("conf/passwd.conf", passwd.as_bytes()),
         ("conf/groupdef.conf", groupdef.as_bytes()),
         ("conf/staff.conf", b""),
         ("arenas/(default)/arena.conf", b"[Misc]\nA = 1\n"),
@@ -84,36 +94,61 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     sha2::Sha256::digest(data).into()
 }
 
-/// A bot program the test can end.
-struct FakeProcess(Arc<AtomicBool>);
+/// A bot program the test can end. `asked` is set when the module asks how
+/// it ended, which it does only to log it.
+struct FakeProcess {
+    alive: Arc<AtomicBool>,
+    asked: Arc<AtomicBool>,
+}
 
 impl BotProcess for FakeProcess {
     fn running(&mut self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.alive.load(Ordering::SeqCst)
     }
 
     fn stop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
+        self.alive.store(false, Ordering::SeqCst);
+    }
+
+    /// An invented crash, for the log and the arena message.
+    fn ended(&mut self) -> Ended {
+        self.asked.store(true, Ordering::SeqCst);
+        Ended {
+            status: "exit status: 101".into(),
+            output: vec!["thread 'main' panicked at invented.rs:1:1".into()],
+        }
     }
 }
 
 /// One started bot: what it was started with, and whether it still runs.
 type Run = (Launch, Arc<AtomicBool>);
 
+/// A started bot and whether the module asked how its program ended.
+type Asked = (Run, Arc<AtomicBool>);
+
 #[derive(Clone, Default)]
-struct Started(Arc<Mutex<Vec<Run>>>);
+struct Started(Arc<Mutex<Vec<Asked>>>);
 
 impl Launcher for Started {
     fn start(&mut self, l: &Launch) -> Result<Box<dyn BotProcess>, String> {
         let alive = Arc::new(AtomicBool::new(true));
-        self.0.lock().unwrap().push((l.clone(), alive.clone()));
-        Ok(Box::new(FakeProcess(alive)))
+        let asked = Arc::new(AtomicBool::new(false));
+        self.0
+            .lock()
+            .unwrap()
+            .push(((l.clone(), alive.clone()), asked.clone()));
+        Ok(Box::new(FakeProcess { alive, asked }))
     }
 }
 
 impl Started {
     fn get(&self, i: usize) -> Run {
-        self.0.lock().unwrap()[i].clone()
+        self.0.lock().unwrap()[i].0.clone()
+    }
+
+    /// Whether the module asked how the `i`th program ended (to log it).
+    fn asked(&self, i: usize) -> bool {
+        self.0.lock().unwrap()[i].1.load(Ordering::SeqCst)
     }
 
     fn len(&self) -> usize {
@@ -138,6 +173,48 @@ impl H {
         let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
         modules.extend(extra);
         modules.extend(["extension", "bots"]);
+        Self::modules(dir, modules)
+    }
+
+    /// A zone with `extension` and `bots` loaded before the default modules,
+    /// so before `auth_file`.
+    fn bots_first(dir: &TempDir) -> Self {
+        let mut modules = vec!["extension", "bots"];
+        modules.extend(DEFAULT_MODULES);
+        Self::modules(dir, modules)
+    }
+
+    /// A zone whose authenticator is `billing_ssc`, with a biller that is
+    /// never reached, and `bots` before or after the auth modules.
+    fn billed(dir: &TempDir, bots_first: bool) -> Self {
+        let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
+        modules.push("billing_ssc");
+        if bots_first {
+            modules.splice(0..0, ["extension", "bots"]);
+        } else {
+            modules.extend(["extension", "bots"]);
+        }
+        let mut h = Self::modules(dir, modules);
+        h.zone.reg.provide::<dyn BillerConnector>(
+            oss_server::registry::Owner(9999),
+            oss_server::registry::Scope::Global,
+            Arc::new(NeverConnects),
+        );
+        h
+    }
+
+    /// A zone with no auth module at all (the core's default lets anyone in).
+    fn no_auth(dir: &TempDir) -> Self {
+        let mut modules: Vec<&str> = DEFAULT_MODULES
+            .iter()
+            .copied()
+            .filter(|m| *m != "auth_file")
+            .collect();
+        modules.extend(["extension", "bots"]);
+        Self::modules(dir, modules)
+    }
+
+    fn modules(dir: &TempDir, modules: Vec<&str>) -> Self {
         let mut zone = ServerBuilder::new(&dir.0)
             .modules(modules)
             .build_zone()
@@ -318,6 +395,18 @@ impl H {
             .collect()
     }
 
+    /// The arena messages `p` was sent since the last take.
+    fn arena_lines(&mut self, p: PlayerId) -> Vec<String> {
+        self.lo
+            .take(p)
+            .into_iter()
+            .filter(|(d, _)| d.first() == Some(&s2c::kind::CHAT))
+            .map(|(d, _)| S2CChat::decode(&d).expect("chat").0)
+            .filter(|c| c.kind == chat_type::ARENA)
+            .map(|c| String::from_utf8_lossy(&c.text).into_owned())
+            .collect()
+    }
+
     /// Puts `p` in `ship` (0–7, or 8 to spectate) on `freq`.
     fn fly(&mut self, p: PlayerId, ship: u8, freq: u16) {
         oss_server::modules::game::set_ship_and_freq(&mut self.zone, p, Ship(ship), freq);
@@ -391,6 +480,90 @@ fn a_player_without_the_right_may_list_but_not_change_bots() {
         ]
     );
     assert_eq!(h.started.len(), 0, "nothing was started");
+}
+
+/// With nothing configured in `passwd.conf`, the zone makes a zone password
+/// wherever `bots` sits in the module list: a guessed login is refused. A
+/// bot still logs in once on its pass, and nobody else under its name.
+fn bot_logins_with_a_zone_password(bots_first: bool) {
+    // staff-pilot is listed with no password, so the zone password is still
+    // made (a listed name doesn't close the door to unlisted ones)
+    let dir = temp_zone_with(true, "", "[Users]\nstaff-pilot = any\n");
+    let mut h = if bots_first {
+        H::bots_first(&dir)
+    } else {
+        H::new(&dir)
+    };
+    assert_eq!(h.login("someone", "a-guess"), None, "a guess is refused");
+
+    let staff = h.join("staff-pilot", true);
+    h.add(staff, 3, Behaviour::Roam, 7, "Sparrow");
+    let (l, _) = h.started.get(0);
+    assert_eq!(
+        h.login("Sparrow", "a-guess"),
+        None,
+        "a guess at a bot's name"
+    );
+    let bot = h.bot_arrives(0);
+    assert!(bots::is_bot(&h.zone, bot));
+    let pl = h.zone.players.get(bot).expect("bot");
+    assert!(!pl.authenticated, "a bot is never an authenticated login");
+    assert_eq!(h.login("Sparrow", &l.password), None, "the pass works once");
+}
+
+#[test]
+fn the_zone_password_holds_with_bots_before_auth_file() {
+    bot_logins_with_a_zone_password(true);
+}
+
+#[test]
+fn the_zone_password_holds_with_bots_after_auth_file() {
+    bot_logins_with_a_zone_password(false);
+}
+
+/// A biller that can never be reached, so the link stays down.
+struct NeverConnects;
+
+impl BillerConnector for NeverConnects {
+    fn connect(&self, _addr: std::net::SocketAddr) -> Option<Box<dyn BillerLink>> {
+        None
+    }
+}
+
+const BILLING: &str = "[Billing]\nIP = 127.0.0.1\nPort = 1850\nServerID = 5000\nGroupID = 1\n\
+ScoreID = 5000\nServerName = OSS Test Zone\nPassword = billpw\nRetryInterval = 5\n";
+
+/// A bot logs in once on its pass and nobody else under its name, in a zone
+/// the auth module `h` was built with decides every other login for.
+fn a_bot_and_only_the_bot_logs_in(mut h: H) {
+    let staff = h.join("staff-pilot", true);
+    h.add(staff, 3, Behaviour::Roam, 7, "Sparrow");
+    let (l, _) = h.started.get(0);
+    assert_eq!(
+        h.login("Sparrow", "a-guess"),
+        None,
+        "a guess at a bot's name"
+    );
+    let bot = h.bot_arrives(0);
+    assert!(bots::is_bot(&h.zone, bot));
+    let pl = h.zone.players.get(bot).expect("bot");
+    assert_eq!(pl.name, "Sparrow", "the bot's own name");
+    assert!(!pl.authenticated, "a bot is never an authenticated login");
+    assert_eq!(h.login("Sparrow", &l.password), None, "the pass works once");
+}
+
+#[test]
+fn with_a_biller_a_bot_logs_in_on_its_pass_whatever_the_module_order() {
+    for bots_first in [true, false] {
+        let dir = temp_zone_with(true, BILLING, "[Users]\n");
+        a_bot_and_only_the_bot_logs_in(H::billed(&dir, bots_first));
+    }
+}
+
+#[test]
+fn with_no_auth_module_a_bot_logs_in_on_its_pass() {
+    let dir = temp_zone_with(true, "", "[Users]\n");
+    a_bot_and_only_the_bot_logs_in(H::no_auth(&dir));
 }
 
 #[test]
@@ -716,27 +889,518 @@ fn bots_leave_an_arena_with_no_pilot() {
     );
 }
 
+/// A manager who adds bots and watches from the spectators loses them after
+/// `IdleLeave`, as bots 0.4.0 says; the arena is told why.
+#[test]
+fn an_idle_arena_is_told_why_its_bots_left() {
+    let dir = temp_zone(true, "IdleLeave = 3");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-watcher", true);
+    h.add(staff, 1, Behaviour::Idle, 0, "Sparrow");
+    h.bot_arrives(0);
+    h.arena_lines(staff);
+    h.tick(500);
+    assert!(!h.started.get(0).1.load(Ordering::SeqCst), "stopped");
+    assert_eq!(
+        h.arena_lines(staff),
+        vec![
+            "The bots left: nobody has flown here for 3 seconds, and spectators don't keep bots."
+                .to_string()
+        ]
+    );
+}
+
+/// A recycled arena (`?recyclearena`, an owner's restart) sends everyone out
+/// and straight back in: its bots stay, their programs run on, and they come
+/// back playing, or stepping aside, as they were. Before, each bot's leave
+/// took it out and stopped its program, so recycling an arena emptied it of
+/// bots.
+#[test]
+fn a_recycled_arena_keeps_its_bots() {
+    // One team, so the pilot comes back on team 0 and Heron stays aside.
+    let dir = temp_zone(true, "IdleLeave = 600");
+    std::fs::write(
+        dir.0.join("arenas/(default)/arena.conf"),
+        "[Bots]\nBurst = 50\n[Team]\nMaxFrequency = 1\nDesiredTeams = 1\n",
+    )
+    .expect("write");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.request(staff, &BotsMessage::MatchReq { team: 0, size: 2 });
+    h.add_at(staff, 1, Behaviour::Roam, 0, 7, "Sparrow");
+    h.add_at(staff, 3, Behaviour::Roam, 0, 3, "Heron");
+    let sparrow = h.bot_arrives(0);
+    let heron = h.bot_arrives(1);
+    h.fly(staff, 0, 0);
+    assert_eq!(state(&mut h, staff, "Heron"), State::Leaving);
+    let arena = h.zone.players.get(staff).and_then(|p| p.arena).expect("in");
+    h.arena_lines(staff);
+
+    assert!(arenaman::recycle_arena(&mut h.zone, arena), "recycled");
+    h.tick(300);
+
+    assert_eq!(h.started.len(), 2, "no program started again");
+    assert!(h.started.get(0).1.load(Ordering::SeqCst), "Sparrow runs");
+    assert!(h.started.get(1).1.load(Ordering::SeqCst), "Heron runs");
+    for bot in [sparrow, heron] {
+        let p = h.zone.players.get(bot).expect("still connected");
+        assert_eq!(p.arena, Some(arena), "back in the arena");
+    }
+    let pilot = h.zone.players.get(staff).map(|p| (p.ship, p.freq));
+    assert_eq!(pilot, Some((Ship(0), 0)), "the pilot is back on team 0");
+    let s = h.zone.players.get(sparrow).expect("Sparrow");
+    assert_eq!((s.ship, s.freq), (Ship(0), 0), "Sparrow plays as before");
+    assert_eq!(state(&mut h, staff, "Sparrow"), State::Playing);
+    assert_eq!(state(&mut h, staff, "Heron"), State::Leaving, "still aside");
+    let p = h.zone.players.get(heron).expect("Heron");
+    assert_eq!(p.ship, Ship::SPEC, "spectating, not back in its ship");
+    assert!(
+        h.arena_lines(staff).iter().all(|l| !l.contains("Bot ")),
+        "no bot went"
+    );
+}
+
+/// A program that ends on its own takes its bot out, and the arena is told
+/// how it ended; the log has its last output too.
+#[test]
+fn a_program_that_ends_on_its_own_is_told_to_the_arena() {
+    let dir = temp_zone(true, "");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.fly(staff, 0, 0);
+    h.add(staff, 1, Behaviour::Idle, 0, "Sparrow");
+    h.add(staff, 1, Behaviour::Idle, 0, "Heron");
+    h.bot_arrives(0);
+    h.bot_arrives(1);
+    h.arena_lines(staff);
+
+    // Removed by staff: no message, the staff did it.
+    h.request(
+        staff,
+        &BotsMessage::RemoveReq {
+            name: "Heron".into(),
+        },
+    );
+    h.tick(150);
+    assert_eq!(h.arena_lines(staff), Vec::<String>::new());
+
+    h.started.get(0).1.store(false, Ordering::SeqCst);
+    h.tick(150);
+    assert_eq!(
+        h.arena_lines(staff),
+        vec!["Bot Sparrow stopped (exit status: 101) and was removed.".to_string()]
+    );
+    assert!(h.states(staff).is_empty(), "out of the list");
+}
+
+/// A bot whose connection drops (here the zone kicks it, as a lag or
+/// security check would) leaves the list and the arena is told.
+#[test]
+fn a_bot_that_drops_out_is_told_to_the_arena() {
+    let dir = temp_zone(true, "");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.fly(staff, 0, 0);
+    h.add(staff, 1, Behaviour::Idle, 0, "Sparrow");
+    let sparrow = h.bot_arrives(0);
+    h.arena_lines(staff);
+    core_mod::kick(&mut h.zone, sparrow);
+    h.tick(150);
+    assert_eq!(
+        h.arena_lines(staff),
+        vec!["Bot Sparrow left the arena unexpectedly and was removed.".to_string()]
+    );
+    assert!(h.states(staff).is_empty(), "out of the list");
+    // Its program had a moment to end; it hasn't, so it is stopped and how
+    // it ended is logged.
+    assert!(h.started.get(0).1.load(Ordering::SeqCst), "a moment to end");
+    assert!(!h.started.asked(0));
+    h.tick(300);
+    assert!(!h.started.get(0).1.load(Ordering::SeqCst), "stopped");
+    assert!(h.started.asked(0), "how it ended is logged");
+}
+
+/// Unloading the module (`?rmmod bots`, the zone stopping) stops a program
+/// still in its grace period after its bot left, and logs how it ended:
+/// nothing would stop it once the module is gone.
+#[test]
+fn unloading_stops_a_program_in_its_grace_period() {
+    let dir = temp_zone(true, "");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.fly(staff, 0, 0);
+    h.add(staff, 1, Behaviour::Idle, 0, "Sparrow");
+    let sparrow = h.bot_arrives(0);
+    core_mod::kick(&mut h.zone, sparrow);
+    h.tick(20);
+    assert!(h.started.get(0).1.load(Ordering::SeqCst), "in its grace");
+    oss_server::module::unload(&mut h.zone, "bots").expect("unload");
+    assert!(!h.started.get(0).1.load(Ordering::SeqCst), "stopped");
+    assert!(h.started.asked(0), "how it ended is logged");
+}
+
+/// A program that logs out before it exits (oss-bot does on a socket
+/// error: it leaves the arena, disconnects, then exits) is not stopped at
+/// its leave: it ends on its own, and how it ended is logged.
+#[test]
+fn a_program_that_logs_out_before_it_exits_has_its_end_logged() {
+    let dir = temp_zone(true, "");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.fly(staff, 0, 0);
+    h.add(staff, 1, Behaviour::Idle, 0, "Sparrow");
+    let sparrow = h.bot_arrives(0);
+    core_mod::kick(&mut h.zone, sparrow);
+    h.tick(150);
+    assert!(h.states(staff).is_empty(), "out of the list at once");
+    assert!(
+        h.started.get(0).1.load(Ordering::SeqCst),
+        "not stopped: a sweep later it still has time to end"
+    );
+    assert!(!h.started.asked(0));
+    // It exits on its own a moment later.
+    h.started.get(0).1.store(false, Ordering::SeqCst);
+    h.tick(150);
+    assert!(h.started.asked(0), "its exit status and output are logged");
+}
+
+/// A bot whose program never logs in goes when its pass lapses, and the
+/// arena is told.
+#[test]
+fn a_bot_that_never_comes_is_told_to_the_arena() {
+    let dir = temp_zone(true, "PassSeconds = 5");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.fly(staff, 0, 0);
+    h.add(staff, 1, Behaviour::Idle, 0, "Sparrow");
+    h.arena_lines(staff);
+    h.tick(700);
+    assert_eq!(
+        h.arena_lines(staff),
+        vec!["Bot Sparrow never came into the arena and was removed.".to_string()]
+    );
+    assert!(!h.started.get(0).1.load(Ordering::SeqCst), "stopped");
+    assert!(h.started.asked(0), "what it wrote is logged");
+}
+
+/// `?recyclearena` is how staff apply changed `[Bots]` settings: a kept
+/// bot whose program was started with other senses than the arena allows
+/// now starts again with the new ones, and `LIST` and the program agree.
+#[test]
+fn a_recycle_applies_changed_bot_settings() {
+    let dir = temp_zone(true, "IdleLeave = 600");
+    let conf = dir.0.join("arenas/(default)/arena.conf");
+    std::fs::write(&conf, "[Bots]\nSenses = machine\nAllowMachine = on\n").expect("write");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.fly(staff, 0, 0);
+    h.add(staff, 1, Behaviour::Idle, 0, "Sparrow");
+    h.bot_arrives(0);
+    assert_eq!(h.started.get(0).0.senses, Senses::Machine);
+
+    std::fs::write(&conf, "[Bots]\nSenses = machine\nAllowMachine = off\n").expect("write");
+    arenaman::reload_config(&mut h.zone);
+    let arena = h.zone.players.get(staff).and_then(|p| p.arena).expect("in");
+    assert!(arenaman::recycle_arena(&mut h.zone, arena), "recycled");
+    h.tick(300);
+    assert!(
+        !h.started.get(0).1.load(Ordering::SeqCst),
+        "the machine-senses program stopped"
+    );
+    h.tick(1600);
+    assert_eq!(h.started.len(), 2, "started again");
+    let (again, _) = h.started.get(1);
+    assert_eq!(again.name, "Sparrow");
+    assert_eq!(again.senses, Senses::Human, "the arena allows no machine");
+    h.bot_arrives(1);
+    let (bots, _) = h.list(staff);
+    assert_eq!(bots.len(), 1);
+    assert_eq!(bots[0].state, State::Playing);
+    h.tick(300);
+    assert_eq!(h.started.len(), 2, "no further restarts");
+}
+
+/// After a recycle with a lowered `Bots:Max`, the arena keeps its highest
+/// priority bots, earliest added first, and is told about the rest.
+#[test]
+fn a_lowered_max_trims_the_arenas_bots() {
+    let dir = temp_zone(true, "IdleLeave = 600");
+    let conf = dir.0.join("arenas/(default)/arena.conf");
+    std::fs::write(&conf, "[Bots]\nMax = 3\nBurst = 50\n").expect("write");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.fly(staff, 0, 0);
+    h.add_at(staff, 1, Behaviour::Idle, 0, 3, "Sparrow");
+    h.add_at(staff, 1, Behaviour::Idle, 0, 7, "Heron");
+    h.add_at(staff, 1, Behaviour::Idle, 0, 3, "Osprey");
+    for i in 0..3 {
+        h.bot_arrives(i);
+    }
+    h.arena_lines(staff);
+    std::fs::write(&conf, "[Bots]\nMax = 2\nBurst = 50\n").expect("write");
+    arenaman::reload_config(&mut h.zone);
+    let arena = h.zone.players.get(staff).and_then(|p| p.arena).expect("in");
+    assert!(arenaman::recycle_arena(&mut h.zone, arena), "recycled");
+    h.tick(300);
+    let lines = h.arena_lines(staff);
+    assert!(
+        lines.contains(&"Bot Osprey was removed: this arena now takes at most 2 bots.".to_string()),
+        "{lines:?}"
+    );
+    let names: Vec<String> = h.states(staff).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, vec!["Sparrow".to_string(), "Heron".to_string()]);
+    assert!(!h.started.get(2).1.load(Ordering::SeqCst), "Osprey stopped");
+}
+
+/// Writes an executable script for a launcher test from a child `sh`, fed
+/// on its standard input and waited for. The test process never opens the
+/// file for writing, so no fork another test thread makes can inherit a
+/// write handle to it and make the spawn fail with "text file busy"
+/// (`ETXTBSY`); the launcher's retry covers that case too.
+#[cfg(unix)]
+fn write_script(path: &std::path::Path, text: impl AsRef<[u8]>) {
+    use std::io::Write;
+    let mut sh = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("sh writes the script");
+    let mut stdin = sh.stdin.take().expect("stdin");
+    stdin.write_all(text.as_ref()).expect("script text");
+    drop(stdin);
+    assert!(sh.wait().expect("sh").success(), "the script was written");
+}
+
+/// A guard against a launcher test that hangs: long past anything a busy
+/// machine needs, so it never decides a result, only ends a stuck run.
+#[cfg(unix)]
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Waits until `done`, with no limit that decides the result: past
+/// [`HANG_GUARD`] the test panics "hung".
+#[cfg(unix)]
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let guard = std::time::Instant::now() + HANG_GUARD;
+    while !done() {
+        assert!(std::time::Instant::now() < guard, "hung: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// A program whose `--help` writes far more than a pipe holds (256 KiB of
+/// padding, then the flags) still answers: the help is read while the
+/// program runs, so it never blocks on a full pipe. The flags at the end are
+/// found.
+#[cfg(unix)]
+#[test]
+fn a_long_help_is_read_while_it_is_written() {
+    let dir = temp_zone(false, "");
+    let out = dir.0.join("seen.txt");
+    let script = dir.0.join("wordy-bot.sh");
+    write_script(
+        &script,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = --help ]; then head -c 262144 /dev/zero | tr '\\000' '#'; printf '\\n  --senses <how>\\n  --no-packs  x\\n'; exit 0; fi\nfor a in \"$@\"; do printf 'arg %s\\n' \"$a\"; done > '{}.tmp'\nmv '{}.tmp' '{}'\n",
+            out.display(),
+            out.display(),
+            out.display()
+        ),
+    );
+    let launch = Launch {
+        server: "127.0.0.1:5000".parse().unwrap(),
+        name: "Kestrel".into(),
+        password: "invented-pass-0123".into(),
+        arena: "0".into(),
+        ship: 3,
+        behaviour: Behaviour::Chase,
+        route: None,
+        region: None,
+        skill: Skill::Normal,
+        senses: Senses::Machine,
+        radar_px: None,
+    };
+    let mut launcher = bots::ProgramLauncher {
+        program: script,
+        takes: None,
+        help_wait: None,
+    };
+    let _child = launcher.start(&launch).expect("the script starts");
+    assert_eq!(
+        launcher.takes,
+        Some(bots::Takes {
+            senses: true,
+            no_packs: true,
+            ..bots::Takes::default()
+        })
+    );
+    wait_for("the script's output", || out.exists());
+    let seen = std::fs::read_to_string(&out).expect("the script ran");
+    assert!(seen.contains("arg --senses\narg machine\n"), "{seen}");
+    assert!(seen.contains("arg --no-packs\n"), "{seen}");
+}
+
+/// A program whose `--help` never answers in the launcher's wait gets none
+/// of the newer flags, and still starts. The zone waits [`bots::HELP_WAIT`];
+/// this launcher waits a fifth of a second for a `--help` that sleeps ten
+/// minutes, so the result never depends on how busy the machine is.
+#[cfg(unix)]
+#[test]
+fn a_program_whose_help_never_answers_gets_no_new_flags() {
+    assert_eq!(bots::HELP_WAIT, std::time::Duration::from_secs(3));
+    assert_eq!(
+        bots::ProgramLauncher::new("oss-bot".into()).help_wait,
+        Some(bots::HELP_WAIT)
+    );
+    let dir = temp_zone(false, "");
+    let out = dir.0.join("seen.txt");
+    let script = dir.0.join("silent-bot.sh");
+    write_script(
+        &script,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = --help ]; then exec sleep 600; fi\nfor a in \"$@\"; do printf 'arg %s\\n' \"$a\"; done > '{}.tmp'\nmv '{}.tmp' '{}'\n",
+            out.display(),
+            out.display(),
+            out.display()
+        ),
+    );
+    let launch = Launch {
+        server: "127.0.0.1:5000".parse().unwrap(),
+        name: "Kestrel".into(),
+        password: "invented-pass-0123".into(),
+        arena: "0".into(),
+        ship: 3,
+        behaviour: Behaviour::Chase,
+        route: None,
+        region: None,
+        skill: Skill::Hard,
+        senses: Senses::Machine,
+        radar_px: Some(512),
+    };
+    let mut launcher = bots::ProgramLauncher {
+        program: script,
+        takes: None,
+        help_wait: Some(std::time::Duration::from_millis(200)),
+    };
+    let asked = std::time::Instant::now();
+    let _child = launcher.start(&launch).expect("the script starts");
+    assert!(
+        asked.elapsed() < std::time::Duration::from_secs(600),
+        "the --help was stopped, not waited out"
+    );
+    assert_eq!(launcher.takes, Some(bots::Takes::default()));
+    wait_for("the script's output", || out.exists());
+    let seen = std::fs::read_to_string(&out).expect("the script ran");
+    assert!(seen.contains("arg --no-extensions\n"), "{seen}");
+    for flag in ["--skill", "--senses", "--no-packs", "--radar-px"] {
+        assert!(!seen.contains(flag), "{flag}: {seen}");
+    }
+}
+
+/// The real launcher keeps the last lines a program writes to its standard
+/// error, each cut short, and says how it ended.
+#[cfg(unix)]
+#[test]
+fn the_real_launcher_keeps_how_a_program_ended() {
+    let dir = temp_zone(false, "");
+    let script = dir.0.join("crashing-bot.sh");
+    let long = "x".repeat(bots::ENDED_LINE_CHARS + 50);
+    write_script(
+        &script,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = --help ] && exit 0\ni=1\nwhile [ $i -le 12 ]; do echo \"line $i\" >&2; i=$((i+1)); done\necho '{long}' >&2\necho \"thread 'main' panicked at invented.rs:1:1\" >&2\nexit 3\n"
+        ),
+    );
+    let launch = Launch {
+        server: "127.0.0.1:5000".parse().unwrap(),
+        name: "Kestrel".into(),
+        password: "invented-pass-0123".into(),
+        arena: "duel".into(),
+        ship: 3,
+        behaviour: Behaviour::Idle,
+        route: None,
+        region: None,
+        skill: Skill::Normal,
+        senses: Senses::Human,
+        radar_px: None,
+    };
+    let mut launcher = bots::ProgramLauncher {
+        program: script,
+        takes: None,
+        help_wait: None,
+    };
+    let mut child = launcher.start(&launch).expect("the script starts");
+    wait_for("the script to end", || !child.running());
+    assert!(!child.running(), "the script ended");
+    let how = child.ended();
+    assert!(how.status.contains('3'), "{}", how.status);
+    assert_eq!(how.output.len(), bots::ENDED_LINES, "{:?}", how.output);
+    assert_eq!(
+        how.output.last().map(String::as_str),
+        Some("thread 'main' panicked at invented.rs:1:1")
+    );
+    assert_eq!(how.output[0], "line 7", "the last lines, oldest first");
+    let cut = &how.output[bots::ENDED_LINES - 2];
+    assert_eq!(cut.chars().count(), bots::ENDED_LINE_CHARS, "cut short");
+}
+
+/// Two megabytes of standard error with no line break come back as one
+/// line cut short: the launcher reads it in chunks and keeps only the start.
+#[cfg(unix)]
+#[test]
+fn the_real_launcher_cuts_output_with_no_line_breaks() {
+    let dir = temp_zone(false, "");
+    let script = dir.0.join("chatty-bot.sh");
+    write_script(
+        &script,
+        "#!/bin/sh\n[ \"$1\" = --help ] && exit 0\nhead -c 2000000 /dev/zero | tr '\\000' y >&2\nexit 4\n",
+    );
+    let launch = Launch {
+        server: "127.0.0.1:5000".parse().unwrap(),
+        name: "Kestrel".into(),
+        password: "invented-pass-0123".into(),
+        arena: "duel".into(),
+        ship: 3,
+        behaviour: Behaviour::Idle,
+        route: None,
+        region: None,
+        skill: Skill::Normal,
+        senses: Senses::Human,
+        radar_px: None,
+    };
+    let mut launcher = bots::ProgramLauncher {
+        program: script,
+        takes: None,
+        help_wait: None,
+    };
+    let mut child = launcher.start(&launch).expect("the script starts");
+    wait_for("the script to end", || !child.running());
+    assert!(
+        !child.running(),
+        "the script ended, never blocked on its pipe"
+    );
+    let how = child.ended();
+    assert!(how.status.contains('4'), "{}", how.status);
+    assert_eq!(how.output, vec!["y".repeat(bots::ENDED_LINE_CHARS)]);
+}
+
 /// The real launcher hands the pass over in the environment, never on the
 /// command line (which any local user can list), and an arena whose name
 /// starts with `-` reaches the program as `--arena`'s value.
 #[cfg(unix)]
 #[test]
 fn the_pass_goes_in_the_environment_not_on_the_command_line() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = temp_zone(false, "");
     let out = dir.0.join("seen.txt");
     let script = dir.0.join("fake-bot.sh");
-    std::fs::write(
+    write_script(
         &script,
         format!(
             "#!/bin/sh\n{{ for a in \"$@\"; do printf 'arg %s\\n' \"$a\"; done; printf 'env %s\\n' \"${}\"; }} > '{}'\n",
             bots::PASS_ENV,
             out.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     let launch = Launch {
         server: "127.0.0.1:5000".parse().unwrap(),
@@ -749,6 +1413,7 @@ fn the_pass_goes_in_the_environment_not_on_the_command_line() {
         region: None,
         skill: Skill::Normal,
         senses: Senses::Human,
+        radar_px: None,
     };
     let args = bots::launch_args(&launch);
     assert!(
@@ -762,12 +1427,10 @@ fn the_pass_goes_in_the_environment_not_on_the_command_line() {
     let mut launcher = bots::ProgramLauncher {
         program: script,
         takes: None,
+        help_wait: None,
     };
     let mut child = launcher.start(&launch).expect("the script starts");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while child.running() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    wait_for("the script to end", || !child.running());
     let seen = std::fs::read_to_string(&out).expect("the script ran");
     let lines: Vec<&str> = seen.lines().collect();
     assert!(lines.contains(&"env invented-pass-0123"), "{seen}");
@@ -786,22 +1449,18 @@ fn the_pass_goes_in_the_environment_not_on_the_command_line() {
 #[cfg(unix)]
 #[test]
 fn the_program_gets_only_the_flags_its_help_lists() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = temp_zone(false, "");
     let out = dir.0.join("seen.txt");
     let asked = dir.0.join("asked.txt");
     let script = dir.0.join("fake-bot.sh");
-    std::fs::write(
+    write_script(
         &script,
         format!(
             "#!/bin/sh\nif [ \"$1\" = --help ]; then echo help >> '{}'; printf '  --senses <how>         human or machine\\n'; exit 0; fi\nfor a in \"$@\"; do printf 'arg %s\\n' \"$a\"; done > '{}'\n",
             asked.display(),
             out.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let mut launch = Launch {
         server: "127.0.0.1:5000".parse().unwrap(),
         name: "Kestrel".into(),
@@ -813,18 +1472,17 @@ fn the_program_gets_only_the_flags_its_help_lists() {
         region: None,
         skill: Skill::Hard,
         senses: Senses::Machine,
+        radar_px: None,
     };
     let mut launcher = bots::ProgramLauncher {
         program: script,
         takes: None,
+        help_wait: None,
     };
     let seen = |launcher: &mut bots::ProgramLauncher, l: &Launch| {
         let _ = std::fs::remove_file(&out);
         let mut child = launcher.start(l).expect("the script starts");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while child.running() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        wait_for("the script to end", || !child.running());
         std::fs::read_to_string(&out).expect("the script ran")
     };
     let first = seen(&mut launcher, &launch);
@@ -841,7 +1499,9 @@ fn the_program_gets_only_the_flags_its_help_lists() {
         "asked once"
     );
     assert_eq!(
-        bots::Takes::from_help("  --skill <level>  easy\n  --senses <how>\n  --no-packs  x"),
+        bots::Takes::from_help(
+            "  --skill <level>  easy\n  --senses <how>\n  --no-packs  x\n  --radar-px <pixels>"
+        ),
         bots::Takes::ALL
     );
     let all = bots::launch_args(&launch);
@@ -855,20 +1515,16 @@ fn the_program_gets_only_the_flags_its_help_lists() {
 #[cfg(unix)]
 #[test]
 fn a_program_that_takes_no_packs_keeps_the_extensions() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = temp_zone(false, "");
     let out = dir.0.join("seen.txt");
     let script = dir.0.join("fake-bot.sh");
-    std::fs::write(
+    write_script(
         &script,
         format!(
             "#!/bin/sh\nif [ \"$1\" = --help ]; then printf '  --no-packs             Offer the extensions\\n'; exit 0; fi\nfor a in \"$@\"; do printf 'arg %s\\n' \"$a\"; done > '{}'\n",
             out.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let launch = Launch {
         server: "127.0.0.1:5000".parse().unwrap(),
         name: "Kestrel".into(),
@@ -880,20 +1536,68 @@ fn a_program_that_takes_no_packs_keeps_the_extensions() {
         region: None,
         skill: Skill::Normal,
         senses: Senses::Human,
+        radar_px: None,
     };
     let mut launcher = bots::ProgramLauncher {
         program: script,
         takes: None,
+        help_wait: None,
     };
     let mut child = launcher.start(&launch).expect("the script starts");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while child.running() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    wait_for("the script to end", || !child.running());
     let seen = std::fs::read_to_string(&out).expect("the script ran");
     assert!(seen.contains("arg --no-packs\n"), "{seen}");
     assert!(!seen.contains("--no-extensions"), "{seen}");
     assert!(seen.contains("arg --chase\n"), "{seen}");
+}
+
+/// A program whose `--help` doesn't list `--radar-px` gets no `--radar-px`
+/// even with `Bots:Radar` set: an `oss-bot` without the radar setting still
+/// starts, as with `--skill` and `--senses`.
+#[cfg(unix)]
+#[test]
+fn a_program_whose_help_lacks_radar_px_gets_no_radar_flag() {
+    let dir = temp_zone(true, "Radar = 512");
+    let out = dir.0.join("seen.txt");
+    let script = dir.0.join("fake-bot.sh");
+    write_script(
+        &script,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = --help ]; then printf '  --skill <level>  easy\\n  --senses <how>\\n'; exit 0; fi\nfor a in \"$@\"; do printf 'arg %s\\n' \"$a\"; done > '{}.tmp'\nmv '{}.tmp' '{}'\n",
+            out.display(),
+            out.display(),
+            out.display()
+        ),
+    );
+    let mut h = H::new(&dir);
+    // The real launcher, which asks the program itself what it takes.
+    bots::set_launcher(
+        &mut h.zone,
+        Box::new(bots::ProgramLauncher {
+            program: script,
+            takes: None,
+            help_wait: None,
+        }),
+    );
+    let staff = h.join("staff-pilot", true);
+    h.add(staff, 1, Behaviour::Chase, 0, "Sparrow");
+    assert_eq!(
+        h.take(staff),
+        vec![
+            result(kind::ADD_REQ, code::DONE),
+            BotsMessage::List {
+                manage: true,
+                max: 8,
+                senses: ArenaSenses::default(),
+                bots: vec![entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow")],
+                matches: vec![],
+            },
+        ]
+    );
+    wait_for("the script's output", || out.exists());
+    let seen = std::fs::read_to_string(&out).expect("the script ran");
+    assert!(seen.contains("arg --chase\n"), "{seen}");
+    assert!(!seen.contains("--radar-px"), "{seen}");
 }
 
 /// Skill and senses over the zone link (zone-link 0.11.0 and 0.12.0): the
@@ -1582,6 +2286,7 @@ fn each_behaviour_is_its_flags() {
         region: None,
         skill: Skill::Normal,
         senses: Senses::Human,
+        radar_px: None,
     };
     let tail = |l: &Launch| {
         let a = bots::launch_args_taking(l, bots::Takes::default());
@@ -1602,6 +2307,193 @@ fn each_behaviour_is_its_flags() {
     l.behaviour = Behaviour::Guard;
     l.region = Some("-Base One".into());
     assert_eq!(tail(&l), ["--guard", "-Base One"], "one argument, as given");
+}
+
+/// The hunting range: unset or `map` (of any case) starts the bots without
+/// `--radar-px` — they hunt the whole map, as before.
+#[test]
+fn the_default_and_map_pass_no_radar_flag() {
+    for conf in ["", "Radar = map", "Radar = MAP"] {
+        let dir = temp_zone(true, conf);
+        let mut h = H::new(&dir);
+        let staff = h.join("staff-pilot", true);
+        h.add(staff, 1, Behaviour::Chase, 0, "Sparrow");
+        assert_eq!(
+            h.take(staff),
+            vec![
+                result(kind::ADD_REQ, code::DONE),
+                BotsMessage::List {
+                    manage: true,
+                    max: 8,
+                    senses: ArenaSenses::default(),
+                    bots: vec![entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow")],
+                    matches: vec![],
+                },
+            ]
+        );
+        let (l, _) = h.started.get(0);
+        assert_eq!(l.radar_px, None, "{conf:?}");
+        let args = bots::launch_args(&l);
+        assert!(!args.iter().any(|a| a == "--radar-px"), "{args:?}");
+    }
+}
+
+/// A radar range goes to each bot the module starts as `--radar-px
+/// <pixels>`: the arena's own `Bots:Radar` wins over the global one, as the
+/// other per-arena settings do, and the bounds 1 and 16384 are ranges.
+#[test]
+fn a_radar_range_goes_to_each_bot_as_radar_px() {
+    let dir = temp_zone(true, "Radar = 512");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.add(staff, 1, Behaviour::Chase, 0, "Sparrow");
+    h.add(staff, 2, Behaviour::Roam, 0, "Heron");
+    assert_eq!(
+        h.take(staff),
+        vec![
+            result(kind::ADD_REQ, code::DONE),
+            BotsMessage::List {
+                manage: true,
+                max: 8,
+                senses: ArenaSenses::default(),
+                bots: vec![entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow")],
+                matches: vec![],
+            },
+            result(kind::ADD_REQ, code::DONE),
+            BotsMessage::List {
+                manage: true,
+                max: 8,
+                senses: ArenaSenses::default(),
+                bots: vec![
+                    entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow"),
+                    entry(State::Joining, 2, Behaviour::Roam, 0, "Heron"),
+                ],
+                matches: vec![],
+            },
+        ]
+    );
+    for i in 0..2 {
+        let (l, _) = h.started.get(i);
+        assert_eq!(l.radar_px, Some(512));
+        let args = bots::launch_args(&l);
+        let at = args
+            .iter()
+            .position(|a| a == "--radar-px")
+            .expect("the flag");
+        assert_eq!(args[at + 1..], ["512"], "its value, last of all");
+    }
+
+    // The arena's own [Bots] wins over the global one.
+    std::fs::write(
+        dir.0.join("arenas/(default)/arena.conf"),
+        "[Misc]\nA = 1\n[Bots]\nRadar = 256\n",
+    )
+    .expect("write");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.add(staff, 1, Behaviour::Chase, 0, "Sparrow");
+    assert_eq!(
+        h.take(staff),
+        vec![
+            result(kind::ADD_REQ, code::DONE),
+            BotsMessage::List {
+                manage: true,
+                max: 8,
+                senses: ArenaSenses::default(),
+                bots: vec![entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow")],
+                matches: vec![],
+            },
+        ]
+    );
+    assert_eq!(h.started.get(0).0.radar_px, Some(256));
+
+    // The bounds are ranges.
+    for px in [1_u32, 16_384] {
+        let dir = temp_zone(true, &format!("Radar = {px}"));
+        let mut h = H::new(&dir);
+        let staff = h.join("staff-pilot", true);
+        h.add(staff, 1, Behaviour::Chase, 0, "Sparrow");
+        assert_eq!(
+            h.take(staff),
+            vec![
+                result(kind::ADD_REQ, code::DONE),
+                BotsMessage::List {
+                    manage: true,
+                    max: 8,
+                    senses: ArenaSenses::default(),
+                    bots: vec![entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow")],
+                    matches: vec![],
+                },
+            ]
+        );
+        assert_eq!(h.started.get(0).0.radar_px, Some(px));
+    }
+}
+
+/// `Bots:Radar` that is no range — 0, a negative, over 16384, or not a
+/// number — is refused: the bots hunt the whole map, and the module warns
+/// of a global one when it loads. An arena's own bad value is refused the
+/// same, over a good global one.
+#[test]
+fn a_radar_range_that_is_no_range_is_refused() {
+    use tracing_subscriber::prelude::*;
+
+    for value in ["0", "-1", "16385", "fast", "1.5"] {
+        let dir = temp_zone(true, &format!("Radar = {value}"));
+        let logs = Logs::default();
+        let sub = tracing_subscriber::registry().with(logs.clone());
+        let mut h = tracing::subscriber::with_default(sub, || H::new(&dir));
+        let lines = logs.0.lock().unwrap().clone();
+        let warned = lines
+            .iter()
+            .any(|l| l.0 == "bots" && l.1.contains(&format!("radar={value}")));
+        assert!(warned, "{value:?}: {lines:?}");
+        let staff = h.join("staff-pilot", true);
+        h.add(staff, 1, Behaviour::Chase, 0, "Sparrow");
+        assert_eq!(
+            h.take(staff),
+            vec![
+                result(kind::ADD_REQ, code::DONE),
+                BotsMessage::List {
+                    manage: true,
+                    max: 8,
+                    senses: ArenaSenses::default(),
+                    bots: vec![entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow")],
+                    matches: vec![],
+                },
+            ]
+        );
+        let (l, _) = h.started.get(0);
+        assert_eq!(l.radar_px, None, "{value:?}");
+        let args = bots::launch_args(&l);
+        assert!(!args.iter().any(|a| a == "--radar-px"), "{args:?}");
+    }
+
+    // An arena's own bad value is refused too: the whole map, whatever the
+    // global one says.
+    let dir = temp_zone(true, "Radar = 512");
+    std::fs::write(
+        dir.0.join("arenas/(default)/arena.conf"),
+        "[Misc]\nA = 1\n[Bots]\nRadar = 0\n",
+    )
+    .expect("write");
+    let mut h = H::new(&dir);
+    let staff = h.join("staff-pilot", true);
+    h.add(staff, 1, Behaviour::Chase, 0, "Sparrow");
+    assert_eq!(
+        h.take(staff),
+        vec![
+            result(kind::ADD_REQ, code::DONE),
+            BotsMessage::List {
+                manage: true,
+                max: 8,
+                senses: ArenaSenses::default(),
+                bots: vec![entry(State::Joining, 1, Behaviour::Chase, 0, "Sparrow")],
+                matches: vec![],
+            },
+        ]
+    );
+    assert_eq!(h.started.get(0).0.radar_px, None);
 }
 
 // ---- the spec's vectors --------------------------------------------------------

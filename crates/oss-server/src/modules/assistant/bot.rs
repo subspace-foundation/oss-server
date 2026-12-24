@@ -16,6 +16,13 @@
 //! - **Writes** go through `arenaown::set_settings`, the owner's own write
 //!   path, so they show in the arena log. Undo writes back the owner values
 //!   the change replaced, removing a value the owner didn't have.
+//! - **An arena with no owner record** (a public arena, for one) has no owner
+//!   to ask, so only staff may change it (oss-server#441), and its changes
+//!   go to the arena's own settings file as `?seta` writes it (a public
+//!   arena gets one first, `own_conf`), checked against
+//!   the same `[Arenas] OwnerSettings`. Such an arena keeps no owner values,
+//!   so an undo writes back what the arena read before and names a setting
+//!   the arena had no value of: a settings file only gains a value.
 //!
 //! The provider is asked off the game thread ([`Asker`]); the answer comes
 //! back to it through the zone handle.
@@ -27,6 +34,8 @@ use oss_proto::common::chat_type;
 
 use crate::arena::ArenaId;
 use crate::commands::Invocation;
+use crate::config::ConfigFile;
+use crate::config::search::is_valid_path;
 use crate::module::{Module, ModuleError};
 use crate::modules::arenaown;
 use crate::modules::capman::Capabilities;
@@ -231,10 +240,19 @@ enum Role {
     CoMod,
 }
 
+/// Whether the arena of base name `base` has an owner record: an owned
+/// arena's changes go through the owner's own write path, and one without a
+/// record (a public arena, for one) has no owner to ask.
+fn is_owned(zone: &Zone, base: &str) -> bool {
+    arenaown::book(zone).is_some_and(|b| b.records.contains_key(&base.to_ascii_lowercase()))
+}
+
 /// Whether `p` may ask for, apply or undo changes in the arena of base name
 /// `base`: logged in, then the owner-settings rights (the arena's active
 /// owner, an active co-moderator, staff), then co-moderators only when
-/// `CoModsMayAsk` is on. The error is the words for the player.
+/// `CoModsMayAsk` is on. An arena with no owner record has no owner to ask,
+/// so there only staff may (oss-server#441). The error is the words for the
+/// player.
 fn may_ask(zone: &mut Zone, p: PlayerId, base: &str) -> Result<String, String> {
     let Some(name) = zone
         .players
@@ -244,10 +262,21 @@ fn may_ask(zone: &mut Zone, p: PlayerId, base: &str) -> Result<String, String> {
     else {
         return Err(NOT_ALLOWED.to_owned());
     };
-    arenaown::may_set_settings(zone, base, &name).map_err(|_| NOT_ALLOWED.to_owned())?;
+    // without arenaown loaded there is no owner write path at all
+    if arenaown::book(zone).is_none() {
+        return Err(NOT_ALLOWED.to_owned());
+    }
     let staff = zone
         .iface::<dyn Capabilities>()
         .is_some_and(|c| c.has_capability(zone, p, CAP_ARENAS));
+    if !is_owned(zone, base) {
+        return if staff {
+            Ok(name)
+        } else {
+            Err(NOT_ALLOWED.to_owned())
+        };
+    }
+    arenaown::may_set_settings(zone, base, &name).map_err(|_| NOT_ALLOWED.to_owned())?;
     let role = if arenaown::owns_active(zone, &name, base) {
         Role::Owner
     } else if staff {
@@ -316,8 +345,66 @@ fn owner_values(zone: &Zone, base: &str) -> Vec<(String, String, String)> {
         .unwrap_or_default()
 }
 
+/// The arena's undo store, `arenas/<name>/assistant.json`. An arena with no
+/// owner record may have no folder of its own, so the store is kept where
+/// the arena's folder would be, and `undo::Store` makes it.
 fn store(zone: &Zone, base: &str) -> Option<undo::Store> {
-    arenaown::owner::arena_dir(zone, &base.to_ascii_lowercase()).map(|d| undo::Store::new(&d))
+    let name = base.to_ascii_lowercase();
+    arenaown::owner::arena_dir(zone, &name)
+        .or_else(|| {
+            let root = zone.dir.as_ref()?.root();
+            is_valid_path(&name).then(|| root.join("arenas").join(&name))
+        })
+        .map(|d| undo::Store::new(&d))
+}
+
+/// Writes `writes` to the settings of the arena `arena` reads, as `?seta`
+/// does: an arena with no owner record has no owner write path, so a staff
+/// change goes to the arena's own settings file (`own_conf`), checked against the
+/// same `[Arenas] OwnerSettings`. Returns each setting's value before, in
+/// the order of the writes, as the undo store keeps it.
+fn set_conf(
+    zone: &mut Zone,
+    arena: ArenaId,
+    by: &str,
+    writes: &[undo::Write],
+    now: u64,
+) -> Result<Vec<undo::Write>, String> {
+    let Some(old) = zone.arenas.get(arena).map(|a| a.cfg.clone()) else {
+        return Err("That arena is gone.".into());
+    };
+    let (policy, _) = arenaown::owner_policy(zone);
+    let mut before = Vec::with_capacity(writes.len());
+    for (section, key, value) in writes {
+        let Some(value) = value else {
+            return Err(format!("{section}:{key} has no value to write back."));
+        };
+        let Some(s) = policy
+            .settings
+            .iter()
+            .find(|s| s.section.eq_ignore_ascii_case(section) && s.key.eq_ignore_ascii_case(key))
+        else {
+            return Err("That setting is not one this zone lets owners change.".into());
+        };
+        if !s.ty.fits(value) {
+            return Err("That value doesn't fit the setting.".into());
+        }
+        before.push((
+            section.clone(),
+            key.clone(),
+            old.get(section, key).map(str::to_owned),
+        ));
+    }
+    let old = own_conf(zone, arena, old)?;
+    let info = format!("set by the assistant for {by} at {now}");
+    let mut new = old.clone();
+    for (section, key, value) in writes {
+        if let Some(value) = value {
+            new = zone.cfg.set(&new, section, key, value, Some(&info), true);
+        }
+    }
+    super::super::arenaman::config_updated(zone, &old, &new);
+    Ok(before)
 }
 
 fn talk(zone: &mut Zone) -> Option<&mut State> {
@@ -389,8 +476,8 @@ pub fn handle(zone: &mut Zone, from: PlayerId, arena: ArenaId, text: &str) {
                 },
             );
         }
-        PmWord::Yes => apply(zone, from, &sender, &base, now),
-        PmWord::Undo => undo_last(zone, from, &sender, &base),
+        PmWord::Yes => apply(zone, from, &sender, arena, &base, now),
+        PmWord::Undo => undo_last(zone, from, &sender, arena, &base),
         PmWord::Request => request(zone, from, &sender, &base, text, now),
     }
 }
@@ -526,8 +613,68 @@ fn answered(zone: &mut Zone, from: PlayerId, sender: &str, base: &str, outcome: 
     send_paged(zone, from, sender, base, lines);
 }
 
+/// The change, however the arena takes it: an owned arena's through the
+/// owner's own write path, one with no owner record's through the settings
+/// file its arena reads. Each returns the value it replaced.
+/// The configuration a staff change to `arena` is written to: its own. A
+/// public arena with no `arena.conf` of its own reads one other arenas read
+/// too (the default arena's, usually), so it first gets one of its own that
+/// includes that one, as an owner write gives it ([`arenaown::owner::write_dir`]),
+/// and the arenas of its base name move to it. Others keep what they read.
+fn own_conf(
+    zone: &mut Zone,
+    arena: ArenaId,
+    cfg: Arc<ConfigFile>,
+) -> Result<Arc<ConfigFile>, String> {
+    let Some(base) = zone.arenas.get(arena).map(|a| a.basename.clone()) else {
+        return Err("That arena is gone.".into());
+    };
+    let name = base.to_ascii_lowercase();
+    if arenaown::owner::arena_dir(zone, &name).is_some() {
+        return Ok(cfg);
+    }
+    if arenaown::owner::write_dir(zone, &name).is_none() {
+        return Err("This arena has no settings of its own to change.".into());
+    }
+    let own = zone
+        .cfg
+        .open_arena(&base)
+        .map_err(|_| "This arena's settings could not be read.".to_owned())?;
+    // they reload when the change is written (config_updated)
+    let same: Vec<ArenaId> = zone
+        .arenas
+        .iter()
+        .filter(|a| a.basename.eq_ignore_ascii_case(&base))
+        .map(|a| a.id)
+        .collect();
+    for id in same {
+        if let Some(a) = zone.arenas.get_mut(id) {
+            a.cfg = own.clone();
+        }
+    }
+    Ok(own)
+}
+
+fn write_changes(
+    zone: &mut Zone,
+    arena: ArenaId,
+    owned: bool,
+    base: &str,
+    by: &str,
+    writes: &[undo::Write],
+    now: u64,
+) -> Result<Vec<undo::Write>, String> {
+    if owned {
+        arenaown::set_settings(zone, base, by, writes)
+            .map(|w| w.before)
+            .map_err(|e| e.message)
+    } else {
+        set_conf(zone, arena, by, writes, now)
+    }
+}
+
 /// `yes`: applies the waiting proposal.
-fn apply(zone: &mut Zone, from: PlayerId, sender: &str, base: &str, now: u64) {
+fn apply(zone: &mut Zone, from: PlayerId, sender: &str, arena: ArenaId, base: &str, now: u64) {
     let pending = match talk(zone).map(|t| t.pending(sender, base, now)) {
         Some(Ok(p)) => p,
         Some(Err(true)) => {
@@ -547,6 +694,7 @@ fn apply(zone: &mut Zone, from: PlayerId, sender: &str, base: &str, now: u64) {
             return;
         }
     };
+    let owned = is_owned(zone, base);
     if let Some(t) = talk(zone) {
         t.clear_pending(sender, base);
     }
@@ -555,9 +703,9 @@ fn apply(zone: &mut Zone, from: PlayerId, sender: &str, base: &str, now: u64) {
         .iter()
         .map(|a| (a.section.clone(), a.key.clone(), Some(a.after.clone())))
         .collect();
-    match arenaown::set_settings(zone, base, &name, &writes) {
-        Ok(w) => {
-            let changes = changes_of(&w.before, &writes);
+    match write_changes(zone, arena, owned, base, &name, &writes, now) {
+        Ok(before) => {
+            let changes = changes_of(&before, &writes);
             let summary = summary_of(&changes);
             if let Some(s) = store(zone, base) {
                 let set = Set {
@@ -572,21 +720,19 @@ fn apply(zone: &mut Zone, from: PlayerId, sender: &str, base: &str, now: u64) {
                     tracing::error!(target: "assistant", "can't keep the change for undo: {e}");
                 }
             }
-            say(
-                zone,
-                from,
-                &[
-                    format!("Applied: {summary}"),
-                    "Reply undo to put it back.".into(),
-                ],
-            );
+            let line = if owned {
+                format!("Applied: {summary}")
+            } else {
+                format!("Applied in {base}: {summary}")
+            };
+            say(zone, from, &[line, "Reply undo to put it back.".into()]);
         }
-        Err(e) => say1(zone, from, &e.message),
+        Err(e) => say1(zone, from, &e),
     }
 }
 
 /// `undo`: puts the arena's newest applied change back.
-fn undo_last(zone: &mut Zone, from: PlayerId, sender: &str, base: &str) {
+fn undo_last(zone: &mut Zone, from: PlayerId, sender: &str, arena: ArenaId, base: &str) {
     let Some(s) = store(zone, base) else {
         say1(zone, from, "Nothing to undo.");
         return;
@@ -603,25 +749,52 @@ fn undo_last(zone: &mut Zone, from: PlayerId, sender: &str, base: &str) {
             return;
         }
     };
-    let mine = owner_values(zone, base);
+    let owned = is_owned(zone, base);
+    // the value an undo writes back is read from where the arena keeps its
+    // own: the owner's file for an owned arena, its settings for one with no
+    // owner record
+    let mine: Vec<(String, String, String)> = if owned {
+        owner_values(zone, base)
+    } else {
+        set.changes
+            .iter()
+            .filter_map(|c| {
+                zone.arenas
+                    .get(arena)
+                    .and_then(|a| a.cfg.get(&c.section, &c.key))
+                    .map(|v| (c.section.clone(), c.key.clone(), v.to_owned()))
+            })
+            .collect()
+    };
     let now_value = |section: &str, key: &str| {
         mine.iter()
             .find(|(s, k, _)| s.eq_ignore_ascii_case(section) && k.eq_ignore_ascii_case(key))
             .map(|(_, _, v)| v.clone())
     };
-    let (writes, skipped) = set.undo_writes(&now_value);
+    let (mut writes, skipped) = set.undo_writes(&now_value);
+    // a settings file only gains a value, so one the arena had no value of
+    // before can't be taken back (oss-server#441)
+    let (writes, cannot) = if owned {
+        (writes, Vec::new())
+    } else {
+        let mut cannot = Vec::new();
+        writes.retain(|w| match &w.2 {
+            Some(_) => true,
+            None => {
+                cannot.push(format!("{}:{}", w.0, w.1));
+                false
+            }
+        });
+        (writes, cannot)
+    };
     if writes.is_empty() {
-        say1(
-            zone,
-            from,
-            &format!("Nothing to undo: changed since: {}.", skipped.join(", ")),
-        );
+        say1(zone, from, &nothing_to_undo(&skipped, &cannot));
         return;
     }
     let now = arenaown::now_secs(zone);
-    match arenaown::set_settings(zone, base, &name, &writes) {
-        Ok(w) => {
-            let changes = changes_of(&w.before, &writes);
+    match write_changes(zone, arena, owned, base, &name, &writes, now) {
+        Ok(before) => {
+            let changes = changes_of(&before, &writes);
             let summary = summary_of(&changes);
             let undo_set = Set {
                 id: set_id(now, &name),
@@ -634,17 +807,42 @@ fn undo_last(zone: &mut Zone, from: PlayerId, sender: &str, base: &str) {
             if let Err(e) = s.mark_undone(&set.id, undo_set) {
                 tracing::error!(target: "assistant", "can't record the undo: {e}");
             }
-            let mut lines = vec![format!("Undone: {summary}")];
+            let mut lines = vec![if owned {
+                format!("Undone: {summary}")
+            } else {
+                format!("Undone in {base}: {summary}")
+            }];
             if !skipped.is_empty() {
                 lines.push(format!(
                     "Left alone, changed since: {}.",
                     skipped.join(", ")
                 ));
             }
+            if !cannot.is_empty() {
+                lines.push(format!(
+                    "Left alone, no value here before: {}.",
+                    cannot.join(", ")
+                ));
+            }
             say(zone, from, &lines);
         }
-        Err(e) => say1(zone, from, &e.message),
+        Err(e) => say1(zone, from, &e),
     }
+}
+
+/// Why nothing could be put back.
+fn nothing_to_undo(skipped: &[String], cannot: &[String]) -> String {
+    let mut why: Vec<String> = Vec::new();
+    if !skipped.is_empty() {
+        why.push(format!("changed since: {}.", skipped.join(", ")));
+    }
+    if !cannot.is_empty() {
+        why.push(format!(
+            "{} had no value here before, so there is nothing to put back",
+            cannot.join(", ")
+        ));
+    }
+    format!("Nothing to undo: {}.", why.join("; "))
 }
 
 /// Each write with the owner value it replaced.

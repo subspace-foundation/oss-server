@@ -11,6 +11,11 @@
 //! Modules = greeting hud:example.hud   ; name, or name:pack to tie it to a pack
 //! ```
 //!
+//! `grants` (lua-server-api 0.11.0) reaches only the grant kinds the zone
+//! lists in global.conf's `[Grants] ScriptKinds` (words separated by spaces,
+//! say `banner skin`), which is empty by default: then every `grants` call
+//! answers `not_allowed`. An arena's own configuration can't list a kind.
+//!
 //! Paths are relative to the zone directory. A module ties to at most one
 //! pack: its `server.send` goes to players holding that pack, and that
 //! pack's `DATA` reaches its `ext.data` handlers. A module without one sends
@@ -28,7 +33,7 @@
 
 use crate::modules::features::NativeCapabilities;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -54,20 +59,24 @@ use crate::modules::flagcore::{
     self, CARRY_ALL, Cleanup, FlagGain, FlagGame, FlagInfo, FlagLost, FlagResetDone, FlagState,
 };
 use crate::modules::game::{ChangeAdvisor, Kill, RegionChange, ShipFreqChange};
-use crate::modules::items;
 use crate::modules::matchmaking::{
     self as mm, EndReason, Events, MatchEnd, MatchId, MatchInfo, Mode,
 };
 use crate::modules::persist;
 use crate::modules::stats::{Stats, stat};
 use crate::modules::{anticheat, mapdata};
+use crate::modules::{grants, items};
 use crate::net::SendFlags;
 use oss_proto::Packet;
 use oss_proto::common::chat_type;
 use oss_proto::s2c::{PrizeReceive, ShipReset, WarpTo};
 
-use super::api::{BallView, FlagView, LargeSends, Out, PlayerInfo, Shared, Target};
+use super::api::{
+    BallView, FlagView, GroupFrom, LargeSends, Level, Out, PlayerInfo, RecordRole, Shared, Staff,
+    Standing, Target,
+};
 use super::engine::{Engine, Step};
+use super::grants::{GrantItem, GrantView};
 use super::hud;
 use super::ledger::{Access, Cap, PlayerStore, Store};
 use super::map::{Region, Regions};
@@ -115,8 +124,9 @@ struct ZoneLua {
     dead: std::collections::HashSet<PlayerId>,
     /// The module running each arena's flags, and its flag game.
     flag_owner: HashMap<ArenaId, (String, Arc<dyn FlagGame>)>,
-    /// The module commands registered for each arena: module → name → help.
-    commands: HashMap<ArenaId, BTreeMap<String, BTreeMap<String, String>>>,
+    /// The module commands registered for each arena: module → name →
+    /// help and level (0.12.0; none: every player).
+    commands: HashMap<ArenaId, ModuleCommands>,
     /// The game HUD state for each arena and HUD pack.
     hud: HashMap<(ArenaId, String), hud::Feed<PlayerId>>,
     /// Each arena map's regions, with the map's region list they came from
@@ -522,6 +532,9 @@ fn ball_view(id: usize, b: &Ball) -> BallView {
     }
 }
 
+/// An arena's module commands: module → name → help and level.
+type ModuleCommands = BTreeMap<String, BTreeMap<String, (String, Option<Level>)>>;
+
 /// What every module of an arena sees of it, gathered once per dispatch.
 struct ArenaView {
     /// The zone runs matchmaking (0.8.0).
@@ -549,6 +562,64 @@ struct ArenaView {
     pstores: HashMap<String, Rc<RefCell<PlayerStore>>>,
     /// The zone's large sends.
     large: Rc<RefCell<LargeSends>>,
+    /// The players' staff standing in the arena (0.12.0).
+    staff: Staff,
+    /// The grant store as `grants` sees it (0.11.0), one for every module
+    /// of the call, so what one module gives the next sees.
+    grant_view: Rc<RefCell<GrantView>>,
+}
+
+/// `player`'s staff level in `arena` as a module there counts it, as
+/// capman has it ([`capman::level_now`](crate::modules::capman::level_now)),
+/// `default` when they are not in it.
+fn level_in(zone: &mut Zone, arena: ArenaId, player: PlayerId) -> Level {
+    if zone.players.get(player).and_then(|p| p.arena) != Some(arena) {
+        return Level::Default;
+    }
+    crate::modules::capman::level_now(zone, player)
+}
+
+/// A module's view of `players`' groups (lua-server-api 0.13.0): the ones
+/// capman counts for their capabilities in the arena they are in, so a
+/// session group (`?grplogin`, `?setgroup -t`) replaces the others, the
+/// staff list's entry is the one for the arena's base name, and an
+/// `active` record covers its arena's numbered copies, as in the game. The
+/// record's place counts on its own, so its grant and level stay under a
+/// session group.
+/// Their levels and capabilities are worked out only when the module asks,
+/// from the zone's group definitions as they stood for this call.
+fn staff_view(zone: &mut Zone, players: &[PlayerInfo]) -> Staff {
+    use crate::modules::capman::{self, Counted};
+    let mut staff = Staff::default();
+    for p in players {
+        let groups = capman::counted_groups_of(zone, PlayerId(p.pid))
+            .into_iter()
+            .map(|(g, c)| {
+                let from = match c {
+                    Counted::ZoneWide | Counted::Session => GroupFrom::Zone,
+                    Counted::Arena => GroupFrom::Arena,
+                    Counted::Owner => GroupFrom::Record(RecordRole::Owner),
+                    Counted::Comod => GroupFrom::Record(RecordRole::Comod),
+                };
+                (g, from)
+            })
+            .collect();
+        let record = capman::record_of(zone, PlayerId(p.pid), None);
+        staff
+            .players
+            .insert(p.pid, Standing::from_groups(groups, record));
+    }
+    let groupdef = zone.cfg.open(None, "groupdef.conf").ok();
+    let defs = groupdef.clone();
+    staff.group_has = Some(Rc::new(move |g: &str, cap: &str| {
+        defs.as_ref().is_some_and(|f| f.get(g, cap).is_some())
+    }));
+    staff.level_of = Some(Rc::new(move |g: &str| {
+        capman::level_by(g, &|cap| {
+            groupdef.as_ref().is_some_and(|f| f.get(g, cap).is_some())
+        })
+    }));
+    staff
 }
 
 /// The arena map's named regions, built once per map and kept in the
@@ -748,18 +819,22 @@ fn pstores(
     pstores
 }
 
-fn view(zone: &Zone, arena: ArenaId, except: Option<PlayerId>) -> ArenaView {
+fn view(zone: &mut Zone, arena: ArenaId, except: Option<PlayerId>) -> ArenaView {
     view_for(zone, arena, except, None)
 }
 
 /// [`view`], ready for `extra` too (a module starting or stopping, not in
 /// the arena's table).
 fn view_for(
-    zone: &Zone,
+    zone: &mut Zone,
     arena: ArenaId,
     except: Option<PlayerId>,
     extra: Option<&str>,
 ) -> ArenaView {
+    let players = players(zone, arena, except);
+    let staff = staff_view(zone, &players);
+    let zone = &*zone;
+    let grant_view = Rc::new(RefCell::new(grant_view(zone, &players)));
     let a = zone.arenas.get(arena);
     let flags = (0..flagcore::flag_count(zone, arena))
         .filter_map(|fid| flagcore::get_flag(zone, arena, fid).map(|f| flag_view(fid, &f)))
@@ -787,7 +862,6 @@ fn view_for(
         .filter(|(_, c)| c.arena.is_none() || c.arena == Some(arena))
         .map(|(n, _)| n.to_owned())
         .collect();
-    let players = players(zone, arena, except);
     let mut modules = running_names(zone, arena);
     if let Some(e) = extra.filter(|e| !modules.iter().any(|m| m == e)) {
         modules.push(e.to_owned());
@@ -832,7 +906,98 @@ fn view_for(
         flag_owner: with_zone(zone, |zl| zl.flag_owner.get(&arena).map(|o| o.0.clone())).flatten(),
         regions: regions(zone, arena),
         large: with_zone(zone, |zl| zl.large.clone()).unwrap_or_default(),
+        staff,
+        grant_view,
     }
+}
+
+/// The grant kinds Lua modules may use: global.conf's `[Grants]
+/// ScriptKinds`, words separated by spaces. Empty by default.
+pub fn script_kinds(zone: &Zone) -> BTreeSet<String> {
+    zone.cfg
+        .global()
+        .get("Grants", "ScriptKinds")
+        .unwrap_or("")
+        .split_ascii_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+/// The grant store as the arena's modules' `grants` calls see it: the kinds
+/// `[Grants] ScriptKinds` lists, their items, and what `players` hold of
+/// them. Nothing is read when no kind is listed.
+fn grant_view(zone: &Zone, players: &[PlayerInfo]) -> GrantView {
+    let script_kinds = script_kinds(zone);
+    if script_kinds.is_empty() {
+        return GrantView::default();
+    }
+    let items = script_kinds
+        .iter()
+        .map(|kind| {
+            let items = grants::items(zone, kind)
+                .into_iter()
+                .map(|l| GrantItem {
+                    id: l.id,
+                    name: l.name,
+                    by_key: l.by_key,
+                })
+                .collect();
+            (kind.clone(), items)
+        })
+        .collect();
+    let held = players
+        .iter()
+        .map(|p| {
+            let held = script_kinds
+                .iter()
+                .flat_map(|kind| {
+                    grants::held(zone, PlayerId(p.pid), kind)
+                        .into_iter()
+                        .map(|id| (kind.clone(), id))
+                })
+                .collect();
+            (grants::name_key(&p.name), held)
+        })
+        .collect();
+    GrantView {
+        script_kinds,
+        items,
+        held,
+        db: persist::db_handle(zone),
+    }
+}
+
+/// What follows a module's `grants.give` or `grants.take`, which the call
+/// wrote to the grant store already: the player's cached grants are brought
+/// up to date and the kind's module hears of it, as for any grant.
+fn grant_stored(zone: &mut Zone, arena: &str, module: &str, out: &Out) {
+    let (give, pid, kind, item, id, reason) = match out {
+        Out::GrantGive {
+            pid,
+            kind,
+            item,
+            id,
+            reason,
+        } => (true, *pid, kind, item, *id, reason),
+        Out::GrantTake {
+            pid,
+            kind,
+            item,
+            id,
+            reason,
+        } => (false, *pid, kind, item, *id, reason),
+        _ => return,
+    };
+    let reason = reason.as_deref().unwrap_or_default();
+    let call = if give { "grants.give" } else { "grants.take" };
+    // the call ran this tick, so the player is still here; one who is not
+    // has no cache to update and is told nothing
+    let Some(name) = zone.players.get(PlayerId(pid)).map(|p| p.name.clone()) else {
+        tracing::info!(target: "lua", arena, module, kind, item, reason, "{call} (player gone)");
+        return;
+    };
+    tracing::info!(target: "lua", arena, module, name = %name, kind, item, reason, "{call}");
+    grants::stored(zone, kind, &name, id, give);
 }
 
 /// Brings a module's view of its arena up to date before a call.
@@ -878,6 +1043,8 @@ fn fill(name: &str, own: &BTreeMap<String, String>, sh: &mut Shared, v: &ArenaVi
     sh.here = v.here;
     sh.cap = cap(&v.cfg);
     sh.large = v.large.clone();
+    sh.staff = v.staff.clone();
+    sh.grants = v.grant_view.clone();
     if let Some(ps) = v.pstores.get(name) {
         sh.pstore = ps.clone();
     }
@@ -1023,6 +1190,14 @@ fn apply(zone: &mut Zone, mut d: Done) {
     // a load error comes after what the chunk printed before it failed
     let load_error = error.clone();
     let effects = std::mem::take(&mut d.step.effects);
+    // grant changes first: they are stored already, so the cached grants
+    // catch up before anything below can set off another module's call,
+    // whose view is read from them
+    for out in &effects {
+        if matches!(out, Out::GrantGive { .. } | Out::GrantTake { .. }) {
+            grant_stored(zone, &arena_name, &d.module, out);
+        }
+    }
     // players the run's ledger changes reached, in order, and whether their
     // items changed: told once when the run is over (0.7.0), errors or not
     let mut told: Vec<(PlayerId, bool)> = Vec::new();
@@ -1125,6 +1300,8 @@ fn apply(zone: &mut Zone, mut d: Done) {
                     changed(p, true);
                 }
             }
+            // done first, above
+            Out::GrantGive { .. } | Out::GrantTake { .. } => {}
             out => game_action(zone, d.arena, &d.module, out),
         }
     }
@@ -1542,8 +1719,8 @@ fn prize(zone: &mut Zone, to: &[PlayerId], prize: i8, count: u8) {
 /// again here: the module saw the arena as it was when its call began.
 fn game_action(zone: &mut Zone, arena: ArenaId, module: &str, out: Out) {
     match out {
-        // ledger changes are committed in `apply`
-        Out::Wallet { .. } | Out::Item { .. } => {}
+        // ledger and grant changes are stored during the call, and told in `apply`
+        Out::Wallet { .. } | Out::Item { .. } | Out::GrantGive { .. } | Out::GrantTake { .. } => {}
         // the module's own matches only: an id it holds may since name
         // another mode's match (matchmaking reloaded), or none
         Out::MmScore { id, .. } | Out::MmLives { id, .. } | Out::MmEnd { id, .. }
@@ -1718,6 +1895,8 @@ fn game_action(zone: &mut Zone, arena: ArenaId, module: &str, out: Out) {
         }
         // registered by `settle`
         Out::CommandAdd(_) => {}
+        // answered as for a server command they may not run: nothing
+        Out::CommandDenied { .. } => {}
         Out::Print(_)
         | Out::HandlerError(_)
         | Out::Send { .. }
@@ -1756,10 +1935,21 @@ fn settle(zone: &mut Zone, arena: ArenaId) {
         if lost {
             zl.flag_owner.remove(&arena);
         }
-        let now: BTreeMap<String, BTreeMap<String, String>> = mods
+        let now: ModuleCommands = mods
             .map(|m| {
                 m.iter()
-                    .map(|(n, r)| (n.clone(), r.engine.commands()))
+                    .map(|(n, r)| {
+                        let list = r
+                            .engine
+                            .commands()
+                            .into_iter()
+                            .map(|(c, help)| {
+                                let level = r.engine.command_level(&c);
+                                (c, (help, level))
+                            })
+                            .collect::<BTreeMap<_, _>>();
+                        (n.clone(), list)
+                    })
                     .filter(|(_, c)| !c.is_empty())
                     .collect()
             })
@@ -1777,12 +1967,23 @@ fn settle(zone: &mut Zone, arena: ArenaId) {
     if let (Some(cmds), Some(me)) = (commands, owner(zone)) {
         zone.commands.remove_owner_in_arena(me, arena);
         for (module, list) in cmds {
-            for (name, help) in list {
+            for (name, (help, level)) in list {
                 let (m, n) = (module.clone(), name.clone());
                 let help = (!help.is_empty()).then_some(help.as_str());
-                zone.add_command(me, &name, Some(arena), help, move |z, inv| {
-                    run_command(z, inv, &m, &n);
+                // a levelled command is listed only to players at its level
+                let gate = level.map(|need| -> crate::commands::CommandGate {
+                    Arc::new(move |z: &mut Zone, p: PlayerId| level_in(z, arena, p) >= need)
                 });
+                zone.commands.add_gated(
+                    me,
+                    &name,
+                    Some(arena),
+                    help,
+                    Arc::new(move |z: &mut Zone, inv: &Invocation<'_>| {
+                        run_command(z, inv, &m, &n);
+                    }),
+                    gate,
+                );
             }
         }
     }

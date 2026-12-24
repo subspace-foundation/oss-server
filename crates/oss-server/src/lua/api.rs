@@ -337,6 +337,15 @@ pub enum Out {
     },
     /// `command.add` (added or replaced).
     CommandAdd(String),
+    /// Since 0.12.0: a player below a command's `level` used it, and its
+    /// function did not run. The server answers them as for one of its own
+    /// commands they may not run.
+    CommandDenied {
+        /// The player who used it.
+        to: u16,
+        /// The command.
+        name: String,
+    },
     /// A `HUD_BANNER` or `HUD_POINT` payload from `hud.banner` or `hud.point`.
     Hud(Vec<u8>),
     /// A `HUD_MARKER` or `HUD_TRACK` payload from `hud.marker` or
@@ -414,6 +423,34 @@ pub enum Out {
         /// zone's unrated draws.
         rated: bool,
     },
+    /// `grants.give` (0.11.0) gave a player an item they did not hold; the
+    /// host stores it.
+    GrantGive {
+        /// Player.
+        pid: u16,
+        /// Grant kind.
+        kind: String,
+        /// The item's name, in full.
+        item: String,
+        /// The item's id in the grant store.
+        id: u32,
+        /// The module's reason, if it gave one.
+        reason: Option<String>,
+    },
+    /// `grants.take` (0.11.0) took an item a player held; the host stores
+    /// it.
+    GrantTake {
+        /// Player.
+        pid: u16,
+        /// Grant kind.
+        kind: String,
+        /// The item's name, in full.
+        item: String,
+        /// The item's id in the grant store.
+        id: u32,
+        /// The module's reason, if it gave one.
+        reason: Option<String>,
+    },
 }
 
 /// The module's data that outlives a version of its script: saved data, the
@@ -479,6 +516,158 @@ pub struct Shared {
     pub large: Rc<RefCell<LargeSends>>,
     /// The module's matchmaking (0.8.0).
     pub mm: super::matchmaking::MmState,
+    /// The players' staff standing in the arena (0.12.0), as the host read
+    /// it for this call.
+    pub staff: Staff,
+    /// The module is an arena owner's script (zone-link): it has neither
+    /// `player.level` nor `player.has`, and a command's level counts only
+    /// the arena's record (0.12.0).
+    pub owner_script: bool,
+    /// The zone's grant store as `grants` sees it (0.11.0), shared by the
+    /// arena's modules for the call.
+    pub grants: Rc<RefCell<super::grants::GrantView>>,
+}
+
+pub use crate::modules::zonelink::rights::Level;
+
+pub use crate::modules::capman::RecordRole;
+
+/// Where a group that counts for a player in the arena comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupFrom {
+    /// Zone-wide: their zone-wide group, or a session group (`?grplogin`,
+    /// `?setgroup -t`), which replaces every other. The zone-wide-only
+    /// capabilities count from these alone.
+    Zone,
+    /// The staff list's entry for the arena's base name.
+    Arena,
+    /// The arena's `active` record.
+    Record(RecordRole),
+}
+
+/// A player's groups that count in the module's arena, and their place in
+/// the `active` record covering it (lua-server-api 0.13.0 "Staff levels").
+/// Their level and capabilities are worked out only when a module asks, by
+/// [`Staff`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Standing {
+    groups: Vec<(String, GroupFrom)>,
+    record: Option<RecordRole>,
+}
+
+impl Standing {
+    /// From the groups that count, as the zone's capability manager holds
+    /// them, and the player's place in the record, which counts on its own:
+    /// a session group replaces their groups but not the record.
+    pub fn from_groups(groups: Vec<(String, GroupFrom)>, record: Option<RecordRole>) -> Self {
+        Self { groups, record }
+    }
+
+    /// From the zone-wide group, the staff list's group for the arena's
+    /// base name, and the player's place in the `active` record that covers
+    /// the arena (which also gives its group).
+    pub fn new(zone_group: &str, arena_group: Option<&str>, record: Option<RecordRole>) -> Self {
+        use crate::modules::zonelink::arenas::{COMOD_GROUP, OWNER_GROUP};
+        let mut groups = vec![(zone_group.to_owned(), GroupFrom::Zone)];
+        if let Some(g) = arena_group {
+            groups.push((g.to_owned(), GroupFrom::Arena));
+        }
+        match record {
+            Some(RecordRole::Owner) => {
+                groups.push((OWNER_GROUP.to_owned(), GroupFrom::Record(RecordRole::Owner)));
+            }
+            Some(RecordRole::Comod) => {
+                groups.push((COMOD_GROUP.to_owned(), GroupFrom::Record(RecordRole::Comod)));
+            }
+            None => {}
+        }
+        Self { groups, record }
+    }
+
+    /// Their place in the record.
+    pub fn record(&self) -> Option<RecordRole> {
+        self.record
+    }
+}
+
+/// Whether group `.0` has capability `.1`, by the zone's group definitions.
+pub type GroupHas = Rc<dyn Fn(&str, &str) -> bool>;
+/// A group's staff level, by the zone's group definitions.
+pub type LevelOf = Rc<dyn Fn(&str) -> Level>;
+
+/// The players' staff standing in the module's arena (0.12.0): a player
+/// with none is at `default` with no capabilities.
+#[derive(Clone, Default)]
+pub struct Staff {
+    /// pid → their groups.
+    pub players: HashMap<u16, Standing>,
+    /// Whether a group's definition has a capability; `None`: none has any.
+    pub group_has: Option<GroupHas>,
+    /// A group's level; `None`: every group is at `default`.
+    pub level_of: Option<LevelOf>,
+}
+
+impl std::fmt::Debug for Staff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Staff")
+            .field("players", &self.players)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Staff {
+    fn level_of(&self, group: &str) -> Level {
+        self.level_of.as_ref().map_or(Level::Default, |f| f(group))
+    }
+
+    fn group_has(&self, group: &str, cap: &str) -> bool {
+        self.group_has.as_ref().is_some_and(|f| f(group, cap))
+    }
+
+    /// `pid`'s level: the highest of their groups' and their record's
+    /// (`default` without a standing).
+    pub fn level(&self, pid: u16) -> Level {
+        self.players.get(&pid).map_or(Level::Default, |s| {
+            s.groups
+                .iter()
+                .map(|(g, _)| self.level_of(g))
+                .chain(s.record.map(RecordRole::level))
+                .max()
+                .unwrap_or(Level::Default)
+        })
+    }
+
+    /// Whether `cap` holds for `pid`, by the game's rule
+    /// ([`capman::holds`](crate::modules::capman::holds)): any of their
+    /// groups has it, or their record grants it, whatever the group
+    /// definitions say. The zone-wide-only capabilities count from a
+    /// zone-wide group alone (a record never grants them).
+    pub fn has(&self, pid: u16, cap: &str) -> bool {
+        use crate::modules::zonelink::rights::ZONE_ONLY;
+        let Some(s) = self.players.get(&pid) else {
+            return false;
+        };
+        let zone_only = ZONE_ONLY.contains(&cap);
+        let groups = s
+            .groups
+            .iter()
+            .filter(|(_, f)| !zone_only || *f == GroupFrom::Zone)
+            .map(|(g, _)| g.as_str());
+        crate::modules::capman::holds(groups, s.record, cap, &|g, c| self.group_has(g, c))
+    }
+
+    /// `pid`'s level for a command's `level`: theirs, or for an owner
+    /// script the record's alone (`smod` for its owner, `mod` for a
+    /// co-mod, else `default`).
+    pub fn command_level(&self, pid: u16, owner_script: bool) -> Level {
+        if !owner_script {
+            return self.level(pid);
+        }
+        self.players
+            .get(&pid)
+            .and_then(Standing::record)
+            .map_or(Level::Default, RecordRole::level)
+    }
 }
 
 impl Shared {
@@ -500,6 +689,9 @@ pub(crate) struct Version {
     pub(crate) effects: Vec<Out>,
     /// Commands this version added, name → help.
     pub(crate) commands: BTreeMap<String, String>,
+    /// The lowest level that may use each command added with one above
+    /// `default` (0.12.0).
+    pub(crate) command_levels: BTreeMap<String, Level>,
     /// Flags, when this version runs the arena's flag game.
     pub(crate) flag_game: Option<u16>,
     /// The match types this version plays (0.8.0), with the callbacks each
@@ -531,6 +723,29 @@ impl ServerApi {
         self.version.borrow().commands.clone()
     }
 
+    /// The lowest level that may use command `name`, when it was added
+    /// with one above `default` (0.12.0).
+    pub fn command_level(&self, name: &str) -> Option<Level> {
+        self.version.borrow().command_levels.get(name).copied()
+    }
+
+    /// Whether the player `pid` may use command `name` now: their level in
+    /// the arena (for an owner script, the record's) is at least its level.
+    /// A player not in the arena is at `default`.
+    pub fn may_use(&self, name: &str, pid: u16) -> bool {
+        let Some(need) = self.command_level(name) else {
+            return true;
+        };
+        let s = self.shared.borrow();
+        let here = s.players.iter().any(|p| p.pid == pid);
+        let level = if here {
+            s.staff.command_level(pid, s.owner_script)
+        } else {
+            Level::Default
+        };
+        level >= need
+    }
+
     /// How many flags this version's flag game has, if it runs one.
     pub fn flag_game(&self) -> Option<u16> {
         self.version.borrow().flag_game
@@ -546,8 +761,9 @@ impl ServerApi {
     /// After a runaway (`budget` or `memory`) only the prints are kept: what
     /// the module asked of the zone before it was stopped is not done. Its
     /// ledger changes are kept, though: they were stored during the call, so
-    /// the player is still told. So is a match it finished: the match is
-    /// over for the module already.
+    /// the player is still told. So are its grant changes, which it was
+    /// answered as made (a module may have charged for one), and a match it
+    /// finished: the match is over for the module already.
     pub fn take(&self, effects: &[Effect], hard: bool) -> Vec<Out> {
         let mine = std::mem::take(&mut self.version.borrow_mut().effects);
         effects
@@ -560,7 +776,11 @@ impl ServerApi {
                         !hard
                             || matches!(
                                 o,
-                                Out::Wallet { .. } | Out::Item { .. } | Out::MmEnd { .. }
+                                Out::Wallet { .. }
+                                    | Out::Item { .. }
+                                    | Out::MmEnd { .. }
+                                    | Out::GrantGive { .. }
+                                    | Out::GrantTake { .. }
                             )
                     })
                     .cloned(),
@@ -817,8 +1037,34 @@ impl Api for ServerApi {
         env.raw_set("store", store)?;
         super::ledger::install(self, lua, env, host)?;
         super::matchmaking::install(self, lua, env, host)?;
-        super::game::install(self, lua, env, host)
+        super::grants::install(self, lua, env, host)?;
+        super::game::install(self, lua, env, host)?;
+        if self.shared.borrow().owner_script {
+            leave_out_for_owner_scripts(env)?;
+        }
+        Ok(())
     }
+}
+
+/// The globals zone-link's owner scripts have not: an owner script is one
+/// chunk (no `require`), runs only when its load, an event or a command
+/// calls it (no `timer`), and has no pack, ledger, matchmaking or grants.
+pub const OWNER_SCRIPT_ABSENT: [&str; 12] = [
+    "require", "timer", "settings", "wallet", "items", "ledger", "pstore", "mm", "npc", "rpg",
+    "quest", "grants",
+];
+
+/// Takes [`OWNER_SCRIPT_ABSENT`] and `server.send` and `server.send_large`
+/// out of an owner script's global table, whatever the zone configures
+/// (`[Grants] ScriptKinds` included). The sandbox has set `require` and
+/// `timer` before the API installs, so this runs last.
+fn leave_out_for_owner_scripts(env: &Table) -> mlua::Result<()> {
+    for name in OWNER_SCRIPT_ABSENT {
+        env.raw_set(name, mlua::Value::Nil)?;
+    }
+    let server: Table = env.raw_get("server")?;
+    server.raw_set("send", mlua::Value::Nil)?;
+    server.raw_set("send_large", mlua::Value::Nil)
 }
 
 fn store_key(key: &mlua::Value) -> mlua::Result<String> {

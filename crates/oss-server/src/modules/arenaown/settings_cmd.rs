@@ -1,9 +1,11 @@
 //! `?ownerset`: an owned arena's owner settings in game (oss-server#322).
 //!
-//! In the arena they are in, the arena's owner, an active co-moderator or
-//! staff (`zonelink_arenas`) lists and changes the settings the zone opens
-//! to owners (`[Arenas] OwnerSettings`), through the same checks as a
-//! site's `set_arena_settings` ([`super::set_settings`]):
+//! In the arena they are in, a player with `cmd_ownerset` who may change
+//! the arena's owner settings from the site (its owner, an active
+//! co-moderator, since zone-link 0.28.0 anyone with `arena_settings` in that
+//! arena, or staff with `zonelink_arenas`) lists and changes the settings
+//! the zone opens to owners (`[Arenas] OwnerSettings`), through the same
+//! checks as a site's `set_arena_settings` ([`super::set_settings`]):
 //!
 //! - `?ownerset` lists each owner setting with its value, marking the ones
 //!   the owner set;

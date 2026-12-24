@@ -1,0 +1,33 @@
+# The wrecker captain, the foe of the line's last quest. He waits by his boat
+# at gull rock for 8 seconds, or until he is shot, then runs the
+# `captains_run` path to the bar once and stops there. He doesn't fight: the
+# quest is a chase, and the quest fails if he reaches the bar alive.
+format = 1
+id = "captain"
+name = "Wreck Captain"
+attitude = "hostile"
+level = 4
+prominence = 2
+
+[stats]
+hp = 700
+ship = 4
+speed = 90
+turn = 180
+
+[behaviour]
+initial = "load"
+states = [
+  { id = "load", kind = "idle" },
+  { id = "run", kind = "patrol", path = "captains_run", loop = "once" },
+]
+on = [
+  { from = "load", when = "timer 8000", to = "run" },
+  { from = "load", when = "attacked", to = "run" },
+]
+
+[dialogue]
+barks = [ { when = "attacked", lines = ["You'll never catch me!"] } ]
+
+[rewards]
+xp = 50

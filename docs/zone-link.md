@@ -8,7 +8,10 @@ implements the `zone-link` 0.5.0 spec of
 with bots' skill from 0.11.0 and senses from 0.12.0,
 `zone_info`'s `play_url` from 0.7.0, owner pack ids from 0.8.0,
 arena co-moderators from 0.10.0, arena controls from 0.16.0,
-`adopt_arena` from 0.20.1 and arena limits from 0.21.0.
+`adopt_arena` from 0.20.1, arena limits from 0.21.0, and staff levels and
+`my_rights` from 0.28.0, with each arena's staff line from 0.34.0 (see
+[Who may use the link](#who-may-use-the-link)), and the feature settings
+dry run from 0.30.0.
 
 - **The zone dials out.** It opens a WebSocket (`wss://`) to the site and keeps
   it open. The zone opens no port and works behind NAT.
@@ -42,7 +45,12 @@ arena co-moderators from 0.10.0, arena controls from 0.16.0,
    - `zonelink_arena` to a group you give per arena in `conf/staff.conf`
      (`[duel]` / `SomeOwner = duelstaff`), for players who may read that
      arena over the link. The owner of an owned arena gets the group
-     `arenaowner` there without a staff line (see [arenaown](arenaown.md)).
+     `arenaowner` there without a staff line (see [arenaown](arenaown.md));
+   - the eight arena capabilities (`arena_settings`, `arena_bots`,
+     `arena_controls` to `mod`; also `arena_upload`, `arena_features`,
+     `arena_privacy`, `arena_comods`, `arena_scripts` to `smod`), which let
+     staff use the owner ops at their level (see
+     [Who may use the link](#who-may-use-the-link)).
 4. Link the zone, one of two ways:
    - **in game:** on the site choose to add a zone and copy the code, then, logged
      in as a sysop, type `?link 7KQ2-M9XD`. That links the zone and you;
@@ -54,6 +62,76 @@ arena co-moderators from 0.10.0, arena controls from 0.16.0,
    if the link is ever revoked the zone would try the dead code again.
 
 `?link` alone says how the link stands.
+
+## Who may use the link
+
+Since zone-link 0.28.0 every link op that changes or reads one arena needs a
+named capability in that arena's scope, and the zone checks it at each
+request. A capability holds in an arena when **any** of the player's groups
+that count there has it: their zone-wide group (`staff.conf` `[(global)]`,
+or `default`), the staff list's group for that arena (`[<arena>]`), and in
+an owned arena `arenaowner` for its owner or `arenacomod` for a co-mod while
+its record is active. On top of their groups, the record grants its owner
+the `smod` arena capabilities (for an inactive record only far enough to
+get the op's own state answer) and an active record's co-mods the `mod`
+ones.
+
+| Capability | Level | Ops |
+|---|---|---|
+| `arena_settings` | mod | `set_arena_settings`, `arena_content`, `set_arena_feature_settings`; and the read ops in that arena |
+| `arena_bots` | mod | `list_bots`, `set_bots` |
+| `arena_controls` | mod | `arena_controls`, `restart_arena`, `cancel_restart`, `set_arena_messages` |
+| `arena_upload` | smod | `set_arena_map`, `add_arena_file`, `remove_arena_file`, `set_arena_pack` |
+| `arena_features` | smod | `install_arena_feature`, `remove_arena_feature` |
+| `arena_privacy` | smod | `set_arena_privacy` |
+| `arena_comods` | smod | `add_arena_comod`, `remove_arena_comod` |
+| `arena_scripts` | smod | `set_arena_script`, `remove_arena_script`, `set_arena_script_enabled`, `wipe_arena_script_data` (a co-mod never has it) |
+
+`zonelink_zone`, `zonelink_link`, `zonelink_features` and `zonelink_arenas`
+count **only in the zone-wide group**: a staff list line for one arena never
+gives them. Zone-wide `zonelink_arenas` still allows every owner op in every
+arena, and `zonelink_features` the owner feature ops. The operator's
+switches (`OwnerWrites`, `OwnerControls`, `[Features] OwnerMay` and
+`OwnerList`) still apply as before, to staff too; `set_bots` skips
+`OwnerWrites` for a player whose zone-wide group has `arena_bots` or
+`zonelink_arenas`.
+
+So with the shipped groups a zone mod may change any arena's settings, bots
+and controls over the link, and a player the staff list makes `smod` for
+`duel` may do everything an owner does in `duel` and in its numbered copies
+such as `duel2`, and nothing elsewhere. The staff list counts by the
+arena's base name (zone-link 0.28.1), as in the game:
+
+- a staff list section names a base name and covers its numbered copies:
+  `[duel]` covers `duel`, `duel2` and so on;
+- public arenas, whose names are all digits (`0`, `1`, ...), take the
+  `[(public)]` section;
+- a section under a name that ends in a digit (`[duel2]`, `[0]`) never
+  counts, over the link or in `my_rights`.
+
+Only records stop at the exact arena: over the link, an owner or co-mod
+acts only in the arena their record names, never in its numbered copies
+(in the game numbered copies still share the base name's owner and
+co-moderators).
+
+`my_rights` (scope `read`) tells the site what the binding's player may do:
+their zone-wide group with its level and capabilities, and each arena where
+they have a staff list group or own a record that is not declined, with
+the group they are reported in there, its level, where it comes from
+(`zone`, `staff`, `owner` or `comod`), the record's state, and the
+capabilities that hold there. Since zone-link 0.34.0 each arena also gives
+the staff list's line for the player there on its own, in `staff` (its
+group, level and arena capabilities, or `null` when there is none): the
+other members merge every group that counts there, a record's included,
+while a staff line also covers the arena's numbered copies, where a record
+does not count, so in a numbered copy that has no entry of its own the
+capabilities that hold are the zone-wide group's and `staff`'s. A group's level is `default`, `mod`, `smod`
+or `sysop`: the built-in groups as named (`god` ranks as `sysop`),
+`arenaowner` as `smod` and `arenacomod` as `mod`. A group of the zone's own
+ranks one level above the highest built-in group it has a
+`higher_than_<group>` line for (`higher_than_default` makes it a `mod`,
+`higher_than_mod` an `smod`, `higher_than_smod` a `sysop`), and `default`
+with none.
 
 ## Feature bundles
 
@@ -120,6 +198,77 @@ checks and journal as any bundle, but nothing runs on the server:
   until the next start, as for any feature.
 - `list_features` reports each arena `running` or `stopped`, as the arena
   is, and `feature_log` has no lines.
+
+### NPC packs
+
+A bundle of kind `"npcs"` is an NPC pack (feature-bundle 0.9.0): NPCs,
+places, spawners, quests, rewards and loot that the zone's NPC engine reads.
+The zone must load the `npc` module, which gives it the native capability
+`npc` 1 that an NPC pack's `[requires] server = ["npc>=1"]` names; without
+it the install is `unmet`. A data-only NPC pack, one with no module, goes
+through the same fetch, signature and journal as any bundle:
+
+- **Checking** reads every NPC file. A pack whose files do not pass is
+  refused with `invalid_bundle`, its `check` code `npc_pack_invalid`, with
+  the file and the inner code (`wrong_type`, `unknown_key`, ...).
+- **Installing** unpacks it under `features/<id>/<version>/` and adds that
+  folder to `[Npc] Packs` of each arena it reaches, after the arena's own
+  packs and after the features' folders already listed there, which keep
+  their places. The arena's NPC world is built again from the new list with no
+  restart, and the pack's `server/spawners.toml` fills it; its NPCs stay in
+  that arena. Installed zone-wide, it goes in the default arena's list, and
+  an arena that includes `arenas/(default)/arena.conf` with no `[Npc] Packs`
+  of its own takes it from there, as it does a zone-wide module.
+- **Its client half**, if it has a pack, is listed in `[Packs]` as any
+  feature's pack is.
+- **Several packs in one arena** combine into one world, the arena's own
+  packs and every NPC pack feature that reaches it: their files are read
+  together, as one pack. They may not share a file: two packs with the same
+  `server/places.toml`, `server/spawners.toml`, `server/rewards.toml` or NPC
+  file would leave the arena with no world. So **checking** builds, for each
+  arena the install or update reaches, a throwaway world from the
+  `[Npc] Packs` the store would write there: the arena's own packs, the
+  features' folders in their order with this one in them (in place of an
+  earlier version of it), and the zone-wide features' folders the store adds
+  to an arena once a feature reaches it. An arena is read from its base
+  name's folder, as it runs (`0` from `(public)`, `duel2` from `duel`), and
+  a zone-wide pack is also checked against `arenas/(public)/arena.conf`,
+  whether or not a public arena runs. The build uses the arena's map,
+  limits, reserved ships and settings, as the arena's own build does. If it
+  does not build, the install or update is refused (`load_failed`, at
+  `checking`, with the arena and the problem) and nothing changes. An arena
+  owner's `install_arena_feature` is checked the same way for the owner's
+  arena, whether it installs the pack or adds the arena to one installed,
+  and refuses an NPC pack with hooks. Places and spawners are not
+  merged or renamed: give each pack its own files.
+- **Progress** (experience, flags, standings, quest state, the HUD track) is
+  kept by the pack id of the arena's first NPC pack. A feature's NPC pack id
+  is its feature id: its folder `features/<id>/<version>` gives `<id>`, not
+  the version, so progress carries across updates, and two features keep
+  theirs apart. An arena's own pack listed first gives its id to the arena's
+  world, as before. Installing another feature never changes an arena's
+  pack id, since the new folder goes last. Removing the arena's first pack
+  does: the next one names the world. Progress kept under the old id stays,
+  but a pack installed again also goes last, so it names the arena again
+  only if no other pack is ahead of it.
+- **Updating** puts the new version's folder in place of the old in
+  `[Npc] Packs`, and the world is built again from it. The rebuild ends the
+  arena's live NPCs and quest runs, as any change to `[Npc] Packs` does: a
+  quest under way ends as failed, and its players' record of it stays; the
+  spawners fill the new world.
+- **Removing** takes the folder off `[Npc] Packs`, and its client half off
+  `[Packs]`. The world is built again from the packs left, ending live runs
+  as an update does; an arena left with no NPC packs drops its world and its
+  NPCs. Players' stored progress is kept, for a later install of the same
+  feature.
+
+An NPC pack with hooks, a module with `npc = true`, is refused for now
+(`load_failed`, at `checking`): the Lua host cannot yet run NPC hooks
+(oss-server#305).
+
+A mode bundle's `arena/` map and level files are not written into its arenas
+yet: once an install or update is done, the zone says so in the log
+(target `features`), and the mode runs on the arena's own map.
 
 ### Pack choices
 
@@ -262,8 +411,12 @@ manifests have an `[owner]` table, in that one arena, through the arena ops
 `install_arena_feature`, `set_arena_feature_settings` and
 `remove_arena_feature` ([Owner features](arenaown.md#owner-features)). Since
 zone-link 0.5.0 an owner's use of the scope-`features` ops is refused with
-`owner_route_removed`; staff use is unchanged. List only features you would
-accept in any owner's arena. `any` is reserved for a later version and, like
+`owner_route_removed`; staff use is unchanged. Since zone-link 0.30.0
+`set_arena_feature_settings` takes `dry_run`: the zone checks the settings
+as the write would and answers the `changes` it would make and every
+problem as `refused`, without changing, logging or counting anything (a dry
+run is not held against `WritesPerMinute`, and never keeps another feature
+op waiting). List only features you would accept in any owner's arena. `any` is reserved for a later version and, like
 any value the zone doesn't know, means `none`, with a warning in the log.
 
 ## Players
@@ -292,6 +445,29 @@ Taking someone out of a group takes effect on their next request.
 | `list_files` | the arena's level files with size and SHA-256 |
 
 Keep passwords and tokens out of arena configuration: `get_settings` sends it.
+
+### Chat from the site
+
+With `ChatTokens = 1` in `[ZoneLink]` (default 0), a page on the site can
+log a signed-in account in to the zone's chat as its bound name, with a
+short-lived chat token instead of the password (zone-link 0.26.0). It goes
+through the `webstatus` chat bridge; see
+[Logging in from a site account](webstatus.md#logging-in-from-a-site-account).
+A token login is never a verified password (a MUST since zone-link 0.30.0):
+it gets no staff group, and `?passwd` refuses it while
+`RequireAuthenticationToSetPassword` is on (the default).
+
+With a biller as the zone's authenticator, tokens log in only with
+`[Billing] TrustedLogins = 1` (default 0): a token login then goes to the
+biller as a trusted login (zone-link 0.38.0, "Token logins through a
+biller"), never as a password. It may only read: for the rest of its session
+the zone forwards to the biller `?find`, `?squad`, `?squadlist` and a bare
+`?chat`, and none of its banner or demographics, and refuses `?password=`,
+the squad commands that change a squad and `?chat=` with a message.
+`oss-biller` honours a trusted login only from a zone that holds a non-empty
+password or key alone, never makes an account for one, and refuses the same
+commands itself. See
+[Logging in from a site account](webstatus.md#logging-in-from-a-site-account).
 
 ### Join links
 
@@ -335,12 +511,23 @@ Since 0.21.0 the limits bind players, not staff: staff requests skip
 staff). See [Limits](arenaown.md#limits-staff-and-players-own-limits).
 
 With owner writes turned on (`[Arenas] OwnerWrites`), the owner of an active
-arena may also change its listed settings, its map and its level files
-(`set_arena_settings`, `set_arena_map`, `add_arena_file`,
+arena may also change its listed settings (`[Arenas] OwnerSettings`,
+which since zone-link 0.31.0 may go on in `OwnerSettings2` to
+`OwnerSettings16`, see [Several keys](arenaown.md#several-keys)), its map
+and its level files (`set_arena_settings`, `set_arena_map`, `add_arena_file`,
 `remove_arena_file`), see what they set (`arena_content`),
 and read their own arena's settings, map and level files as if they had
 `zonelink_arena` there. `set_arena_pack` is refused for now: owner packs are
 not offered yet. See [Owner writes](arenaown.md#owner-writes).
+
+With owner scripts turned on (`[Arenas] OwnerScripts = on` and `scripts`
+on `OwnerWrites`), the owner, and staff, may also keep up to 8 Lua scripts
+in an arena (`set_arena_script`, `remove_arena_script`,
+`set_arena_script_enabled`, `wipe_arena_script_data`); anyone with
+`arena_settings` there, co-mods included, reads them (`list_arena_scripts`,
+`get_arena_script`, `arena_script_log`). This server keeps and checks the
+scripts but does not run them yet, so every enabled one is `stopped`. See
+[Owner scripts](arenaown.md#owner-scripts).
 
 The owner, or staff, may also name co-moderators (`add_arena_comod`,
 `remove_arena_comod`), who change the arena's settings, feature settings and
@@ -364,11 +551,14 @@ match sizes and placement, and the same bots, which players in the arena
 holding the pack see at once. A zone without the module leaves them out of
 `hello` and answers `unknown_op`.
 
-- **Who may.** The owner of an active arena and its co-moderators, in that arena only (`set_bots`
-  also needs `bots` in `[Arenas] OwnerWrites`), and staff whose global group
-  has `zonelink_arenas`, in any arena that exists, owned or not. Arena groups
-  never count, and neither does `managebots`: a right in the game is not a
-  right over the link.
+- **Who may.** Since zone-link 0.28.0 a player with `arena_bots` in that
+  arena's scope: the owner of an active arena and its co-moderators, staff
+  whose group there has it (a zone mod, or one the staff list makes a mod
+  for that arena), and staff whose zone-wide group has `zonelink_arenas`,
+  in any arena that exists, owned or not. `set_bots` also needs `bots` in
+  `[Arenas] OwnerWrites`, unless the zone-wide group has `arena_bots` or
+  `zonelink_arenas`. `managebots` doesn't count: a right in the game is not
+  a right over the link.
 - **The per-minute limit.** Each `set_bots` that gets past the arena being
   live counts towards the arena's `[Arenas] WritesPerMinute`, shared with
   the owner writes and owner feature ops, from staff too. `list_bots` doesn't

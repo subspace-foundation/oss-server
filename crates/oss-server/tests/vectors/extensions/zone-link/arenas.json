@@ -103118,7 +103118,7 @@
     },
     {
       "id": "ow-content-no-record",
-      "description": "An arena with no record is not_found, even one that exists.",
+      "description": "A player who is not staff gets forbidden for an arena with no record that exists (not_found before 0.25.0).",
       "section": "arena_content",
       "op": "answer",
       "input": {
@@ -103484,7 +103484,7 @@
               "type": "res",
               "id": "304",
               "error": {
-                "code": "not_found",
+                "code": "forbidden",
                 "message": ""
               }
             }
@@ -103541,7 +103541,45 @@
               }
             ],
             "events": [],
-            "content": null
+            "content": {
+              "arena": "base",
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "type": {
+                    "type": "text",
+                    "max": 40
+                  },
+                  "value": null
+                },
+                {
+                  "section": "Ship1",
+                  "key": "InitialSpeed",
+                  "type": {
+                    "type": "int",
+                    "min": 0,
+                    "max": 5000
+                  },
+                  "value": null
+                },
+                {
+                  "section": "Misc",
+                  "key": "BannerTime",
+                  "type": {
+                    "type": "int",
+                    "min": -10,
+                    "max": 600
+                  },
+                  "value": null
+                }
+              ],
+              "map": null,
+              "pending_map": null,
+              "files": [],
+              "pack": null,
+              "features": []
+            }
           }
         }
       },

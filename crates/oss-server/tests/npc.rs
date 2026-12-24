@@ -28,7 +28,7 @@ use oss_server::runtime::ServerBuilder;
 use oss_server::time::Ticks;
 use oss_server::zone::Zone;
 
-const DRONE: &str = "format = 1\nid = \"drone\"\nname = \"Drone\"\nattitude = \"neutral\"\n\
+const DRONE: &str = "format = 1\nid = \"drone\"\nname = \"Drone\"\nattitude = \"neutral\"\nflight = \"drone\"\n\
 [stats]\nhp = 100\nship = 3\nspeed = 400\nposition_hz = 5\n\
 [behaviour]\ninitial = \"w\"\nstates = [ { id = \"w\", kind = \"wander\", region = \"field\" } ]\n";
 
@@ -44,9 +44,9 @@ const LOST: &str = "format = 1\nid = \"lost\"\nname = \"Lost\"\nattitude = \"neu
 [stats]\nhp = 0\nship = 12\n\
 [behaviour]\ninitial = \"w\"\nstates = [ { id = \"w\", kind = \"wander\", region = \"nowhere\" } ]\n";
 
-/// A hostile drone: wanders, aggroes, chases and fires, flees when hurt,
+/// A hostile drone (it flies as one, instantly): wanders, aggroes, chases and fires, flees when hurt,
 /// and goes home on its leash.
-const HUNTER: &str = "format = 1\nid = \"hunter\"\nname = \"Hunter\"\nattitude = \"hostile\"\n\
+const HUNTER: &str = "format = 1\nid = \"hunter\"\nname = \"Hunter\"\nattitude = \"hostile\"\nflight = \"drone\"\n\
 classic_hp_bounty = true\n\
 [stats]\nhp = 100\nship = 1\nspeed = 600\nposition_hz = 20\n\
 [behaviour]\ninitial = \"w\"\naggro_radius = 400\nleash = { radius = 1200 }\n\
@@ -76,7 +76,7 @@ states = [ { id = \"i\", kind = \"idle\" } ]\n";
 
 /// A sprayer: a ring of 40 every 100 ms from a hidden emitter that stands
 /// in a region, and mines around itself from its body.
-const SPRAY: &str = "format = 1\nid = \"spray\"\nname = \"Spray\"\nattitude = \"hostile\"\n\
+const SPRAY: &str = "format = 1\nid = \"spray\"\nname = \"Spray\"\nattitude = \"hostile\"\nflight = \"drone\"\n\
 [stats]\nhp = 1000\nship = 4\n\
 [behaviour]\ninitial = \"i\"\naggro_radius = 600\nstates = [ { id = \"i\", kind = \"idle\" } ]\n\
 [[emitter]]\nid = \"vent\"\nship = 6\nat = \"vent\"\n\
@@ -453,12 +453,14 @@ fn positions_go_out_at_position_hz_and_emitters_are_hidden() {
         h.tick(1);
         seen.extend(h.lo.take(viewer));
     }
-    // two seconds: the warden (position_hz 20) at the arena's 10 a second,
-    // the drone at its own position_hz of 5
+    // two seconds: the warden (position_hz 20, idle) at the arena's 10 a
+    // second, the drone at its own position_hz of 5 (10), and besides at
+    // once on each stop and start and, at most once every 4 ticks, on a new
+    // heading (tests/npc_net.rs): 13 here, wandering between two points
     let w = positions(&seen, h.one("Warden"));
     assert!((18..=21).contains(&w.len()), "{} warden positions", w.len());
     let d = positions(&seen, drone);
-    assert!((9..=11).contains(&d.len()), "{} drone positions", d.len());
+    assert!((9..=16).contains(&d.len()), "{} drone positions", d.len());
     let field = 500 * 16..520 * 16;
     assert!(
         d.iter()
@@ -1083,21 +1085,17 @@ fn the_emit_budgets_drop_and_count_the_excess() {
     let seen = h.hold(staffer, 8600, 8100, 200);
     let shots = weapons(&seen, vent);
     // 50 a second (200 ticks touch three of the engine's seconds), each
-    // from the vent's region, not the body
+    // from the body's nose (npc 0.16.0: an emitter does not move the shots),
+    // the spray facing down, 14 pixels below its middle
     assert!((80..=150).contains(&shots.len()), "{}", shots.len());
     assert!(
-        shots
-            .iter()
-            .all(|&(x, y, _, _)| (9600..9616).contains(&x) && (8000..8016).contains(&y)),
+        shots.iter().all(|&(x, y, _, _)| (x, y) == (8160, 8174)),
         "{:?}",
         &shots[..3]
     );
     // between emits the vent stands where it last fired from
     let (x, y, _) = *positions(&seen, vent).last().expect("the vent's positions");
-    assert!(
-        (9600..9616).contains(&x) && (8000..8016).contains(&y),
-        "{x} {y}"
-    );
+    assert_eq!((x, y), (8160, 8174));
     let said = h.command(staffer, "?npcstatus");
     let line = said
         .iter()

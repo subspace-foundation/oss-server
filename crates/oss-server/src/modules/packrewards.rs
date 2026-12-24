@@ -3,6 +3,7 @@
 //! a sheet number. Ships and props use the spelling from global.conf.
 //! Numeric ids stay reserved even when the owning pack is absent.
 
+use super::grants::Listed;
 use super::{extension, items, persist, skins, titles};
 use crate::zone::Zone;
 use rusqlite::{OptionalExtension, params};
@@ -56,6 +57,14 @@ pub fn id(zone: &Zone, pack: &str, kind: &str, local: &str) -> Option<u16> {
     rewards(zone, kind).find(|r| r.key == key).map(|r| r.id)
 }
 
+/// The `<pack>:<local id>` of grant or inventory number `id` of `kind`, while
+/// its pack is installed: the reverse of [`id`].
+pub fn key<'a>(zone: &'a Zone, kind: &'a str, id: u32) -> Option<&'a str> {
+    rewards(zone, kind)
+        .find(|r| u32::from(r.id) == id)
+        .map(|r| r.key.as_str())
+}
+
 pub(super) fn find(zone: &Zone, kind: &str, text: &str) -> Option<u32> {
     let text = text.trim();
     rewards(zone, kind)
@@ -63,6 +72,25 @@ pub(super) fn find(zone: &Zone, kind: &str, text: &str) -> Option<u32> {
             r.key == text || text.parse().ok() == Some(r.id) || r.name.eq_ignore_ascii_case(text)
         })
         .map(|r| r.id.into())
+}
+
+/// Every reward of `kind` while its pack is installed, each with the name a
+/// Lua module's `grants` calls give it: `<pack>/<local id>`.
+pub(super) fn list(zone: &Zone, kind: &str) -> Vec<Listed> {
+    rewards(zone, kind)
+        .map(|r| Listed::named(u32::from(r.id), lua_name(&r.key)))
+        .collect()
+}
+
+/// The name a Lua module's `grants` calls give reward `id` of `kind`, while
+/// its pack is installed: `<pack>/<local id>`.
+pub(super) fn lua_name_of(zone: &Zone, kind: &str, id: u32) -> Option<String> {
+    key(zone, kind, id).map(lua_name)
+}
+
+/// `<pack>:<local id>` as `<pack>/<local id>`.
+fn lua_name(key: &str) -> String {
+    key.replacen(':', "/", 1)
 }
 
 pub(super) fn describe(zone: &Zone, kind: &str, id: u32) -> Option<String> {
@@ -243,4 +271,40 @@ pub(super) fn reserved_ids(zone: &Zone, kind: &str) -> Result<HashSet<u16>, Stri
     })
     .ok_or("load persist first")?
     .map_err(|e| format!("reading reserved {kind} ids: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_names_an_installed_number_and_id_finds_it_again() {
+        let cfg = crate::config::ConfigManager::new(crate::config::MemSource::new([(
+            "conf/global.conf",
+            "",
+        )]))
+        .expect("cfg");
+        let mut zone = Zone::new(cfg, crate::module::ModuleCatalog::default());
+        let reward = |kind, key: &str, id| Reward {
+            kind,
+            key: key.into(),
+            name: key.into(),
+            id,
+        };
+        zone.res.get_or_default::<Packs>().0.insert(
+            "example.quest".into(),
+            vec![
+                reward("title", "example.quest:win", 9),
+                reward("banner", "example.quest:win", 4),
+            ],
+        );
+        assert_eq!(key(&zone, "title", 9), Some("example.quest:win"));
+        assert_eq!(key(&zone, "banner", 4), Some("example.quest:win"));
+        // another kind's number, or one no pack has
+        assert_eq!(key(&zone, "title", 4), None);
+        assert_eq!(key(&zone, "skin", 9), None);
+        assert_eq!(id(&zone, "example.quest", "title", "win"), Some(9));
+        zone.res.get_mut::<Packs>().expect("packs").0.clear();
+        assert_eq!(key(&zone, "title", 9), None, "its pack gone");
+    }
 }

@@ -7,6 +7,10 @@ proposes exact changes to the arena's owner settings. The bot shows each change
 before and after, and applies nothing until the owner replies `yes`; `undo` puts
 the last change back exactly.
 
+An arena with no owner record — `(public)`, for one — has no owner to ask, so
+there only staff may change it, and the change goes to that arena's own settings
+file, as `?seta` writes it. See [The bot](#the-bot).
+
 The module is `assistant`. It needs `arenaown` and `fake`, loaded before it in
 `modules.conf`.
 
@@ -48,7 +52,7 @@ alone shows help). It answers these words:
 | anything else | askers | A request: the bot shows the changes it proposes. |
 | `yes` | askers | Applies the proposal waiting for this player. |
 | `no` | askers | Drops it. |
-| `undo` | askers | Puts the arena's last applied change back. |
+| `undo` | askers | Puts the arena's last applied change back. A message beginning with the word `undo` also works. |
 
 The askers are the arena's active owner, staff (who have `zonelink_arenas`), and,
 when the operator turns it on, the arena's active co-moderators:
@@ -63,16 +67,32 @@ arrives and again right before each write, on `yes` and on `undo`: an owner whos
 arena was suspended or given to someone else since, or a co-moderator removed since,
 changes nothing. Anyone else who asks gets a short note at most every ten minutes.
 
+In an arena with no owner record there is no owner to ask, and no co-moderators
+either: only staff may, and what the bot says names the arena, as its change does
+not go to an owner's settings.
+
 Changes are written as the owner's own, through the same path as `?ownerset` and
 the site, so the zone checks them again and they show in the arena's log with who
-asked. An undo shows there too.
+asked. An undo shows there too. In an arena with no owner record the change goes
+to the arena's own settings file, as `?seta` writes it, checked against the same
+`[Arenas] OwnerSettings`, and the arena picks it up at once. The public arenas
+read the default arena's `arenas/(default)/arena.conf` until they have a file of
+their own, so the first change gives them `arenas/(public)/arena.conf`, which
+includes what they read before (as a staff write over the zone link does). Other
+arenas that read the default file are not changed.
 
 ## What it may change
 
 Only the zone's owner settings: the settings in `[Arenas] OwnerSettings`, and only
-while `OwnerWrites` includes `settings`. The settings' labels and help from
-`[OwnerSettingText]` describe them to the model. Every proposed change is checked
-against the setting's type before the owner sees it. The write goes through the
+while `OwnerWrites` includes `settings`. For each allowed ship key, the assistant looks up
+the shared `All` entry in cfghelp. List each ship explicitly in `OwnerSettings`.
+For example, `Warbird:BombBounceCount int 0 3` allows up to three bounces.
+`PrizeWeight:BouncingBullets` changes prize odds across ships. There is no
+per-ship bullet bounce switch in cfghelp. The assistant is instructed to decline
+unsupported changes and name a known unavailable key when applicable.
+
+Every proposed change is checked against the setting's type before the owner
+sees it. The write goes through the
 same checks as the owner's own `?ownerset` and site writes, so the assistant can
 never change more than the owner could by hand.
 
@@ -81,8 +101,9 @@ checked, shown, and applied on the owner's `yes`.
 
 ## What is sent to the provider
 
-- Fixed instructions, and the list of owner settings with their types, labels and
-  help.
+- Fixed instructions, and the list of owner settings with their allowed types and
+  limits, any label, help and group from `[OwnerSettingText]`, and the arena
+  description, type and range from cfghelp when available.
 - The arena's current values of those settings.
 - The owner's words, and up to six earlier turns of the same conversation from the
   last ten minutes.
@@ -174,3 +195,7 @@ Each arena keeps its last ten change sets in `arenas/<name>/assistant.json`. Eac
 change keeps the owner value it replaced. When the owner had no value of their own,
 undo removes the value, so the arena takes its template's again. Undo never
 overwrites a newer change: a setting changed since is left alone and named.
+
+In an arena with no owner record the change replaced what the arena's settings file
+had, and such a file only gains a value: undo writes back what the file read before,
+and names a setting the file had no value of, leaving it as it is.

@@ -44,7 +44,12 @@
 //! ([`limits::Places`]); staff spawns obey only the limits. A summon at a limit
 //! doesn't happen.
 //!
-//! The `rpg` and `quest` submodules are empty places for later issues.
+//! The [`rpg`] submodule is the RPG layer, a module of its own (`rpg`) that
+//! keeps players' progress through [`store`].
+//!
+//! An arena whose pack has quests runs them in its quest engine, next to
+//! its world, for as long as its packs are the same: the world may be
+//! dropped and built again meanwhile ([`quest`]). Players use `?quest`.
 //!
 //! The module needs `fake`; it uses `mapdata`'s regions when loaded, and
 //! `shipvisual` for NPC radii when loaded. Players' shots hit NPCs only
@@ -64,9 +69,11 @@ use crate::time::Ticks;
 use crate::zone::Zone;
 
 use super::arenaman::{ArenaAction, ArenaActionKind};
+use super::balls::{BallFire, BallLost, BallPickup, Goal};
 use super::core::{Action, PlayerAction};
 use super::fake::Fake;
-use super::game::{Kill, ReservedShips, ShipFreqChange};
+use super::flagcore::{FlagGain, FlagLost, FlagOnMap};
+use super::game::{Attach, GreenPickup, Kill, ReservedShips, ShipFreqChange};
 
 pub mod combat;
 pub mod commands;
@@ -78,6 +85,7 @@ pub mod outputs;
 pub mod players;
 pub mod quest;
 pub mod rpg;
+pub mod store;
 pub mod world;
 
 use world::{ArenaNpcs, BuildError};
@@ -112,6 +120,8 @@ pub struct Npcs {
     /// The zone's spawn queue: spawns waiting for room, first come first
     /// served across its arenas ([`limits::Places`]).
     pub queue: Vec<limits::Queued>,
+    /// Each arena's quest engine, while its packs are the same.
+    pub quests: BTreeMap<ArenaId, quest::ArenaQuests>,
 }
 
 thread_local! {
@@ -183,6 +193,7 @@ pub fn put(zone: &mut Zone, mut npcs: Npcs) {
     npcs.packs.extend(stand_in.packs);
     npcs.keys.extend(stand_in.keys);
     npcs.queue.extend(stand_in.queue);
+    npcs.quests.extend(stand_in.quests);
     let mut gone = Vec::new();
     for arena in stand_in.drops {
         if let Some(st) = npcs.arenas.remove(&arena) {
@@ -379,9 +390,10 @@ pub fn ensure_world(zone: &mut Zone, arena: ArenaId, with_spawns: bool) -> Resul
     Ok(())
 }
 
-/// Drops `arena`'s world, ending its fake players. While the worlds are
-/// taken, the drop waits for [`put`].
+/// Drops `arena`'s world, ending its fake players, and its quest engine.
+/// While the worlds are taken, the world's drop waits for [`put`].
 pub fn drop_world(zone: &mut Zone, arena: ArenaId) {
+    quest::drop_arena(zone, arena);
     let st = with(zone, |n| match n.arenas.remove(&arena) {
         Some(st) => Some(st),
         None => {
@@ -439,14 +451,16 @@ fn sync(zone: &mut Zone, arena: ArenaId, created: bool) {
     })
     .unwrap_or(false);
     if !created && !rebuild {
+        // a rebuild sets it anew
+        quest::conf_changed(zone, arena);
         return;
     }
     if !created && !packs.is_empty() {
         tracing::info!(target: "npc", arena = arena.0, "NPC world rebuilt: its packs, engine limits or pack settings changed");
     }
     drop_world(zone, arena);
-    if !packs.is_empty() {
-        let _ = ensure_world(zone, arena, true);
+    if !packs.is_empty() && ensure_world(zone, arena, true).is_ok() {
+        quest::build(zone, arena);
     }
 }
 
@@ -465,6 +479,8 @@ pub fn is_dead(zone: &Zone, player: PlayerId) -> bool {
 /// Marks the killed player dead to NPCs: in any arena, so that a world
 /// built meanwhile sees it too.
 fn on_kill(zone: &mut Zone, ev: &Kill) {
+    let pid = i64::from(ev.killed.0);
+    quest::fire(zone, ev.arena, oss_npc::quest::Trigger::Death { pid });
     let delay = zone.arenas.get(ev.arena).map_or(100, |a| {
         u64::try_from(a.cfg.get_int("Kill", "EnterDelay", 100).max(0)).unwrap_or(0)
     });
@@ -484,6 +500,11 @@ fn remove_player(npcs: &mut Npcs, player: PlayerId) {
 }
 
 fn on_player(zone: &mut Zone, ev: &PlayerAction) {
+    match (ev.action, ev.arena) {
+        (Action::EnterArena, Some(a)) => quest::enter(zone, a, ev.player),
+        (Action::LeaveArena, Some(a)) => quest::leave(zone, a, ev.player),
+        _ => {}
+    }
     if ev.action == Action::LeaveArena {
         with(zone, |npcs| {
             remove_player(npcs, ev.player);
@@ -495,10 +516,31 @@ fn on_player(zone: &mut Zone, ev: &PlayerAction) {
 }
 
 fn on_ship_change(zone: &mut Zone, ev: &ShipFreqChange) {
-    if ev.ship != ev.old_ship
-        && let Some(p) = zone.players.get_mut(ev.player)
-    {
+    // npc 0.17.0: every team change, a ship change into or out of spectating
+    // and a set frequency alike, is what quest parties match on
+    if ev.freq != ev.old_freq {
+        let pid = i64::from(ev.player.0);
+        let freq = i64::from(ev.freq);
+        quest::fire(
+            zone,
+            ev.arena,
+            oss_npc::quest::Trigger::FreqChange { pid, freq },
+        );
+    }
+    if ev.ship == ev.old_ship {
+        return;
+    }
+    if let Some(p) = zone.players.get_mut(ev.player) {
         p.ext.remove::<DeadUntil>();
+    }
+    if !ev.ship.is_spec() {
+        let pid = i64::from(ev.player.0);
+        let ship = i64::from(ev.ship.0.min(7)) + 1;
+        quest::fire(
+            zone,
+            ev.arena,
+            oss_npc::quest::Trigger::ShipChange { pid, ship },
+        );
     }
 }
 
@@ -532,8 +574,15 @@ fn reserve_warning(lim: &limits::Limits) -> Option<String> {
     })
 }
 
-/// Steps every arena's world, and drops those empty long enough.
+/// Steps every arena's world, and drops those empty long enough, and then
+/// every arena's quests.
 fn tick(zone: &mut Zone) {
+    step_worlds(zone);
+    quest::tick(zone);
+}
+
+/// Steps every arena's world, and drops those empty long enough.
+fn step_worlds(zone: &mut Zone) {
     if !with(zone, |n| !n.arenas.is_empty()).unwrap_or(false) {
         return;
     }
@@ -663,6 +712,14 @@ fn requeue(
 /// The `npc` module.
 pub struct NpcModule;
 
+/// The native capability the module gives the zone (zone-link `capabilities`):
+/// what a feature bundle's `[requires] server = ["npc>=1"]` names, the NPC
+/// engine that runs an NPC pack's files.
+pub const NPC_CAPABILITY: &str = "npc";
+
+/// [`NPC_CAPABILITY`]'s version.
+pub const NPC_CAPABILITY_VERSION: u32 = 1;
+
 impl Module for NpcModule {
     fn load(&self, zone: &mut Zone, me: Owner) -> Result<(), ModuleError> {
         if zone.iface::<dyn Fake>().is_none() {
@@ -671,6 +728,11 @@ impl Module for NpcModule {
                 needs: "fake".into(),
             });
         }
+        // what a bundle's `[requires] server = ["npc>=1"]` needs
+        zone.res
+            .get_or_default::<crate::modules::features::NativeCapabilities>()
+            .0
+            .insert(NPC_CAPABILITY.into(), NPC_CAPABILITY_VERSION);
         // the table's entry is made where the zone runs, on first use
         zone.res
             .insert(NpcKey(NEXT_KEY.fetch_add(1, Ordering::Relaxed)));
@@ -685,16 +747,27 @@ impl Module for NpcModule {
         zone.on::<PlayerAction>(me, Scope::Global, on_player);
         zone.on::<Kill>(me, Scope::Global, on_kill);
         zone.on::<ShipFreqChange>(me, Scope::Global, on_ship_change);
+        zone.on::<BallPickup>(me, Scope::Global, quest::on_ball_pickup);
+        zone.on::<BallLost>(me, Scope::Global, quest::on_ball_lost);
+        zone.on::<BallFire>(me, Scope::Global, quest::on_ball_fire);
+        zone.on::<Goal>(me, Scope::Global, quest::on_goal);
+        zone.on::<FlagGain>(me, Scope::Global, quest::on_flag_gain);
+        zone.on::<FlagLost>(me, Scope::Global, quest::on_flag_lost);
+        zone.on::<FlagOnMap>(me, Scope::Global, quest::on_flag_on_map);
+        zone.on::<GreenPickup>(me, Scope::Global, quest::on_green);
+        zone.on::<Attach>(me, Scope::Global, quest::on_attach);
         zone.set_timer(me, 1, 1, |z| {
             tick(z);
             true
         });
         commands::register(zone, me);
         dialogue::register(zone, me);
+        quest::register(zone, me);
         Ok(())
     }
 
     fn unload(&self, zone: &mut Zone, _me: Owner) {
+        quest::unregister(zone);
         if let Some(npcs) = take(zone) {
             for (_, mut st) in npcs.arenas {
                 world::end_all(zone, &mut st);
@@ -704,6 +777,12 @@ impl Module for NpcModule {
             WORLDS.with(|w| w.borrow_mut().remove(&k));
         }
         dialogue::unregister(zone);
+        if let Some(c) = zone
+            .res
+            .get_mut::<crate::modules::features::NativeCapabilities>()
+        {
+            c.0.remove(NPC_CAPABILITY);
+        }
         zone.res.remove::<NpcKey>();
         zone.res.remove::<ReservedShips>();
         // the zone removes its handlers, the tap with them

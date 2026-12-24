@@ -107,6 +107,14 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   pack-only bundles' cases (feature-bundle 0.3.0, zone-link 0.2.2) included.
   `settings/run-bad-manifest` (written before lua-server-api 0.9.0,
   which this server implements) is skipped in `tests/lua_vectors.rs`.
+- `lua-server-api/staff-levels.json` and `settings.json` (copied later, at
+  commit `e09fd8f8aad63ae33fc5c9384152cf020147c71a`, lua-server-api 0.13.0):
+  `player.level`, `player.has` and command levels, which
+  `tests/lua_vectors.rs` runs with the test host's `groups`, players'
+  `group`, `arena_group` and `record`, and `owner_script`. `settings.json`'s
+  `api-newer-patch` now names API 0.13.1, newer than this server's 0.9.0
+  (it lacks 0.10.0 and 0.11.0), so it is skipped there and checked at
+  0.9.1 by `a_newer_patch_of_this_servers_api_is_accepted`.
 - `zone-link/arenas.json`, `owner-features.json` and `owner-packs.json`,
   `feature-bundle/owner.json`, and the fixtures they name in
   `fixtures/zone-link/` (copied later, at commit
@@ -248,3 +256,89 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   failure cases (0.23.1) set `write_fails`, which the runner models through
   the features store's `WriteCheckSource`, and `zone-packs-preview-bad` no
   longer expects `stage` and `rolled_back` on a preview's error (0.23.2).
+- `zone-link/zone-arenas.json` and `arena-controls.json` (copied unchanged
+  at commit `361b3db8658b9e3019187c55a6180b77b36e66e8`, zone-link 0.25.0),
+  with the changed cases of `answer.json` (`list-arenas-owner` and
+  `list-arenas-sysop`, gaining `list_arenas`' `record`) and of
+  `arenas-owner-may.json` (`ow-content-no-record`, now `forbidden`) from
+  the same commit put in place in `answer.json` and `arenas.json`; the rest
+  of those two files is as before (still the older, unsplit `arenas.json`,
+  and op lists without `set_arena_npc_pack`). Staff using the owner
+  writes, `arena_content`, the control ops and the owner feature ops on a
+  zone arena, an arena that exists with no record, through
+  `oss_server::modules::zonelink::{writes, controls}`.
+  `tests/zonelink_vectors.rs` runs the owner writes, `arena_content` and
+  control-op cases and `tests/zonelink_features_vectors.rs` the two owner
+  feature op cases, each checking its case count; `tests/zone_arenas.rs`
+  covers public arena `0` and a configured arena in a real zone, and the
+  zone's audit log of zone-arena ops.
+- `zone-link/chat-token.json` (copied at commit `26fb9bb5d74fe5a08d30068edaa5cf8688850504`, zone-link
+  0.26.0): `chat_token` and `check_chat_token`, which
+  `oss_server::modules::zonelink::chat_token::{make, check}` implement;
+  `tests/chat_token_vectors.rs` runs every case and checks the case count.
+- `zone-link/staff-levels.json` (copied at commit `717d0ca979e1033f5afe1c299546279508869ac0`, zone-link
+  0.28.1, whose staff-list entries count by the arena's base name), with
+  the changed case `arena-group-overrides` of `answer.json` from commit
+  `072e2d6974d6c0cc7bc279051384d4787deacf5e` (zone-link 0.28.0) put in place
+  (an arena group now adds to the global group); the rest of `answer.json` and the other files are as before, so
+  their `zone_info` cases predate `my_rights` and the runners compare
+  `zone_info`'s `ops` with `my_rights` left out (and, since owner scripts,
+  the seven script ops and `arenas`' `owner_scripts` and
+  `script_store_max_bytes`). Staff levels and scopes,
+  `oss_server::modules::zonelink::rights`: `tests/zonelink_staff_levels.rs`
+  runs every `rights` and `may` case, `tests/zonelink_vectors.rs` the
+  `answer` cases, and `tests/zonelink_features_vectors.rs` the one
+  with a features store, each checking its case count.
+- `zone-link/owner-scripts.json` (copied at commit
+  `606d65fe06ec8031e23eb1dc1775208b5c13ac9c`, zone-link 0.31.1): the owner
+  script ops of zone-link 0.27.0, which
+  `oss_server::modules::zonelink::{scripts, writes}` implement.
+  `tests/zonelink_vectors.rs` runs the script ops' `answer` cases and
+  `transfer_arena`'s, checking their count, and `zone_info`'s script policy;
+  the `owner_script` cases, which run scripts, and the cases of
+  `OwnerSettings` `all` wait for those parts.
+- `zone-link/owner-settings-keys.json` (copied at commit
+  `efbe2e0b6034a6a67b2e1d9129ba67dded122ad5`, as zone-link 0.31.0 wrote it):
+  owner settings over several keys, `OwnerSettings` then `OwnerSettings2`
+  to `OwnerSettings16`, which
+  `oss_server::modules::zonelink::writes::owner_settings_entries` reads.
+  `tests/zonelink_vectors.rs` runs every case and checks the case count;
+  the other files stay at the commits above.
+- `zone-link/my-rights-staff.json` (copied at commit
+  `efbe2e0b6034a6a67b2e1d9129ba67dded122ad5`, zone-link 0.34.0): each
+  `my_rights` entry's staff list line on its own, in `staff`, which
+  `oss_server::modules::zonelink::rights::rights` gives.
+  `tests/zonelink_staff_levels.rs` runs its `rights` and `may` cases and
+  `tests/zonelink_vectors.rs` its `answer` case, each checking the case
+  count. The `rights` results and `my_rights` answers of
+  `staff-levels.json`, written before 0.34.0, are compared without
+  `staff`, as the spec says.
+- `feature-bundle/npc.json` and the `fixtures/feature-bundle/npc-*`
+  bundles it names (copied at commit
+  `34e659d50bcfb38920e587d90e5aaa96fa074fa3`, feature-bundle 0.11.0): NPC
+  packs (`kind = "npcs"`) and mode bundles' `arena/` folders, checked
+  through `oss_server::modules::features::bundle`;
+  `tests/features_vectors.rs` (`npc_vectors`) runs every case and checks
+  the case count.
+- `zone-link/dry-run.json` (copied at commit
+  `efbe2e0b6034a6a67b2e1d9129ba67dded122ad5`, as zone-link 0.30.3 wrote
+  it): the feature settings dry run of `set_arena_feature_settings`
+  (zone-link 0.30.0). `tests/zonelink_features_vectors.rs` runs every case
+  and checks the case count, comparing `after.content` without `npc_pack`
+  and the features' `graphics` and `graphics_name`, parts of the page this
+  server's `arena_content` does not build yet.
+- `lua-server-api/grants-failed.json` (copied at commit
+  `af53cda607dfeb7b83301e8d04990ad604247f69`, lua-server-api 0.15.0):
+  `grants.give` and `grants.take` when the grant store cannot write,
+  answering `nil, "failed"`. `tests/lua_vectors.rs` runs every case with
+  the test host's `grants.write_fails`, which keeps the grant table in a
+  database that has none, so every write fails.
+- `zone-link/zone-arenas-audit.json` (copied at commit
+  `cd6c2d54065b45a2d692433c7cfe2f965a81b7b2`, zone-link 0.41.0): the zone
+  arenas' audit log, a staff write recorded done or refused and no dry
+  run recorded. `tests/zonelink_vectors.rs` (`zone_arena_audit_vectors`)
+  runs every case and checks the count, comparing all of `after` but
+  `zone_audit` and `after.content`'s `npc_pack` (a part of the page this
+  server's `arena_content` does not build yet); `tests/zone_arenas.rs`
+  runs each request on a live zone with the case's policy and checks the
+  `res` and the zone's audit log against `after.zone_audit`.

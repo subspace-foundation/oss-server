@@ -1,0 +1,24 @@
+format = 1
+id = "fleck"
+name = "Fleck"
+attitude = "hostile"
+# turns at once, so it fires every volley: the bench loads the emit budget, not flight
+flight = "drone"
+prominence = 1
+elite = false
+
+[stats]
+ship = 2
+hp = 10000000
+radius = 18
+position_hz = 10
+
+[behaviour]
+initial = "guard"
+aggro_radius = 900
+states = [ { id = "guard", kind = "idle" } ]
+
+[[skill]]
+id = "pulse"
+cooldown_ms = 200
+steps = [ { at_ms = 0, do = "emit", pattern = "aimed", target = "top_threat", weapon = "bullet" } ]

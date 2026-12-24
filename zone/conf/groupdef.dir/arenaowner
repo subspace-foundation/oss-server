@@ -8,3 +8,16 @@ managebots
 
 ; list and change the arena's owner settings in game (?ownerset)
 cmd_ownerset
+
+; zone-link 0.28.0 arena capabilities, the smod set: change the arena's owner
+; settings, run its bots, use its controls, upload its map, files and packs,
+; add listed features, set its privacy, name co-moderators and keep scripts
+; (the spec also grants these to the record's owner)
+arena_settings
+arena_bots
+arena_controls
+arena_upload
+arena_features
+arena_privacy
+arena_comods
+arena_scripts

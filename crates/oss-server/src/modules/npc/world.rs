@@ -9,16 +9,19 @@
 //! `say`, `bark` and `encounter` send their messages ([`outputs`]), at most
 //! [`dialogue::BARKS_PER_SECOND`] barks a second; dialogue's events go to
 //! [`dialogue`]. Every event about an NPC also goes to [`hud`], which sets
-//! its HUD unit once the tick's events are done. A world
+//! its HUD unit once the tick's events are done, and those the arena's
+//! quest host wants to [`quest`]. A world
 //! with no NPC for [`TEARDOWN_TICKS`] is dropped.
 //!
 //! [`outputs`]: super::outputs
+//! [`quest`]: super::quest
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::time::Instant;
 
 use oss_npc::check::{CheckContext, NpcPack, PACK_MAX_UNPACKED, SettingDecl, standard_settings};
-use oss_npc::engine::{PlayerState, Region, WorldOptions};
+use oss_npc::engine::{PlayerState, Region, ShipFlight, WorldOptions};
 use oss_npc::{Value, World};
 
 use crate::arena::ArenaId;
@@ -34,6 +37,8 @@ use super::hud;
 use super::limits::{self, Limits, TEARDOWN_TICKS};
 use super::outputs::{self, EmitCounts};
 use super::players::{self, NpcDef, NpcFakes};
+use super::quest;
+use super::rpg;
 
 /// One arena's NPC world.
 pub struct ArenaNpcs {
@@ -75,6 +80,48 @@ pub struct ArenaNpcs {
     /// Whether its spawners try again after a refusal: not when the arena
     /// sets the pack's `RespawnScale` to 0.
     pub spawners_retry: bool,
+    /// The ids of the pack's quests.
+    pub quest_ids: BTreeSet<String>,
+    /// The NPCs the arena's quests spawned: each one's index in the quest
+    /// engine, by NPC index.
+    pub quest_spawns: BTreeMap<usize, usize>,
+    /// Time spent in its step and in hit tracking, since the world was
+    /// built ([`timings`]).
+    pub timings: Timings,
+}
+
+/// The time one arena's NPC world has taken since it was built, for the
+/// NPC benchmark (docs/benchmarks/npc.md): cumulative, so a reader takes
+/// the difference between two reads. Only an arena with a world steps, so
+/// one with no NPC pack has none and takes no time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Timings {
+    /// Nanoseconds in the npc tick: the world's whole [`step`] (players fed
+    /// in, the weapon tap's hits, the engine's step with its behaviours,
+    /// skills and emits, and the step's events acted on).
+    pub tick_ns: u64,
+    /// Its steps.
+    pub ticks: u64,
+    /// Nanoseconds in hit tracking: the weapon tap taking a player's shot
+    /// near an NPC ([`combat::on_position`](super::combat::on_position), from
+    /// the arena's lookup on), and the tap's step of the shots in flight,
+    /// which the npc tick also counts.
+    pub track_ns: u64,
+    /// The shots the tap took, and its steps with shots in flight.
+    pub track_calls: u64,
+}
+
+/// Nanoseconds since `start`.
+pub(super) fn ns_since(start: Instant) -> u64 {
+    u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// `arena`'s [`Timings`] since its world was built; all zero while it has
+/// none (no NPC pack, or the world dropped as idle).
+pub fn timings(zone: &Zone, arena: ArenaId) -> Timings {
+    super::with(zone, |n| n.arenas.get(&arena).map(|st| st.timings))
+        .flatten()
+        .unwrap_or_default()
 }
 
 impl ArenaNpcs {
@@ -155,10 +202,34 @@ fn safe_dir(p: &str) -> bool {
 }
 
 /// The map's regions, exactly as their tiles.
-fn regions(zone: &Zone, arena: ArenaId) -> BTreeMap<String, Region> {
+pub(super) fn regions(zone: &Zone, arena: ArenaId) -> BTreeMap<String, Region> {
     let Some(map) = super::super::mapdata::arena_map(zone, arena) else {
         return BTreeMap::new();
     };
+    regions_of(map)
+}
+
+/// The regions of the map of the arena named `arena`: its running map, else
+/// the one its `arena.conf` names, read from disk.
+fn regions_by_name(zone: &Zone, arena: &str) -> BTreeMap<String, Region> {
+    use crate::config::search;
+    use crate::modules::mapdata::{self, ArenaMap};
+    if let Some(id) = zone.arenas.find(arena)
+        && let Some(m) = mapdata::arena_map(zone, id)
+    {
+        return regions_of(m);
+    }
+    let src = zone.cfg.source();
+    let map = crate::config::ConfigFile::load(src, Some(arena), "arena.conf")
+        .and_then(|c| c.get("General", "Map").map(str::to_owned))
+        .filter(|m| m.ends_with(".lvl") && search::is_valid_path(m))
+        .and_then(|m| src.find(search::LVL_SEARCH_PATH, &[('b', arena), ('m', &m)]))
+        .and_then(|p| src.read(Path::new(&p)));
+    regions_of(&ArenaMap::from_bytes(map.as_deref().unwrap_or_default()))
+}
+
+/// A map's regions, exactly as their tiles.
+fn regions_of(map: &crate::modules::mapdata::ArenaMap) -> BTreeMap<String, Region> {
     map.regions
         .iter()
         .filter(|r| !r.name.is_empty())
@@ -367,17 +438,100 @@ fn npc_value(v: &oss_sandbox::Value) -> Value {
     }
 }
 
-/// Builds the world for `arena` from its config.
-pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
+/// What a world and the arena's quest engine are built from: the arena's
+/// packs, read and checked against its settings.
+pub struct Inputs {
+    /// The pack directories.
+    pub packs: Vec<String>,
+    /// The pack's files.
+    pub pack: NpcPack,
+    /// The map's regions.
+    pub regions: BTreeMap<String, Region>,
+    /// The pack's settings and the arena's values for them.
+    pub ps: PackSettings,
+    /// The arena's reserved ships, 0–7.
+    pub reserved: [bool; 8],
+    /// The arena's limits.
+    pub lim: Limits,
+    /// The random seed.
+    pub seed: u64,
+    /// Each ship's flight settings, from the arena's settings: NPCs fly as
+    /// players' ships do there.
+    pub ships: BTreeMap<i64, ShipFlight>,
+}
+
+/// Whether the arena named `arena` could build its world with the config
+/// `cfg` (the arena's config as it would be): its `[Npc] Packs`, in their
+/// order, with the pack `fresh` (its directory and its `server/` files)
+/// read from those files, not from disk. A throwaway build, read as
+/// [`inputs`] reads a running arena's, with its map's regions. It catches a
+/// file that two packs both have, the packs' limits together, reserved
+/// ships and settings, and a reference the merged pack cannot resolve. An
+/// arena whose packs do not list `fresh` passes. The problems, one a line.
+pub fn check_packs(
+    zone: &Zone,
+    arena: &str,
+    cfg: &crate::config::ConfigFile,
+    fresh: (&str, &BTreeMap<String, String>),
+) -> Result<(), Vec<String>> {
+    let packs = limits::packs(cfg);
+    if !packs.iter().any(|p| p == fresh.0) {
+        return Ok(());
+    }
+    let into = |e: BuildError| match e {
+        BuildError::NoPacks => vec!["no NPC packs".to_owned()],
+        BuildError::Pack(p) => p,
+    };
+    let inputs = read_inputs(
+        zone,
+        cfg,
+        packs,
+        regions_by_name(zone, arena),
+        Some(fresh),
+        0,
+    )
+    .map_err(into)?;
+    build_from(ArenaId(u32::MAX), inputs)
+        .map(|_| ())
+        .map_err(into)
+}
+
+/// Reads what `arena`'s world is built from.
+pub fn inputs(zone: &Zone, arena: ArenaId) -> Result<Inputs, BuildError> {
     let a = zone.arenas.get(arena).ok_or(BuildError::NoPacks)?;
     let cfg = a.cfg.clone();
     let packs = limits::packs(&cfg);
     if packs.is_empty() {
         return Err(BuildError::NoPacks);
     }
+    let seed = u64::from(arena.0) ^ zone.now().0;
+    read_inputs(zone, &cfg, packs, regions(zone, arena), None, seed)
+}
+
+/// What a world is built from, as [`inputs`] and [`check_packs`] both read
+/// it: the files of `packs` in their order (`fresh`'s from memory), checked
+/// against the arena config `cfg` and `regions`.
+fn read_inputs(
+    zone: &Zone,
+    cfg: &crate::config::ConfigFile,
+    packs: Vec<String>,
+    regions: BTreeMap<String, Region>,
+    fresh: Option<(&str, &BTreeMap<String, String>)>,
+    seed: u64,
+) -> Result<Inputs, BuildError> {
     let root = zone.dir.as_ref().map(|d| d.root().to_path_buf());
     let mut files = BTreeMap::new();
     for p in &packs {
+        if let Some((_, given)) = fresh.filter(|(dir, _)| dir == p) {
+            for (path, text) in given {
+                if files.insert(path.clone(), text.clone()).is_some() {
+                    return Err(BuildError::Pack(vec![format!(
+                        "{p}: {path}: in more than one pack"
+                    )]));
+                }
+            }
+            continue;
+        }
         let Some(root) = root.as_ref().filter(|_| safe_dir(p)) else {
             return Err(BuildError::Pack(vec![format!(
                 "{p}: not a directory inside the zone"
@@ -390,10 +544,69 @@ pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
     if let Err(problem) = pack.within_limits() {
         return Err(BuildError::Pack(vec![problem.message]));
     }
-    let regions = regions(zone, arena);
     let names: BTreeSet<String> = regions.keys().cloned().collect();
-    let ps = pack_settings(&pack.files, &limits::pack_section(&cfg), &names)?;
-    let reserved = limits::reserved_ships(&cfg);
+    let ps = pack_settings(&pack.files, &limits::pack_section(cfg), &names)?;
+    Ok(Inputs {
+        packs,
+        pack,
+        regions,
+        ps,
+        reserved: limits::reserved_ships(cfg),
+        lim: Limits::read(zone.cfg.global(), cfg),
+        seed,
+        ships: ships(cfg),
+    })
+}
+
+/// The arena's ships' flight settings, from its client settings (as sent to
+/// players, without overrides). NPCs read them when they spawn. A setting
+/// the arena leaves at 0 (unset) takes the engine's default, so an NPC in a
+/// ship the arena does not configure still flies.
+pub fn ships(cfg: &crate::config::ConfigFile) -> BTreeMap<i64, ShipFlight> {
+    let block = crate::clientset::load(cfg).block;
+    let cs = match oss_proto::ClientSettings::decode(block.as_bytes()) {
+        Ok(cs) => cs,
+        Err(e) => {
+            tracing::warn!(target: "npc", error = ?e, "the arena's client settings do not decode; NPC ships fly with the engine's defaults");
+            return BTreeMap::new();
+        }
+    };
+    let d = ShipFlight::default();
+    let or = |v: i64, default: i64| if v > 0 { v } else { default };
+    ShipFlight::from_arena(&oss_sim::ArenaSettings::from_client_settings(&cs))
+        .into_iter()
+        .map(|(k, s)| {
+            let s = ShipFlight {
+                initial_rotation: or(s.initial_rotation, d.initial_rotation),
+                maximum_rotation: or(s.maximum_rotation, d.maximum_rotation),
+                initial_thrust: or(s.initial_thrust, d.initial_thrust),
+                maximum_thrust: or(s.maximum_thrust, d.maximum_thrust),
+                initial_speed: or(s.initial_speed, d.initial_speed),
+                maximum_speed: or(s.maximum_speed, d.maximum_speed),
+            };
+            (k, s)
+        })
+        .collect()
+}
+
+/// Builds the world for `arena` from its config.
+pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
+    build_from(arena, inputs(zone, arena)?)
+}
+
+/// Builds the world for `arena` from `inputs`.
+pub fn build_from(arena: ArenaId, inputs: Inputs) -> Result<ArenaNpcs, BuildError> {
+    let Inputs {
+        packs,
+        pack,
+        regions,
+        ps,
+        reserved,
+        lim,
+        seed,
+        ships,
+    } = inputs;
+    let names: BTreeSet<String> = regions.keys().cloned().collect();
     let cx = CheckContext {
         settings: ps.decls.clone(),
         regions: Some(names),
@@ -403,8 +616,6 @@ pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
             .collect(),
         ..CheckContext::default()
     };
-    let lim = Limits::read(zone.cfg.global(), &cfg);
-    let seed = u64::from(arena.0) ^ zone.now().0;
     let opts = WorldOptions {
         seed,
         pack_id: dialogue::pack_id(&packs),
@@ -412,6 +623,7 @@ pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
         regions,
         values: ps.values.clone(),
         sample_every: limits::SAMPLE_EVERY,
+        ships,
         ..WorldOptions::default()
     };
     let world = World::new(&pack, &cx, opts).map_err(|e| match e {
@@ -443,6 +655,8 @@ pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
         tried: BTreeSet::new(),
         pending: 0,
         spawners_retry: spawners_retry(&ps.values),
+        quest_ids: quest::quest_ids(&pack.files),
+        quest_spawns: BTreeMap::new(),
         world,
         packs,
         fakes: BTreeMap::new(),
@@ -454,6 +668,7 @@ pub fn build(zone: &Zone, arena: ArenaId) -> Result<ArenaNpcs, BuildError> {
         emits: EmitCounts::default(),
         at: BTreeMap::new(),
         tap: None,
+        timings: Timings::default(),
     })
 }
 
@@ -517,10 +732,20 @@ pub fn tracked(st: &ArenaNpcs, (x, y): (i64, i64)) -> bool {
 }
 
 /// Steps one arena's world a tick and acts on its events, after the hits
-/// of players' shots in flight.
+/// of players' shots in flight; the time it takes goes into its
+/// [`Timings`].
 pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere: usize) {
+    let start = Instant::now();
+    step_world(zone, arena, st, fakes_elsewhere);
+    st.timings.tick_ns = st.timings.tick_ns.saturating_add(ns_since(start));
+    st.timings.ticks += 1;
+}
+
+/// [`step`]'s work.
+fn step_world(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere: usize) {
     feed_players(zone, arena, st);
     if st.tap.as_ref().is_some_and(|t| t.in_flight() > 0) {
+        let tracking = Instant::now();
         let targets = targets(st);
         let hits = st
             .tap
@@ -531,12 +756,17 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
             st.world
                 .hit(h.npc, h.pid, h.part.as_deref(), h.weapon, h.damage);
         }
+        st.timings.track_ns = st.timings.track_ns.saturating_add(ns_since(tracking));
+        st.timings.track_calls += 1;
     }
     let t = st.t;
     st.world.step(t);
     st.t += 1;
     st.tried.clear();
     st.pending = 0;
+    let mut spoils = rpg::Spoils::default();
+    let mut hp_changed = BTreeSet::new();
+    let mut warped = BTreeSet::new();
     for ev in st.world.take_events() {
         let npc = ev.get("npc").as_int().and_then(|n| usize::try_from(n).ok());
         let at = (
@@ -547,6 +777,7 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
         if let Some(n) = npc {
             hud::on_event(zone, arena, st, n, &ev);
             encounter::on_event(zone, st, n, &ev);
+            quest::on_world_event(zone, arena, st, n, &ev, &mut hp_changed);
         }
         if ev.ev == "spawn" && ev.get("by").as_int().is_none() && ev.get("respawn").is_null() {
             // neither a summon nor a respawn: a spawner's, in a step
@@ -566,12 +797,19 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
                 fakes_elsewhere,
             ),
             ("death", Some(n)) => {
-                st.at.remove(&n);
+                let who = quest::npc_of(st, n);
+                let killer = ev.get("killer").as_int();
+                let to = outputs::credit(zone, arena, st.damage.get(&n), killer);
+                quest::npc_died(zone, arena, st, n, who, to);
+                let name = st
+                    .at
+                    .remove(&n)
+                    .and_then(|(id, _)| st.defs.get(&id).map(|d| d.name.clone()))
+                    .unwrap_or_default();
                 let tally = st.damage.remove(&n);
+                spoils.death(n, &name, tally.as_ref());
                 if let Some(f) = st.fakes.remove(&n) {
                     dialogue::npc_gone(zone, f.body);
-                    let to =
-                        outputs::credit(zone, arena, tally.as_ref(), ev.get("killer").as_int());
                     outputs::kill(zone, &f, to);
                     players::end(zone, &f);
                 }
@@ -588,6 +826,8 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
                         .unwrap_or(0);
                 }
             }
+            ("xp", Some(n)) if ev.get("reason").as_str() == Some("kill") => spoils.xp(n, &ev),
+            ("loot", Some(n)) => spoils.loot(n, &ev),
             ("bark", Some(_)) if !dialogue::bark_allowed(zone, arena) => {}
             ("dialog" | "dialog_close" | "action" | "xp", Some(n)) => {
                 dialogue::on_event(zone, arena, st, n, &ev);
@@ -605,20 +845,42 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
                 outputs::message(zone, arena, &ev, &name, at);
             }
             ("pos", Some(n)) | ("warp", Some(n)) => {
-                if let Some(e) = st.at.get_mut(&n) {
-                    e.1 = at;
+                // the position itself goes out below, from the engine's motion
+                if ev.ev == "warp" {
+                    warped.insert(n);
                 }
-                let force = ev.ev == "warp";
-                if let Some(f) = st.fakes.get_mut(&n) {
-                    let hp = hp.unwrap_or(f.hp_max);
-                    players::send_position(zone, f, at, hp, ev.tick, force, st.limits.position_hz);
+                if let (Some(f), Some(hp)) = (st.fakes.get_mut(&n), hp) {
+                    f.hp = hp;
                 }
             }
             _ => {}
         }
     }
+    send_motion(zone, st, t, &warped);
+    quest::hp_changes(zone, arena, st, &hp_changed);
+    rpg::settle(zone, arena, spoils);
     encounter::tick(zone, st);
     hud::refresh(zone, arena, st);
+}
+
+/// Each living NPC's motion after the tick `t`: where shots are tested
+/// against it, and its position packet when one is due (see
+/// [`players::send_position`]). A dead NPC is skipped, as its motion keeps
+/// the velocity it died with.
+fn send_motion(zone: &mut Zone, st: &mut ArenaNpcs, t: i64, warped: &BTreeSet<usize>) {
+    let hz = st.limits.position_hz;
+    for (&n, f) in st.fakes.iter_mut() {
+        let Some(m) = st.world.motion(n).filter(|m| m.alive) else {
+            continue;
+        };
+        let warp = warped.contains(&n);
+        let mo = players::Motion::of(f, &m, warp);
+        if let Some(e) = st.at.get_mut(&n) {
+            e.1 = mo.at;
+        }
+        let hp = f.hp;
+        players::send_position(zone, f, mo, hp, t, warp, hz);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -654,7 +916,15 @@ fn on_spawn(
     let hp = hp.unwrap_or(1);
     match players::create(zone, arena, &def, hp, st.t) {
         Some(mut f) => {
-            players::send_position(zone, &mut f, at, hp, st.t, true, st.limits.position_hz);
+            let m = st.world.motion(n).filter(|m| m.alive).map_or(
+                players::Motion {
+                    at,
+                    v: (0, 0),
+                    rot: 0,
+                },
+                |m| players::Motion::of(&mut f, &m, true),
+            );
+            players::send_position(zone, &mut f, m, hp, st.t, true, st.limits.position_hz);
             st.fakes.insert(n, f);
             if let Some(id) = id {
                 st.at.insert(n, (id.to_owned(), at));
@@ -669,11 +939,13 @@ fn on_spawn(
 }
 
 /// Removes NPC `n` now, without a death.
-pub fn despawn(zone: &mut Zone, st: &mut ArenaNpcs, n: usize) {
+pub fn despawn(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize) {
+    quest::npc_gone(zone, arena, st, n);
     st.world.despawn(n);
     hud::gone(zone, st, n);
     encounter::lift(zone, st, n);
     st.at.remove(&n);
+    st.quest_spawns.remove(&n);
     if let Some(f) = st.fakes.remove(&n) {
         dialogue::npc_gone(zone, f.body);
         players::end(zone, &f);

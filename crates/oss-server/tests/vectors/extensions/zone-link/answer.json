@@ -364,7 +364,8 @@
                 "live": true,
                 "players": 3,
                 "may_edit": false,
-                "map": null
+                "map": null,
+                "record": false
               },
               {
                 "name": "duel",
@@ -375,14 +376,16 @@
                   "name": "duel.lvl",
                   "size": 12,
                   "sha256": "5fa3da38021f88600e3356db67795008f78b0c1aa4546541f1ba6e472d6deb6e"
-                }
+                },
+                "record": false
               },
               {
                 "name": "pub",
                 "live": false,
                 "players": 0,
                 "may_edit": false,
-                "map": null
+                "map": null,
+                "record": false
               }
             ]
           }
@@ -542,7 +545,8 @@
                 "live": true,
                 "players": 3,
                 "may_edit": true,
-                "map": null
+                "map": null,
+                "record": false
               },
               {
                 "name": "duel",
@@ -553,14 +557,16 @@
                   "name": "duel.lvl",
                   "size": 12,
                   "sha256": "5fa3da38021f88600e3356db67795008f78b0c1aa4546541f1ba6e472d6deb6e"
-                }
+                },
+                "record": false
               },
               {
                 "name": "pub",
                 "live": false,
                 "players": 0,
                 "may_edit": true,
-                "map": null
+                "map": null,
+                "record": false
               }
             ]
           }
@@ -4301,8 +4307,8 @@
     },
     {
       "id": "arena-group-overrides",
-      "description": "A player's group in an arena replaces their global group there.",
-      "section": "authorizing-a-request",
+      "description": "Since 0.28.0 a group in an arena adds to the global group and never takes away (the higher level wins): an arena group without zonelink_arena leaves the global one's in force. Before, it replaced the global group there and this was forbidden.",
+      "section": "scopes",
       "op": "answer",
       "input": {
         "zone": {
@@ -4447,9 +4453,9 @@
         "ok": {
           "type": "res",
           "id": "27",
-          "error": {
-            "code": "forbidden",
-            "message": ""
+          "ok": {
+            "arena": "base",
+            "settings": []
           }
         }
       },

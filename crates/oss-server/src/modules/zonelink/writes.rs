@@ -11,13 +11,17 @@
 //! 3. [`finish`], on the game thread again, in turn with the arena ops:
 //!    the record checked again, the pack's conflicts, then the write and its
 //!    `changed` event.
+//!
+//! The script ops (zone-link 0.27.0) run here too: the three that read
+//! answer in [`begin`], as `arena_content` does, and the four that write
+//! fetch nothing, so they go from [`begin`] to [`finish`] at once.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 
 use serde_json::{Map, Value, json};
 
-use super::arenas::{self, ArenaWorld, Book, CAP_ARENAS, Event, Kind, SCOPE, State};
+use super::arenas::{self, ArenaWorld, Book, Event, Kind, SCOPE, State};
 use super::proto::{ErrorObj, Frame};
 
 /// The owner writes and `arena_content`, in the order of the spec's headings.
@@ -28,7 +32,17 @@ pub const OPS: &[&str] = &[
     "remove_arena_file",
     "set_arena_pack",
     "arena_content",
+    "list_arena_scripts",
+    "get_arena_script",
+    "set_arena_script",
+    "remove_arena_script",
+    "set_arena_script_enabled",
+    "arena_script_log",
+    "wipe_arena_script_data",
 ];
+
+/// The script ops (zone-link 0.27.0) that only read.
+pub const SCRIPT_READS: &[&str] = &["list_arena_scripts", "get_arena_script", "arena_script_log"];
 
 /// The owner writes a co-moderator of an active record may use as its
 /// owner does (zone-link 0.10.0): the others upload or decide.
@@ -43,7 +57,7 @@ pub const FEATURE_OPS: &[&str] = &[
 ];
 
 /// The kinds of owner write, in the order `zone_info` lists them.
-pub const KINDS: &[&str] = &["settings", "map", "files", "pack", "bots"];
+pub const KINDS: &[&str] = &["settings", "map", "files", "pack", "bots", "scripts"];
 
 /// The whole fetch of an owner's file, redirects included.
 pub const FETCH_SECONDS: u64 = 30;
@@ -212,12 +226,85 @@ fn owner_setting(entry: &str) -> Option<OwnerSetting> {
     })
 }
 
+/// The last `OwnerSettings` key a zone reads (zone-link 0.31.0):
+/// `OwnerSettings16`.
+pub const OWNER_SETTINGS_KEYS: usize = 16;
+
+/// The entries of the owner settings keys (zone-link 0.31.0, "Several
+/// keys"), each with the key it came from, in order: `OwnerSettings`, then
+/// `OwnerSettings2` to `OwnerSettings16`, as one list. Reading stops at the
+/// first absent key (with `OwnerSettings` absent, none is read); an empty
+/// key is present and adds nothing. A key present past the stop is not
+/// read, and `warn` says so; for the keys never read at all, see
+/// [`unread_owner_settings_keys`].
+pub fn owner_settings_entries(
+    get: &impl Fn(&str) -> Option<String>,
+    warn: &mut Vec<String>,
+) -> Vec<(String, String)> {
+    let name = |n: usize| match n {
+        1 => "OwnerSettings".to_owned(),
+        n => format!("OwnerSettings{n}"),
+    };
+    let mut entries = Vec::new();
+    let mut stop: Option<String> = None;
+    for n in 1..=OWNER_SETTINGS_KEYS {
+        let key = name(n);
+        match (&stop, get(&key)) {
+            (None, Some(text)) => entries.extend(
+                text.split(',')
+                    .map(str::trim)
+                    .filter(|e| !e.is_empty())
+                    .map(|e| (key.clone(), e.to_owned())),
+            ),
+            (None, None) => stop = Some(key),
+            (Some(at), Some(_)) => warn.push(format!(
+                "Arenas:{key} is not read: {at} is absent, and the owner settings stop there"
+            )),
+            (Some(_), None) => {}
+        }
+    }
+    entries
+}
+
+/// A warning for each of `keys` (the `[Arenas]` section's keys, as written)
+/// that is `OwnerSettings` and a number the zone never reads (zone-link
+/// 0.31.0): `OwnerSettings1`, any number above 16 such as `OwnerSettings17`
+/// or `OwnerSettings100`, and a number not written plainly, such as
+/// `OwnerSettings02` or `OwnerSettings0`. In key order.
+pub fn unread_owner_settings_keys<'a>(keys: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let read = |n: &str| {
+        !n.starts_with('0')
+            && n.parse::<usize>()
+                .is_ok_and(|n| (2..=OWNER_SETTINGS_KEYS).contains(&n))
+    };
+    let mut keys: Vec<&str> = keys
+        .into_iter()
+        .filter(|k| {
+            k.get(.."OwnerSettings".len())
+                .is_some_and(|p| p.eq_ignore_ascii_case("OwnerSettings"))
+                && k.get("OwnerSettings".len()..).is_some_and(|n| {
+                    !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && !read(n)
+                })
+        })
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    keys.into_iter()
+        .map(|key| {
+            format!(
+                "Arenas:{key} is never read: the owner settings go on in OwnerSettings2 to OwnerSettings{OWNER_SETTINGS_KEYS}"
+            )
+        })
+        .collect()
+}
+
 /// What the zone lets owners write (`[Arenas]`, since 0.4.0).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnerPolicy {
     /// `OwnerWrites`, in [`KINDS`] order.
     pub writes: Vec<&'static str>,
-    /// `OwnerSettings`.
+    /// `OwnerSettings`, and since 0.31.0 `OwnerSettings2` to
+    /// `OwnerSettings16` joined to it ([`owner_settings_entries`]).
     pub settings: Vec<OwnerSetting>,
     /// `WritesPerMinute`.
     pub writes_per_minute: u32,
@@ -231,6 +318,10 @@ pub struct OwnerPolicy {
     pub sources: Vec<String>,
     /// `FeaturesMax` (0.5.0): the most owner features one arena may have.
     pub features_max: u32,
+    /// `OwnerScripts` is `on` (0.27.0); see [`OwnerPolicy::scripts_on`].
+    pub owner_scripts: bool,
+    /// `ScriptStoreMaxBytes` (0.27.0).
+    pub script_store_max_bytes: u64,
 }
 
 impl OwnerPolicy {
@@ -248,7 +339,7 @@ impl OwnerPolicy {
             match KINDS.iter().find(|k| k.eq_ignore_ascii_case(e)) {
                 Some(k) => writes.push(*k),
                 None => warn.push(format!(
-                    "Arenas:OwnerWrites entry {e:?} is not settings, map, files or pack: ignored"
+                    "Arenas:OwnerWrites entry {e:?} is not settings, map, files, pack, bots or scripts: ignored"
                 )),
             }
         }
@@ -258,24 +349,22 @@ impl OwnerPolicy {
             .filter(|k| writes.contains(k))
             .collect();
         let mut settings: Vec<OwnerSetting> = Vec::new();
-        for e in get("OwnerSettings")
-            .unwrap_or_default()
-            .split(',')
-            .map(str::trim)
-            .filter(|e| !e.is_empty())
-        {
-            match owner_setting(e) {
+        for (key, e) in owner_settings_entries(&get, &mut warn) {
+            match owner_setting(&e) {
+                None if key != "OwnerSettings" && e.eq_ignore_ascii_case("all") => warn.push(format!(
+                    "Arenas:{key} entry {e:?}: all is read only as the first word of OwnerSettings: ignored"
+                )),
                 None => warn.push(format!(
-                    "Arenas:OwnerSettings entry {e:?} is not section:key int <min> <max>, text <max>, bool or choice <a|b|...>: ignored"
+                    "Arenas:{key} entry {e:?} is not section:key int <min> <max>, text <max>, bool or choice <a|b|...>: ignored"
                 )),
                 Some(s) if super::ops::denied(&s.section, &s.key) => warn.push(format!(
-                    "Arenas:OwnerSettings entry {e:?} is a setting the link never touches: ignored"
+                    "Arenas:{key} entry {e:?} is a setting the link never touches: ignored"
                 )),
                 Some(s) if s.section.eq_ignore_ascii_case("packs") => warn.push(format!(
-                    "Arenas:OwnerSettings entry {e:?}: an arena's packs change only through set_arena_pack: ignored"
+                    "Arenas:{key} entry {e:?}: an arena's packs change only through set_arena_pack: ignored"
                 )),
                 Some(s) if settings.iter().any(|o| o.is(&s.section, &s.key)) => warn.push(format!(
-                    "Arenas:OwnerSettings entry {e:?} repeats an earlier one: ignored"
+                    "Arenas:{key} entry {e:?} repeats an earlier one: ignored"
                 )),
                 Some(s) => settings.push(s),
             }
@@ -297,6 +386,24 @@ impl OwnerPolicy {
         let files_max = num("FilesMax", 10, 65535) as u32;
         let file_max_bytes = num("FileMaxBytes", 5_242_880, 8_388_608);
         let features_max = num("FeaturesMax", 5, 64) as u32;
+        let script_store_max_bytes = num(
+            "ScriptStoreMaxBytes",
+            super::scripts::STORE_MAX_DEFAULT,
+            super::scripts::STORE_MAX_LIMIT,
+        );
+        let owner_scripts = match get("OwnerScripts") {
+            None => false,
+            Some(v) => match v.trim().to_ascii_lowercase().as_str() {
+                "on" => true,
+                "off" => false,
+                _ => {
+                    warn.push(format!(
+                        "Arenas:OwnerScripts {v:?} is neither on nor off: owner scripts are off"
+                    ));
+                    false
+                }
+            },
+        };
         let (sources, bad) = super::features::sources(get("Sources").as_deref());
         for b in bad {
             warn.push(format!(
@@ -313,6 +420,8 @@ impl OwnerPolicy {
                 file_max_bytes,
                 sources,
                 features_max,
+                owner_scripts,
+                script_store_max_bytes,
             },
             warn,
         )
@@ -372,6 +481,14 @@ impl OwnerPolicy {
         into["file_max_bytes"] = self.file_max_bytes.into();
         into["sources"] = json!(self.sources);
         into["features_max"] = self.features_max.into();
+        into["owner_scripts"] = if self.scripts_on() { "on" } else { "off" }.into();
+        into["script_store_max_bytes"] = self.script_store_max_bytes.into();
+    }
+
+    /// Owner scripts are on (0.27.0): `OwnerScripts` is `on` and
+    /// `OwnerWrites` names `scripts`.
+    pub fn scripts_on(&self) -> bool {
+        self.owner_scripts && self.allows("scripts")
     }
 
     fn allows(&self, kind: &str) -> bool {
@@ -568,6 +685,9 @@ pub enum Change {
     },
     /// The owner pack, or `None` to take it out.
     Pack(Option<(PackInfo, Vec<u8>)>),
+    /// The arena's scripts, their data and log as they are from now on
+    /// (0.27.0).
+    Scripts(super::scripts::Scripts),
 }
 
 /// What owner writes need from the zone, besides [`ArenaWorld`].
@@ -586,6 +706,17 @@ pub trait OwnerWorld: ArenaWorld {
     /// template's: what a settings write replaces, for an exact undo.
     fn owner_values(&mut self, _arena: &str) -> Vec<(String, String, String)> {
         Vec::new()
+    }
+    /// The arena's owner scripts, their data and log (0.27.0); an error
+    /// when they can't be read now, so nothing is written over them.
+    fn scripts(&mut self, _arena: &str) -> Result<super::scripts::Scripts, String> {
+        Ok(super::scripts::Scripts::default())
+    }
+    /// Whether this zone runs owner scripts at all: a zone without the
+    /// scripts' runtime keeps them and answers the script ops, and no
+    /// script of it is ever `running`.
+    fn runs_scripts(&mut self) -> bool {
+        false
     }
 }
 
@@ -634,6 +765,25 @@ pub struct Plan {
     /// nothing.
     pub fetch: Option<(Need, Check)>,
     what: What,
+    /// A zone arena's write (zone-link 0.25.0): no record, no event.
+    zone: bool,
+    /// The binding it came from, for the zone-arena audit log.
+    binding: String,
+    /// Owner scripts were on when it began (0.27.0).
+    scripts_on: bool,
+}
+
+impl Plan {
+    /// Whether the write is to a zone arena (zone-link 0.25.0), which the
+    /// zone keeps in its local audit log.
+    pub fn is_zone_arena(&self) -> bool {
+        self.zone
+    }
+
+    /// The binding the write came from.
+    pub fn binding(&self) -> &str {
+        &self.binding
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -645,6 +795,11 @@ enum What {
     RemoveFile(String),
     Pack,
     NoPack,
+    /// A script's name and source (0.27.0).
+    SetScript(String, String),
+    RemoveScript(String),
+    EnableScript(String, bool),
+    WipeScriptData,
 }
 
 /// The bytes of a fetch, checked; or the error to answer with.
@@ -694,7 +849,12 @@ fn takes(op: &str) -> &'static [(&'static str, bool)] {
         ],
         "remove_arena_file" => &[("name", true), ("file", true)],
         "set_arena_pack" => &[("name", true), ("url", true), ("sha256", false)],
-        "arena_content" => &[("name", true)],
+        "arena_content" | "list_arena_scripts" => &[("name", true)],
+        "get_arena_script" | "remove_arena_script" => &[("name", true), ("script", true)],
+        "set_arena_script" => &[("name", true), ("script", true), ("source", true)],
+        "set_arena_script_enabled" => &[("name", true), ("script", true), ("enabled", true)],
+        "arena_script_log" => &[("name", true), ("script", false)],
+        "wipe_arena_script_data" => &[("name", true), ("confirm", true)],
         _ => &[],
     }
 }
@@ -714,6 +874,11 @@ struct Args {
     url: Option<String>,
     sha256: Option<String>,
     size: Option<u64>,
+    /// A script op's script name, in lower case (0.27.0).
+    script: Option<String>,
+    source: Option<String>,
+    enabled: Option<bool>,
+    confirm: Option<String>,
 }
 
 fn parse_args(op: &str, args: &Map<String, Value>) -> Option<Args> {
@@ -799,6 +964,22 @@ fn parse_args(op: &str, args: &Map<String, Value>) -> Option<Args> {
             Some(n)
         }
     };
+    let script = match args.get("script") {
+        None => None,
+        Some(v) => Some(super::scripts::script_name(v.as_str()?)?),
+    };
+    let text = |k: &str| -> Option<Option<String>> {
+        match args.get(k) {
+            None => Some(None),
+            Some(v) => Some(Some(v.as_str()?.to_owned())),
+        }
+    };
+    let source = text("source")?;
+    let confirm = text("confirm")?;
+    let enabled = match args.get("enabled") {
+        None => None,
+        Some(v) => Some(v.as_bool()?),
+    };
     Some(Args {
         name,
         changes,
@@ -807,7 +988,18 @@ fn parse_args(op: &str, args: &Map<String, Value>) -> Option<Args> {
         url,
         sha256,
         size,
+        script,
+        source,
+        enabled,
+        confirm,
     })
+}
+
+/// Whether `args` are well formed for the owner write or script op `op`
+/// (step 4 of Authorizing a request): a `bad_request` for args that are
+/// comes from the op's own checks.
+pub fn args_ok(op: &str, args: &Map<String, Value>) -> bool {
+    parse_args(op, args).is_some()
 }
 
 /// `arena_content`'s answer for the arena of `record` (`None`: no content
@@ -930,12 +1122,33 @@ pub fn begin(
         Ok(r) => r,
         Err(e) => return done(e),
     };
+    // 0.27.0: while owner scripts are off, no script is added, changed or
+    // enabled, at the step where a kind not on OwnerWrites is refused
+    let adds_script =
+        op == "set_arena_script" || (op == "set_arena_script_enabled" && a.enabled == Some(true));
+    if adds_script && !policy.scripts_on() {
+        return done(err(
+            "forbidden",
+            "This zone does not allow owner scripts now.",
+        ));
+    }
     let changes = match owner_rows(policy, &a.changes, a.dry_run) {
         Ok(c) => c,
         Err(e) => return done(e),
     };
     if in_flight >= super::ops::MAX_IN_FLIGHT {
         return done(err("busy", "Too many requests at once; try again."));
+    }
+    if SCRIPT_READS.contains(&op) {
+        let ok = match script_read(book, world, policy, op, &a) {
+            Ok(ok) => ok,
+            Err(e) => return done(e),
+        };
+        return Begun::Done(Frame::Res {
+            id: id.to_owned(),
+            ok: ok.as_object().cloned(),
+            error: None,
+        });
     }
     if op == "arena_content" {
         let c = world.content(&a.name);
@@ -947,8 +1160,10 @@ pub fn begin(
             error: None,
         });
     }
-    // 1. the record is active
-    if let Err(e) = active(record) {
+    // 1. the record is active; a zone arena (0.25.0) has none to check
+    if let Some(record) = record
+        && let Err(e) = active(record)
+    {
         return done(e);
     }
     // a dry run (0.14.0) stops here: not begun, not counted, nothing changed
@@ -1032,6 +1247,42 @@ pub fn begin(
             }
             (None, What::RemoveFile(file))
         }
+        "set_arena_script" => {
+            let script = a.script.clone().unwrap_or_default();
+            let source = a.source.clone().unwrap_or_default();
+            if let Err(e) = super::scripts::check_source(&source) {
+                return done(e);
+            }
+            let have = match read_scripts(world, &a.name) {
+                Ok(s) => s,
+                Err(e) => return done(e),
+            };
+            if have.get(&script).is_none() && have.scripts.len() >= super::scripts::MAX_SCRIPTS {
+                return done(scripts_full());
+            }
+            if let Err(e) = super::scripts::compile(&source) {
+                return done(e);
+            }
+            (None, What::SetScript(script, source))
+        }
+        "remove_arena_script" | "set_arena_script_enabled" => {
+            // an unknown script is no_such_script in its turn (finish)
+            let script = a.script.clone().unwrap_or_default();
+            match a.enabled {
+                Some(on) => (None, What::EnableScript(script, on)),
+                None => (None, What::RemoveScript(script)),
+            }
+        }
+        "wipe_arena_script_data" => {
+            let confirm = a.confirm.clone().unwrap_or_default();
+            if !confirm.eq_ignore_ascii_case(&a.name) {
+                return done(err(
+                    "bad_request",
+                    "To wipe the script data, confirm with the arena's name.",
+                ));
+            }
+            (None, What::WipeScriptData)
+        }
         _ => {
             // set_arena_pack
             if a.url.is_none() {
@@ -1048,7 +1299,111 @@ pub fn begin(
         player,
         fetch,
         what,
+        zone: record.is_none(),
+        binding: binding.to_owned(),
+        scripts_on: policy.scripts_on(),
     }))
+}
+
+fn no_such_script() -> ErrorObj {
+    err("no_such_script", "The arena has no script of that name.")
+}
+
+/// The arena's scripts, or `internal` when they can't be read now.
+fn read_scripts(
+    world: &mut dyn OwnerWorld,
+    name: &str,
+) -> Result<super::scripts::Scripts, ErrorObj> {
+    world.scripts(name).map_err(|e| {
+        err(
+            "internal",
+            &format!("The arena's scripts couldn't be read: {e}"),
+        )
+    })
+}
+
+fn scripts_full() -> ErrorObj {
+    let mut e = err("limit_reached", "The arena has as many scripts as it may.");
+    e.extra.insert("limit".into(), "scripts".into());
+    e
+}
+
+/// Whether the arena's scripts run now, as far as the arena goes: owner
+/// scripts are on, this zone runs them, its record is `active` (or it is a
+/// zone arena, `None`) and it is running.
+fn scripts_run(
+    world: &mut dyn OwnerWorld,
+    on: bool,
+    record: Option<&arenas::Record>,
+    name: &str,
+) -> bool {
+    on && record.is_none_or(|r| r.state == State::Active)
+        && world.runs_scripts()
+        && world.arena_live(name)
+}
+
+/// The arena's script entries, `game` first, then by name.
+fn script_entries(s: &super::scripts::Scripts, on: bool, runs: bool) -> Vec<Value> {
+    s.ordered()
+        .into_iter()
+        .map(|x| super::scripts::entry(x, super::scripts::state(x, on, runs)))
+        .collect()
+}
+
+/// `list_arena_scripts`' answer for the arena `name` (lower case, an
+/// arena with a record or a zone arena), as the script ops' harness also
+/// gives it after an op.
+pub fn scripts_json(
+    book: &Book,
+    world: &mut dyn OwnerWorld,
+    policy: &OwnerPolicy,
+    name: &str,
+) -> Result<Value, ErrorObj> {
+    let s = read_scripts(world, name)?;
+    let on = policy.scripts_on();
+    let runs = scripts_run(world, on, book.records.get(name), name);
+    Ok(json!({
+        "arena": name,
+        "scripts": script_entries(&s, on, runs),
+        "store_bytes": s.store_bytes(),
+        "store_max": policy.script_store_max_bytes,
+    }))
+}
+
+/// The script ops that only read (0.27.0), once authorized.
+fn script_read(
+    book: &Book,
+    world: &mut dyn OwnerWorld,
+    policy: &OwnerPolicy,
+    op: &str,
+    a: &Args,
+) -> Result<Value, ErrorObj> {
+    let name = a.name.as_str();
+    match op {
+        "list_arena_scripts" => scripts_json(book, world, policy, name),
+        "get_arena_script" => {
+            let s = read_scripts(world, name)?;
+            let script = a.script.as_deref().unwrap_or_default();
+            let x = s.get(script).ok_or_else(no_such_script)?;
+            let on = policy.scripts_on();
+            let runs = scripts_run(world, on, book.records.get(name), name);
+            Ok(json!({
+                "arena": name,
+                "script": super::scripts::entry(x, super::scripts::state(x, on, runs)),
+                "source": x.source,
+            }))
+        }
+        _ => {
+            // arena_script_log
+            let s = read_scripts(world, name)?;
+            let lines: Vec<&super::scripts::LogLine> = s
+                .log
+                .iter()
+                .filter(|l| a.script.as_ref().is_none_or(|x| *x == l.script))
+                .collect();
+            Ok(json!({ "arena": name, "lines": lines }))
+        }
+    }
 }
 
 /// An owner feature op that passed [`begin_feature`].
@@ -1064,6 +1419,9 @@ pub struct FeatureBegun {
     pub fetch: Option<FeatureFetch>,
     /// The `settings` argument; `None` removes a key.
     pub settings: BTreeMap<String, Option<String>>,
+    /// `set_arena_feature_settings`' `dry_run` (zone-link 0.30.0): not
+    /// begun, not counted, nothing changed.
+    pub dry_run: bool,
 }
 
 /// What `install_arena_feature` names to fetch.
@@ -1089,8 +1447,17 @@ fn feature_args(op: &str, args: &Map<String, Value>) -> Option<(String, FeatureB
             ("signature", true),
             ("settings", false),
         ],
-        "set_arena_feature_settings" => &[("name", true), ("id", true), ("settings", true)],
+        "set_arena_feature_settings" => &[
+            ("name", true),
+            ("id", true),
+            ("settings", true),
+            ("dry_run", false),
+        ],
         _ => &[("name", true), ("id", true)],
+    };
+    let dry_run = match args.get("dry_run") {
+        None => false,
+        Some(v) => v.as_bool()?,
     };
     if args.keys().any(|k| !spec.iter().any(|(n, _)| n == k))
         || spec.iter().any(|(n, req)| *req && !args.contains_key(*n))
@@ -1153,6 +1520,7 @@ fn feature_args(op: &str, args: &Map<String, Value>) -> Option<(String, FeatureB
             id: id.to_owned(),
             fetch,
             settings,
+            dry_run,
         },
     ))
 }
@@ -1210,19 +1578,24 @@ pub fn begin_feature(
             "Those arguments aren't right for this operation.",
         ));
     };
-    let Some(record) = book.records.get(&name) else {
-        return Err(fail("not_found", "No arena of that name has a record."));
+    // since 0.25.0 a zone arena too, which staff run as the rules below
+    // say for staff
+    let record = match arenas::target(book, world, &name) {
+        None => {
+            return Err(fail(
+                "not_found",
+                "No arena of that name has a record or exists.",
+            ));
+        }
+        Some(arenas::Target::Record(r)) => Some(r),
+        Some(arenas::Target::Zone) => None,
     };
-    // since 0.10.0 a co-moderator of an active record changes feature
-    // settings as the owner does
-    let owner = record.owner == player
-        || (op == "set_arena_feature_settings" && record.comod_active(&player));
-    let features = world.has_global_cap(&player, crate::modules::features::CAP_FEATURES);
-    let may = if op == "remove_arena_feature" {
-        owner || features || world.has_global_cap(&player, CAP_ARENAS)
-    } else {
-        (owner || features) && listed && list.contains(&begun.id)
-    };
+    // since 0.28.0 `arena_features` (`arena_settings` for
+    // `set_arena_feature_settings`) in the arena's scope, with the record
+    // grants, or zone-wide `zonelink_features` (or `zonelink_arenas` to
+    // remove); installing and configuring also need a listed feature
+    let may = super::rights::allows(world, book, op, &name, &player)
+        && (op == "remove_arena_feature" || (listed && list.contains(&begun.id)));
     if !may {
         return Err(fail(
             "forbidden",
@@ -1235,12 +1608,18 @@ pub fn begin_feature(
             "Another feature op is in progress; try again.",
         ));
     }
-    // 1. the record's state
-    if !feature_open(op, record.state) {
+    // 1. the record's state; a zone arena has none to check
+    if record.is_some_and(|r| !feature_open(op, r.state)) {
         return Err(fail(
             "wrong_state",
             "The arena's record does not allow that now.",
         ));
+    }
+    // a dry run (zone-link 0.30.0) skips step 2: it is not begun and not
+    // counted
+    if begun.dry_run {
+        begun.player = player;
+        return Ok(begun);
     }
     // 2. the per-minute limit, shared with the owner writes
     let now = world.now();
@@ -1427,21 +1806,28 @@ pub fn finish(
         res: res_err(id, e),
         events: Vec::new(),
     };
-    if book
+    if plan.zone {
+        // a zone arena (0.25.0) may have been given an owner, or staff
+        // lost their rights, while this write fetched
+        if !matches!(
+            arenas::target(book, world, &plan.arena),
+            Some(arenas::Target::Zone)
+        ) {
+            return fail(err("wrong_state", "The arena got a record meanwhile."));
+        }
+        if !super::rights::allows(world, book, &plan.op, &plan.arena, &plan.player) {
+            return fail(err("forbidden", "You may no longer change this arena."));
+        }
+    } else if book
         .records
         .get(&plan.arena)
         .is_none_or(|r| r.state != State::Active)
     {
         return fail(err("wrong_state", "The arena stopped being active."));
     }
-    // the arena may have been transferred, or the co-moderator removed,
-    // while this write fetched
-    if book
-        .records
-        .get(&plan.arena)
-        .is_some_and(|r| r.owner != plan.player && !r.comod_active(&plan.player))
-        && !world.has_global_cap(&plan.player, CAP_ARENAS)
-    {
+    // the arena may have been transferred, the co-moderator removed, or
+    // the player's groups changed, while this write fetched
+    if !plan.zone && !super::rights::allows(world, book, &plan.op, &plan.arena, &plan.player) {
         return fail(err(
             "forbidden",
             "The arena changed owner while the write was fetched.",
@@ -1516,6 +1902,28 @@ pub fn finish(
                 json!({"what": "file_removed", "name": file}),
             )
         }
+        What::SetScript(_, _)
+        | What::RemoveScript(_)
+        | What::EnableScript(_, _)
+        | What::WipeScriptData => {
+            match script_change(world, plan) {
+                Ok(Some(x)) => x,
+                Ok(None) => {
+                    // an empty wipe: counted, nothing changed, no event
+                    return arenas::Answer {
+                        res: Frame::Res {
+                            id: id.to_owned(),
+                            ok: json!({"arena": name, "store_bytes": 0})
+                                .as_object()
+                                .cloned(),
+                            error: None,
+                        },
+                        events: Vec::new(),
+                    };
+                }
+                Err(e) => return fail(e),
+            }
+        }
         What::Pack => {
             let c = checked.unwrap_or(Checked {
                 data: Vec::new(),
@@ -1556,22 +1964,30 @@ pub fn finish(
             &format!("The change couldn't be written: {e}"),
         ));
     }
-    let event = log_change(book, world, &name, &plan.player, what);
+    // a zone arena has no record, so its writes append no event (0.25.0)
+    let events = if plan.zone {
+        Vec::new()
+    } else {
+        vec![log_change(book, world, &name, &plan.player, what)]
+    };
     arenas::Answer {
         res: Frame::Res {
             id: id.to_owned(),
             ok: ok.as_object().cloned(),
             error: None,
         },
-        events: vec![event],
+        events,
     }
 }
 
 // ---- the settings checks site and game share -------------------------------
 
-/// Authorizing step 4 for an arena op: the record exists, and the player is
-/// its owner, staff (`zonelink_arenas`), or for [`COMOD_OPS`] an active
-/// co-moderator; a write's kind must be one the zone allows.
+/// Authorizing steps 5 and 7 for an arena op: the arena has a record, or
+/// since 0.25.0 it is a zone arena (`None`); and since 0.28.0 the player
+/// has the op's capability in the arena's scope, with the record grants
+/// (an owner has the `smod` ones, an active co-moderator the `mod` ones:
+/// [`COMOD_OPS`]), or zone-wide `zonelink_arenas`. A write's kind must be
+/// one the zone allows.
 fn authorize<'b>(
     book: &'b Book,
     world: &mut dyn OwnerWorld,
@@ -1579,15 +1995,18 @@ fn authorize<'b>(
     op: &str,
     name: &str,
     player: &str,
-) -> Result<&'b arenas::Record, ErrorObj> {
-    let Some(record) = book.records.get(name) else {
-        return Err(err("not_found", "No arena of that name has a record."));
+) -> Result<Option<&'b arenas::Record>, ErrorObj> {
+    let Some(target) = arenas::target(book, world, name) else {
+        return Err(err(
+            "not_found",
+            "No arena of that name has a record or exists.",
+        ));
     };
-    let staff = world.has_global_cap(player, CAP_ARENAS);
-    // since 0.10.0 a co-moderator of an active record changes its settings
-    // and reads its content as the owner does, and nothing else
-    let comod = COMOD_OPS.contains(&op) && record.comod_active(player);
-    if record.owner != player && !staff && !comod {
+    let record = match target {
+        arenas::Target::Record(r) => Some(r),
+        arenas::Target::Zone => None,
+    };
+    if !super::rights::allows(world, book, op, name, player) {
         return Err(err(
             "forbidden",
             "Only the arena's owner or staff may do that.",
@@ -1602,6 +2021,107 @@ fn authorize<'b>(
         ));
     }
     Ok(record)
+}
+
+/// The record a settings write from inside the zone needs: those writes
+/// don't take a zone arena, so an arena without a record is `not_found`
+/// there as before.
+fn record_for_zone_write<'b>(
+    book: &'b Book,
+    world: &mut dyn OwnerWorld,
+    policy: &OwnerPolicy,
+    name: &str,
+    player: &str,
+) -> Result<&'b arenas::Record, ErrorObj> {
+    let none = || err("not_found", "No arena of that name has a record.");
+    if !book.records.contains_key(name) {
+        return Err(none());
+    }
+    authorize(book, world, policy, "set_arena_settings", name, player)?.ok_or_else(none)
+}
+
+/// A script write's change, its result and its event's `change`, checked
+/// again in its turn; `None` for a wipe of empty data, which changes
+/// nothing.
+fn script_change(
+    world: &mut dyn OwnerWorld,
+    plan: &Plan,
+) -> Result<Option<(Change, Value, Value)>, ErrorObj> {
+    use super::scripts::{Script, sha256};
+    let name = plan.arena.as_str();
+    let mut s = read_scripts(world, name)?;
+    let on = plan.scripts_on;
+    // the record is active here, or the arena is a zone arena
+    let runs = on && world.runs_scripts() && world.arena_live(name);
+    let one = |s: &super::scripts::Scripts, script: &str| -> Result<Value, ErrorObj> {
+        let x = s.get(script).ok_or_else(no_such_script)?;
+        Ok(super::scripts::entry(x, super::scripts::state(x, on, runs)))
+    };
+    let (ok, what) = match &plan.what {
+        What::SetScript(script, source) => {
+            let count = s.scripts.len();
+            match s.scripts.iter_mut().find(|x| x.script == *script) {
+                Some(x) => {
+                    x.source = source.clone();
+                    x.failed = false;
+                }
+                None if count >= super::scripts::MAX_SCRIPTS => {
+                    return Err(scripts_full());
+                }
+                None => s.scripts.push(Script {
+                    script: script.clone(),
+                    source: source.clone(),
+                    enabled: true,
+                    failed: false,
+                }),
+            }
+            let entry = one(&s, script)?;
+            let enabled = s.get(script).is_some_and(|x| x.enabled);
+            (
+                json!({"arena": name, "script": entry}),
+                json!({"what": "script", "script": script, "sha256": sha256(source), "enabled": enabled}),
+            )
+        }
+        What::RemoveScript(script) => {
+            if s.get(script).is_none() {
+                return Err(no_such_script());
+            }
+            s.scripts.retain(|x| x.script != *script);
+            (
+                json!({"arena": name, "scripts": script_entries(&s, on, runs)}),
+                json!({"what": "script", "script": script, "sha256": null, "enabled": false}),
+            )
+        }
+        What::EnableScript(script, enabled) => {
+            let x = s
+                .scripts
+                .iter_mut()
+                .find(|x| x.script == *script)
+                .ok_or_else(no_such_script)?;
+            x.enabled = *enabled;
+            if *enabled {
+                // enabling tries a failed script again
+                x.failed = false;
+            }
+            let sha = sha256(&x.source);
+            (
+                json!({"arena": name, "script": one(&s, script)?}),
+                json!({"what": "script", "script": script, "sha256": sha, "enabled": enabled}),
+            )
+        }
+        _ => {
+            // wipe_arena_script_data
+            if s.data.is_empty() {
+                return Ok(None);
+            }
+            s.data.clear();
+            (
+                json!({"arena": name, "store_bytes": 0}),
+                json!({"what": "script_data"}),
+            )
+        }
+    };
+    Ok(Some((Change::Scripts(s), ok, what)))
 }
 
 /// Each change as `OwnerSettings` writes its section and key; a setting not
@@ -1741,8 +2261,11 @@ fn log_change(
 }
 
 /// Whether `player` (lower case) may write the owner settings of the arena
-/// `name` (lower case): the record's owner, an active co-moderator or
-/// staff, in a zone that allows settings writes. A write checks more.
+/// `name` (lower case), which has a record: `set_arena_settings`' rule
+/// (`authorize`), so the record's owner, an active co-moderator, since
+/// zone-link 0.28.0 anyone with `arena_settings` in the arena's scope, or
+/// staff with zone-wide `zonelink_arenas`, in a zone that allows settings
+/// writes. A write checks more.
 pub fn may_set_settings(
     book: &Book,
     world: &mut dyn OwnerWorld,
@@ -1750,7 +2273,7 @@ pub fn may_set_settings(
     name: &str,
     player: &str,
 ) -> Result<(), ErrorObj> {
-    authorize(book, world, policy, "set_arena_settings", name, player).map(|_| ())
+    record_for_zone_write(book, world, policy, name, player).map(|_| ())
 }
 
 /// A settings write that went through.
@@ -1789,7 +2312,7 @@ pub fn set_settings(
             "Those arguments aren't right for this operation.",
         ));
     }
-    let record = authorize(book, world, policy, "set_arena_settings", &name, &player)?;
+    let record = record_for_zone_write(book, world, policy, &name, &player)?;
     let rows = owner_rows(policy, changes, false)?;
     active(record)?;
     take_minute(world, policy, &name)?;
@@ -1843,6 +2366,88 @@ mod tests {
         assert_eq!(p.writes, ["settings", "map", "pack"]);
         assert_eq!(p.settings.len(), 2);
         assert_eq!(warn.len(), 6, "{warn:?}");
+    }
+
+    #[test]
+    fn owner_settings_over_several_keys_and_what_the_operator_is_told() {
+        let keys = |set: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                set.iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| (*v).to_owned())
+            }
+        };
+        // joined in order; an empty key goes on; the first entry wins
+        let (p, warn) = OwnerPolicy::from_settings(keys(&[
+            ("OwnerSettings", "Misc:GreetMessage text 40"),
+            ("OwnerSettings2", ""),
+            (
+                "OwnerSettings3",
+                "ship1:initialspeed int 0 9, misc:greetmessage text 3, all",
+            ),
+            ("OwnerSettings16", "Flag:FlagDropOnDeath bool"),
+        ]));
+        let names: Vec<_> = p.settings.iter().map(|s| s.key.as_str()).collect();
+        assert_eq!(names, ["GreetMessage", "initialspeed"], "{warn:?}");
+        assert_eq!(warn.len(), 3, "{warn:?}");
+        assert!(
+            warn[0].contains("OwnerSettings16 is not read: OwnerSettings4 is absent"),
+            "{warn:?}"
+        );
+        assert!(
+            warn[1].contains("OwnerSettings3 entry \"misc:greetmessage text 3\" repeats"),
+            "{warn:?}"
+        );
+        assert!(
+            warn[2].contains("all is read only as the first word of OwnerSettings"),
+            "{warn:?}"
+        );
+        // OwnerSettings absent: nothing is read, and the operator is told
+        let (p, warn) = OwnerPolicy::from_settings(keys(&[
+            ("OwnerSettings2", "Misc:GreetMessage text 40"),
+            ("OwnerSettings1", "Flag:FlagDropOnDeath bool"),
+        ]));
+        assert!(p.settings.is_empty());
+        assert_eq!(warn.len(), 1, "{warn:?}");
+        assert!(
+            warn[0].contains("OwnerSettings2 is not read: OwnerSettings is absent"),
+            "{warn:?}"
+        );
+    }
+
+    #[test]
+    fn every_owner_settings_key_never_read_is_named() {
+        let warn = unread_owner_settings_keys([
+            "OwnerSettings",
+            "OwnerSettings2",
+            "ownersettings16",
+            "OwnerSettings1",
+            "OwnerSettings17",
+            "OwnerSettings100",
+            "OwnerSettings99999999999999999999999",
+            "OwnerSettings02",
+            "OwnerSettings0",
+            "OwnerSettingsX",
+            "OwnerSettings2b",
+            "OwnerWrites",
+        ]);
+        let named: Vec<_> = warn
+            .iter()
+            .map(|w| w.split(' ').next().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            named,
+            [
+                "Arenas:OwnerSettings0",
+                "Arenas:OwnerSettings02",
+                "Arenas:OwnerSettings1",
+                "Arenas:OwnerSettings100",
+                "Arenas:OwnerSettings17",
+                "Arenas:OwnerSettings99999999999999999999999",
+            ],
+            "{warn:?}"
+        );
+        assert!(warn.iter().all(|w| w.contains("is never read")), "{warn:?}");
     }
 
     #[test]

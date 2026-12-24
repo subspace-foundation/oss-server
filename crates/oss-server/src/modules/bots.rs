@@ -50,8 +50,8 @@
 //! default 127.0.0.1 and the first listening port). It logs in under the
 //! bot's name with a one-time pass the module made, handed to it in the
 //! [`PASS_ENV`] environment variable rather than on its command line (which
-//! any local user can list), and which the module's
-//! [`Auth`] wrapper takes once, within `Bots:PassSeconds` (default 30),
+//! any local user can list), and which the core takes once through
+//! [`check_login`], before any auth module, within `Bots:PassSeconds` (default 30),
 //! and never as an authenticated login, so a bot has no staff group. While
 //! the bot exists every other login under its name is refused. Once in the
 //! arena the bot is held to the ship and team asked for. The behaviour is
@@ -74,11 +74,32 @@
 //! (zone-link 0.11.0 and 0.12.0); `LIST` shows each bot's own skill, 0 for
 //! the arena's, the senses it has, and the arena's senses in `flags`.
 //!
+//! **The hunting range.** Bots hunt across the whole map, as they always
+//! have, unless `Bots:Radar` (arena or global) gives them a radar range:
+//! `map` is the whole map, and a number from 1 to 16384 is the radius in
+//! pixels they hunt within, passed to each of their programs as
+//! `--radar-px` when its `--help` lists it, as `--skill` and `--senses`
+//! are. A value the module can't read is `map`, with a warning of a global
+//! one when it loads.
+//!
 //! **Leaving.** `REMOVE_REQ` and `REMOVE_ALL_REQ` stop the program and take
 //! the bot out, waiting or not. A bot also goes when its program ends, when
-//! it never logs in, and when its arena has had no pilot for
+//! it never logs in, when it leaves the arena on its own (its connection
+//! dropped), and when its arena has had no pilot for
 //! `Bots:IdleLeave` seconds (default 60, at most 600), counted from when its
 //! last pilot left or from the first bot added: spectators don't keep bots.
+//! Each of those is told to the arena as an arena message, so players see
+//! why a bot went, and logged; a program that ends on its own is logged at
+//! warn with its exit status and the last lines of its standard error,
+//! which the module keeps for that. A recycled arena (`?recyclearena`, an
+//! owner's restart) keeps its bots: their programs run on and they enter
+//! it again, playing or stepping aside as before. Each running arena's bots
+//! follow its settings as they are now: a program started with another
+//! skill, senses or radar range starts again, and bots over a lowered
+//! `Bots:Max` go. A program whose bot left the arena gets 3 seconds to end
+//! before the module stops it, and one that never logged in is stopped at
+//! once; either way how it ended is logged too. Unloading the module stops
+//! every program, those still in their 3 seconds too.
 //! An arena's match sizes stay until the arena is destroyed. After every
 //! change each player in the arena holding the pack is sent the new `LIST`.
 //!
@@ -113,12 +134,12 @@
 //! MaxSkill = expert
 //! Senses = human          ; human or machine
 //! AllowMachine = on
+//! Radar = map             ; map (whole map), or 1 to 16384 pixels
 //! ```
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use oss_proto::ext::bots::{
     self as spec, BotEntry, BotsMessage, Limits, MAX_BOTS, MAX_MATCHES, MatchSize, Seat,
@@ -137,7 +158,7 @@ use crate::zone::Zone;
 
 use super::arenaman::{ArenaAction, ArenaActionKind};
 use super::capman::Capabilities;
-use super::core::{Action, Auth, AuthData, LoginRequest, PlayerAction, auth_code, auth_done};
+use super::core::{Action, AuthData, LoginRequest, PlayerAction, auth_code};
 use super::extension::{self, ExtensionData};
 use super::game::{self, ShipFreqChange};
 use super::zonelink::arenas::{ArenaWorld, Event};
@@ -169,6 +190,8 @@ pub const DEFAULT_PASS_SECONDS: i32 = 30;
 pub const DEFAULT_IDLE_LEAVE: i32 = 60;
 /// The longest `Bots:IdleLeave`, in seconds (the spec's 10 minutes).
 pub const MAX_IDLE_LEAVE: i32 = 600;
+/// The radar radius `Bots:Radar` may set, in pixels, at least and at most.
+pub const RADAR_RANGE: (u32, u32) = (1, 16384);
 /// Seconds a leaving bot spectates before it leaves the arena, at least and
 /// at most.
 pub const LEAVE_SECONDS: (u32, u32) = (20, 60);
@@ -214,6 +237,8 @@ pub struct Launch {
     pub skill: Skill,
     /// How it takes in the arena (`--senses`).
     pub senses: Senses,
+    /// How far it hunts (`--radar-px`); `None` is the whole map.
+    pub radar_px: Option<u32>,
 }
 
 /// Which of the newer flags a bot program takes, as its `--help` lists
@@ -226,6 +251,8 @@ pub struct Takes {
     pub senses: bool,
     /// `--no-packs`: the movement extensions without the zone's packs.
     pub no_packs: bool,
+    /// `--radar-px`: the hunting range.
+    pub radar_px: bool,
 }
 
 impl Takes {
@@ -234,6 +261,7 @@ impl Takes {
         skill: true,
         senses: true,
         no_packs: true,
+        radar_px: true,
     };
 
     /// What a program's `--help` says it takes.
@@ -242,23 +270,68 @@ impl Takes {
             skill: help.contains("--skill "),
             senses: help.contains("--senses "),
             no_packs: help.contains("--no-packs "),
+            radar_px: help.contains("--radar-px "),
         }
     }
 }
 
-/// How long a bot program's `--help` may take.
-const HELP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long a bot program's `--help` may take in a zone.
+pub const HELP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Runs `program --help` and reads which flags it takes; none when it
-/// doesn't answer in 3 seconds.
-pub fn probe(program: &std::path::Path) -> Takes {
+/// Tries a spawn that fails with "text file busy" (`ETXTBSY`) this many
+/// times in all.
+const SPAWN_TRIES: u32 = 5;
+
+/// Spawns `cmd`, trying again after a short pause (10, 20, 40, 80 ms) when
+/// the program is busy being written (`ETXTBSY`): a program just replaced
+/// on disk, or one whose write handle another process's fork still holds.
+fn spawn(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    let mut pause = std::time::Duration::from_millis(10);
+    spawn_retrying(cmd, |_| {
+        std::thread::sleep(pause);
+        pause *= 2;
+    })
+}
+
+/// Spawns `cmd`, calling `busy` with the number of the try that failed and
+/// trying again each time the program is busy being written (`ETXTBSY`), up
+/// to [`SPAWN_TRIES`] tries in all. [`spawn`] waits in `busy`.
+fn spawn_retrying(
+    cmd: &mut std::process::Command,
+    mut busy: impl FnMut(u32),
+) -> std::io::Result<std::process::Child> {
+    let mut tries = 1;
+    loop {
+        match cmd.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < SPAWN_TRIES => {
+                busy(tries);
+                tries += 1;
+            }
+            r => return r,
+        }
+    }
+}
+
+/// How long a `--help` with no wait of its own ([`ProgramLauncher::help_wait`]
+/// `None`) may run before it counts as hung: a guard against a program that
+/// never exits, far past what any working one takes.
+pub const HELP_HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Runs `program --help` and reads which flags it takes. With `wait` it
+/// gives the program that long and takes none of the newer flags when it
+/// doesn't answer in time; with `None` it waits until the program exits,
+/// with only [`HELP_HANG_GUARD`] against one that never does.
+/// The help is read on a thread of its own while it waits, so a program
+/// that writes a lot never stalls on a full pipe.
+pub fn probe(program: &std::path::Path, wait: Option<std::time::Duration>) -> Takes {
     use std::io::Read;
-    let child = std::process::Command::new(program)
-        .arg("--help")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    let child = spawn(
+        std::process::Command::new(program)
+            .arg("--help")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null()),
+    );
     let mut child = match child {
         Ok(c) => c,
         Err(e) => {
@@ -266,29 +339,60 @@ pub fn probe(program: &std::path::Path) -> Takes {
             return Takes::default();
         }
     };
-    let deadline = std::time::Instant::now() + HELP_WAIT;
-    loop {
+    let (tx, help) = std::sync::mpsc::channel();
+    if let Some(mut out) = child.stdout.take() {
+        let reader = std::thread::Builder::new()
+            .name("bot-help".into())
+            .spawn(move || {
+                let mut text = Vec::new();
+                let _ = out.read_to_end(&mut text);
+                let _ = tx.send(String::from_utf8_lossy(&text).into_owned());
+            });
+        if let Err(e) = reader {
+            tracing::warn!(target: "bots", program = %program.display(), "can't read the bot program's --help: {e}");
+        }
+    }
+    let wait = wait.unwrap_or(HELP_HANG_GUARD);
+    let deadline = std::time::Instant::now() + wait;
+    let answered = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(_)) => break true,
             Ok(None) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                tracing::warn!(target: "bots", program = %program.display(), "the bot program's --help didn't answer: passing it none of --skill, --senses and --no-packs");
-                return Takes::default();
-            }
+            _ => break false,
         }
+    };
+    if !answered {
+        let _ = child.kill();
+        let _ = child.wait();
+        tracing::warn!(target: "bots", program = %program.display(), "the bot program's --help didn't answer: passing it none of --skill, --senses, --no-packs and --radar-px");
+        return Takes::default();
     }
-    let mut help = String::new();
-    if let Some(mut out) = child.stdout.take() {
-        let _ = out.read_to_string(&mut help);
-    }
+    // The program has exited, so its output ends unless something it
+    // started still holds it open: then wait no longer than for the program.
+    let help = help.recv_timeout(wait).unwrap_or_default();
     let takes = Takes::from_help(&help);
-    tracing::info!(target: "bots", program = %program.display(), skill = takes.skill, senses = takes.senses, no_packs = takes.no_packs, "the bot program's flags");
+    tracing::info!(target: "bots", program = %program.display(), skill = takes.skill, senses = takes.senses, no_packs = takes.no_packs, radar_px = takes.radar_px, "the bot program's flags");
     takes
 }
+
+/// How a bot program ended on its own, for the log and the arena.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ended {
+    /// Its exit status as the system gives it (`exit status: 101`, `signal:
+    /// 9 (SIGKILL)`), told to the arena.
+    pub status: String,
+    /// The last lines it wrote to its standard error, oldest first, for the
+    /// log only: at most [`ENDED_LINES`] lines of at most
+    /// [`ENDED_LINE_CHARS`] characters.
+    pub output: Vec<String>,
+}
+
+/// Lines of a bot program's standard error kept for the log when it ends.
+pub const ENDED_LINES: usize = 8;
+/// Characters kept of each of those lines.
+pub const ENDED_LINE_CHARS: usize = 240;
 
 /// A running bot program.
 pub trait BotProcess: Send {
@@ -296,6 +400,13 @@ pub trait BotProcess: Send {
     fn running(&mut self) -> bool;
     /// Stops it.
     fn stop(&mut self);
+    /// How it ended, once [`running`](Self::running) is false.
+    fn ended(&mut self) -> Ended {
+        Ended {
+            status: "it ended".into(),
+            output: Vec::new(),
+        }
+    }
 }
 
 /// Starts bot programs. The module uses [`ProgramLauncher`] unless a test
@@ -312,18 +423,141 @@ pub struct ProgramLauncher {
     /// Which newer flags it takes: `None` until the first bot, when the
     /// launcher asks it ([`probe`]).
     pub takes: Option<Takes>,
+    /// How long its `--help` may take ([`probe`]): [`HELP_WAIT`] in a zone;
+    /// `None` waits until it exits, so a slow machine is only slower, with
+    /// only [`HELP_HANG_GUARD`] against one that never does.
+    pub help_wait: Option<std::time::Duration>,
 }
 
-struct Child(std::process::Child);
+impl ProgramLauncher {
+    /// A launcher for `program`, as a zone runs it: asked on the first bot,
+    /// with [`HELP_WAIT`] for its `--help`.
+    pub fn new(program: PathBuf) -> Self {
+        Self {
+            program,
+            takes: None,
+            help_wait: Some(HELP_WAIT),
+        }
+    }
+}
+
+/// A bot program: the process and the last lines of its standard error.
+struct Child {
+    process: std::process::Child,
+    tail: std::sync::Arc<std::sync::Mutex<VecDeque<String>>>,
+    /// Says when the reader has read the last of the output.
+    read: Option<std::sync::mpsc::Receiver<()>>,
+}
+
+/// How long a sweep waits for the last lines of a program that ended.
+const ENDED_READ_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
+impl Child {
+    /// Keeps the last [`ENDED_LINES`] lines `process` writes to its piped
+    /// standard error, read on a thread of its own so that a program which
+    /// writes a lot never blocks on a full pipe.
+    fn new(mut process: std::process::Child) -> Self {
+        let tail = std::sync::Arc::new(std::sync::Mutex::new(VecDeque::new()));
+        let mut read = None;
+        if let Some(err) = process.stderr.take() {
+            let (done, rx) = std::sync::mpsc::channel();
+            let lines = tail.clone();
+            let reader = std::thread::Builder::new()
+                .name("bot-stderr".into())
+                .spawn(move || keep_last_lines(err, &lines, &done));
+            if reader.is_ok() {
+                read = Some(rx);
+            }
+        }
+        Self {
+            process,
+            tail,
+            read,
+        }
+    }
+}
+
+/// Bytes of one line kept while it is read: enough for [`ENDED_LINE_CHARS`]
+/// characters of up to four bytes each. The rest of a longer line, however
+/// long and whether it ever ends, is read and dropped.
+const LINE_BYTES: usize = ENDED_LINE_CHARS * 4;
+
+/// Reads `from` to its end, keeping its last [`ENDED_LINES`] lines (each cut
+/// to [`ENDED_LINE_CHARS`] characters) in `tail`, then says so on `done`.
+/// It reads in chunks and holds at most [`LINE_BYTES`] of a line, so output
+/// with no line breaks never grows without bound.
+fn keep_last_lines(
+    from: impl std::io::Read,
+    tail: &std::sync::Mutex<VecDeque<String>>,
+    done: &std::sync::mpsc::Sender<()>,
+) {
+    use std::io::BufRead;
+    let keep = |line: &[u8]| {
+        let line: String = String::from_utf8_lossy(line)
+            .trim_end()
+            .chars()
+            .take(ENDED_LINE_CHARS)
+            .collect();
+        if let Ok(mut t) = tail.lock() {
+            if t.len() == ENDED_LINES {
+                t.pop_front();
+            }
+            t.push_back(line);
+        }
+    };
+    let mut from = std::io::BufReader::new(from);
+    let mut line: Vec<u8> = Vec::with_capacity(LINE_BYTES);
+    loop {
+        let chunk = match from.fill_buf() {
+            Ok([]) | Err(_) => break,
+            Ok(c) => c,
+        };
+        let (part, ends) = match chunk.iter().position(|&c| c == b'\n') {
+            Some(at) => (&chunk[..at], at + 1),
+            None => (chunk, chunk.len()),
+        };
+        let room = LINE_BYTES - line.len();
+        line.extend_from_slice(&part[..part.len().min(room)]);
+        let line_ended = ends > part.len();
+        from.consume(ends);
+        if line_ended {
+            keep(&line);
+            line.clear();
+        }
+    }
+    if !line.is_empty() {
+        keep(&line);
+    }
+    let _ = done.send(());
+}
 
 impl BotProcess for Child {
     fn running(&mut self) -> bool {
-        matches!(self.0.try_wait(), Ok(None))
+        matches!(self.process.try_wait(), Ok(None))
     }
 
     fn stop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+
+    fn ended(&mut self) -> Ended {
+        let status = match self.process.try_wait() {
+            Ok(Some(s)) => s.to_string(),
+            Ok(None) => "still running".into(),
+            Err(e) => format!("unknown ({e})"),
+        };
+        // The program has gone, so its output ends at once, unless something
+        // it started still holds it open: wait a moment, never longer.
+        if let Some(read) = self.read.take() {
+            let _ = read.recv_timeout(ENDED_READ_WAIT);
+        }
+        let output = self
+            .tail
+            .lock()
+            .map(|t| t.iter().cloned().collect())
+            .unwrap_or_default();
+        Ended { status, output }
     }
 }
 
@@ -335,15 +569,18 @@ impl Drop for Child {
 
 impl Launcher for ProgramLauncher {
     fn start(&mut self, l: &Launch) -> Result<Box<dyn BotProcess>, String> {
-        let takes = *self.takes.get_or_insert_with(|| probe(&self.program));
+        let wait = self.help_wait;
+        let takes = *self.takes.get_or_insert_with(|| probe(&self.program, wait));
         let mut cmd = std::process::Command::new(&self.program);
         cmd.args(launch_args_taking(l, takes))
             .env(PASS_ENV, &l.password);
+        // oss-bot logs to its standard error: its last lines are kept, so a
+        // program that ends on its own leaves its reason in the log.
         cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        cmd.spawn()
-            .map(|c| Box::new(Child(c)) as Box<dyn BotProcess>)
+            .stderr(std::process::Stdio::piped());
+        spawn(&mut cmd)
+            .map(|c| Box::new(Child::new(c)) as Box<dyn BotProcess>)
             .map_err(|e| format!("{}: {e}", self.program.display()))
     }
 }
@@ -355,7 +592,8 @@ impl Launcher for ProgramLauncher {
 /// `--manoeuvre stationary` (idle), `--fly` (roam), `--chase`, `--patrol
 /// x,y;x,y` or `--guard <region>`. The wire's waypoints are tiles; oss-bot's
 /// `--patrol` takes pixels, so each goes as its tile's centre
-/// (`16 * tile + 8`). Then `--skill <level>` and `--senses <how>`.
+/// (`16 * tile + 8`). Then `--skill <level>`, `--senses <how>` and, when
+/// the arena gives its bots a radar range, `--radar-px <pixels>`.
 ///
 /// A bot runs none of the zone's packs. With `--no-packs` it still takes
 /// the movement extensions, so the zone grants it `position_rate` and it
@@ -408,6 +646,11 @@ pub fn launch_args_taking(l: &Launch, takes: Takes) -> Vec<String> {
     if takes.senses {
         a.extend(["--senses".into(), l.senses.name().into()]);
     }
+    if takes.radar_px
+        && let Some(px) = l.radar_px
+    {
+        a.extend(["--radar-px".into(), px.to_string()]);
+    }
     a
 }
 
@@ -455,7 +698,31 @@ struct Bot {
     pass: Option<(String, Ticks)>,
     pid: Option<PlayerId>,
     process: Option<Box<dyn BotProcess>>,
+    /// What its program was started with: skill, senses and radar range.
+    /// A program whose values no longer match the arena's settings is
+    /// started again ([`sweep`]).
+    launched: Option<Played>,
 }
+
+/// The values a bot program is started with that the arena's settings can
+/// change: its skill, its senses and its radar range.
+type Played = (Skill, Senses, Option<u32>);
+
+/// A program whose bot went on its own (its player left the arena or never
+/// came) and is out of the list: the module waits until `stop_at` for it to
+/// end ([`ENDING_GRACE`] after its bot left; at once for one that never
+/// logged in), stops it if it hasn't, then logs how it ended.
+struct Ending {
+    name: String,
+    arena_name: String,
+    process: Box<dyn BotProcess>,
+    /// When the module stops it if it is still running.
+    stop_at: Ticks,
+}
+
+/// Ticks a program whose bot left on its own has to end before the module
+/// stops it (three seconds).
+const ENDING_GRACE: u64 = 300;
 
 impl Bot {
     fn state(&self) -> BotState {
@@ -482,6 +749,8 @@ struct Bots {
     seen: Vec<(ArenaId, Ticks)>,
     /// Each arena's match sizes, in increasing order of team.
     matches: Vec<(ArenaId, Vec<MatchSize>)>,
+    /// Programs of bots that went on their own, until they end.
+    ending: Vec<Ending>,
 }
 
 impl Bots {
@@ -580,6 +849,31 @@ pub fn arena_senses(zone: &Zone, arena: Option<ArenaId>) -> SensesPolicy {
     SensesPolicy::new(default, machine)
 }
 
+/// `Bots:Radar`'s value: `map` is the whole map (the inner `None`), a
+/// number from 1 to 16384 that radius in pixels (the inner `Some`);
+/// anything else — 0, a negative, over 16384, or not a number — is no
+/// range at all, and the outer `None`.
+fn radar_value(v: &str) -> Option<Option<u32>> {
+    let v = v.trim();
+    if v.eq_ignore_ascii_case("map") {
+        return Some(None);
+    }
+    v.parse()
+        .ok()
+        .filter(|n| (RADAR_RANGE.0..=RADAR_RANGE.1).contains(n))
+        .map(Some)
+}
+
+/// An arena's hunting range: `Bots:Radar`, arena or global (the zone's own
+/// for `None`). The radius in pixels the arena's bots hunt within, or
+/// `None` for the whole map. A value that is no range is the whole map,
+/// with a warning of a global one when the module loads.
+pub fn arena_radar(zone: &Zone, arena: Option<ArenaId>) -> Option<u32> {
+    arena_text(zone, arena, "Radar")
+        .and_then(|v| radar_value(&v))
+        .flatten()
+}
+
 /// Warns of a global skill or senses setting the module doesn't read.
 fn check_settings(zone: &Zone) {
     let g = zone.cfg.global();
@@ -599,6 +893,11 @@ fn check_settings(zone: &Zone) {
         && switch(v).is_none()
     {
         tracing::warn!(target: "bots", "Bots:AllowMachine {v:?} is not on or off: using on");
+    }
+    if let Some(v) = g.get("Bots", "Radar")
+        && radar_value(v).is_none()
+    {
+        tracing::warn!(target: "bots", radar = %v, "Bots:Radar {v} is not map or a number from 1 to 16384: hunting the whole map");
     }
 }
 
@@ -774,6 +1073,14 @@ fn send_list(zone: &mut Zone, player: PlayerId, arena: ArenaId) {
     }
 }
 
+/// Tells everyone in `arena` why bots left it, as an arena message, which
+/// every client shows, the pack or not.
+fn tell(zone: &mut Zone, arena: ArenaId, text: &str) {
+    if let Some(chat) = zone.iface::<dyn super::chat::Chat>() {
+        chat.send_arena_message(zone, arena, text);
+    }
+}
+
 /// Sends the arena's `LIST` to everyone in it holding the pack.
 fn announce(zone: &mut Zone, arena: ArenaId) {
     let players: Vec<PlayerId> = zone.players.in_arena(arena).map(|p| p.id).collect();
@@ -830,10 +1137,8 @@ fn launch(zone: &mut Zone, l: &Launch) -> Result<Box<dyn BotProcess>, String> {
         let Some(program) = program(zone) else {
             return Err("no bot program: set Bots:Program".into());
         };
-        zone.res.insert(LauncherSlot(Some(Box::new(ProgramLauncher {
-            program,
-            takes: None,
-        }))));
+        zone.res
+            .insert(LauncherSlot(Some(Box::new(ProgramLauncher::new(program)))));
     }
     let slot = zone.res.get_mut::<LauncherSlot>().expect("just set");
     slot.0.as_mut().expect("just set").start(l)
@@ -849,6 +1154,7 @@ fn start(zone: &mut Zone, i: usize) -> Result<(), String> {
     };
     let skill = arena_skills(zone, Some(arena)).of(asked_skill);
     let senses = arena_senses(zone, Some(arena)).of(asked_senses);
+    let radar = arena_radar(zone, Some(arena));
     let l = {
         let b = &bots(zone).list[i];
         Launch {
@@ -862,12 +1168,14 @@ fn start(zone: &mut Zone, i: usize) -> Result<(), String> {
             region: b.region.clone(),
             skill,
             senses,
+            radar_px: radar,
         }
     };
     let process = launch(zone, &l)?;
     let now = zone.now();
     let b = &mut bots(zone).list[i];
     b.process = Some(process);
+    b.launched = Some((skill, senses, radar));
     b.pass = Some((password, now));
     b.pid = None;
     b.stage = Stage::Joining;
@@ -1082,6 +1390,7 @@ fn on_add(zone: &mut Zone, player: PlayerId, arena: ArenaId, pack_id: &str, ask:
         pass: None,
         pid: None,
         process: None,
+        launched: None,
     });
     let i = bots(zone).list.len() - 1;
     // A new bot that is to play starts at once; others it displaces step
@@ -1389,7 +1698,8 @@ fn on_action(zone: &mut Zone, ev: &PlayerAction) {
             if let Some((ship, team)) = ours {
                 // A bot program may ask for its ship as it enters, and the
                 // arena's frequency manager then picks its team: put it where
-                // it was asked for.
+                // it was asked for. One stepping aside (back in a recycled
+                // arena) is sent on to the spectators by `on_ship_freq`.
                 game::set_ship_and_freq(zone, ev.player, ship, team);
                 announce(zone, arena);
             }
@@ -1397,8 +1707,53 @@ fn on_action(zone: &mut Zone, ev: &PlayerAction) {
         }
         Action::LeaveArena | Action::Disconnect => {
             let pid = ev.player;
+            // A recycled arena (`?recyclearena`, an owner's restart) sends
+            // everyone out and straight back in: its bots, programs and all,
+            // stay and enter it again. Leaving it places nobody; each entry
+            // places the arena's bots again, as any entry does.
+            if ev.action == Action::LeaveArena
+                && let Some(arena) = arena
+                && super::arenaman::resurrecting(zone, arena)
+            {
+                return;
+            }
+            let lost = bots(zone)
+                .list
+                .iter_mut()
+                .find(|b| b.pid == Some(pid))
+                .map(|b| {
+                    (
+                        b.name.clone(),
+                        b.arena,
+                        b.arena_name.clone(),
+                        b.process.take(),
+                    )
+                });
             // Already on its way out: no kick from inside its own leave.
             let gone = remove_where(zone, false, |b| b.pid == Some(pid));
+            if let Some((name, arena, arena_name, process)) = lost {
+                // The module takes a bot's player away from it before it
+                // stops a bot itself, so this one went on its own: its
+                // connection dropped or its program left the arena.
+                tracing::warn!(target: "bots", bot = %name, arena = %arena_name, action = ?ev.action, "a bot left the arena on its own; it is removed");
+                tell(
+                    zone,
+                    arena,
+                    &format!("Bot {name} left the arena unexpectedly and was removed."),
+                );
+                // A program that logs out before it exits (oss-bot does
+                // on a socket error): give it a moment to end, so how it
+                // ended reaches the log.
+                if let Some(process) = process {
+                    let stop_at = zone.now() + ENDING_GRACE;
+                    bots(zone).ending.push(Ending {
+                        name,
+                        arena_name,
+                        process,
+                        stop_at,
+                    });
+                }
+            }
             for a in &gone {
                 place(zone, *a, Some(pid));
                 announce(zone, *a);
@@ -1457,8 +1812,111 @@ fn on_arena(zone: &mut Zone, ev: &ArenaAction) {
     }
 }
 
+/// Logs how each program in `ending` ended, once it has, and stops those
+/// still running at their `stop_at`.
+fn finish_endings(zone: &mut Zone, now: Ticks) {
+    let mut done = Vec::new();
+    let ending = &mut bots(zone).ending;
+    let mut i = 0;
+    while i < ending.len() {
+        let e = &mut ending[i];
+        let stopped = if !e.process.running() {
+            false
+        } else if now.0 >= e.stop_at.0 {
+            e.process.stop();
+            true
+        } else {
+            i += 1;
+            continue;
+        };
+        let mut e = ending.swap_remove(i);
+        done.push((e.name, e.arena_name, stopped, e.process.ended()));
+    }
+    for (name, arena_name, stopped, how) in done {
+        // `?` escapes the output, which may quote players' chat.
+        if stopped {
+            tracing::warn!(target: "bots", bot = %name, arena = %arena_name, status = %how.status, output = ?how.output, "the program of a bot that went on its own was still running; stopped");
+        } else {
+            tracing::warn!(target: "bots", bot = %name, arena = %arena_name, status = %how.status, output = ?how.output, "the program of a bot that went on its own ended");
+        }
+    }
+}
+
+/// Brings each running arena's bots up to its settings as they are now, for
+/// example after `?recyclearena` re-read them: a program started with
+/// another skill, senses or radar range than the arena gives its bot now
+/// starts again, as a changed skill does, and bots over a lowered
+/// `Bots:Max` go, the lowest priority and then the latest added first.
+/// Returns the arenas whose bots changed.
+fn apply_settings(zone: &mut Zone) -> Vec<ArenaId> {
+    let mut arenas: Vec<ArenaId> = bots(zone).list.iter().map(|b| b.arena).collect();
+    arenas.sort_by_key(|a| a.0);
+    arenas.dedup();
+    arenas.retain(|&a| {
+        zone.arenas.get(a).map(|a| a.status) == Some(crate::arena::ArenaStatus::Running)
+    });
+    let mut changed = Vec::new();
+    for arena in arenas {
+        let max = usize::from(arena_max(zone, arena));
+        let mut here: Vec<usize> = (0..bots(zone).list.len())
+            .filter(|&i| bots(zone).list[i].arena == arena)
+            .collect();
+        // Trimmed once a person is back in the arena to read why; an arena
+        // nobody comes back to loses its bots as idle anyway.
+        let people = {
+            let bot_pids: Vec<PlayerId> = bots(zone).list.iter().filter_map(|b| b.pid).collect();
+            zone.players
+                .in_arena(arena)
+                .any(|p| !bot_pids.contains(&p.id))
+        };
+        if here.len() > max && people {
+            let list = &bots(zone).list;
+            here.sort_by(|&a, &b| list[b].priority.cmp(&list[a].priority).then(a.cmp(&b)));
+            let over: Vec<String> = here[max..].iter().map(|&i| list[i].name.clone()).collect();
+            remove_where(zone, true, |b| over.contains(&b.name));
+            for name in over {
+                tracing::info!(target: "bots", bot = %name, arena = arena.0, max, "over the arena's lowered Bots:Max; the bot is out");
+                tell(
+                    zone,
+                    arena,
+                    &format!("Bot {name} was removed: this arena now takes at most {max} bots."),
+                );
+            }
+            changed.push(arena);
+        }
+        let (skills, sensing, radar) = (
+            arena_skills(zone, Some(arena)),
+            arena_senses(zone, Some(arena)),
+            arena_radar(zone, Some(arena)),
+        );
+        let stale: Vec<usize> = (0..bots(zone).list.len())
+            .filter(|&i| {
+                let b = &bots(zone).list[i];
+                let wanted: Played = (skills.of(b.skill), sensing.of(b.senses), radar);
+                b.arena == arena
+                    && matches!(b.stage, Stage::Joining | Stage::Playing)
+                    && b.process.is_some()
+                    && b.launched.is_some_and(|l| l != wanted)
+            })
+            .collect();
+        if !stale.is_empty() {
+            for &i in &stale {
+                let name = bots(zone).list[i].name.clone();
+                tracing::info!(target: "bots", bot = %name, arena = arena.0, "the arena's skill, senses or radar changed; the bot's program starts again");
+                // out now; the placement brings it back in 3 to 15 seconds
+                // with a new program, as a changed skill does
+                park(zone, i);
+            }
+            place(zone, arena, None);
+            changed.push(arena);
+        }
+    }
+    changed
+}
+
 /// Once a second: unused passes expire, ended programs and idle arenas lose
-/// their bots, leaving bots leave the arena, and waiting ones come back.
+/// their bots, leaving bots leave the arena, and waiting ones come back;
+/// each arena's bots follow its settings as they are now.
 fn sweep(zone: &mut Zone) -> bool {
     let now = zone.now();
     let pass_ticks = global_int(zone, "PassSeconds", DEFAULT_PASS_SECONDS, 1, 3600) as u64 * 100;
@@ -1494,32 +1952,89 @@ fn sweep(zone: &mut Zone) -> bool {
             }
         };
         if !piloted && now.since(since) >= limit {
-            idle.push(arena);
+            idle.push((arena, limit / 100));
         }
     }
     let mut changed: Vec<ArenaId> = Vec::new();
-    for a in remove_where(zone, true, |b| idle.contains(&b.arena)) {
-        tracing::info!(target: "bots", arena = a.0, "no pilots left; bots out");
+    for a in remove_where(zone, true, |b| idle.iter().any(|(a, _)| *a == b.arena)) {
+        let secs = idle.iter().find(|(i, _)| *i == a).map_or(0, |i| i.1);
+        tracing::info!(target: "bots", arena = a.0, seconds = secs, "no pilots left; bots out");
+        tell(
+            zone,
+            a,
+            &format!(
+                "The bots left: nobody has flown here for {secs} seconds, and spectators don't keep bots."
+            ),
+        );
         changed.push(a);
     }
-    let gone = remove_where(zone, true, |b| {
-        b.stage == Stage::Joining
-            && b.pid.is_none()
-            && b.pass
-                .as_ref()
-                .is_none_or(|(_, at)| now.since(*at) >= pass_ticks)
-    });
-    changed.extend(gone);
-    let mut ended = Vec::new();
+    // A program that never logged in is stopped below, through `ending`, so
+    // the log has what it wrote.
+    let never: Vec<(String, ArenaId)> = bots(zone)
+        .list
+        .iter()
+        .filter(|b| {
+            b.stage == Stage::Joining
+                && b.pid.is_none()
+                && b.pass
+                    .as_ref()
+                    .is_none_or(|(_, at)| now.since(*at) >= pass_ticks)
+        })
+        .map(|b| (b.name.clone(), b.arena))
+        .collect();
+    if !never.is_empty() {
+        let mut programs = Vec::new();
+        for b in &mut bots(zone).list {
+            if never.iter().any(|(n, _)| *n == b.name)
+                && let Some(process) = b.process.take()
+            {
+                programs.push(Ending {
+                    name: b.name.clone(),
+                    arena_name: b.arena_name.clone(),
+                    process,
+                    stop_at: now,
+                });
+            }
+        }
+        bots(zone).ending.extend(programs);
+        changed.extend(remove_where(zone, true, |b| {
+            never.iter().any(|(n, _)| *n == b.name)
+        }));
+        for (name, arena) in never {
+            tracing::warn!(target: "bots", bot = %name, "a bot's program never logged in; the bot is out");
+            tell(
+                zone,
+                arena,
+                &format!("Bot {name} never came into the arena and was removed."),
+            );
+        }
+    }
+    finish_endings(zone, now);
+    // A program that ended on its own: the module stops every program it
+    // ends itself and drops it at once, so it is never seen here.
+    let mut ended: Vec<(String, ArenaId, String, Ended)> = Vec::new();
     for b in &mut bots(zone).list {
-        if b.process.as_mut().is_some_and(|p| !p.running()) {
-            ended.push(b.name.clone());
+        if let Some(p) = b.process.as_mut()
+            && !p.running()
+        {
+            ended.push((b.name.clone(), b.arena, b.arena_name.clone(), p.ended()));
         }
     }
     if !ended.is_empty() {
-        tracing::info!(target: "bots", bots = ?ended, "bot programs ended");
-        changed.extend(remove_where(zone, true, |b| ended.contains(&b.name)));
+        changed.extend(remove_where(zone, true, |b| {
+            ended.iter().any(|(n, ..)| *n == b.name)
+        }));
+        for (name, arena, arena_name, how) in ended {
+            // `?` escapes the output, which may quote players' chat.
+            tracing::warn!(target: "bots", bot = %name, arena = %arena_name, status = %how.status, output = ?how.output, "a bot's program ended on its own; the bot is out");
+            tell(
+                zone,
+                arena,
+                &format!("Bot {name} stopped ({}) and was removed.", how.status),
+            );
+        }
     }
+    changed.extend(apply_settings(zone));
     // Leaving bots whose time is up leave the arena; waiting ones whose time
     // is up come back if they still should play.
     let mut i = 0;
@@ -1562,56 +2077,52 @@ fn sweep(zone: &mut Zone) -> bool {
     true
 }
 
-/// Admits a bot's one login on its pass, refuses anyone else under a bot's
-/// name, and passes every other login to the auth module it wraps.
-struct BotAuth {
-    inner: Option<Arc<dyn Auth>>,
-}
-
-impl Auth for BotAuth {
-    fn authenticate(&self, zone: &mut Zone, player: PlayerId, login: &LoginRequest) {
-        let now = zone.now();
-        let pass_ticks =
-            global_int(zone, "PassSeconds", DEFAULT_PASS_SECONDS, 1, 3600) as u64 * 100;
-        let found = bots(zone)
-            .list
-            .iter_mut()
-            .find(|b| spec::same_name(&b.name, &login.name))
-            .map(|b| {
-                let ok = b.pid.is_none()
-                    && b.stage == Stage::Joining
-                    && b.pass.as_ref().is_some_and(|(pw, at)| {
-                        now.since(*at) < pass_ticks
-                            && constant_eq(pw.as_bytes(), login.password.as_bytes())
-                    });
-                if ok {
-                    // The pass works once.
-                    b.pass = None;
-                    b.pid = Some(player);
-                }
-                (ok, b.name.clone())
-            });
-        match found {
-            Some((true, name)) => {
-                if let Some(p) = zone.players.get_mut(player) {
-                    p.ext.insert(BotMark);
-                }
-                tracing::info!(target: "bots", pid = player.0, bot = %name, "bot logged in");
-                // Not authenticated: a bot never gets a staff group.
-                auth_done(zone, player, AuthData::ok(&name));
+/// Checks a login under a bot's name. The core calls this for every login
+/// after reserved names and bans and before the zone's [`super::core::Auth`],
+/// so it holds whichever auth module is loaded (or none) and wherever `bots`
+/// sits in the module list. There is no `Auth` wrapper: one layered over
+/// `auth_file` would hide it from the check that closes a zone accepting any
+/// login.
+///
+/// `Some(result)` for a bot's name: the bot's one login on its pass, within
+/// `Bots:PassSeconds` (never authenticated, so a bot has no staff group), or
+/// a refusal for anyone else. `None` for every other name, and always while
+/// `bots` isn't loaded: the auth module decides.
+pub fn check_login(zone: &mut Zone, player: PlayerId, login: &LoginRequest) -> Option<AuthData> {
+    zone.res.get::<Served>()?;
+    let now = zone.now();
+    let pass_ticks = global_int(zone, "PassSeconds", DEFAULT_PASS_SECONDS, 1, 3600) as u64 * 100;
+    let (ok, name) = bots(zone)
+        .list
+        .iter_mut()
+        .find(|b| spec::same_name(&b.name, &login.name))
+        .map(|b| {
+            let ok = b.pid.is_none()
+                && b.stage == Stage::Joining
+                && b.pass.as_ref().is_some_and(|(pw, at)| {
+                    now.since(*at) < pass_ticks
+                        && constant_eq(pw.as_bytes(), login.password.as_bytes())
+                });
+            if ok {
+                // The pass works once.
+                b.pass = None;
+                b.pid = Some(player);
             }
-            Some((false, name)) => {
-                tracing::info!(target: "bots", pid = player.0, bot = %name, "login under a bot's name refused");
-                let mut ad = AuthData::ok(&name);
-                ad.code = auth_code::CUSTOM_TEXT;
-                ad.custom_text = "That name belongs to a bot here.".into();
-                auth_done(zone, player, ad);
-            }
-            None => match &self.inner {
-                Some(inner) => inner.authenticate(zone, player, login),
-                None => auth_done(zone, player, AuthData::ok(&login.name)),
-            },
+            (ok, b.name.clone())
+        })?;
+    if ok {
+        if let Some(p) = zone.players.get_mut(player) {
+            p.ext.insert(BotMark);
         }
+        tracing::info!(target: "bots", pid = player.0, bot = %name, "bot logged in");
+        // Not authenticated: a bot never gets a staff group.
+        Some(AuthData::ok(&name))
+    } else {
+        tracing::info!(target: "bots", pid = player.0, bot = %name, "login under a bot's name refused");
+        let mut ad = AuthData::ok(&name);
+        ad.code = auth_code::CUSTOM_TEXT;
+        ad.custom_text = "That name belongs to a bot here.".into();
+        Some(ad)
     }
 }
 
@@ -1716,6 +2227,9 @@ impl ArenaWorld for LinkBots<'_> {
     }
     fn has_global_cap(&mut self, player: &str, cap: &str) -> bool {
         self.w.has_global_cap(player, cap)
+    }
+    fn has_arena_cap(&mut self, player: &str, arena: &str, cap: &str) -> bool {
+        self.w.has_arena_cap(player, arena, cap)
     }
     fn arenas(&mut self) -> Vec<String> {
         self.w.arenas()
@@ -1908,6 +2422,7 @@ fn apply_link(zone: &mut Zone, applied: &botops::Applied) -> Result<(), ErrorObj
                     pass: None,
                     pid: None,
                     process: None,
+                    launched: None,
                 });
             }
             botops::BotChange::Remove(name) => {
@@ -1992,8 +2507,8 @@ pub fn link_answer(
     (a.res, events)
 }
 
-/// The `bots` module. Needs `extension` to receive anything; load it after
-/// the auth module, which it wraps.
+/// The `bots` module. Needs `extension` to receive anything. It may load
+/// before or after the auth module: the core calls [`check_login`].
 pub struct BotsModule;
 
 impl Module for BotsModule {
@@ -2009,14 +2524,59 @@ impl Module for BotsModule {
         Ok(())
     }
 
-    fn post_load(&self, zone: &mut Zone, me: Owner) {
-        let inner = zone.iface::<dyn Auth>();
-        let wrapper: Arc<dyn Auth> = Arc::new(BotAuth { inner });
-        zone.reg.provide::<dyn Auth>(me, Scope::Global, wrapper);
-    }
-
     fn unload(&self, zone: &mut Zone, _me: Owner) {
         let _ = remove_where(zone, true, |_| true);
+        // programs still in their grace period go too, stopped and logged:
+        // nothing would ever stop them once the module is gone
+        let now = zone.now();
+        for e in &mut bots(zone).ending {
+            e.stop_at = now;
+        }
+        finish_endings(zone, now);
         zone.res.remove::<Served>();
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    /// A program whose write handle is still open when it is run fails with
+    /// "text file busy" on Linux; the spawn tries again and starts it once
+    /// the handle is closed. The handle is closed by the busy hook on the
+    /// first refusal, so no pause or timing decides the result.
+    #[test]
+    fn a_busy_program_starts_once_it_is_written() {
+        let dir = std::env::temp_dir().join(format!(
+            "oss-bots-busy-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let script = dir.join("busy-bot.sh");
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o755)
+            .open(&script)
+            .unwrap();
+        file.write_all(b"#!/bin/sh\nexit 0\n").unwrap();
+        file.flush().unwrap();
+        // still open for writing: a plain spawn is refused
+        let err = std::process::Command::new(&script).spawn().unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::ExecutableFileBusy);
+        let mut open = Some(file);
+        let mut refused = Vec::new();
+        let started = super::spawn_retrying(&mut std::process::Command::new(&script), |n| {
+            refused.push(n);
+            drop(open.take());
+        });
+        let status = started.expect("started once written").wait().unwrap();
+        assert!(status.success());
+        assert_eq!(refused, [1], "refused once, while it was open");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

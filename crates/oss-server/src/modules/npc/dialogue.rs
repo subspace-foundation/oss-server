@@ -44,9 +44,20 @@
 //! - `shop`: the zone's shop, as if they typed `?shop`, where the `items`
 //!   module runs and the arena's shop is on;
 //! - `signal` and `end`: the engine's own;
-//! - `start_quest` and `standing`: the engine updates its copy, and the
-//!   state is also kept here, by player name and pack, so that it holds
-//!   across talks while the player is in the zone.
+//! - `start_quest`: a quest of the arena's quest host ([`super::quest`])
+//!   is started there, which decides whether it starts and keeps its
+//!   state; any other quest's state, or any quest's when the arena's quest
+//!   engine didn't build, is kept here, by player name and pack,
+//!   so that it holds across talks while the player is in the zone;
+//! - `standing`: the engine updates its copy, and [`Progression`] keeps it;
+//!   a change it can't keep (or with no layer) is kept here for the
+//!   session, as `start_quest` is, and goes into the layer with the next
+//!   change it can keep.
+//!
+//! **Quests.** The quest host is told when a player reaches a node
+//! (`talk`, with the node's id) and when the engine takes a pick
+//! (`choice`), and the quest states it keeps are among the player's state
+//! for the option conditions.
 //!
 //! **Progression.** Levels, experience and the lasting flags belong to the
 //! RPG layer, which provides [`Progression`]. Without one every player is
@@ -128,13 +139,47 @@ pub trait Progression: Send + Sync {
     /// player in an arena with NPCs on every tick, so it should be a lookup,
     /// not a calculation.
     fn level(&self, zone: &Zone, player: PlayerId) -> i64;
+    /// `player`'s experience in their arena's pack, if this keeps it; the
+    /// default keeps none.
+    fn xp(&self, _zone: &Zone, _player: PlayerId) -> Option<u64> {
+        None
+    }
     /// Gives `player` `amount` experience (already scaled) for `reason`
-    /// (`dialogue`).
+    /// (`kill` or `dialogue`).
     fn give_xp(&self, zone: &mut Zone, player: PlayerId, amount: i64, reason: &str);
+    /// [`Progression::give_xp`], returning how much was kept: 0 when
+    /// nothing was. The default gives it and says all of it was. A kill's
+    /// experience is given inside a transaction on the zone's database
+    /// (`persist`), which a failed commit rolls back. A provider that keeps
+    /// it on that connection must not begin a transaction of its own there
+    /// (SQLite doesn't nest them), and should show it only once it lasts:
+    /// it isn't told whether the commit succeeded.
+    fn give_xp_kept(&self, zone: &mut Zone, player: PlayerId, amount: i64, reason: &str) -> i64 {
+        self.give_xp(zone, player, amount, reason);
+        amount.max(0)
+    }
     /// The flags `player` has from `pack`.
     fn flags(&self, zone: &Zone, player: PlayerId, pack: &str) -> BTreeSet<String>;
     /// Sets (`on`) or clears `player`'s flag `flag` from `pack`.
     fn set_flag(&self, zone: &mut Zone, player: PlayerId, pack: &str, flag: &str, on: bool);
+    /// `player`'s standings in every pack, keyed `<pack>/<faction>`, if
+    /// this keeps them; `None` (the default) leaves them to the dialogue.
+    fn standing(&self, _zone: &Zone, _player: PlayerId) -> Option<BTreeMap<String, i64>> {
+        None
+    }
+    /// Adds `amount` to `player`'s standing with `pack`'s `faction`, kept
+    /// within −1000 to 1000. False (the default) if this doesn't keep
+    /// standings, which leaves them to the dialogue.
+    fn add_standing(
+        &self,
+        _zone: &mut Zone,
+        _player: PlayerId,
+        _pack: &str,
+        _faction: &str,
+        _amount: i64,
+    ) -> bool {
+        false
+    }
 }
 
 /// What the module needs to know of an NPC to talk to it, from its file.
@@ -146,6 +191,8 @@ pub struct Talker {
     pub hostile: bool,
     /// It has dialogue nodes.
     pub has_nodes: bool,
+    /// Its nodes' ids, in order: the engine names a node by its place here.
+    pub nodes: Vec<String>,
 }
 
 /// The talkers of a pack's NPC files, by NPC id.
@@ -157,6 +204,18 @@ pub fn talkers(files: &BTreeMap<String, String>) -> BTreeMap<String, Talker> {
             let t: toml::Table = text.parse().ok()?;
             let id = t.get("id")?.as_str()?.to_owned();
             let d = t.get("dialogue").and_then(toml::Value::as_table);
+            let nodes: Vec<String> = d
+                .and_then(|d| d.get("node"))
+                .and_then(toml::Value::as_array)
+                .map(|n| {
+                    n.iter()
+                        .map(|x| {
+                            let id = x.get("id").and_then(toml::Value::as_str);
+                            id.unwrap_or_default().to_owned()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             let talker = Talker {
                 talk_range: d
                     .and_then(|d| d.get("talk_range"))
@@ -164,10 +223,8 @@ pub fn talkers(files: &BTreeMap<String, String>) -> BTreeMap<String, Talker> {
                     .unwrap_or(DEFAULT_TALK_RANGE)
                     .clamp(0, 4096),
                 hostile: t.get("attitude").and_then(toml::Value::as_str) == Some("hostile"),
-                has_nodes: d
-                    .and_then(|d| d.get("node"))
-                    .and_then(toml::Value::as_array)
-                    .is_some_and(|n| !n.is_empty()),
+                has_nodes: !nodes.is_empty(),
+                nodes,
             };
             Some((id, talker))
         })
@@ -179,16 +236,58 @@ pub fn unit_of(n: usize) -> Option<u16> {
     u16::try_from(n).ok().filter(|&u| u != u16::MAX)
 }
 
-/// The pack id of a world built from the pack directories `packs`: the
-/// last part of the first, when it is a pack id, else
-/// [`FALLBACK_PACK_ID`].
+/// The pack id of a world built from the pack directories `packs`, which
+/// keys its players' progress (XP, flags, standings, quest state, the HUD
+/// track): that of the first directory, when it is a pack id, else
+/// [`FALLBACK_PACK_ID`]. A feature bundle's folder,
+/// `features/<id>/<version>`, gives its feature id, so the id stays the same
+/// across the feature's updates; any other directory gives its last part.
 pub fn pack_id(packs: &[String]) -> String {
     packs
         .first()
-        .and_then(|p| p.trim_end_matches('/').rsplit('/').next())
+        .and_then(|p| dir_pack_id(p))
         .filter(|id| super::super::extension::valid_pack_id(id))
         .unwrap_or(FALLBACK_PACK_ID)
         .to_owned()
+}
+
+/// The pack id one pack directory names, before it is checked.
+fn dir_pack_id(dir: &str) -> Option<&str> {
+    let parts: Vec<&str> = dir.trim_end_matches('/').split('/').collect();
+    match parts.as_slice() {
+        ["features", id, _version] => Some(id),
+        _ => parts.last().copied(),
+    }
+}
+
+#[cfg(test)]
+mod pack_id_tests {
+    use super::{FALLBACK_PACK_ID, pack_id};
+
+    fn of(dirs: &[&str]) -> String {
+        pack_id(&dirs.iter().map(|d| (*d).to_owned()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_feature_folder_gives_its_feature_id_at_every_version() {
+        assert_eq!(of(&["features/example.npc-rift/1.0.0"]), "example.npc-rift");
+        assert_eq!(
+            of(&["features/example.npc-rift/1.1.0/"]),
+            "example.npc-rift"
+        );
+        assert_eq!(of(&["features/example.npc-reef/1.0.0"]), "example.npc-reef");
+    }
+
+    #[test]
+    fn any_other_folder_gives_its_last_part() {
+        assert_eq!(of(&["packs/harbour.npcs"]), "harbour.npcs");
+        assert_eq!(
+            of(&["packs/own.npcs", "features/example.npc-rift/1.0.0"]),
+            "own.npcs"
+        );
+        assert_eq!(of(&["deep/features/a.b/1.0.0"]), "1.0.0");
+        assert_eq!(of(&[]), FALLBACK_PACK_ID);
+    }
 }
 
 fn pack_key(st: &ArenaNpcs) -> String {
@@ -245,10 +344,21 @@ struct Talks {
     barks: HashMap<ArenaId, (u64, u32)>,
     /// Each player's classic messages to NPCs in their current second.
     classic: HashMap<PlayerId, (u64, u32)>,
+    /// Each player's last pick: arena, NPC, node and option, until the
+    /// engine's answer shows it was taken.
+    picked: HashMap<PlayerId, (ArenaId, usize, i64, i64)>,
 }
 
 fn talks(zone: &mut Zone) -> &mut Talks {
     zone.res.get_or_default::<Talks>()
+}
+
+/// Drops what the session held for `pack` (standing and quests), for
+/// every player: its progress was reset.
+pub(super) fn forget_session(zone: &mut Zone, pack: &str) {
+    if let Some(t) = zone.res.get_mut::<Talks>() {
+        t.given.retain(|(_, p), _| p != pack);
+    }
 }
 
 /// Registers the module's handlers and `?talk`.
@@ -433,22 +543,66 @@ pub fn on_event(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, n: usize, e
         return;
     };
     match ev.ev {
-        "dialog" => send_node(zone, arena, st, n, p, ev),
-        "dialog_close" => end_talk(zone, p, Some(n)),
-        "action" => action(zone, st, n, p, ev),
-        "xp" if ev.get("reason").as_str() == Some("dialogue") => {
+        "dialog" => {
+            picked(zone, arena, st, n, p);
+            send_node(zone, arena, st, n, p, ev);
+        }
+        "dialog_close" => {
+            picked(zone, arena, st, n, p);
+            end_talk(zone, p, Some(n));
+        }
+        "action" => {
+            action(zone, st, n, p, ev);
+            super::quest::refresh(zone, p);
+        }
+        // a kill's experience is settled with its loot (`rpg::Spoils`)
+        "xp" => {
+            let reason = match ev.get("reason").as_str() {
+                Some(r @ "dialogue") => r,
+                _ => return,
+            };
             let amount = ev.get("amount").as_int().unwrap_or(0);
             if amount <= 0 {
                 return;
             }
             match zone.iface::<dyn Progression>() {
-                Some(prog) => prog.give_xp(zone, p, amount, "dialogue"),
+                Some(prog) => prog.give_xp(zone, p, amount, reason),
                 None => {
-                    tracing::debug!(target: "npc", pid = p.0, amount, "dialogue XP with no progression module");
+                    tracing::debug!(target: "npc", pid = p.0, amount, reason, "XP with no progression module");
                 }
             }
         }
         _ => {}
+    }
+}
+
+/// The id of NPC `n`'s node at place `node`, with the NPC's id.
+fn node_of(st: &ArenaNpcs, n: usize, node: i64) -> Option<(String, String)> {
+    let id = &st.at.get(&n)?.0;
+    let k = usize::try_from(node).ok()?;
+    Some((id.clone(), st.talk.get(id)?.nodes.get(k)?.clone()))
+}
+
+/// The engine answered `p`'s pick with NPC `n`, so it was taken: the quest
+/// host is told of the choice.
+fn picked(zone: &mut Zone, arena: ArenaId, st: &ArenaNpcs, n: usize, p: PlayerId) {
+    let Some(&(a, npc, node, option)) = zone.res.get::<Talks>().and_then(|t| t.picked.get(&p))
+    else {
+        return;
+    };
+    if (a, npc) != (arena, n) {
+        return;
+    }
+    talks(zone).picked.remove(&p);
+    if let (Some((id, node)), Ok(option)) = (node_of(st, n, node), usize::try_from(option)) {
+        let pid = i64::from(p.0);
+        let t = oss_npc::quest::Trigger::Choice {
+            pid,
+            npc: id,
+            node,
+            option,
+        };
+        super::quest::fire(zone, arena, t);
     }
 }
 
@@ -469,6 +623,11 @@ fn send_node(
         st.world.close_dialog(n, i64::from(p.0), Some(node));
         return;
     };
+    if let Some((id, node)) = node_of(st, n, node) {
+        let pid = i64::from(p.0);
+        let t = oss_npc::quest::Trigger::Talk { pid, npc: id, node };
+        super::quest::fire(zone, arena, t);
+    }
     let text = ev.get("text").as_str().unwrap_or("").to_owned();
     let opts = options(ev.get("options"));
     let window = match (
@@ -555,7 +714,7 @@ fn action(zone: &mut Zone, st: &ArenaNpcs, n: usize, p: PlayerId, ev: &Event) {
             } else {
                 count
             };
-            move_items(zone, p, &arg, delta);
+            move_items(zone, p, &arg, delta, "dialogue");
         }
         "give_credits" => {
             let amount = ev.get("amount").as_int().unwrap_or(0);
@@ -581,15 +740,52 @@ fn action(zone: &mut Zone, st: &ArenaNpcs, n: usize, p: PlayerId, ev: &Event) {
         }
         "standing" => {
             let amount = ev.get("amount").as_int().unwrap_or(0);
+            // where the player stands now, the session's value over the
+            // layer's, and where this puts them
+            let id = format!("{pack}/{arg}");
+            let now = player_data(zone, p, &pack)
+                .standing
+                .get(&id)
+                .copied()
+                .unwrap_or(0);
+            let target = now.saturating_add(amount).clamp(-1000, 1000);
             let key = (name_of(zone, p), pack);
-            let s = talks(zone)
+            if let Some(prog) = zone.iface::<dyn Progression>() {
+                // the layer is moved from what it keeps to the target, so a
+                // value held for the session goes into it once it has room
+                let kept = prog
+                    .standing(zone, p)
+                    .and_then(|s| s.get(&id).copied())
+                    .unwrap_or(0);
+                if prog.add_standing(zone, p, &key.1, &arg, target.saturating_sub(kept)) {
+                    if let Some(g) = talks(zone).given.get_mut(&key) {
+                        g.standing.remove(&id);
+                    }
+                    return;
+                }
+            }
+            // not kept by the layer (or no layer): kept for the session
+            talks(zone)
                 .given
-                .entry(key.clone())
+                .entry(key)
                 .or_default()
                 .standing
-                .entry(format!("{}/{arg}", key.1))
-                .or_insert(0);
-            *s = (*s + amount).clamp(-1000, 1000);
+                .insert(id, target);
+        }
+        "start_quest"
+            if st.quest_ids.contains(&arg)
+                && zone
+                    .players
+                    .get(p)
+                    .and_then(|x| x.arena)
+                    .is_some_and(|a| super::quest::takes_start(zone, a)) =>
+        {
+            let Some(arena) = zone.players.get(p).and_then(|x| x.arena) else {
+                return;
+            };
+            let pid = i64::from(p.0);
+            let t = oss_npc::quest::Trigger::StartQuest { pid, quest: arg };
+            super::quest::fire(zone, arena, t);
         }
         "start_quest" => {
             let key = (name_of(zone, p), pack);
@@ -646,31 +842,31 @@ fn item_counts(zone: &Zone, p: PlayerId) -> BTreeMap<String, i64> {
     out
 }
 
-/// Gives (`delta` > 0) or takes items of `key` in one ledger transaction:
-/// a give goes into the current hull (the first for a spectator), up to
-/// what a hull holds; a take takes at most what the player has, from the
-/// current hull first, then the others in order.
-fn move_items(zone: &mut Zone, p: PlayerId, key: &str, delta: i64) {
+/// Gives `p` `delta` of item `key` (takes, when negative) in one ledger
+/// transaction with `reason`: a gift goes into their current hull, at most
+/// up to the catalogue's limit (the first hull for a spectator); a take comes from their current hull first,
+/// then the others. Returns how many moved, 0 when nothing could.
+pub(super) fn move_items(zone: &mut Zone, p: PlayerId, key: &str, delta: i64, reason: &str) -> i64 {
     let Some(acc) = items::accounts(zone) else {
-        tracing::warn!(target: "npc", pid = p.0, key, "dialogue items need the items module");
-        return;
+        tracing::warn!(target: "npc", pid = p.0, key, reason, "NPC items need the items module");
+        return 0;
     };
     let current = zone
         .players
         .get(p)
         .map(|x| if x.ship.is_spec() { 0 } else { x.ship.0.min(7) })
         .unwrap_or(0);
-    {
+    let moved = {
         let mut a = acc.borrow_mut();
         let (Some(purse), Some(most)) = (a.purse(p.0), a.most(key)) else {
-            tracing::warn!(target: "npc", pid = p.0, key, "dialogue items: no wallet, or no such item in the catalogue");
-            return;
+            tracing::warn!(target: "npc", pid = p.0, key, reason, "NPC items: no wallet, or no such item in the catalogue");
+            return 0;
         };
         let at = a.now(0);
         let commit = |ship: u8, held: u16, count: u16| Commit {
             pid: p.0,
             module: LEDGER_MODULE.into(),
-            reason: "dialogue".into(),
+            reason: reason.into(),
             at,
             change: Change::Item {
                 key: key.to_owned(),
@@ -683,13 +879,13 @@ fn move_items(zone: &mut Zone, p: PlayerId, key: &str, delta: i64) {
         let mut cs = Vec::new();
         if delta > 0 {
             let h = held(current);
-            let count = (i64::from(h) + delta).min(i64::from(most));
+            let count = i64::from(h).saturating_add(delta).min(i64::from(most));
             let count = u16::try_from(count).unwrap_or(most);
             if count > h {
                 cs.push(commit(current, h, count));
             }
         } else {
-            let mut left = -delta;
+            let mut left = delta.saturating_neg();
             let order = std::iter::once(current).chain((0..8).filter(|&s| s != current));
             for ship in order {
                 if left == 0 {
@@ -705,42 +901,70 @@ fn move_items(zone: &mut Zone, p: PlayerId, key: &str, delta: i64) {
             }
         }
         if cs.is_empty() {
-            return;
+            return 0;
         }
         if let Err(e) = a.commit_all(&cs) {
-            tracing::warn!(target: "npc", pid = p.0, key, "dialogue items not stored: {e}");
-            return;
+            tracing::warn!(target: "npc", pid = p.0, key, reason, "NPC items not stored: {e}");
+            return 0;
         }
-    }
+        cs.iter()
+            .map(|c| match c.change {
+                Change::Item { delta, .. } => i64::from(delta),
+                _ => 0,
+            })
+            .sum::<i64>()
+    };
     items::ledger_settle(zone, p, true);
+    moved
 }
 
 /// The player's state for the world's dialogue conditions.
 fn player_data(zone: &Zone, p: PlayerId, pack: &str) -> PlayerData {
     let name = name_of(zone, p);
-    let talks = zone.res.get::<Talks>();
-    let quests = talks
-        .and_then(|t| t.given.get(&(name.clone(), pack.to_owned())))
+    let mut quests = zone
+        .res
+        .get::<Talks>()
+        .and_then(|t| t.given.get(&(name, pack.to_owned())))
         .map(|g| g.quests.clone())
         .unwrap_or_default();
-    // standings are keyed `<pack id>/<faction>`: every pack's, so that a
-    // condition may read another pack's
-    let standing = talks
-        .map(|t| {
-            t.given
-                .iter()
-                .filter(|((n, _), _)| *n == name)
-                .flat_map(|(_, g)| g.standing.iter().map(|(k, v)| (k.clone(), *v)))
-                .collect()
-        })
-        .unwrap_or_default();
+    // the quest host's states, over the session's
+    quests.extend(super::quest::states(zone, p));
+    let (flags, standing) = ledger(zone, p, pack);
     PlayerData {
-        flags: flags(zone, p, pack),
+        flags,
         items: item_counts(zone, p),
         standing,
         titles: BTreeSet::new(),
         quests,
     }
+}
+
+/// The player's flags in `pack`, and their standings in every pack, keyed
+/// `<pack id>/<faction>`.
+pub(super) fn ledger(
+    zone: &Zone,
+    p: PlayerId,
+    pack: &str,
+) -> (BTreeSet<String>, BTreeMap<String, i64>) {
+    let name = name_of(zone, p);
+    let talks = zone.res.get::<Talks>();
+    // standings are keyed `<pack id>/<faction>`: every pack's, so that a
+    // condition may read another pack's
+    // what the layer keeps, under what this session holds for the changes
+    // it couldn't
+    let mut standing = zone
+        .iface::<dyn Progression>()
+        .and_then(|prog| prog.standing(zone, p))
+        .unwrap_or_default();
+    if let Some(t) = talks {
+        standing.extend(
+            t.given
+                .iter()
+                .filter(|((n, _), _)| *n == name)
+                .flat_map(|(_, g)| g.standing.iter().map(|(k, v)| (k.clone(), *v))),
+        );
+    }
+    (flags(zone, p, pack), standing)
 }
 
 /// Runs `f` on `arena`'s world after giving it `p`'s state. False if the
@@ -763,6 +987,7 @@ fn with_world(zone: &mut Zone, arena: ArenaId, p: PlayerId, f: impl FnOnce(&mut 
 /// `p` asks NPC `n` of `arena` to talk. A conversation with another NPC
 /// ends first.
 fn open(zone: &mut Zone, arena: ArenaId, p: PlayerId, n: usize) {
+    talks(zone).picked.remove(&p);
     if let Some(t) = talks(zone).by.get(&p).copied()
         && (t.npc != n || t.arena != arena)
     {
@@ -778,6 +1003,7 @@ fn open(zone: &mut Zone, arena: ArenaId, p: PlayerId, n: usize) {
 
 /// `p` answers `option` (0 first) of the node they hold with NPC `n`.
 fn pick(zone: &mut Zone, arena: ArenaId, p: PlayerId, n: usize, node: i64, option: i64) {
+    talks(zone).picked.insert(p, (arena, n, node, option));
     with_world(zone, arena, p, |w| w.pick(n, i64::from(p.0), node, option));
 }
 
@@ -790,6 +1016,7 @@ fn close(zone: &mut Zone, arena: ArenaId, p: PlayerId, n: usize, node: Option<i6
         }
     });
     let t = talks(zone);
+    t.picked.remove(&p);
     if t.by.get(&p).is_some_and(|t| t.npc == n && t.arena == arena) {
         t.by.remove(&p);
     }
@@ -909,12 +1136,14 @@ fn on_player(zone: &mut Zone, ev: &PlayerAction) {
             let t = talks(zone);
             t.by.remove(&ev.player);
             t.classic.remove(&ev.player);
+            t.picked.remove(&ev.player);
         }
         Action::Disconnect => {
             let name = name_of(zone, ev.player);
             let t = talks(zone);
             t.by.remove(&ev.player);
             t.classic.remove(&ev.player);
+            t.picked.remove(&ev.player);
             t.flags.retain(|(n, _), _| *n != name);
             t.given.retain(|(n, _), _| *n != name);
         }
@@ -1028,7 +1257,8 @@ mod tests {
             Talker {
                 talk_range: 90,
                 hostile: false,
-                has_nodes: true
+                has_nodes: true,
+                nodes: vec!["r".to_owned()],
             }
         );
         assert_eq!(
@@ -1036,7 +1266,8 @@ mod tests {
             Talker {
                 talk_range: DEFAULT_TALK_RANGE,
                 hostile: true,
-                has_nodes: false
+                has_nodes: false,
+                nodes: Vec::new(),
             }
         );
     }

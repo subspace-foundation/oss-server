@@ -5,7 +5,13 @@
 //! the client settings the first shooter there has; rebuilt when the arena's
 //! config changes), as a client recreates other players' shots
 //! (`fire_remote`), if the shooter is within `[Npc] TrackPx` of a living
-//! NPC. Each tick the copy flies its projectiles against the map's walls,
+//! NPC. Like a client recreating another player's shot, the tap flies the
+//! shot on by the packet's age (the shooter's latency, from its timestamp,
+//! at most a second), so it is where it is on the shooter's screen now. The
+//! NPCs it is tested against are where the engine has them on this tick,
+//! which is where clients draw them: their positions go out with the
+//! engine's own velocity, and at once on every stop and turn, so a client's
+//! extrapolation keeps up with the engine. Each tick the copy flies its projectiles against the map's walls,
 //! and the module tests each one's path against the NPCs' hit circles: their
 //! parts first, then their bodies (`stats.radius`). A projectile that
 //! strikes one ends there, and the hit goes to the world as `World::hit`
@@ -26,6 +32,7 @@
 //! they strike, and a bomb that strikes an NPC leaves no shrapnel.
 
 use std::collections::{BTreeMap, HashMap};
+use std::time::Instant;
 
 use oss_proto::Packet;
 use oss_proto::position::{C2SPosition, weapon_type};
@@ -39,6 +46,12 @@ use crate::player::{ClientKind, PlayerId};
 use crate::zone::Zone;
 
 use super::players::NpcDef;
+
+/// The oldest a shot is flown on by, in ticks: a second. `fire_remote` flies
+/// a weapon on by at most a second itself, and a packet older than that is
+/// a stalled or lying connection rather than latency, so flying its shot
+/// further would only let it hit what nobody saw it aim at.
+pub const MAX_AGE: u32 = 100;
 
 /// An NPC as the tap aims at it.
 #[derive(Debug, Clone, PartialEq)]
@@ -127,8 +140,8 @@ impl Tap {
     }
 
     /// Recreates the shot `pos` fired by player `p` in `ship` (0–7) on
-    /// `freq`.
-    pub fn fire(&mut self, p: PlayerId, ship: u8, freq: u16, pos: &C2SPosition) {
+    /// `freq`, `age` ticks ago (the packet's age: see the module docs).
+    pub fn fire(&mut self, p: PlayerId, ship: u8, freq: u16, pos: &C2SPosition, age: u32) {
         let Some(w) = remote_weapon(pos) else {
             return;
         };
@@ -147,7 +160,8 @@ impl Tap {
             energy: None,
         };
         let mut events = Vec::new();
-        self.sim.fire_remote(index, &st, w, 0, &mut events);
+        self.sim
+            .fire_remote(index, &st, w, age.min(MAX_AGE), &mut events);
     }
 
     /// Flies the projectiles one tick, and returns what they hit of
@@ -358,7 +372,10 @@ pub fn shooter(zone: &Zone, p: PlayerId) -> Option<(ArenaId, u8, u16)> {
 }
 
 /// The weapon tap: a C2S position packet from player `p`. A shot fired
-/// within `TrackPx` of a living NPC is recreated in the arena's copy.
+/// within `TrackPx` of a living NPC is recreated in the arena's copy. A shot
+/// taken counts in the arena's hit tracking time
+/// ([`Timings`](super::world::Timings)), from its arena's lookup on; a
+/// position with no shot, or one far from every NPC, is not counted.
 pub fn on_position(zone: &mut Zone, p: PlayerId, pkt: &[u8]) {
     let Ok(pos) = C2SPosition::decode(pkt) else {
         return;
@@ -369,7 +386,29 @@ pub fn on_position(zone: &mut Zone, p: PlayerId, pkt: &[u8]) {
     let Some((arena, ship, freq)) = shooter(zone, p) else {
         return;
     };
+    let start = Instant::now();
+    if take_shot(zone, p, &pos, (arena, ship, freq)) {
+        let ns = super::world::ns_since(start);
+        super::with(zone, |n| {
+            if let Some(st) = n.arenas.get_mut(&arena) {
+                st.timings.track_ns = st.timings.track_ns.saturating_add(ns);
+                st.timings.track_calls += 1;
+            }
+        });
+    }
+}
+
+/// [`on_position`]'s shot from `p`, in `arena` in `ship` on `freq`:
+/// whether the tap took it.
+fn take_shot(
+    zone: &mut Zone,
+    p: PlayerId,
+    pos: &C2SPosition,
+    (arena, ship, freq): (ArenaId, u8, u16),
+) -> bool {
     let at = (i64::from(pos.x), i64::from(pos.y));
+    // the packet's age in ticks, as `game` reads a position's latency
+    let age = (zone.now().wire().wrapping_sub(pos.time) as i32).clamp(0, MAX_AGE as i32) as u32;
     let (near, has_tap) = super::with(zone, |n| {
         n.arenas.get(&arena).map_or((false, false), |st| {
             (super::world::tracked(st, at), st.tap.is_some())
@@ -377,14 +416,14 @@ pub fn on_position(zone: &mut Zone, p: PlayerId, pkt: &[u8]) {
     })
     .unwrap_or((false, false));
     if !near {
-        return;
+        return false;
     }
     let new = if has_tap {
         None
     } else {
         match Tap::new(zone, arena, p) {
             Some(t) => Some(t),
-            None => return,
+            None => return false,
         }
     };
     super::with(zone, |n| {
@@ -393,10 +432,11 @@ pub fn on_position(zone: &mut Zone, p: PlayerId, pkt: &[u8]) {
                 st.tap.get_or_insert(t);
             }
             if let Some(t) = st.tap.as_mut() {
-                t.fire(p, ship, freq, &pos);
+                t.fire(p, ship, freq, pos, age);
             }
         }
     });
+    true
 }
 
 #[cfg(test)]

@@ -13,8 +13,11 @@ bypasslock
 ; mod and anything higher shows up in ?listmod for regular players
 isstaff
 
-; what groups can this group control
+; what groups can this group control; a mod ranks at least as high as an
+; arena's co-moderators (zone-link 0.28.0: arenacomod ranks as mod), so a mod
+; who co-moderates an arena is reported as a mod there (capman)
 higher_than_default
+higher_than_arenacomod
 
 ; prefix chars
 prefix_+
@@ -97,3 +100,10 @@ privcmd_showmoney
 ; matchmaking staff: ?mm shows the queues and matches, and cancels a match
 cmd_mm
 matchmaking_admin
+
+; zone-link 0.28.0 arena capabilities, mod level: in an arena's scope (this
+; group zone-wide, or the staff list's group for one arena) change its owner
+; settings, run its bots and use its controls over the zone link
+arena_settings
+arena_bots
+arena_controls

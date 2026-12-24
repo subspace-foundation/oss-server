@@ -84,6 +84,19 @@ struct Responded(ArenaId);
 /// [`go`], and sent as a warp once the player is in.
 struct Spawn(i16, i16);
 
+/// The player's latest arena request is the server's own: set by
+/// [`send_to_arena`] after its request, cleared by every later [`go`] (the
+/// player's own requests among them). See [`sent_by_server`].
+struct Sent;
+
+/// Whether `player`'s latest arena request was a [`send_to_arena`], not
+/// one of their own since.
+pub fn sent_by_server(zone: &Zone, player: PlayerId) -> bool {
+    zone.players
+        .get(player)
+        .is_some_and(|p| p.ext.get::<Sent>().is_some())
+}
+
 #[derive(Default)]
 struct ArenaData {
     resurrect: bool,
@@ -457,19 +470,26 @@ pub struct GoRequest {
 /// into `req.name`, creating the arena if needed. The core moves the player
 /// in once the arena is running.
 pub fn go(zone: &mut Zone, player: PlayerId, req: GoRequest) {
+    try_go(zone, player, req);
+}
+
+/// [`go`], saying whether the request was taken: `false` for a player not
+/// there, or not in a state to change arenas.
+fn try_go(zone: &mut Zone, player: PlayerId, req: GoRequest) -> bool {
     let Some(st) = zone.players.get(player).map(|p| p.status) else {
-        return;
+        return false;
     };
     if !matches!(
         st,
         PlayerStatus::LoggedIn | PlayerStatus::Playing | PlayerStatus::LeavingArena
     ) {
         tracing::warn!(target: "arenaman", pid = player.0, ?st, "arena request from bad status");
-        return;
+        return false;
     }
     let name = clean_arena_name(&req.name);
     if let Some(p) = zone.players.get_mut(player) {
         p.ext.remove::<Spawn>();
+        p.ext.remove::<Sent>();
     }
     if zone.players.get(player).and_then(|p| p.arena).is_some() {
         leave_arena(zone, player);
@@ -483,6 +503,7 @@ pub fn go(zone: &mut Zone, player: PlayerId, req: GoRequest) {
         p.accept_audio = req.accept_audio;
         p.obscenity_filter = req.obscenity_filter;
     }
+    true
 }
 
 /// ASSS `SendToArena`: moves `player` to the arena `name`, keeping their
@@ -514,9 +535,14 @@ pub fn send_to_arena(zone: &mut Zone, player: PlayerId, name: &str, spawn: (i16,
         _ => return,
     };
     let chat = p.kind == ClientKind::Chat;
-    go(zone, player, req);
-    if !chat && let Some(p) = zone.players.get_mut(player) {
-        p.ext.insert(Spawn(spawn.0, spawn.1));
+    if !try_go(zone, player, req) {
+        return;
+    }
+    if let Some(p) = zone.players.get_mut(player) {
+        p.ext.insert(Sent);
+        if !chat {
+            p.ext.insert(Spawn(spawn.0, spawn.1));
+        }
     }
 }
 
