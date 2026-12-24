@@ -175,8 +175,8 @@ pub fn load(dir: &Path) -> OwnerState {
 
 /// The arena's owner scripts, their data and log; none when the file is
 /// missing, or damaged (that is logged, and the next script write moves it
-/// aside before replacing it). Any other error reading it is an error, so a write never replaces
-/// scripts it couldn't read.
+/// aside before replacing it). Any other error reading it is an error, so
+/// a write never replaces scripts it couldn't read.
 pub fn load_scripts(dir: &Path) -> Result<Scripts, String> {
     match std::fs::read(dir.join(SCRIPTS)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Scripts::default()),
@@ -208,27 +208,46 @@ fn save_scripts(zone: &mut Zone, name: &str, s: &Scripts) -> Result<(), String> 
 
 /// The name a damaged `scripts.json` is moved to: `scripts.json.damaged`,
 /// or with `.2`, `.3` and so on after it when that is taken, so an earlier
-/// one is kept.
-fn damaged_name(dir: &Path) -> PathBuf {
+/// one is kept. An error checking a name is an error, never a free name.
+fn damaged_name(dir: &Path) -> Result<PathBuf, String> {
     let first = dir.join(format!("{SCRIPTS}.damaged"));
-    std::iter::once(first)
-        .chain((2u32..).map(|n| dir.join(format!("{SCRIPTS}.damaged.{n}"))))
-        .find(|p| !p.exists())
-        .expect("a free name")
+    for p in
+        std::iter::once(first).chain((2u32..).map(|n| dir.join(format!("{SCRIPTS}.damaged.{n}"))))
+    {
+        match p.try_exists() {
+            Ok(false) => return Ok(p),
+            Ok(true) => {}
+            Err(e) => return Err(format!("{}: {e}", p.display())),
+        }
+    }
+    Err("no free name for the damaged owner scripts".into())
 }
 
 /// Moves `dir`'s `scripts.json` aside when it is there and doesn't parse
 /// (oss-server#526), and logs where it went, so an operator can repair it
-/// and put it back. An error moving it refuses the write.
+/// and put it back. "Doesn't parse" is as [`load_scripts`] reads it: `{}`,
+/// or an object of only unknown fields, parses as no scripts and is
+/// replaced as before. A missing file needs nothing; any other error
+/// reading it, or moving it, refuses the write (oss-server#536), so a file
+/// [`load_scripts`] read as damaged is never replaced unkept because a
+/// second read failed.
 fn move_damaged_aside(dir: &Path) -> Result<(), String> {
     let file = dir.join(SCRIPTS);
-    let Ok(bytes) = std::fs::read(&file) else {
-        return Ok(());
+    let bytes = match std::fs::read(&file) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(format!(
+                "the arena's owner scripts couldn't be read again before this write: {e}"
+            ));
+        }
     };
     let Err(e) = serde_json::from_slice::<Scripts>(&bytes) else {
         return Ok(());
     };
-    let aside = damaged_name(dir);
+    let aside = damaged_name(dir).map_err(|why| {
+        format!("the arena's damaged owner scripts couldn't be moved aside: {why}")
+    })?;
     rename_in(&file, &aside).map_err(|why| {
         format!(
             "the arena's damaged owner scripts couldn't be moved aside to {}: {why}",
@@ -761,5 +780,60 @@ impl OwnerWorld for Live<'_> {
             }
         }
         r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fresh folder for one test, removed after it.
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Self {
+            let d = std::env::temp_dir().join(format!("owner-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).expect("mkdir");
+            Dir(d)
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_missing_or_sound_file_is_left_alone() {
+        let d = Dir::new("sound");
+        assert_eq!(move_damaged_aside(&d.0), Ok(()));
+        std::fs::write(d.0.join(SCRIPTS), b"{}").expect("write");
+        assert_eq!(move_damaged_aside(&d.0), Ok(()));
+        assert_eq!(
+            std::fs::read(d.0.join(SCRIPTS)).ok().as_deref(),
+            Some(&b"{}"[..])
+        );
+        assert!(!d.0.join(format!("{SCRIPTS}.damaged")).exists());
+    }
+
+    // an unreadable file is a Unix permission
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cant_be_read_again_refuses_the_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = Dir::new("unreadable");
+        let file = d.0.join(SCRIPTS);
+        std::fs::write(&file, b"{ not json").expect("write");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        let r = move_damaged_aside(&d.0);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let e = r.expect_err("a read error refuses the write");
+        assert!(e.contains("couldn't be read again"), "{e}");
+        assert_eq!(
+            std::fs::read(&file).ok().as_deref(),
+            Some(&b"{ not json"[..])
+        );
     }
 }

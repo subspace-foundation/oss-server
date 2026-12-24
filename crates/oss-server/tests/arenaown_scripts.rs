@@ -480,6 +480,52 @@ fn a_damaged_scripts_file_reads_as_none_and_is_moved_aside_before_the_next_write
     assert_eq!(t.kept()["scripts"].as_array().map(Vec::len), Some(1));
 }
 
+// a read-only folder is a Unix permission
+#[cfg(unix)]
+#[test]
+fn a_damaged_scripts_file_that_cant_be_moved_aside_refuses_the_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut t = T::new(ON);
+    write(&t.dir, "arenas/duel/scripts.json", b"{ not json");
+    // the folder takes no new name, so the damaged file can't be moved
+    let dir = t.dir.join("arenas/duel");
+    let mode = std::fs::metadata(&dir).expect("meta").permissions();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+    let e = t.err(
+        "b_alice",
+        "set_arena_script",
+        json!({"name": "duel", "script": "game", "source": GREET}),
+    );
+    std::fs::set_permissions(&dir, mode).expect("chmod back");
+    assert_eq!(e["code"], "internal", "{e}");
+    assert!(
+        e["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("couldn't be moved aside")),
+        "refused for the move, not a later write: {e}"
+    );
+    assert_eq!(
+        t.file("arenas/duel/scripts.json").as_deref(),
+        Some(&b"{ not json"[..]),
+        "the damaged file is left as it was"
+    );
+    assert!(t.file("arenas/duel/scripts.json.damaged").is_none());
+}
+
+#[test]
+fn an_empty_object_is_sound_and_replaced_with_nothing_moved_aside() {
+    let mut t = T::new(ON);
+    // `{}`, or only unknown fields, reads as no scripts: sound, not damaged
+    write(&t.dir, "arenas/duel/scripts.json", b"{\"later\": 1}");
+    t.ok(
+        "b_alice",
+        "set_arena_script",
+        json!({"name": "duel", "script": "game", "source": GREET}),
+    );
+    assert_eq!(t.kept()["scripts"][0]["script"], "game");
+    assert!(t.file("arenas/duel/scripts.json.damaged").is_none());
+}
+
 #[test]
 fn the_policy_reads_owner_scripts_and_its_store_limit() {
     let get = |text: &'static str| {
