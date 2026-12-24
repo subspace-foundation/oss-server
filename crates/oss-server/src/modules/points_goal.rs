@@ -6,7 +6,9 @@
 //! the four-team corner/side modes. It is read as the client settings read
 //! it, a number from 0 to 6 in that order, so the clients and scoring agree
 //! on the goals (oss-server#572); the bare `GOAL_*` names are also taken,
-//! though a client reads a name as 0, every goal. With positive `Soccer:CapturePoints`
+//! though a client reads a name as 0, every goal, so a name is warned. It
+//! is read again when the arena's config changes, as the client settings
+//! are sent again. With positive `Soccer:CapturePoints`
 //! each team starts with that many points and goals steal them; with a
 //! negative value teams count goals up to `-CapturePoints` (and must lead by
 //! `Soccer:WinBy`). The winners get `Soccer:Reward` (negative = flat points,
@@ -21,6 +23,7 @@ use crate::player::PlayerId;
 use crate::registry::{Owner, Scope};
 use crate::zone::Zone;
 
+use super::arenaman::{ArenaAction, ArenaActionKind};
 use super::balls::Goal;
 use super::chat::Chat;
 use super::stats::{Stats, stat};
@@ -54,13 +57,21 @@ pub enum GoalMode {
 
 impl GoalMode {
     /// `Soccer:Mode` as written: a `GOAL_*` name, or else a number read as
-    /// the client settings read it (ASSS `GetInt`), 0 to 6 in the clients'
-    /// order. Any other number, or no value, is every goal, as 0 is.
+    /// the client settings read it (ASSS `GetInt`, sent as its low 8 bits,
+    /// so 257 is 1), 0 to 6 in the clients' order. Any other number, or no
+    /// value, is every goal, as 0 is.
     fn from_cfg(s: Option<&str>) -> Self {
         let Some(s) = s else {
             return Self::All;
         };
-        match s.trim().to_ascii_uppercase().as_str() {
+        // the clients get the byte, so 257 and -255 are 1 to them too
+        Self::from_name(s)
+            .unwrap_or_else(|| Self::from_number(i32::from(crate::config::config_int(s) as u8)))
+    }
+
+    /// The mode a bare `GOAL_*` name stands for, case and spaces aside.
+    fn from_name(s: &str) -> Option<Self> {
+        Some(match s.trim().to_ascii_uppercase().as_str() {
             "GOAL_ALL" => Self::All,
             "GOAL_LEFTRIGHT" => Self::LeftRight,
             "GOAL_TOPBOTTOM" => Self::TopBottom,
@@ -68,8 +79,8 @@ impl GoalMode {
             "GOAL_CORNERS_1_3" => Self::Corners1_3,
             "GOAL_SIDES_3_1" => Self::Sides3_1,
             "GOAL_SIDES_1_3" => Self::Sides1_3,
-            _ => Self::from_number(crate::config::config_int(s)),
-        }
+            _ => return None,
+        })
     }
 
     /// The clients' numbering of `Soccer:Mode`.
@@ -439,6 +450,39 @@ fn c_resetgame(zone: &mut Zone, inv: &Invocation<'_>) {
 /// The `points_goal` module (attach to arenas).
 pub struct PointsGoalModule;
 
+/// `arena`'s `Soccer:Mode` from `cfg`. A `GOAL_*` name is warned: scoring
+/// takes it, but the clients read it as 0, every goal.
+fn read_mode(cfg: &crate::config::ConfigFile, arena: ArenaId) -> GoalMode {
+    let value = cfg.get("Soccer", "Mode");
+    if let Some(v) = value
+        && GoalMode::from_name(v).is_some()
+    {
+        tracing::warn!(
+            target: "points_goal",
+            arena = arena.0,
+            value = v.trim(),
+            "Soccer:Mode is written as a name: scoring reads it, but clients read it as 0 (every goal); write its number"
+        );
+    }
+    GoalMode::from_cfg(value)
+}
+
+/// The arena's config changed: `Soccer:Mode` is read again, as the client
+/// settings are sent again, so scoring keeps to the goals the clients see.
+/// The scores and the other settings are left as they are.
+fn on_conf_changed(zone: &mut Zone, ev: &ArenaAction) {
+    if ev.action != ArenaActionKind::ConfChanged {
+        return;
+    }
+    let Some(cfg) = zone.arenas.get(ev.arena).map(|a| a.cfg.clone()) else {
+        return;
+    };
+    let mode = read_mode(&cfg, ev.arena);
+    if let Some(s) = scores(zone, ev.arena) {
+        s.mode = mode;
+    }
+}
+
 impl Module for PointsGoalModule {
     fn load(&self, _zone: &mut Zone, _me: Owner) -> Result<(), ModuleError> {
         Ok(())
@@ -451,7 +495,7 @@ impl Module for PointsGoalModule {
         let capture = cfg.get_int("Soccer", "CapturePoints", 1);
         let steal = capture.max(0);
         let s = Scores {
-            mode: GoalMode::from_cfg(cfg.get("Soccer", "Mode")),
+            mode: read_mode(&cfg, arena),
             steal,
             capture,
             reward: cfg.get_int("Soccer", "Reward", 0),
@@ -463,6 +507,7 @@ impl Module for PointsGoalModule {
             a.ext.insert(s);
         }
         zone.on::<Goal>(me, Scope::Arena(arena), on_goal);
+        zone.on::<ArenaAction>(me, Scope::Arena(arena), on_conf_changed);
         zone.add_command(me, "score", Some(arena), Some("Module: points_goal\nTargets: none\nArgs: none\nReturns current score of the soccer game in progress.\n"), c_score);
         zone.add_command(me, "setscore", Some(arena), Some("Module: points_goal\nTargets: none\nArgs: <freq 0 score> [<freq 1 score> ...]\nChanges the score of the current soccer game (absolute scoring only).\n"), c_setscore);
         zone.add_command(me, "resetgame", Some(arena), Some("Module: points_goal\nTargets: none\nArgs: none\nResets soccer game scores and balls.\n"), c_resetgame);
@@ -494,7 +539,7 @@ mod tests {
         // oss-server#572: each number and every other non-name value means
         // the same goals to scoring as the byte the clients are sent
         for value in [
-            "0", "1", "2", "3", "4", "5", "6", " 1", "+2", "0x3", "y", "", "x",
+            "0", "1", "2", "3", "4", "5", "6", " 1", "+2", "0x3", "y", "", "x", "257", "-255",
         ] {
             let byte = client_byte(value);
             let n = i32::try_from(byte).expect("a byte");
@@ -507,6 +552,8 @@ mod tests {
         assert_eq!(GoalMode::from_cfg(Some("1")), GoalMode::LeftRight);
         assert_eq!(GoalMode::from_cfg(Some("6")), GoalMode::Sides1_3);
         assert_eq!(GoalMode::from_cfg(Some("7")), GoalMode::All);
+        assert_eq!(GoalMode::from_cfg(Some("257")), GoalMode::LeftRight);
+        assert_eq!(GoalMode::from_cfg(Some("-255")), GoalMode::LeftRight);
         assert_eq!(GoalMode::from_cfg(None), GoalMode::All);
     }
 

@@ -14,7 +14,7 @@
 //! the `Soccer:Mode` row's help, amended to say the setting is written as
 //! a number (oss-server#572): ASSS's text names `$GOAL_*` macros, which
 //! neither ASSS 1.4.4's config nor this one expands, so a client reads such
-//! a value as 0.
+//! a value as 0. A unit test fails if a regeneration drops it.
 //!
 //! `?help section:key` (in playercmd) reads it through [`CfgHelp`].
 
@@ -184,5 +184,20 @@ mod tests {
                 help: "Maximum amount of damage that a L1 bullet will cause",
             }
         );
+    }
+
+    #[test]
+    fn soccer_mode_says_to_write_a_number() {
+        // oss-server#572: the amended row, which a regeneration from ASSS's
+        // text would drop
+        let s = CfgHelpImpl.find_section("soccer").expect("Soccer");
+        let k = CfgHelpImpl.find_key(s, "mode").expect("Mode");
+        assert!(
+            k.help
+                .starts_with("Goal configuration, written as a number: 0 all goals"),
+            "{}",
+            k.help
+        );
+        assert!(k.help.contains("Clients read a name as 0"), "{}", k.help);
     }
 }
