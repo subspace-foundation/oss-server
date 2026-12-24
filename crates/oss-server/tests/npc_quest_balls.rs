@@ -511,3 +511,61 @@ fn a_ball_lost_while_the_engines_are_out_is_no_ball_drop() {
     h.tick(5);
     assert_eq!(h.status(a).fed, before, "the loss is no ball_drop");
 }
+
+#[test]
+fn a_ball_handed_straight_to_another_carrier_is_theirs_to_throw() {
+    // oss-server#595: the zone places a carried ball on someone else, with
+    // no pickup; the new carrier's throw is still a ball_drop
+    let mut h = H::new();
+    let p = h.join("forward");
+    let q = h.join("winger");
+    let a = h.arena_of(p);
+    h.start(a, q, "watch");
+    h.carry(p);
+    let at = h.zone.players.get(q).map_or((0, 0), |x| (x.pos.x, x.pos.y));
+    balls::place_ball(
+        &mut h.zone,
+        a,
+        0,
+        Ball {
+            state: BallState::Carried,
+            x: at.0,
+            y: at.1,
+            carrier: Some(q),
+            ..Ball::default()
+        },
+    );
+    h.tick(5);
+    let (carried, lost) = quest::ball_record(&h.zone, a).expect("a record");
+    assert_eq!(carried.get(&0), Some(&q), "the new carrier has it");
+    assert!(lost.is_empty(), "no lost mark: {lost:?}");
+    let before = h.status(a).fed;
+    h.throw(q);
+    assert_eq!(h.status(a).fed, before + 1, "their throw is a ball_drop");
+}
+
+#[test]
+fn the_ball_record_goes_with_its_arena() {
+    // oss-server#595: an arena's record is dropped when the arena is
+    let mut h = H::new();
+    let p = h.join("forward");
+    let a = h.arena_of(p);
+    h.carry(p);
+    assert!(quest::ball_record(&h.zone, a).is_some(), "a record");
+    h.send(p, &[c2s::kind::LEAVE_ARENA]);
+    h.tick(500);
+    assert!(h.zone.arenas.get(a).is_none(), "the empty arena is gone");
+    assert_eq!(quest::ball_record(&h.zone, a), None);
+}
+
+#[test]
+fn the_ball_record_goes_when_the_npc_module_is_unloaded() {
+    // oss-server#595
+    let mut h = H::new();
+    let p = h.join("forward");
+    let a = h.arena_of(p);
+    h.carry(p);
+    assert!(quest::ball_record(&h.zone, a).is_some(), "a record");
+    oss_server::module::unload(&mut h.zone, "npc").expect("unload");
+    assert_eq!(quest::ball_record(&h.zone, a), None);
+}

@@ -878,8 +878,16 @@ pub fn on_ball_pickup(zone: &mut Zone, ev: &balls::BallPickup) {
 /// [`balls::BallFire`] that follows is no `ball_drop` (npc 0.19.0, as for
 /// `flag_drop`); or the zone placed the ball anew or took it off the map
 /// (a game's end, a lower ball count), with no throw to follow
-/// (oss-server#517). Fed quest running or not.
+/// (oss-server#517). Fed quest running or not. A ball the zone placed
+/// straight on another carrier is theirs from then on: it gets no lost
+/// mark, so their throw is a `ball_drop` (oss-server#595).
 pub fn on_ball_lost(zone: &mut Zone, ev: &balls::BallLost) {
+    let taker = balls::balls(zone, ev.arena)
+        .get(ev.ball)
+        .filter(|b| b.state == balls::BallState::Carried)
+        .and_then(|b| b.carrier)
+        .filter(|&c| c != ev.player)
+        .map(|c| (c, ball_index(zone, ev.arena, ev.ball)));
     let carried = {
         let mine = zone
             .res
@@ -887,8 +895,14 @@ pub fn on_ball_lost(zone: &mut Zone, ev: &balls::BallLost) {
             .0
             .entry(ev.arena)
             .or_default();
-        mine.lost.insert(ev.ball);
-        mine.carried.remove(&ev.ball)
+        let carried = mine.carried.remove(&ev.ball);
+        if let Some(t) = taker {
+            mine.carried.insert(ev.ball, t);
+            mine.lost.remove(&ev.ball);
+        } else {
+            mine.lost.insert(ev.ball);
+        }
+        carried
     };
     let ball = carried.map_or_else(|| ball_index(zone, ev.arena, ev.ball), |(_, b)| b);
     lose_ball(zone, ev.arena, ev.player, ball);
@@ -950,6 +964,21 @@ struct ArenaBallCarries {
     /// `BallFire` for each is no `ball_drop`. A pickup clears the mark of a
     /// ball taken with no throw to follow.
     lost: BTreeSet<usize>,
+}
+
+/// What the quest host holds of `arena`'s zone balls: the carried balls by
+/// id, with their carriers, and the balls marked lost. `None` while it
+/// holds nothing for the arena.
+///
+/// Public for the integration tests only (oss-server#595).
+#[doc(hidden)]
+pub fn ball_record(
+    zone: &Zone,
+    arena: ArenaId,
+) -> Option<(BTreeMap<usize, PlayerId>, BTreeSet<usize>)> {
+    let mine = zone.res.get::<BallCarries>()?.0.get(&arena)?;
+    let carried = mine.carried.iter().map(|(&b, &(p, _))| (b, p)).collect();
+    Some((carried, mine.lost.clone()))
 }
 
 /// `Goal`: the zone's ball `ev.ball` scored: `ball_goal`, at the pixel
