@@ -96,6 +96,10 @@ struct H {
 
 /// Builds a zone with `billing_ssc` from `global`.
 fn try_zone(global: &str) -> Result<Zone, oss_server::runtime::ServerError> {
+    try_zone_with(global, &[])
+}
+
+fn try_zone_with(global: &str, extra: &[&str]) -> Result<Zone, oss_server::runtime::ServerError> {
     let src = MemSource::new([
         ("conf/global.conf", global.to_owned()),
         (
@@ -114,6 +118,7 @@ fn try_zone(global: &str) -> Result<Zone, oss_server::runtime::ServerError> {
         .map(|s| (*s).to_owned())
         .collect();
     modules.push("billing_ssc".into());
+    modules.extend(extra.iter().map(|m| (*m).to_owned()));
     ServerBuilder::with_source(src)
         .modules(modules)
         .build_zone()
@@ -1451,4 +1456,404 @@ fn per_zone_passwords_let_each_zone_in_or_out_on_its_own() {
     let mut b2 = e2e_zone_pw(biller.addr(), 4, "pw-zone-b");
     assert!(!logs_in_within(&mut b2, 1500), "a revoked zone");
     biller.stop();
+}
+
+// ---- token logins through a biller (zone-link 0.38.0) ------------------------
+
+use oss_server::modules::billing_ssc::{CacheResult, PasswordCache, TRUSTED_LOGIN_MARKER};
+use oss_server::modules::core::auth_code;
+use oss_server::modules::zonelink::chat_token::{self, Begin};
+
+const LINK_SECRET: [u8; 32] = [7; 32];
+
+/// `global` with chat tokens on and, if `trusted`, `[Billing] TrustedLogins`.
+fn token_global(global: &str, trusted: bool) -> String {
+    let g = if trusted {
+        global.replacen("[Billing]\n", "[Billing]\nTrustedLogins = 1\n", 1)
+    } else {
+        global.to_owned()
+    };
+    format!("{g}[ZoneLink]\nSite = ws://127.0.0.1:9/link\nChatTokens = 1\n")
+}
+
+impl H {
+    /// A zone on `global` with zonelink loaded and linked to a site whose
+    /// bindings `b_nova`, `b_banned` and `b_comet` are those names, its token
+    /// state started long enough ago for a token good for 30 seconds.
+    fn linked(global: &str) -> Self {
+        let zone = try_zone_with(global, &["zonelink"]).expect("zone");
+        let l = zone
+            .res
+            .get::<oss_server::modules::zonelink::ZoneLink>()
+            .expect("zonelink");
+        l.shared.lock().expect("shared").stored =
+            Some(oss_server::modules::zonelink::store::Stored {
+                site: "ws://127.0.0.1:9/link".into(),
+                zone_id: "z_test".into(),
+                secret: LINK_SECRET.iter().map(|b| format!("{b:02x}")).collect(),
+                bindings: ["Nova", "Banned", "Comet"]
+                    .iter()
+                    .map(|n| (format!("b_{}", n.to_ascii_lowercase()), (*n).to_owned()))
+                    .collect(),
+            });
+        let mut zone = zone;
+        zone.res
+            .insert(chat_token::ChatTokens::new(chat_token::now_secs() - 120));
+        Self {
+            zone,
+            lo: Loopback::default(),
+            t: 0,
+        }
+    }
+
+    /// What the webstatus bridge makes of a fresh token for `name`.
+    fn begin_token(&mut self, name: &str) -> Begin {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let now = chat_token::now_secs();
+        let binding = format!("b_{}", name.to_ascii_lowercase());
+        let token = chat_token::make(&LINK_SECRET, &binding, name, now + 30, &format!("{n:032x}"));
+        chat_token::begin(&mut self.zone, name, &token, now)
+    }
+
+    fn ticket(&mut self, name: &str) -> String {
+        match self.begin_token(name) {
+            Begin::Ticket(t) => t,
+            other => panic!("no ticket: {other:?}"),
+        }
+    }
+
+    fn authenticated(&self, p: PlayerId) -> bool {
+        self.zone.players.get(p).expect("player").authenticated
+    }
+}
+
+/// A password cache that records what it was asked and told.
+#[derive(Default)]
+struct Cache {
+    checks: Mutex<Vec<String>>,
+    sets: Mutex<Vec<String>>,
+}
+
+impl PasswordCache for Cache {
+    fn check(&self, _: &mut Zone, name: &str, _: &str) -> CacheResult {
+        self.checks.lock().expect("lock").push(name.to_owned());
+        CacheResult::Match
+    }
+    fn set(&self, _: &mut Zone, name: &str, _: &str) {
+        self.sets.lock().expect("lock").push(name.to_owned());
+    }
+}
+
+/// A linked zone on a scripted biller, with a recording password cache.
+fn token_zone(trusted: bool, up: bool) -> (H, Arc<Mutex<Script>>, Arc<Cache>) {
+    let mut h = H::linked(&token_global(GLOBAL, trusted));
+    let script = Arc::new(Mutex::new(Script::default()));
+    h.zone.reg.provide::<dyn BillerConnector>(
+        Owner(9999),
+        Scope::Global,
+        Arc::new(FakeConnector(script.clone())),
+    );
+    let cache = Arc::new(Cache::default());
+    h.zone
+        .reg
+        .provide::<dyn PasswordCache>(Owner(9998), Scope::Global, cache.clone());
+    if up {
+        h.tick(10);
+        push(&script, LinkEvent::Connected);
+        h.tick(1);
+        push(&script, LinkEvent::Packet(vec![0x33, b'i', b'd']));
+        h.tick(1);
+        sent(&script);
+    }
+    (h, script, cache)
+}
+
+/// The user logins the zone sent the biller since [`sent`] was last called.
+fn logins_sent(s: &Arc<Mutex<Script>>) -> Vec<Vec<u8>> {
+    sent(s).into_iter().filter(|d| d[0] == 0x04).collect()
+}
+
+#[test]
+fn a_token_login_goes_to_the_biller_as_a_trusted_login_and_is_never_authenticated() {
+    let (mut h, s, cache) = token_zone(true, true);
+    let ticket = h.ticket("Nova");
+    let p = h.start_login("Nova", &ticket, true);
+    h.tick(1);
+    let sent = logins_sent(&s);
+    assert_eq!(sent.len(), 1, "one login");
+    let raw = &sent[0];
+    // make_new 0, the password all zero, 54 5a right after the timezone
+    assert_eq!(raw[1], 0, "make_new");
+    assert!(raw[38..70].iter().all(|&b| b == 0), "no password");
+    assert_eq!(&raw[80..82], &[0x54, 0x5a]);
+    let Ok(ServerToBiller::UserLogin(l)) = ServerToBiller::decode(raw) else {
+        panic!("a user login");
+    };
+    assert_eq!(l.timezone_high, TRUSTED_LOGIN_MARKER);
+    assert_eq!(l.timezone, -60, "the timezone kept");
+    assert_eq!(l.name.as_bytes(), b"Nova");
+    // the biller lets it in: not authenticated, and nothing cached
+    push(&s, LinkEvent::Packet(login_reply(l.connection_id, b"Nova")));
+    h.tick(10);
+    assert_eq!(h.login_code(p), Some(auth_code::OK));
+    assert!(
+        !h.authenticated(p),
+        "a trusted login is no verified password"
+    );
+    assert!(
+        cache.sets.lock().expect("lock").is_empty(),
+        "nothing cached"
+    );
+    // and the ticket was used up
+    let again = h.start_login("Nova", &ticket, false);
+    h.tick(1);
+    let l = logins_sent(&s);
+    assert_eq!(l.len(), 1);
+    assert_eq!(
+        &l[0][80..82],
+        &[0xff, 0xff],
+        "an ordinary login: the sign bits"
+    );
+    assert!(h.zone.players.get(again).is_some());
+}
+
+#[test]
+fn an_ordinary_login_is_authenticated_and_cached_as_before() {
+    let (mut h, s, cache) = token_zone(true, true);
+    let p = h.start_login("Nova", "pw", false);
+    h.tick(1);
+    let sent = logins_sent(&s);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        &sent[0][80..82],
+        &[0xff, 0xff],
+        "a timezone of -60: its sign bits"
+    );
+    let Ok(ServerToBiller::UserLogin(l)) = ServerToBiller::decode(&sent[0]) else {
+        panic!("a user login");
+    };
+    assert_eq!(l.password.as_bytes(), b"pw");
+    push(&s, LinkEvent::Packet(login_reply(l.connection_id, b"Nova")));
+    h.tick(10);
+    assert_eq!(h.login_code(p), Some(auth_code::OK));
+    assert!(h.authenticated(p));
+    assert_eq!(*cache.sets.lock().expect("lock"), vec!["Nova".to_owned()]);
+}
+
+#[test]
+fn with_trusted_logins_off_a_token_never_reaches_the_biller() {
+    let (mut h, s, _) = token_zone(false, true);
+    assert_eq!(
+        h.begin_token("Nova"),
+        Begin::Refused,
+        "the bridge refuses it"
+    );
+    // a token typed as a password is a wrong password, and not sent on
+    let now = chat_token::now_secs();
+    let token = chat_token::make(
+        &LINK_SECRET,
+        "b_nova",
+        "Nova",
+        now + 30,
+        &format!("{:032x}", 999),
+    );
+    let p = h.start_login("Nova", &token, false);
+    h.tick(1);
+    assert_eq!(h.login_code(p), Some(auth_code::BAD_PASSWORD));
+    assert!(logins_sent(&s).is_empty(), "nothing sent");
+}
+
+#[test]
+fn with_trusted_logins_on_a_raw_token_is_still_a_wrong_password() {
+    let (mut h, s, _) = token_zone(true, true);
+    let now = chat_token::now_secs();
+    let token = chat_token::make(
+        &LINK_SECRET,
+        "b_nova",
+        "Nova",
+        now + 30,
+        &format!("{:032x}", 998),
+    );
+    let p = h.start_login("Nova", &token, false);
+    h.tick(1);
+    assert_eq!(h.login_code(p), Some(auth_code::BAD_PASSWORD));
+    assert!(logins_sent(&s).is_empty(), "nothing sent");
+}
+
+#[test]
+fn a_ticket_left_when_trusted_logins_are_turned_off_is_refused_not_sent() {
+    let (mut h, s, _) = token_zone(true, true);
+    let ticket = h.ticket("Nova");
+    // the operator turns trusted logins off before the login arrives
+    let global = h.zone.cfg.global().clone();
+    h.zone
+        .cfg
+        .set(&global, "Billing", "TrustedLogins", "0", None, false);
+    assert!(!oss_server::modules::billing_ssc::trusted_logins(&h.zone));
+    let p = h.start_login("Nova", &ticket, false);
+    h.tick(1);
+    assert_eq!(h.login_code(p), Some(auth_code::BAD_PASSWORD));
+    assert!(logins_sent(&s).is_empty(), "nothing sent");
+}
+
+#[test]
+fn a_token_login_while_the_biller_is_down_is_not_looked_up_in_the_cache() {
+    let (mut h, s, cache) = token_zone(true, false);
+    let ticket = h.ticket("Nova");
+    let p = h.start_login("Nova", &ticket, false);
+    h.tick(10);
+    assert_eq!(h.login_code(p), Some(auth_code::OK));
+    assert!(
+        cache.checks.lock().expect("lock").is_empty(),
+        "not looked up"
+    );
+    assert!(!h.authenticated(p));
+    assert_eq!(h.zone.players.get(p).expect("player").name, "^Nova");
+    assert!(logins_sent(&s).is_empty());
+}
+
+/// Through a real oss-biller with two zones, each with its own password,
+/// one of them trusted: a token login works only from the trusted zone, for
+/// an account that exists and is not banned, and makes no account.
+#[test]
+fn token_logins_through_oss_biller_from_a_trusted_zone_only() {
+    use oss_biller::{
+        Biller, BillerConfig, BillerHandle, Registration, Store, ZoneCheck, ZonePasswords,
+    };
+    struct Keys;
+    impl ZonePasswords for Keys {
+        fn zone_for(&self, password: &str) -> Option<String> {
+            match password {
+                "trusted-pw" => Some("z_trusted".into()),
+                "other-pw" => Some("z_other".into()),
+                _ => None,
+            }
+        }
+    }
+    let db = std::env::temp_dir().join(format!(
+        "oss-trusted-login-{}-{:?}.db",
+        std::process::id(),
+        Instant::now()
+    ));
+    let store = Store::open(&db).expect("db");
+    store.create_user("Nova", "novapw", 0).expect("nova");
+    store.create_user("Banned", "bpw", 0).expect("banned");
+    assert!(store.set_banned("Banned", true).expect("ban"));
+    let biller = BillerHandle::spawn(
+        ([127, 0, 0, 1], 0).into(),
+        Biller::new(
+            store,
+            BillerConfig {
+                registration: Registration::Auto,
+                zones: Some(ZoneCheck(Arc::new(Keys))),
+                trusted_zones: ["z_trusted".to_owned()].into(),
+                ..BillerConfig::default()
+            },
+        ),
+    )
+    .expect("biller");
+    let zone_on = |pw: &str, id: u32| {
+        let g = format!(
+            "[Chat]\nMessageReliable = 1\n[Billing]\nIP = {}\nPort = {}\nServerID = {id}\n\
+             ScoreID = 1\nServerName = zone{id}\nPassword = {pw}\n",
+            biller.addr().ip(),
+            biller.addr().port()
+        );
+        H::linked(&token_global(&g, true))
+    };
+    let mut a = zone_on("trusted-pw", 1);
+    let mut b = zone_on("other-pw", 2);
+    let up = |hs: &mut [&mut H]| {
+        hs.iter()
+            .all(|h| oss_server::modules::billing_ssc::link_state(&h.zone) == LinkState::LoggedIn)
+    };
+    wait(&mut [&mut a, &mut b], up);
+    let code = |h: &mut H, p: PlayerId| {
+        let mut c = None;
+        wait(&mut [h], |hs| {
+            c = hs[0].login_code(p);
+            c.is_some()
+        });
+        c
+    };
+
+    // from the trusted zone: in, with no password, and not authenticated
+    let t = a.ticket("Nova");
+    let nova = a.start_login("Nova", &t, false);
+    assert_eq!(code(&mut a, nova), Some(auth_code::OK));
+    assert!(!a.authenticated(nova));
+    // a banned account stays out
+    let t = a.ticket("Banned");
+    let banned = a.start_login("Banned", &t, false);
+    assert_eq!(code(&mut a, banned), Some(auth_code::LOCKED_OUT));
+    // an unknown name gets no account, even with registration automatic
+    let t = a.ticket("Comet");
+    let comet = a.start_login("Comet", &t, true);
+    assert_eq!(code(&mut a, comet), Some(auth_code::NEW_NAME));
+
+    // from the other zone: an empty password, refused
+    let t = b.ticket("Nova");
+    let other = b.start_login("Nova", &t, false);
+    assert_eq!(code(&mut b, other), Some(auth_code::BAD_PASSWORD));
+
+    // Comet still has no account, and Nova's own password still works
+    let real = b.start_login("Nova", "novapw", false);
+    assert_eq!(code(&mut b, real), Some(auth_code::OK));
+    assert!(b.authenticated(real));
+    let check = Store::open(&db).expect("db");
+    assert!(
+        check.user("Comet").expect("lookup").is_none(),
+        "no account made"
+    );
+    drop(check);
+    biller.stop();
+    let _ = std::fs::remove_file(&db);
+}
+
+/// Without per-zone passwords, `trust_password_zone` trusts the zone that
+/// holds the biller's one password, and never a biller with no password.
+#[test]
+fn trust_password_zone_needs_a_password() {
+    use oss_biller::{Biller, BillerConfig, BillerHandle, Registration, Store};
+    for (password, want) in [
+        (Some("billpw2"), auth_code::OK),
+        (None, auth_code::BAD_PASSWORD),
+    ] {
+        let store = Store::in_memory().expect("db");
+        store.create_user("Nova", "novapw", 0).expect("nova");
+        let biller = BillerHandle::spawn(
+            ([127, 0, 0, 1], 0).into(),
+            Biller::new(
+                store,
+                BillerConfig {
+                    password: password.map(str::to_owned),
+                    registration: Registration::Ask,
+                    trust_password_zone: true,
+                    ..BillerConfig::default()
+                },
+            ),
+        )
+        .expect("biller");
+        let g = format!(
+            "[Chat]\nMessageReliable = 1\n[Billing]\nIP = {}\nPort = {}\nServerID = 1\n\
+             ScoreID = 1\nServerName = zone1\nPassword = {}\n",
+            biller.addr().ip(),
+            biller.addr().port(),
+            password.unwrap_or("")
+        );
+        let mut a = H::linked(&token_global(&g, true));
+        wait(&mut [&mut a], |hs| {
+            oss_server::modules::billing_ssc::link_state(&hs[0].zone) == LinkState::LoggedIn
+        });
+        let t = a.ticket("Nova");
+        let p = a.start_login("Nova", &t, false);
+        let mut c = None;
+        wait(&mut [&mut a], |hs| {
+            c = hs[0].login_code(p);
+            c.is_some()
+        });
+        assert_eq!(c, Some(want), "password {password:?}");
+        biller.stop();
+    }
 }

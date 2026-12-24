@@ -139,8 +139,21 @@ It is an ordinary login:
   be able to act as staff.
 - **Only for listed names.** A binding needs a verified password, so its name is in `passwd.conf`
   `[Users]`. A token for an unlisted name is refused, and it is never registered by
-  `RegisterUnknown`. With a biller as the zone's authenticator, tokens don't log in: the bridge
-  answers them as a wrong password itself, so the biller never sees one.
+  `RegisterUnknown`. With a biller as the zone's authenticator, see below.
+- **Through a biller, only as a trusted login.** A biller knows nothing of tokens. With
+  `[Billing] TrustedLogins = 1` (default 0: off), a token login goes to the biller as a **trusted
+  login** (zone-link 0.38.0, "Token logins through a biller"): the user login with `make_new` 0,
+  an all-zero password and the marker `54 5a` in the 2 bytes after the timezone. A biller that
+  trusts the zone lets it in without a password; its bans still apply and it makes no account. The
+  player still gets no staff group, and nothing is put in the zone's password cache; while the
+  biller is down the cache is not asked. Turn it on only for a biller that honours the marker from
+  this zone: any other sees an empty password. `oss-biller` honours it from the zones its operator
+  names trusted (`BillerConfig::trusted_zones` by per-zone password, or `--trusted-logins` for the
+  one zone that holds its `--password-file` password); none by default.
+
+  With `TrustedLogins` off, tokens don't log in through a biller: the bridge answers them as a
+  wrong password itself. A password that is a token (`zlc1.`) typed into a game client is also a
+  wrong password there. Neither ever reaches the biller.
 - **No replays after a restart.** Used tokens are remembered in memory. A token that expires
   within 60 seconds of the zone's start is refused, because one used before the restart could still
   be in date. In practice token logins work again about a minute after a start; a page should try
@@ -148,5 +161,6 @@ It is an ordinary login:
 
 Inside, the bridge checks the token on the zone and logs in to the chat port with a one-time
 ticket (`zlt.` and 24 hex digits, good for 30 seconds, for that name only). `auth_file` takes the
-ticket in place of the password check. The token itself is too long for a login's 31-byte
+ticket in place of the password check; `billing_ssc`, with trusted logins on, takes it and sends
+the trusted login. The token itself is too long for a login's 31-byte
 password field.

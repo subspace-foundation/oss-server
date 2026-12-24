@@ -18,6 +18,23 @@
 //!   rewriting) and banners go to the biller;
 //! - the biller can kick players, reset public scores and send messages.
 //!
+//! # Token logins (zone-link "Token logins through a biller")
+//!
+//! With `[Billing] TrustedLogins = 1` (off by default), a login whose
+//! password is a ticket from a good chat token (zone-link "Chat tokens", via
+//! the webstatus bridge) goes to the biller as a **trusted login**: the
+//! user login with `make_new` 0, an all-zero password and the marker
+//! [`TRUSTED_LOGIN_MARKER`] in the 2 bytes after the timezone
+//! ([`trusted_login`]). Turn it on only for a biller that honours the
+//! marker from this zone (`oss-biller` with this zone among its trusted
+//! zones): any other biller sees an empty password. When the biller lets
+//! it in, the player is not authenticated (no staff group) and nothing is
+//! recorded in the [`PasswordCache`]; while the biller is down a trusted
+//! login is not looked up in the cache. With it off, a ticket is refused
+//! here as a wrong password. A password that is a chat token itself
+//! (`zlc1.`, while `[ZoneLink] ChatTokens` is on) is always refused here as
+//! a wrong password: neither reaches the biller.
+//!
 //! The connection is made through a [`BillerConnector`]; the default one
 //! opens a UDP socket with the VIE handshake. Private builds can register
 //! their own (for a different encryption) and tests use an in-memory link.
@@ -343,6 +360,8 @@ impl Default for BillingState {
 struct LoginData {
     name: String,
     password: String,
+    /// Sent as a trusted login: never authenticated, never cached.
+    trusted: bool,
 }
 
 #[derive(Debug, Default)]
@@ -489,6 +508,44 @@ pub fn password_problem(password: &str) -> Option<String> {
     None
 }
 
+/// The trusted-login marker: the 2 bytes at offset 80 of a user login
+/// (right after the 16-bit timezone), `54 5a`, which a biller that trusts
+/// the zone reads as "the zone checked this player; no password".
+pub const TRUSTED_LOGIN_MARKER: u16 = 0x5A54;
+
+/// The length of a user login up to the end of `client_version`.
+const USER_LOGIN_LEN: usize = 86;
+
+/// The user login `login` (`S2B_USER_LOGIN`, as built for any player) as
+/// the zone sends it (zone-link op `trusted_login`). For a login whose
+/// token passed: `make_new` 0, the password all zero and
+/// [`TRUSTED_LOGIN_MARKER`] after the timezone. For any other: as given,
+/// except that a marker there becomes the timezone's sign bits, so no other
+/// login carries it. `None`: not a user login (shorter than 86 bytes, or not
+/// type `0x04`).
+pub fn trusted_login(login: &[u8], token_passed: bool) -> Option<Vec<u8>> {
+    if login.len() < USER_LOGIN_LEN || login[0] != 0x04 {
+        return None;
+    }
+    let mut out = login.to_vec();
+    let marker = TRUSTED_LOGIN_MARKER.to_le_bytes();
+    if token_passed {
+        out[1] = 0;
+        out[38..70].fill(0);
+        out[80..82].copy_from_slice(&marker);
+    } else if out[80..82] == marker {
+        let sign = if out[79] & 0x80 != 0 { 0xFF } else { 0 };
+        out[80..82].fill(sign);
+    }
+    Some(out)
+}
+
+/// Whether `[Billing] TrustedLogins` is on: token logins go to the biller as
+/// trusted logins.
+pub fn trusted_logins(zone: &Zone) -> bool {
+    zone.cfg.global().get_int("Billing", "TrustedLogins", 0) != 0
+}
+
 /// `s` as a NUL-terminated field of `N` bytes (ASSS `astrncpy`).
 fn fixed<const N: usize>(s: &[u8]) -> FixedStr<N> {
     FixedStr::new(&s[..s.len().min(N.saturating_sub(1))])
@@ -603,16 +660,34 @@ impl Auth for BillingAuth {
         let typed = lp.name.as_bytes();
         let name = latin1(typed);
         let password = latin1(lp.password.as_bytes());
+        // a chat token, or a ticket made from one, never reaches the biller
+        // as a password: a ticket goes as a trusted login, or not at all
+        use super::zonelink::chat_token;
+        let ticket = chat_token::take_ticket(zone, &name, &password);
+        let token = chat_token::enabled(zone) && password.starts_with(chat_token::PREFIX);
+        if token || (ticket && !trusted_logins(zone)) {
+            tracing::info!(target: "billing_ssc", name = ?name, "token login refused: not sent to the biller");
+            super::core::auth_done(
+                zone,
+                p,
+                AuthData {
+                    code: auth_code::BAD_PASSWORD,
+                    ..AuthData::default()
+                },
+            );
+            return;
+        }
         let cache = zone.iface::<dyn PasswordCache>();
         let Some(d) = pdata(zone, p) else { return };
         d.known = false;
         d.login = Some(LoginData {
             name: name.chars().take(23).collect(),
-            password: if cache.is_some() {
+            password: if cache.is_some() && !ticket {
                 password.chars().take(23).collect()
             } else {
                 String::new()
             },
+            trusted: ticket,
         });
         if st(zone).state == LinkState::LoggedIn {
             let s = st(zone);
@@ -641,7 +716,13 @@ impl Auth for BillingAuth {
                     client_version: lp.client_version,
                     extra,
                 });
-                send_s2b(zone, &pkt);
+                match trusted_login(&pkt.to_bytes(), ticket) {
+                    Some(b) => send(zone, &b, true),
+                    None => send_s2b(zone, &pkt),
+                }
+                if ticket {
+                    tracing::info!(target: "billing_ssc", name = ?name, "token login sent to the biller as a trusted login");
+                }
                 if let Some(d) = pdata(zone, p) {
                     d.known = true;
                 }
@@ -660,7 +741,7 @@ impl Auth for BillingAuth {
                     },
                 );
             }
-        } else if let Some(c) = cache {
+        } else if let Some(c) = cache.filter(|_| !ticket) {
             let r = c.check(zone, &name, &password);
             cache_done(zone, p, r);
         } else {
@@ -1118,7 +1199,8 @@ fn process_user_login(zone: &mut Zone, data: &[u8], pkt: BillerLogin) {
         let ad = AuthData {
             code: auth_code::OK,
             demo_data: pkt.result == login_result::ASK_DEMOGRAPHICS,
-            authenticated: true,
+            // a trusted login's password was never checked
+            authenticated: !login.trusted,
             send_name: limited_name(&name, 19),
             name,
             squad: latin1(pkt.squad.as_bytes()),
@@ -1130,7 +1212,7 @@ fn process_user_login(zone: &mut Zone, data: &[u8], pkt: BillerLogin) {
             let banner: [u8; BANNER_LEN] = pkt.banner.0;
             b.set_banner(zone, p, &banner, true);
         }
-        if let Some(c) = zone.iface::<dyn PasswordCache>() {
+        if let Some(c) = zone.iface::<dyn PasswordCache>().filter(|_| !login.trusted) {
             c.set(zone, &login.name, &login.password);
         }
         ad

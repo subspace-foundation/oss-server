@@ -15,14 +15,21 @@
 //!   `?squadleave`, `?squadgrant=player`, `?squadkick=player`,
 //!   `?squadpassword=password`, `?squaddissolve`, `?squadlist[=squad]`,
 //!   `?squad[=player]` (changes show at the next login, as with SSC);
-//! - `?find player`, `?password=new`.
+//! - `?find player`, `?password=new`;
+//! - trusted logins (zone-link "Token logins through a biller"): from a zone
+//!   on its list of trusted zones ([`BillerConfig::trusted_zones`], or
+//!   [`BillerConfig::trust_password_zone`]; none by default), a login with an
+//!   empty password and [`TRUSTED_LOGIN_MARKER`] after the timezone is let
+//!   in without a password check. Bans still apply, no account is made for
+//!   an unknown name, and nothing is issued for it. From any other zone it
+//!   is a login with an empty password.
 //!
 //! It is meant for private and test zones on a LAN or localhost. The engine
 //! ([`Biller`]) does no I/O itself; [`run`] drives it on a UDP socket.
 
 pub mod db;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -120,7 +127,23 @@ pub struct BillerConfig {
     /// Per-zone passwords. When set, a connecting zone is let in only if
     /// this knows its password, and [`BillerConfig::password`] is not used.
     pub zones: Option<ZoneCheck>,
+    /// The zones whose trusted logins are honoured (zone-link "Token logins
+    /// through a biller"), by the key [`ZonePasswords::zone_for`] gives
+    /// their password: so a zone is trusted only by the secret it alone
+    /// holds. Give each its own password. Empty by default: no zone is
+    /// trusted. Used only with [`BillerConfig::zones`].
+    pub trusted_zones: BTreeSet<String>,
+    /// Without [`BillerConfig::zones`]: whether the zone that connects with
+    /// [`BillerConfig::password`] is trusted. Turn it on only when one zone
+    /// alone holds that password. Never with no password. Off by default.
+    pub trust_password_zone: bool,
 }
+
+/// The trusted-login marker: in a user login, the 2 bytes right after the
+/// 16-bit timezone (the field oss-proto calls `timezone_high`), `54 5a`.
+/// With an empty password, from a trusted zone, it stands in for the
+/// password check (zone-link "Token logins through a biller").
+pub const TRUSTED_LOGIN_MARKER: u16 = 0x5A54;
 
 /// Looks up the zone a connect password belongs to, so every zone can have
 /// its own password and be refused on its own.
@@ -153,6 +176,8 @@ impl Default for BillerConfig {
             registration: Registration::Ask,
             identity: b"oss-biller".to_vec(),
             zones: None,
+            trusted_zones: BTreeSet::new(),
+            trust_password_zone: false,
         }
     }
 }
@@ -527,10 +552,33 @@ impl<S: UserStore> Biller<S> {
         })
     }
 
+    /// Whether the zone at `addr` is one whose trusted logins are honoured:
+    /// known by a password of its own that the operator named trusted.
+    fn zone_trusted(&self, addr: SocketAddr) -> bool {
+        let Some(z) = self.zones.get(&addr) else {
+            return false;
+        };
+        match &self.cfg.zones {
+            Some(_) => z
+                .key
+                .as_ref()
+                .is_some_and(|k| self.cfg.trusted_zones.contains(k)),
+            None => self.cfg.trust_password_zone && self.cfg.password.is_some(),
+        }
+    }
+
     fn login(&mut self, addr: SocketAddr, l: &oss_proto::billing::UserLogin) {
         let name = latin1(l.name.as_bytes()).trim().to_owned();
         let password = latin1(l.password.as_bytes());
         let cid = l.connection_id;
+        // a trusted login stands in for the password check and nothing else:
+        // bans still apply, and it makes no account. From any other zone it
+        // is what it looks like, a login with an empty password.
+        let marked = l.timezone_high == TRUSTED_LOGIN_MARKER && password.is_empty();
+        let trusted = marked && self.zone_trusted(addr);
+        if marked && !trusted {
+            tracing::info!(target: "biller", %addr, "trusted login from a zone that is not trusted: an empty password");
+        }
         let deny = |result: u8| {
             BillerToServer::UserLogin(BillerLogin {
                 result,
@@ -565,11 +613,17 @@ impl<S: UserStore> Biller<S> {
                     self.send(addr, &deny(login_result::BANNED));
                     return;
                 }
-                if !self.store.check_password(u.id, &password).unwrap_or(false) {
+                if trusted {
+                    tracing::info!(target: "biller", %addr, "trusted login for {} ({})", u.name, u.id);
+                } else if !self.store.check_password(u.id, &password).unwrap_or(false) {
                     self.send(addr, &deny(login_result::INVALID_PASSWORD));
                     return;
                 }
                 u
+            }
+            Ok(None) if trusted => {
+                self.send(addr, &deny(login_result::NEW_USER));
+                return;
             }
             Ok(None) => {
                 if new_name_refused(&name) {

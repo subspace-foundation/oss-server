@@ -55,6 +55,11 @@ struct Args {
     /// What to do with names that have no account.
     #[arg(long, value_enum, default_value = "ask")]
     registration: Reg,
+    /// Honour trusted logins (a zone's token logins) from the zone that
+    /// connects with the zone password. Only when that one zone alone holds
+    /// the password; needs a password.
+    #[arg(long)]
+    trusted_logins: bool,
     /// Ban an account and exit.
     #[arg(long, value_name = "NAME")]
     ban: Option<String>,
@@ -158,6 +163,12 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
+    if args.trusted_logins && password.is_none() {
+        eprintln!(
+            "--trusted-logins needs a zone password: a zone is trusted only by a password it alone holds"
+        );
+        return std::process::ExitCode::FAILURE;
+    }
     match &password {
         Some((_, Source::CommandLine)) => tracing::warn!(
             target: "biller",
@@ -178,6 +189,7 @@ fn main() -> std::process::ExitCode {
             Reg::Auto => Registration::Auto,
             Reg::Closed => Registration::Closed,
         },
+        trust_password_zone: args.trusted_logins,
         ..BillerConfig::default()
     };
     let socket = match std::net::UdpSocket::bind(args.bind) {
