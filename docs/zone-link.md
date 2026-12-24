@@ -199,6 +199,40 @@ checks and journal as any bundle, but nothing runs on the server:
 - `list_features` reports each arena `running` or `stopped`, as the arena
   is, and `feature_log` has no lines.
 
+### NPC packs
+
+A bundle of kind `"npcs"` is an NPC pack (feature-bundle 0.9.0): NPCs,
+places, spawners, quests, rewards and loot that the zone's NPC engine reads.
+The zone must load the `npc` module, which gives it the native capability
+`npc` 1 that an NPC pack's `[requires] server = ["npc>=1"]` names; without
+it the install is `unmet`. A data-only NPC pack, one with no module, goes
+through the same fetch, signature and journal as any bundle:
+
+- **Checking** reads every NPC file. A pack whose files do not pass is
+  refused with `invalid_bundle`, its `check` code `npc_pack_invalid`, with
+  the file and the inner code (`wrong_type`, `unknown_key`, ...).
+- **Installing** unpacks it under `features/<id>/<version>/` and adds that
+  folder to `[Npc] Packs` of each arena it reaches, after the arena's own
+  packs. The arena's NPC world is built again from the new list with no
+  restart, and the pack's `server/spawners.toml` fills it; its NPCs stay in
+  that arena. Installed zone-wide, it goes in the default arena's list, and
+  an arena that includes `arenas/(default)/arena.conf` with no `[Npc] Packs`
+  of its own takes it from there, as it does a zone-wide module.
+- **Its client half**, if it has a pack, is listed in `[Packs]` as any
+  feature's pack is.
+- **Updating** puts the new version's folder in place of the old in
+  `[Npc] Packs`, and the world is built again from it.
+- **Removing** takes the folder off `[Npc] Packs`. An arena left with no NPC
+  packs drops its world and its NPCs.
+
+An NPC pack with hooks, a module with `npc = true`, is refused for now
+(`load_failed`, at `checking`): the Lua host cannot yet run NPC hooks
+(oss-server#305).
+
+A mode bundle's `arena/` map and level files are not written into its arenas
+yet: the install says so in the log (target `features`) and the mode runs on
+the arena's own map.
+
 ### Pack choices
 
 A bundle may name choices for its pack in `[pack_settings]`

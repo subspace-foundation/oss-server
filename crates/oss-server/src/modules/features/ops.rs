@@ -777,6 +777,15 @@ fn checking(
     }
     owner_pack_clash(&checked)?;
     zone_pack_clash(zone, &checked)?;
+    // an NPC pack's hooks need the Lua host's NPC calls (oss-server#305),
+    // which this zone does not have yet: refused, not installed half-working
+    if checked.npc_pack.as_ref().is_some_and(|n| n.hooks) {
+        return Err(OpError::new(
+            "load_failed",
+            STAGE,
+            "This NPC pack has hooks (a module with npc = true), and this zone's Lua host cannot run NPC hooks yet. Only data-only NPC packs install here for now.",
+        ));
+    }
     let scope_name = match scope {
         Scope::Zone => "zone",
         Scope::Arenas(_) => "arena",
@@ -978,6 +987,27 @@ fn new_record(c: &Checked, scope: &Scope, pack_required: bool) -> Record {
         owner_order: BTreeMap::new(),
         pack_choices: choices_of(&c.bundle),
         look: look_of(&c.bundle).and_then(|l| serde_json::to_value(l).ok()),
+        npcs: c.bundle.npc_pack.as_ref().is_some_and(|n| !n.hooks),
+    }
+}
+
+/// A mode bundle's `arena/` map and level files (feature-bundle 0.9.0,
+/// "Mode bundles") are not written into arenas yet (oss-server#305): says
+/// so in the log, so an operator knows the mode runs without them.
+fn unwritten_arena_files(b: &CheckedBundle) {
+    let arena: Vec<&str> = b
+        .files
+        .keys()
+        .filter(|f| f.starts_with("arena/"))
+        .map(String::as_str)
+        .collect();
+    if !arena.is_empty() {
+        tracing::warn!(
+            target: "features",
+            id = %b.feature.id,
+            files = ?arena,
+            "the bundle's arena/ files are not written into its arenas: this zone does not write a mode's map and level files yet"
+        );
     }
 }
 
@@ -1082,6 +1112,7 @@ pub fn install(zone: &mut Zone, who: Who, req: Install, done: Done<Record>) {
         }
     };
     let record = new_record(&c, &req.scope, req.pack_required);
+    unwritten_arena_files(&c.bundle);
     let old = records.clone();
     records.insert(record.id.clone(), record.clone());
     let plan = plan_for(&p, &c.bundle, &record, &old, records, Vec::new());
@@ -2883,6 +2914,24 @@ fn render(
             let v = conf::add_modules(&get("Lua", "Modules"), &mods);
             if v != get("Lua", "Modules").trim() {
                 lines.push(("Lua".into(), "Modules".into(), v));
+            }
+        }
+        // data-only NPC packs: their folders after the arena's own packs
+        let npc_dirs: Vec<String> = reach(conf::sets_own(&path, "Npc", "Packs"))
+            .iter()
+            .filter_map(|r| r.npc_pack_dir())
+            .collect();
+        if !npc_dirs.is_empty() {
+            let own = get("Npc", "Packs");
+            let mut v: Vec<&str> = own.split_whitespace().collect();
+            for d in &npc_dirs {
+                if !v.contains(&d.as_str()) {
+                    v.push(d);
+                }
+            }
+            let v = v.join(" ");
+            if v != get("Npc", "Packs").trim() {
+                lines.push(("Npc".into(), "Packs".into(), v));
             }
         }
         let own_packs = conf::sets_own(&path, "Packs", "Required")
