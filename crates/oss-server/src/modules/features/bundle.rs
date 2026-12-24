@@ -99,6 +99,12 @@ impl PackDecl {
     pub fn path(&self) -> String {
         format!("pack/{}-{}.zip", self.id, self.version)
     }
+
+    /// Where the bundle may carry the pack's signature (0.13.0):
+    /// `pack/<id>-<version>.pack.sig`.
+    pub fn signature_path(&self) -> String {
+        format!("pack/{}-{}.pack.sig", self.id, self.version)
+    }
 }
 
 /// `[requires]`.
@@ -1346,6 +1352,63 @@ pub struct CheckedBundle {
     pub npc_pack: Option<NpcPackHalf>,
 }
 
+/// What a zone keeps of the pack signature a bundle carries (0.13.0, "The
+/// pack's signature"): the file's text when it verifies, or the problem
+/// that kept it out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackSignatureCheck {
+    /// The signature file, unchanged, when it verifies: the zone keeps it
+    /// beside the pack's archive as `<pack_id>-<version>.pack.sig`.
+    pub signature: Option<String>,
+    /// Why one the bundle carries is kept out: `bad_signature_file` (a
+    /// bundle signature in its place included) or `bad_signature`.
+    pub problem: Option<pack_archive::PackError>,
+}
+
+/// Checks the pack signature a valid bundle carries, by the pack format's
+/// Verifying, against the pack's archive hash, with the key the file names
+/// as the one trusted key. That proves the file is well formed and signed
+/// by that key, whoever signed the bundle and whether anyone did; whether
+/// the key is trusted is each client's own decision.
+///
+/// No file is no signature and no problem. One that fails is kept out: the
+/// zone tells its operator and installs the bundle as if its pack were
+/// unsigned, never refusing it for this. Checking a bundle
+/// ([`check_feature`]) never reads the file.
+pub fn pack_signature(b: &CheckedBundle) -> PackSignatureCheck {
+    let none = PackSignatureCheck {
+        signature: None,
+        problem: None,
+    };
+    let (Some(decl), Some(pack)) = (&b.feature.pack, &b.pack) else {
+        return none;
+    };
+    let Some(bytes) = b.files.get(&decl.signature_path()) else {
+        return none;
+    };
+    // a file that isn't UTF-8 is not a signature file either
+    let checked = std::str::from_utf8(bytes)
+        .map_err(|_| {
+            pack_archive::parse_pack_signature("")
+                .expect_err("an empty file is not a signature file")
+        })
+        .and_then(|text| {
+            let key = pack_archive::parse_pack_signature(text)?.key;
+            pack_archive::verify_pack_signature(&pack.checked.archive_sha256, text, &[key])?;
+            Ok(text.to_string())
+        });
+    match checked {
+        Ok(text) => PackSignatureCheck {
+            signature: Some(text),
+            problem: None,
+        },
+        Err(e) => PackSignatureCheck {
+            signature: None,
+            problem: Some(e),
+        },
+    }
+}
+
 /// What an NPC pack's files hold, as `check_npc_pack` gives it (0.9.0).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NpcPackHalf {
@@ -1410,6 +1473,11 @@ fn direct<'a>(path: &'a str, dir: &str) -> Option<&'a str> {
     path.strip_prefix(dir).filter(|n| !n.contains('/'))
 }
 
+/// A pack signature file in `pack/` (0.13.0): a name ending `.pack.sig`.
+fn is_pack_signature_path(path: &str) -> bool {
+    path.starts_with("pack/") && path.ends_with(".pack.sig")
+}
+
 fn file_type_ok(path: &str) -> bool {
     let ext = path
         .rsplit('/')
@@ -1433,7 +1501,8 @@ fn file_type_ok(path: &str) -> bool {
             direct(path, "arena/").is_some() && matches!(ext, Some("lvl" | "lvz"))
         }
         _ if path.starts_with("server/scripts/") => ext == Some("lua"),
-        _ if path.starts_with("pack/") => ext == Some("zip"),
+        // 0.13.0: also a name ending .pack.sig, the pack's signature
+        _ if path.starts_with("pack/") => ext == Some("zip") || is_pack_signature_path(path),
         _ if path.starts_with("media/") => matches!(ext, Some("png" | "jpg")),
         _ => false,
     }
@@ -1640,7 +1709,11 @@ fn check_files_in(
     let server_files = files
         .keys()
         .any(|p| p.starts_with("server/") && !is_npc_file(p));
-    let pack_files: Vec<&String> = files.keys().filter(|p| p.starts_with("pack/")).collect();
+    // a .pack.sig never counts for pack_missing or pack_undeclared (0.13.0)
+    let pack_files: Vec<&String> = files
+        .keys()
+        .filter(|p| p.starts_with("pack/") && !is_pack_signature_path(p))
+        .collect();
     if feature.module.is_some() && !server_files {
         return Err(Problem::new(
             "module_missing",
@@ -1705,6 +1778,18 @@ fn check_files_in(
             "arena_in_npc_pack",
             Some(p),
             format!("{p} is an arena file, which a bundle of kind \"npcs\" may not have."),
+        ));
+    }
+    // 10, 0.13.0: a .pack.sig that isn't the bundle's pack's signature
+    let signature = feature.pack.as_ref().map(PackDecl::signature_path);
+    if let Some(p) = order
+        .iter()
+        .find(|p| is_pack_signature_path(p) && Some(p.as_str()) != signature.as_deref())
+    {
+        return Err(Problem::new(
+            "pack_signature_undeclared",
+            Some(p),
+            format!("{p} is in pack/, but it is not the signature of the bundle's pack."),
         ));
     }
     let module = match &feature.module {
