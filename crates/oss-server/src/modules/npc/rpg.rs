@@ -771,6 +771,21 @@ fn announce(zone: &mut Zone, player: PlayerId, g: &Gain, reason: &str) {
 /// it says: per arena group, that of the player's arena; the zone's when
 /// it keeps progress zone-wide, or no arena runs it (warned of).
 fn key_for(zone: &Zone, p: PlayerId, pack: &str) -> Key {
+    key_with(zone, p, pack, true)
+}
+
+/// [`Progression::flags`] without the warning for a pack no arena runs:
+/// for the Lua host, which reads every pack a module may use before each
+/// call into it, so a pack no arena runs would warn at every call.
+pub fn read_flags(zone: &Zone, player: PlayerId, pack: &str) -> BTreeSet<String> {
+    let key = key_with(zone, player, pack, false);
+    with_held(zone, player, |h| h.recs.get(&key).map(|r| r.flags.clone()))
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// [`key_for`], warning of a pack no arena runs only with `warn`.
+fn key_with(zone: &Zone, p: PlayerId, pack: &str, warn: bool) -> Key {
     let arena = zone.players.get(p).and_then(|x| x.arena);
     if let Some(t) = arena.and_then(|a| track_in(zone, a))
         && t.key.pack == pack
@@ -783,7 +798,7 @@ fn key_for(zone: &Zone, p: PlayerId, pack: &str) -> Key {
         runs.peek()?;
         Some(runs.any(|t| t.per_arena))
     });
-    if per_arena.is_none() {
+    if warn && per_arena.is_none() {
         tracing::warn!(target: "npc", pid = p.0, pack, "progress for a pack no arena runs: kept as the zone's");
     }
     let scope = per_arena

@@ -25,11 +25,17 @@
 //! the shared action quota (`nil, "quota"` over it), then the rest, and a
 //! refusal answers `nil` and a code. A call answers from a [`NpcView`] the
 //! host filled before it; what it changes is recorded as an [`Out`] and
-//! done by the host when the call returns, through the NPC module's own
+//! done by the host at its next tick (10 ms), through the NPC module's own
 //! spawn path (the one `?npc spawn` takes) and the `rpg` module's records.
-//! So a handle spawned in a call has no player id, health or state until
-//! the host has spawned it: `h:pid()`, `h:hp()`, `h:state()` and
-//! `h:phase()` answer `nil` until then, and `h:pos()` the point asked for.
+//! Not when the call returns: a call may run inside the NPC module's step
+//! (a handler of a kill, a level-up or an NPC's fake player arriving),
+//! which holds the worlds. So a handle spawned in a call has no player id,
+//! health or state until the host has spawned it: `h:pid()`, `h:hp()`,
+//! `h:state()` and `h:phase()` answer `nil` until then, and `h:pos()` the
+//! point asked for. A handle whose world is dropped or built anew is dead,
+//! and a module reloaded or stopped before its spawn is made loses it: a
+//! reload's new handles start empty, and the NPCs the old version spawned
+//! stay in the world, owned by no module.
 //!
 //! **Not yet.** `npc.spawn_group`, `npc.spawner`, `npc.roll_loot` and the
 //! handle actions `set_state`, `use_skill`, `move_to`, `say`, `damage` and
@@ -88,6 +94,9 @@ pub struct Handle {
     pub id: String,
     /// The NPC world's index for it, once spawned.
     pub npc: Option<usize>,
+    /// The zone tick its world was built at (see [`NpcView::sync`]), once
+    /// spawned: a rebuilt world begins its indices again.
+    pub born: i64,
     /// Its body's player id, once its fake player is in.
     pub pid: Option<u16>,
     /// Alive (or about to be, while the host spawns it).
@@ -150,10 +159,12 @@ pub struct NpcView {
     pub places: BTreeMap<String, (u16, u16)>,
     /// How many more NPCs may spawn in the arena now; `None`: no bound.
     pub room: Option<usize>,
-    /// The handles it spawned, numbered from 1.
-    pub handles: Vec<Handle>,
-    /// Handles forgotten past [`MAX_HANDLES`], so numbers go on.
-    pub dropped: u32,
+    /// The handles it spawned, by number (from 1). Past [`MAX_HANDLES`]
+    /// a dead one is forgotten for each new one; its number then reads as
+    /// no handle, and numbers are never given again.
+    pub handles: BTreeMap<u32, Handle>,
+    /// The last number given.
+    pub last: u32,
     /// The arena's NPCs, by world index, as the host last read them.
     pub world: BTreeMap<usize, WorldNpc>,
     /// The arena's players' progress, by player id.
@@ -192,34 +203,46 @@ impl NpcView {
 
     /// Handle `n` (from 1).
     pub fn handle(&self, n: u32) -> Option<&Handle> {
-        let i = n.checked_sub(1 + self.dropped)?;
-        self.handles.get(i as usize)
+        self.handles.get(&n)
     }
 
     /// Handle `n` (from 1), to change.
     pub fn handle_mut(&mut self, n: u32) -> Option<&mut Handle> {
-        let i = n.checked_sub(1 + self.dropped)?;
-        self.handles.get_mut(i as usize)
+        self.handles.get_mut(&n)
     }
 
-    /// Adds `h`; its number. Past [`MAX_HANDLES`] the oldest handle is
-    /// forgotten when its NPC is dead (its number then reads as no handle).
+    /// Adds `h`; its number. At [`MAX_HANDLES`] the oldest dead handle is
+    /// forgotten first. Living ones are bounded by the arena's NPCs, so
+    /// there is always one: handles never grow past the bound.
     fn push(&mut self, h: Handle) -> u32 {
         if self.handles.len() >= MAX_HANDLES
-            && self.handles.first().is_some_and(|h| !h.alive && !h.pending)
+            && let Some(n) = self
+                .handles
+                .iter()
+                .find(|(_, h)| !h.alive && !h.pending)
+                .map(|(&n, _)| n)
         {
-            self.handles.remove(0);
-            self.dropped += 1;
+            self.handles.remove(&n);
         }
-        self.handles.push(h);
-        self.dropped + self.handles.len() as u32
+        self.last += 1;
+        self.handles.insert(self.last, h);
+        self.last
     }
 
     /// Brings the handles up to date with the world the host read
-    /// ([`NpcView::world`]): an NPC gone from it, or dead in it, is dead.
-    pub fn sync(&mut self) {
-        for h in &mut self.handles {
+    /// ([`NpcView::world`]), which was built at zone tick `born`; `None`:
+    /// the arena has no world now. An NPC gone from it, or dead in it, is
+    /// dead, as is every NPC of a world dropped or built anew since its
+    /// spawn (a world's build tick, its zone tick less its own, is the same
+    /// all its life, give or take the tick being read).
+    pub fn sync(&mut self, born: Option<i64>) {
+        for h in self.handles.values_mut() {
             let Some(n) = h.npc else { continue };
+            if born.is_none_or(|b| (b - h.born).abs() > 1) {
+                h.alive = false;
+                h.npc = None;
+                continue;
+            }
             let bare = h.id.rsplit_once('/').map_or(h.id.as_str(), |(_, b)| b);
             match self.world.get(&n).filter(|w| w.id == bare) {
                 Some(w) => {
@@ -239,7 +262,7 @@ impl NpcView {
     /// them: `<pack_id>/<id>` as this module would name it.
     pub fn npc_of(&self, pid: u16) -> Option<&str> {
         self.handles
-            .iter()
+            .values()
             .find(|h| h.alive && h.pid == Some(pid))
             .map(|h| h.id.as_str())
     }
@@ -395,7 +418,7 @@ fn spawn(lua: &Lua, sh: &Sh, host: &Host, ver: &Ver, args: MultiValue) -> mlua::
         return refused(lua, "missing_param");
     }
     let room = match &v.at_once {
-        Some(a) => v.handles.iter().filter(|h| h.alive).count() < a.limit,
+        Some(a) => v.handles.values().filter(|h| h.alive).count() < a.limit,
         None => v.room.is_none_or(|r| r > 0),
     };
     if !room {
@@ -479,10 +502,9 @@ fn find(lua: &Lua, sh: &Sh, host: &Host, ver: &Ver, filter: mlua::Value) -> mlua
         } else {
             v.handles
                 .iter()
-                .enumerate()
                 .filter(|(_, h)| want.as_ref().is_none_or(|w| &h.id == w))
                 .filter(|(_, h)| alive.is_none_or(|a| h.alive == a))
-                .map(|(i, _)| v.dropped + i as u32 + 1)
+                .map(|(&n, _)| n)
                 .collect()
         }
     };
@@ -662,6 +684,11 @@ fn is_bot(sh: &Shared, pid: u16) -> bool {
     sh.players.iter().any(|p| p.pid == pid && p.bot)
 }
 
+/// Whether `pid` is a player of the module's arena.
+fn in_arena(sh: &Shared, pid: u16) -> bool {
+    sh.players.iter().any(|p| p.pid == pid)
+}
+
 /// `rpg.grant(pid, xp, reason)`.
 fn grant(lua: &Lua, sh: &Sh, host: &Host, ver: &Ver, args: MultiValue) -> mlua::Result<MultiValue> {
     let view = view_of(sh);
@@ -684,6 +711,9 @@ fn grant(lua: &Lua, sh: &Sh, host: &Host, ver: &Ver, args: MultiValue) -> mlua::
     }
     if is_bot(&sh.borrow(), pid) {
         return refused(lua, "bot");
+    }
+    if !in_arena(&sh.borrow(), pid) {
+        return refused(lua, "unknown");
     }
     let total = {
         let mut v = view.borrow_mut();
@@ -745,6 +775,9 @@ fn set_flag(
     };
     if is_bot(&sh.borrow(), pid) {
         return refused(lua, "bot");
+    }
+    if !in_arena(&sh.borrow(), pid) {
+        return refused(lua, "unknown");
     }
     {
         let mut v = view.borrow_mut();
@@ -996,4 +1029,73 @@ pub fn admitted(setting: Option<&str>, id: &str, bundled: bool) -> bool {
         .unwrap_or("bundles")
         .split_whitespace()
         .any(|w| (w == "bundles" && bundled) || w.eq_ignore_ascii_case(id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn handle(alive: bool) -> Handle {
+        Handle {
+            alive,
+            ..Handle::default()
+        }
+    }
+
+    /// At the bound a dead handle is forgotten wherever it is, not only
+    /// the oldest, and the others keep their numbers.
+    #[test]
+    fn a_dead_handle_is_forgotten_at_the_bound_wherever_it_is() {
+        let mut v = NpcView::default();
+        for i in 0..MAX_HANDLES {
+            assert_eq!(v.push(handle(i != 100)), i as u32 + 1);
+        }
+        let n = v.push(handle(true));
+        assert_eq!(n, MAX_HANDLES as u32 + 1);
+        assert_eq!(v.handles.len(), MAX_HANDLES, "bounded");
+        assert!(v.handle(101).is_none(), "the dead one forgotten");
+        assert!(v.handle(1).is_some_and(|h| h.alive), "the oldest kept");
+        assert!(v.handle(102).is_some(), "the numbers kept");
+    }
+
+    /// A handle reads its NPC only from the world it was spawned in.
+    #[test]
+    fn a_handle_of_another_world_or_none_is_dead() {
+        let mut v = NpcView::default();
+        let n = v.push(Handle {
+            id: "p/drone".into(),
+            npc: Some(0),
+            born: 50,
+            alive: true,
+            ..Handle::default()
+        });
+        v.world.insert(
+            0,
+            WorldNpc {
+                id: "drone".into(),
+                alive: true,
+                pid: None,
+                pos: (0, 0),
+                hp: (1, 1),
+                state: String::new(),
+                phase: 0,
+            },
+        );
+        v.sync(Some(51));
+        assert!(
+            v.handle(n).is_some_and(|h| h.alive),
+            "the same world, a tick on"
+        );
+        v.sync(Some(900));
+        assert!(v.handle(n).is_some_and(|h| !h.alive), "built anew");
+        let m = v.push(Handle {
+            id: "p/drone".into(),
+            npc: Some(0),
+            born: 900,
+            alive: true,
+            ..Handle::default()
+        });
+        v.sync(None);
+        assert!(v.handle(m).is_some_and(|h| !h.alive), "no world");
+    }
 }

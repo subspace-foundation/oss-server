@@ -169,6 +169,11 @@ impl Engine {
         self.script.disabled()
     }
 
+    /// Whether the running module has a timer due at `now_ms`.
+    pub fn timer_due(&self, now_ms: u64) -> bool {
+        self.is_running() && self.script.timer_due(now_ms)
+    }
+
     /// Whether the running module has a handler for `event`.
     pub fn handles(&self, event: &str) -> bool {
         self.is_running() && self.script.api().handler_count(event) > 0

@@ -51,6 +51,21 @@ initial = "moored"
 states = [ { id = "moored", kind = "idle" } ]
 "#;
 
+/// Worth a level to the player who kills it (the curve's first is 100).
+const SCOUT: &str = r#"format = 1
+id = "scout"
+name = "Rift Scout"
+attitude = "neutral"
+[stats]
+hp = 100
+ship = 2
+[behaviour]
+initial = "watch"
+states = [ { id = "watch", kind = "idle" } ]
+[rewards]
+xp = 150
+"#;
+
 const PLACES: &str = "[point]\nhome = [8200, 8300]\n";
 
 const ARENA: &str = "\
@@ -64,14 +79,14 @@ BossReserve = 0
 Modules = riftmode plain outsider
 ";
 
-/// `riftmode`: its own pack is `riftmode` (no bundle carries it), and it
-/// may spawn and pay.
+/// `riftmode`: its own pack is `riftmode` (no bundle carries it), it may
+/// use `harbor` too, which no arena runs, and it may spawn and pay.
 const RIFT_MANIFEST: &str = "id = \"riftmode\"\nname = \"Rift mode\"\nversion = \"1.0.0\"\n\
-api = \"0.10.0\"\nnpc = true\nnpc_access = [\"spawn\", \"rewards\"]\n";
+api = \"0.10.0\"\nnpc = true\nnpcs = [\"harbor\"]\nnpc_access = [\"spawn\", \"rewards\"]\n";
 
 /// Commands answering `probe: ` and what the call returned.
 const RIFT: &str = r#"
-local h
+local h, first
 local function show(...)
   local out = {}
   for i = 1, select('#', ...) do out[#out + 1] = tostring((select(i, ...))) end
@@ -83,7 +98,7 @@ command.add('s', 'spawn', function(p, args)
   local id, at = args:match('^(%S+) (%S+)$')
   local x, y = at:match('^(%d+),(%d+)$')
   local a, b = npc.spawn(id, { at = x and { tonumber(x), tonumber(y) } or at })
-  if a then h = a end
+  if a then h = a; first = first or a end
   say(p, a and a:id() or a, b)
 end)
 command.add('sq', 'queued spawn', function(p, args)
@@ -91,6 +106,7 @@ command.add('sq', 'queued spawn', function(p, args)
   say(p, a and a:pending() or a, b)
 end)
 command.add('h', 'handle', function(p) say(p, h:alive(), h:pid(), h:hp(), h:state(), h:pos()) end)
+command.add('h1', 'first handle', function(p) say(p, first:alive(), first:pid()) end)
 command.add('k', 'despawn', function(p) say(p, h:despawn()) end)
 command.add('f', 'find', function(p) say(p, #npc.find({ alive = true })) end)
 command.add('g', 'grant', function(p, args)
@@ -114,7 +130,13 @@ command.add('ab', 'absent', function(p)
   say(p, npc.spawn_group, npc.spawner, npc.roll_loot, npc.on, npc.on_group_cleared, quest,
     h.set_state, h.use_skill, h.move_to, h.say, h.damage, h.set_encounter_open)
 end)
-rpg.on('level_up', function(pid, level) server.message(pid, 'probe: level ' .. level) end)
+-- a level-up spawns a drone and wakes it: a handler that may run inside
+-- the NPC module's step (a kill's rewards)
+rpg.on('level_up', function(pid, level)
+  local a, b = npc.spawn('drone', { at = 'home' })
+  if a then a:signal('wake') end
+  server.message(pid, 'probe: level ' .. level .. ' ' .. show(a and a:id() or a, b))
+end)
 "#;
 
 const PLAIN_MANIFEST: &str =
@@ -162,13 +184,14 @@ fn zone_dir() -> TempDir {
         (
             "conf/groupdef.conf",
             b"[default]\ncmd_n = 1\ncmd_s = 1\ncmd_h = 1\ncmd_k = 1\ncmd_f = 1\ncmd_g = 1\n\
-              cmd_x = 1\ncmd_q = 1\ncmd_w = 1\ncmd_pl = 1\ncmd_ou = 1\ncmd_ab = 1\ncmd_sq = 1\n"
+              cmd_x = 1\ncmd_q = 1\ncmd_w = 1\ncmd_pl = 1\ncmd_ou = 1\ncmd_ab = 1\ncmd_sq = 1\ncmd_h1 = 1\n"
                 .to_vec(),
         ),
         ("conf/staff.conf", Vec::new()),
         ("arenas/(default)/arena.conf", ARENA.into()),
         ("maps/rift.lvl", oss_formats::Level::default().to_bytes()),
         ("packs/riftmode/server/npcs/drone.npc.toml", DRONE.into()),
+        ("packs/riftmode/server/npcs/scout.npc.toml", SCOUT.into()),
         ("packs/riftmode/server/places.toml", PLACES.into()),
         ("packs/dock/server/npcs/barge.npc.toml", BARGE.into()),
         ("lua/riftmode/module.toml", RIFT_MANIFEST.into()),
@@ -369,7 +392,7 @@ fn a_spawn_goes_through_the_npc_modules_path_and_its_handle_follows_it() {
     let p = h.join("Wren");
     assert_eq!(h.probe(p, "?s drone home"), "riftmode/drone nil");
     // the call answers before the host spawns: no pid, health or state yet
-    // (lua-server-api oss-extensions#430)
+    // (subspace-extensions#430)
     h.tick(5);
     assert_eq!(
         h.alive(p),
@@ -443,7 +466,10 @@ fn a_grant_is_kept_by_the_rpg_module_and_a_level_up_is_heard() {
     assert!(lines.contains(&"probe: 150".to_owned()), "{lines:?}");
     h.tick(2);
     let lines = [lines, h.chat(p)].concat();
-    assert!(lines.contains(&"probe: level 2".to_owned()), "{lines:?}");
+    assert!(
+        lines.contains(&"probe: level 2 riftmode/drone nil".to_owned()),
+        "{lines:?}"
+    );
     assert_eq!(h.prog().xp(&h.zone, p), Some(150));
     assert_eq!(h.probe(p, &format!("?x {}", p.0)), "150 2");
     let mut h = h.restart();
@@ -472,4 +498,122 @@ fn calls_past_the_action_quota_are_refused() {
     let lines = h.say(p, "?q");
     assert!(lines.contains(&"probe: nil quota".to_owned()), "{lines:?}");
     assert_eq!(h.prog().xp(&h.zone, p), Some(100));
+}
+
+/// A kill's rewards level the killer up inside the NPC module's step, which
+/// has taken the worlds: the level-up handler's spawn and signal are made at
+/// the host's next tick, on the real world, which keeps its NPCs.
+#[test]
+fn a_level_up_from_a_kill_spawns_and_signals_on_the_real_world() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, "?s drone home"), "riftmode/drone nil");
+    assert_eq!(h.probe(p, "?s scout 8400,8300"), "riftmode/scout nil");
+    h.tick(5);
+    assert_eq!(h.alive(p).len(), 2, "{:?}", h.alive(p));
+    let a = h.arena_of(p);
+    npc::with(&h.zone, |n| {
+        let st = n.arenas.get_mut(&a).expect("a world");
+        let scout = st
+            .world
+            .summary()
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|e| e["id"] == "scout")
+            .and_then(|e| e["npc"].as_u64())
+            .expect("the scout") as usize;
+        st.world.hit(scout, i64::from(p.0), None, "bullet", 1000);
+    });
+    h.tick(10);
+    let lines = h.chat(p);
+    assert!(
+        lines.contains(&"probe: level 2 riftmode/drone nil".to_owned()),
+        "{lines:?}"
+    );
+    assert_eq!(h.prog().level(&h.zone, p), 2);
+    let mut ids: Vec<String> = h.alive(p).into_iter().map(|n| n.0).collect();
+    ids.sort();
+    assert_eq!(
+        ids,
+        ["drone", "drone"],
+        "the first drone kept, the new one spawned"
+    );
+    assert_eq!(h.probe(p, "?f"), "2");
+}
+
+/// Reading `rpg.flag`'s flags before each call warns of nothing, though no
+/// arena runs `harbor`, a pack the module may use, as its progress track.
+#[test]
+fn reading_progress_for_a_pack_no_arena_runs_warns_of_nothing() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    let warned = warnings(|| {
+        h.tick(100);
+        // calls into the module read every pack it may use, harbor too
+        for _ in 0..5 {
+            assert_eq!(h.probe(p, &format!("?x {}", p.0)), "0 1");
+        }
+    });
+    assert_eq!(warned, 0, "no warnings");
+}
+
+/// The warnings logged on this thread while `f` runs. One subscriber for
+/// the whole run, counting each thread's own: a warning first met on a
+/// thread with no subscriber would be cached as never wanted.
+fn warnings(f: impl FnOnce()) -> usize {
+    use tracing_subscriber::layer::{Context, Layer};
+    use tracing_subscriber::prelude::*;
+
+    thread_local! {
+        static WARNS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    }
+    struct Warns;
+    impl<S: tracing::Subscriber> Layer<S> for Warns {
+        fn on_event(&self, ev: &tracing::Event<'_>, _: Context<'_, S>) {
+            if *ev.metadata().level() == tracing::Level::WARN {
+                WARNS.with(|w| w.set(w.get().map(|n| n + 1)));
+            }
+        }
+    }
+    static GLOBAL: std::sync::Once = std::sync::Once::new();
+    GLOBAL.call_once(|| {
+        let sub = tracing_subscriber::registry().with(Warns);
+        tracing::subscriber::set_global_default(sub).expect("the only global subscriber");
+    });
+    WARNS.with(|w| w.set(Some(0)));
+    f();
+    WARNS.with(|w| w.take()).unwrap_or(0)
+}
+
+/// A handle's NPC is gone with its world: dropped, or dropped and built
+/// anew (whose indices begin again, so its first NPC is not the old one).
+#[test]
+fn a_handle_is_dead_once_its_world_is_dropped_or_rebuilt() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    h.probe(p, "?s drone home");
+    h.tick(5);
+    assert!(h.probe(p, "?h1").starts_with("true "), "spawned");
+    let a = h.arena_of(p);
+    npc::drop_world(&mut h.zone, a);
+    h.tick(5);
+    assert_eq!(h.probe(p, "?h1"), "false nil", "its world dropped");
+    // a new world, and a drone at its first index
+    assert_eq!(h.probe(p, "?s drone home"), "riftmode/drone nil");
+    h.tick(5);
+    let now = h.probe(p, "?h");
+    assert!(
+        now.starts_with("true "),
+        "the new one: {now} {:?}",
+        h.alive(p)
+    );
+    assert_eq!(h.probe(p, "?h1"), "false nil", "still dead");
+}
+
+#[test]
+fn a_grant_to_a_player_not_in_the_arena_is_unknown() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, "?g 999 10"), "nil unknown");
 }

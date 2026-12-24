@@ -519,17 +519,26 @@ own pack, or `<pack_id>/<id>` in any pack the module may use.
 - An NPC flies as a player: its player table has `bot = true` and `npc`,
   its id as `<pack_id>/<id>`; every other player's `npc` is `nil`.
 
-A spawn is made when the call that asked for it returns, so in that same
-call a new handle's `h:pid()`, `h:hp()`, `h:state()` and `h:phase()` are
-`nil`, and `h:pos()` is the point asked for. From the next call on they read
-the NPC. If the world still has no room when the spawn is made, the handle
-is dead.
+A spawn, a handle action, a grant or a flag is made at the server's next
+tick (10 ms) after the call that asked for it, so in that same call a new
+handle's `h:pid()`, `h:hp()`, `h:state()` and `h:phase()` are `nil`, and
+`h:pos()` is the point asked for. Once it is made, later calls read the NPC.
+If the world still has no room when the spawn is made, the handle is dead,
+and so is every handle whose world is dropped (an arena left with no NPCs
+for a while drops it) or built anew (when the arena's NPC packs or limits
+change). A grant or flag for a player who left the arena before it is made
+is not made.
+
+A reload starts the module with no handles: the NPCs its old version
+spawned stay in the world, owned by no module, until they die or the world
+is dropped. A spawn asked for just before a reload or a stop is not made.
 
 **`rpg`**, the `rpg` module's records:
 
 - `rpg.xp(pid)` and `rpg.level(pid)` read a player's experience and level;
 - `rpg.grant(pid, xp, reason)` adds 1–1000000 experience, kept as kills and
-  quests keep it, and returns the new total; a bot is `nil, "bot"`;
+  quests keep it, and returns the new total; a bot is `nil, "bot"`, and a
+  player not in the module's arena `nil, "unknown"` (so is `set_flag`'s);
 - `rpg.flag(pid, name)` reads a flag of a pack the module may use;
   `rpg.set_flag(pid, name, on)` sets or clears one of the own pack;
 - `rpg.on("level_up", fn)` calls `fn(pid, level)` when a player in the
