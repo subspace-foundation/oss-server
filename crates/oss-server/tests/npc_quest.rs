@@ -156,6 +156,7 @@ options = [ { text = "Watch the ferry.", do = "start_quest", arg = "ferry", go =
 const HARBOUR_PLACES: &str = r#"[rect]
 tower = { x = 8800, y = 8000, w = 200, h = 200 }
 drop_zone = { x = 8480, y = 8480, w = 160, h = 160 }
+goal_mouth = { x = 8484, y = 8644, w = 8, h = 8 }
 [point]
 moor = [8300, 8300]
 [path]
@@ -233,6 +234,56 @@ start = { on = "signal", name = "bounty" }
 id = "hunt"
 text = "Sink a skiff."
 goals = [ { id = "sink", on = "kill", npc = "skiff", text = "Skiff sunk" } ]
+"#;
+
+/// An event that spawns a raider and ends three seconds on, whoever is in
+/// it by then.
+const RAID: &str = r#"format = 1
+id = "raid"
+name = "Raid"
+kind = "event"
+start = { on = "world", flag = "raid" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "spawn", npc = "skiff", at = "moor", ref = "raider" } ]
+goals = [ { id = "go", on = "elapsed", seconds = 3 } ]
+"#;
+
+/// Spawns its decoy at each report to the warden; done by sinking the
+/// latest.
+const DECOY: &str = r#"format = 1
+id = "decoy"
+name = "Decoy"
+repeat = "always"
+start = { on = "signal", name = "decoy" }
+[[stage]]
+id = "s"
+rules = [ { on = "talk", npc = "warden", node = "t", do = [ { do = "spawn", npc = "skiff", at = "moor", ref = "decoy" } ] } ]
+goals = [ { id = "sunk", on = "kill", npc = "@decoy", text = "Decoy sunk" } ]
+"#;
+
+/// Spawns its scout, and sends it away at a report to the warden.
+const RECALL: &str = r#"format = 1
+id = "recall"
+name = "Recall"
+repeat = "always"
+start = { on = "signal", name = "recall" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "spawn", npc = "skiff", at = "moor", ref = "scout" } ]
+rules = [ { on = "talk", npc = "warden", node = "t", do = [ { do = "despawn", npc = "@scout" } ] } ]
+goals = [ { id = "sunk", on = "kill", npc = "@scout", text = "Scout sunk" } ]
+"#;
+
+/// Raises the raid: sets its world flag.
+const ALARM: &str = r#"format = 1
+id = "alarm"
+name = "Alarm"
+repeat = "always"
+start = { on = "signal", name = "alarm" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "world_flag", flag = "raid", for = 10 }, { do = "complete" } ]
 "#;
 
 /// A foe of its own: kills and deaths of it counted apart.
@@ -585,6 +636,31 @@ start = { on = "signal", name = "ballgoal" }
 id = "go"
 text = "Score a goal."
 goals = [ { id = "goal", on = "ball_goal", text = "Ball in" } ]
+"#;
+
+/// A ball dropped in the drop zone.
+const BALL_DROP_AT: &str = r#"format = 1
+id = "balldropat"
+name = "Ball Drop"
+repeat = "always"
+start = { on = "signal", name = "balldropat" }
+[[stage]]
+id = "go"
+text = "Drop a ball in the drop zone."
+goals = [ { id = "drop", on = "ball_drop", at = "drop_zone", text = "Ball dropped" } ]
+"#;
+
+/// A goal scored in the goal mouth, a few pixels around the centre of tile
+/// (530, 540).
+const BALL_GOAL_AT: &str = r#"format = 1
+id = "ballgoalat"
+name = "Ball Goal At"
+repeat = "always"
+start = { on = "signal", name = "ballgoalat" }
+[[stage]]
+id = "go"
+text = "Score in the goal mouth."
+goals = [ { id = "goal", on = "ball_goal", at = "goal_mouth", text = "Ball in" } ]
 "#;
 
 const FLAG_PICKUP: &str = r#"format = 1
@@ -1235,6 +1311,12 @@ fn zone(npc: &str) -> TempDir {
                 .into(),
         ),
         (
+            "arenas/berth/arena.conf".into(),
+            "[General]\nMap = quest.lvl\n[Npc]\nPacks = packs/harbour.npcs\nMaxPerArena = 2\n\
+             BossReserve = 0\nSpawn1 = warden 8100 8100\nSpawn2 = skiff 8400 8400\n"
+                .into(),
+        ),
+        (
             "arenas/counter/arena.conf".into(),
             format!("{mint}QuestQueue = 0\n").into_bytes(),
         ),
@@ -1271,11 +1353,23 @@ fn zone(npc: &str) -> TempDir {
         (format!("{h}/quests/sloop.quest.toml"), SLOOP.into()),
         (format!("{h}/quests/rally.quest.toml"), RALLY.into()),
         (format!("{h}/quests/muster.quest.toml"), MUSTER.into()),
+        (format!("{h}/quests/raid.quest.toml"), RAID.into()),
+        (format!("{h}/quests/alarm.quest.toml"), ALARM.into()),
+        (format!("{h}/quests/decoy.quest.toml"), DECOY.into()),
+        (format!("{h}/quests/recall.quest.toml"), RECALL.into()),
         (
             format!("{h}/quests/ballcarry.quest.toml"),
             BALL_CARRY.into(),
         ),
         (format!("{h}/quests/ballgoal.quest.toml"), BALL_GOAL.into()),
+        (
+            format!("{h}/quests/balldropat.quest.toml"),
+            BALL_DROP_AT.into(),
+        ),
+        (
+            format!("{h}/quests/ballgoalat.quest.toml"),
+            BALL_GOAL_AT.into(),
+        ),
         (
             format!("{h}/quests/flagpickup.quest.toml"),
             FLAG_PICKUP.into(),
@@ -2529,6 +2623,153 @@ fn a_quest_kill_is_the_top_damagers_not_the_last_hits() {
 }
 
 #[test]
+fn an_attempt_whose_last_player_leaves_takes_its_npcs_with_it() {
+    let mut h = H::new();
+    let p = h.join("duel-quitter", false, "harbour");
+    let o = h.join("duel-watcher", false, "harbour");
+    let a = h.arena_of(p);
+    let skiffs = h.npcs(o, "skiff").len();
+    h.start(a, p, "duel");
+    let foe = h.spawned(o);
+    assert_eq!(foe.len(), 1, "the foe");
+    assert_eq!(h.npcs(o, "skiff").len(), skiffs + 1);
+    // the duel's only participant goes: nothing the pack catches ends it
+    oss_server::modules::core::kick(&mut h.zone, p);
+    h.tick(5);
+    assert_eq!(h.status(o).running, 0, "ended");
+    assert!(h.spawned(o).is_empty(), "the foe is gone");
+    assert_eq!(
+        h.npcs(o, "skiff").len(),
+        skiffs,
+        "the arena's own skiffs stay"
+    );
+}
+
+#[test]
+fn a_quests_npcs_outlive_an_attempt_that_fails_with_its_player_in_it() {
+    let mut h = H::new();
+    let p = h.join("muster-late", false, "harbour");
+    let a = h.arena_of(p);
+    h.start(a, p, "muster");
+    let crew = h.spawned(p);
+    assert_eq!(crew.len(), 3, "the mate and two hands");
+    // out of time, with its player still there: the pack's to clear
+    h.tick(66 * 100);
+    assert_eq!(h.status(p).running, 0, "failed");
+    assert_eq!(h.spawned(p), crew, "they stay");
+}
+
+#[test]
+fn an_events_npcs_stay_when_it_ends_with_nobody_in_it() {
+    let mut h = H::new();
+    let p = h.join("raid-runner", false, "harbour");
+    let a = h.arena_of(p);
+    h.start(a, p, "alarm");
+    h.tick(2);
+    let raider = h.spawned(p);
+    assert_eq!(raider.len(), 1, "the raider");
+    // everyone goes; the event runs on and ends without them
+    h.go(p, "reef");
+    h.tick(4 * 100);
+    h.go(p, "harbour");
+    assert_eq!(h.status(p).running, 0, "ended");
+    assert_eq!(
+        h.spawned(p),
+        raider,
+        "an event's NPCs are its pack's to clear"
+    );
+}
+
+#[test]
+fn a_ref_spawned_twice_into_a_full_room_waits_once_as_its_latest() {
+    let mut h = H::new();
+    let p = h.join("decoy-pilot", false, "berth");
+    let a = h.arena_of(p);
+    h.start(a, p, "decoy");
+    // reported twice: two spawns of `decoy`, both refused
+    for _ in 0..2 {
+        h.talk(p, "Warden", "hi");
+        h.talk(p, "Warden", "5");
+        h.talk(p, "Warden", "bye");
+    }
+    assert!(h.spawned(p).is_empty(), "refused: no room");
+    let own = h.npcs(p, "skiff");
+    assert_eq!(own.len(), 1);
+    h.sink(p, own[0], None);
+    h.tick(100);
+    let decoy = h.spawned(p);
+    assert_eq!(decoy.len(), 1, "one decoy");
+    // the one that came is the one `@decoy` names
+    h.sink(p, decoy[0], Some(p));
+    h.tick(5);
+    assert_eq!(h.status(p).running, 0, "done");
+    // and no older one comes after it
+    h.tick(300);
+    assert!(h.spawned(p).is_empty(), "no other decoy");
+}
+
+#[test]
+fn a_waiting_spawn_goes_when_its_attempt_ends() {
+    let mut h = H::new();
+    let p = h.join("berth-quitter", false, "berth");
+    let o = h.join("berth-watcher", false, "berth");
+    let a = h.arena_of(p);
+    h.start(a, p, "duel");
+    assert!(h.spawned(o).is_empty(), "refused: no room");
+    oss_server::modules::core::kick(&mut h.zone, p);
+    h.tick(5);
+    assert_eq!(h.status(o).running, 0, "ended");
+    let own = h.npcs(o, "skiff");
+    h.sink(o, own[0], None);
+    h.tick(300);
+    assert!(h.spawned(o).is_empty(), "the foe never comes");
+}
+
+#[test]
+fn a_waiting_spawn_goes_on_a_despawn_of_its_ref() {
+    let mut h = H::new();
+    let p = h.join("recall-pilot", false, "berth");
+    let a = h.arena_of(p);
+    h.start(a, p, "recall");
+    assert!(h.spawned(p).is_empty(), "refused: no room");
+    // reported: the scout is sent away before it came
+    h.talk(p, "Warden", "hi");
+    h.talk(p, "Warden", "5");
+    h.talk(p, "Warden", "bye");
+    let own = h.npcs(p, "skiff");
+    h.sink(p, own[0], None);
+    h.tick(300);
+    assert_eq!(h.status(p).running, 1, "still running");
+    assert!(h.spawned(p).is_empty(), "the scout never comes");
+}
+
+#[test]
+fn a_named_quest_spawn_the_room_refused_comes_once_there_is_room() {
+    let mut h = H::new();
+    let p = h.join("berth-pilot", false, "berth");
+    let a = h.arena_of(p);
+    // the warden and a skiff fill the berth's two places
+    h.start(a, p, "duel");
+    assert_eq!(h.status(p).running, 1);
+    assert!(h.spawned(p).is_empty(), "refused: no room");
+    h.tick(300);
+    assert!(h.spawned(p).is_empty(), "still no room");
+    // the berth's own skiff sinks: its place is the foe's within a second
+    let own = h.npcs(p, "skiff");
+    assert_eq!(own.len(), 1);
+    h.sink(p, own[0], None);
+    h.tick(100);
+    let foe = h.spawned(p);
+    assert_eq!(foe.len(), 1, "the foe, once there was room");
+    // and its `@foe` goal and rule meet it
+    h.chats(p);
+    h.sink(p, foe[0], Some(p));
+    let said = h.chats(p);
+    assert!(has(&said, "The foe went down."), "{said:?}");
+    assert!(has(&said, "Harbour Duel: Foe sunk: 1/2."), "{said:?}");
+}
+
+#[test]
 fn a_quest_spawn_keeps_the_boss_reserve_and_one_refused_is_never_queued() {
     let mut h = H::open(zone("MaxPerZone = 5"));
     // the lighthouse's two NPCs count toward the zone's five
@@ -2867,6 +3108,66 @@ fn a_goal_feeds_ball_goal_to_a_running_quest() {
     let said = h.chats(p);
     assert!(has(&said, "Ball Goal: Ball in: done."), "{said:?}");
     assert!(has(&said, "Ball Goal: complete."), "{said:?}");
+}
+
+#[test]
+fn a_ball_drop_goal_is_met_by_a_drop_in_its_area() {
+    let mut h = H::new();
+    let p = h.join("ball-dropper", false, "harbour");
+    let a = h.arena_of(p);
+    h.start(a, p, "balldropat");
+    let drop = |h: &mut H| {
+        h.zone.fire(&BallFire {
+            arena: a,
+            player: p,
+            ball: 0,
+        });
+        h.tick(5);
+    };
+    h.at(p, (8300, 8300));
+    h.tick(2);
+    drop(&mut h);
+    assert_eq!(h.status(p).running, 1, "dropped outside the drop zone");
+    h.got(p);
+    h.at(p, (8560, 8560));
+    h.tick(2);
+    drop(&mut h);
+    let said = h.chats(p);
+    assert!(has(&said, "Ball Drop: Ball dropped: done."), "{said:?}");
+    assert!(has(&said, "Ball Drop: complete."), "{said:?}");
+}
+
+#[test]
+fn a_ball_goal_with_at_is_met_only_by_a_goal_tile_in_it() {
+    let mut h = H::new();
+    let p = h.join("sharpshooter", false, "harbour");
+    let a = h.arena_of(p);
+    h.start(a, p, "ballgoalat");
+    let score = |h: &mut H, x: i16, y: i16| {
+        h.zone.fire(&Goal {
+            arena: a,
+            player: p,
+            ball: 0,
+            x,
+            y,
+        });
+        h.tick(5);
+    };
+    // the carrier stands in the goal mouth; where the ball scored is what counts
+    h.at(p, (8488, 8648));
+    h.tick(2);
+    score(&mut h, 10, 10);
+    // tile 529's centre, 8472, is just outside; so is tile 530's corner, 8480
+    score(&mut h, 529, 540);
+    // x and y the other way round
+    score(&mut h, 540, 530);
+    assert_eq!(h.status(p).running, 1, "scored outside the goal mouth");
+    h.got(p);
+    // tile 530's centre is 8488, tile 540's 8648
+    score(&mut h, 530, 540);
+    let said = h.chats(p);
+    assert!(has(&said, "Ball Goal At: Ball in: done."), "{said:?}");
+    assert!(has(&said, "Ball Goal At: complete."), "{said:?}");
 }
 
 #[test]
@@ -4445,6 +4746,78 @@ fn a_participant_who_becomes_a_fake_player_earns_nothing() {
     h.tick(5 * 100 + 10);
     assert_eq!(h.prog().xp(&h.zone, p).unwrap_or(0), 0);
     assert_eq!(h.money(p), money);
+}
+
+/// Starts `quest` for `p` in `arena` without a tick: its step, and so its
+/// rewards, come in the next tick, with whatever else that tick has.
+fn start_quietly(h: &mut H, arena: ArenaId, p: PlayerId, quest: &str) {
+    let pid = i64::from(p.0);
+    let quest = quest.to_owned();
+    quest::fire(&mut h.zone, arena, Trigger::StartQuest { pid, quest });
+}
+
+#[test]
+fn a_reward_earned_in_the_tick_its_member_disconnects_is_kept_for_their_name() {
+    let mut h = H::new();
+    let (p, a) = h.mint("parting-pilot");
+    assert_eq!(h.xp(p), 0);
+    let before = h.money(p);
+    // the quests complete in the step of the tick they leave in
+    start_quietly(&mut h, a, p, "wages");
+    start_quietly(&mut h, a, p, "pass");
+    start_quietly(&mut h, a, p, "purse");
+    oss_server::modules::core::kick(&mut h.zone, p);
+    h.tick(5);
+    assert!(
+        h.zone
+            .players
+            .get(p)
+            .is_none_or(|x| x.name != "parting-pilot")
+    );
+    // stored under their name: there when they log in again
+    let (p, _) = h.mint("parting-pilot");
+    assert_eq!(h.xp(p), 40, "the experience");
+    assert_eq!(h.flags_of(p), vec!["pass".to_owned()], "the flag");
+    assert_eq!(h.money(p), before + 75, "the credits, in the wallet");
+}
+
+#[test]
+fn a_reward_earned_in_the_tick_its_member_moves_on_goes_to_the_earning_pack() {
+    let mut h = H::new();
+    let (p, a) = h.mint("passing-pilot");
+    start_quietly(&mut h, a, p, "wages");
+    start_quietly(&mut h, a, p, "pass");
+    // to an arena running another pack, in the same tick
+    let mut buf = Vec::new();
+    GoArena {
+        ship: 0,
+        x_res: 1024,
+        y_res: 768,
+        arena_type: -3,
+        arena: FixedStr::new(b"harbour"),
+        ..Default::default()
+    }
+    .encode(&mut buf);
+    h.send(p, &buf);
+    h.tick(20);
+    let harbour = h.arena_of(p);
+    assert_eq!(h.name_of(harbour), "harbour");
+    // nothing went to the harbour pack's record
+    assert_eq!(h.xp(p), 0, "the harbour pack's experience");
+    let prog = h.prog();
+    assert!(
+        prog.flags(&h.zone, p, "harbour.npcs").is_empty(),
+        "the harbour pack's flags"
+    );
+    // the mint pack's record has them
+    assert_eq!(
+        h.flags_of(p),
+        vec!["pass".to_owned()],
+        "the mint pack's flag"
+    );
+    h.go(p, "mint");
+    h.tick(2);
+    assert_eq!(h.xp(p), 40, "the mint pack's experience");
 }
 
 #[test]

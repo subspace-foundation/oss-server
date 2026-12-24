@@ -107,6 +107,14 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   pack-only bundles' cases (feature-bundle 0.3.0, zone-link 0.2.2) included.
   `settings/run-bad-manifest` (written before lua-server-api 0.9.0,
   which this server implements) is skipped in `tests/lua_vectors.rs`.
+- `lua-server-api/staff-levels.json` and `settings.json` (copied later, at
+  commit `e09fd8f8aad63ae33fc5c9384152cf020147c71a`, lua-server-api 0.13.0):
+  `player.level`, `player.has` and command levels, which
+  `tests/lua_vectors.rs` runs with the test host's `groups`, players'
+  `group`, `arena_group` and `record`, and `owner_script`. `settings.json`'s
+  `api-newer-patch` now names API 0.13.1, newer than this server's 0.9.0
+  (it lacks 0.10.0 and 0.11.0), so it is skipped there and checked at
+  0.9.1 by `a_newer_patch_of_this_servers_api_is_accepted`.
 - `zone-link/arenas.json`, `owner-features.json` and `owner-packs.json`,
   `feature-bundle/owner.json`, and the fixtures they name in
   `fixtures/zone-link/` (copied later, at commit
@@ -268,14 +276,31 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   0.26.0): `chat_token` and `check_chat_token`, which
   `oss_server::modules::zonelink::chat_token::{make, check}` implement;
   `tests/chat_token_vectors.rs` runs every case and checks the case count.
-- `zone-link/staff-levels.json` (copied at commit `072e2d6974d6c0cc7bc279051384d4787deacf5e`, zone-link
-  0.28.0), with the changed case `arena-group-overrides` of `answer.json`
-  from the same commit put in place (an arena group now adds to the global
-  group); the rest of `answer.json` and the other files are as before, so
+- `zone-link/staff-levels.json` (copied at commit `717d0ca979e1033f5afe1c299546279508869ac0`, zone-link
+  0.28.1, whose staff-list entries count by the arena's base name), with
+  the changed case `arena-group-overrides` of `answer.json` from commit
+  `072e2d6974d6c0cc7bc279051384d4787deacf5e` (zone-link 0.28.0) put in place
+  (an arena group now adds to the global group); the rest of `answer.json` and the other files are as before, so
   their `zone_info` cases predate `my_rights` and the runners compare
-  `zone_info`'s `ops` with `my_rights` left out. Staff levels and scopes,
+  `zone_info`'s `ops` with `my_rights` left out (and, since owner scripts,
+  the seven script ops and `arenas`' `owner_scripts` and
+  `script_store_max_bytes`). Staff levels and scopes,
   `oss_server::modules::zonelink::rights`: `tests/zonelink_staff_levels.rs`
   runs every `rights` and `may` case, `tests/zonelink_vectors.rs` the
-  `answer` cases but `ans-zone-smod-set-script` (the owner script ops are
-  not implemented yet), and `tests/zonelink_features_vectors.rs` the one
+  `answer` cases, and `tests/zonelink_features_vectors.rs` the one
   with a features store, each checking its case count.
+- `zone-link/owner-scripts.json` (copied at commit
+  `606d65fe06ec8031e23eb1dc1775208b5c13ac9c`, zone-link 0.31.1): the owner
+  script ops of zone-link 0.27.0, which
+  `oss_server::modules::zonelink::{scripts, writes}` implement.
+  `tests/zonelink_vectors.rs` runs the script ops' `answer` cases and
+  `transfer_arena`'s, checking their count, and `zone_info`'s script policy;
+  the `owner_script` cases, which run scripts, and the cases of
+  `OwnerSettings` `all` wait for those parts.
+- `zone-link/owner-settings-keys.json` (copied at commit
+  `efbe2e0b6034a6a67b2e1d9129ba67dded122ad5`, as zone-link 0.31.0 wrote it):
+  owner settings over several keys, `OwnerSettings` then `OwnerSettings2`
+  to `OwnerSettings16`, which
+  `oss_server::modules::zonelink::writes::owner_settings_entries` reads.
+  `tests/zonelink_vectors.rs` runs every case and checks the case count;
+  the other files stay at the commits above.

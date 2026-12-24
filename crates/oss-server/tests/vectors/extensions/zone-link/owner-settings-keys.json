@@ -1,0 +1,5478 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "zone-link",
+  "spec_version": "0.31.0",
+  "description": "Owner settings over several keys (0.31.0): OwnerSettings, then OwnerSettings2 to OwnerSettings16, joined as one list; reading stops at the first absent key; the first entry for a setting wins; all only at the start of OwnerSettings.",
+  "cases": [
+    {
+      "id": "osk-content-split",
+      "description": "The four owner settings split over OwnerSettings and OwnerSettings2 give the same arena_content as one key.",
+      "section": "several-keys",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.4.0"
+          },
+          "players": 6,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "base",
+              "live": true,
+              "players": 1,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel7",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "skyhall",
+              "live": true,
+              "players": 2,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Welcome to Skyhall."
+                },
+                {
+                  "section": "Ship1",
+                  "key": "InitialSpeed",
+                  "value": "2000"
+                },
+                {
+                  "section": "General",
+                  "key": "Map",
+                  "value": "sky.lvl"
+                },
+                {
+                  "section": "Team",
+                  "key": "MaxPerTeam",
+                  "value": "8"
+                }
+              ],
+              "map": {
+                "name": "sky.lvl",
+                "data_hex": "0a4001010b400101000220aa"
+              },
+              "level_files": [
+                {
+                  "name": "zone.lvz",
+                  "data_hex": "434f4e5401000000434f4e5415000000000000001100000000789ccb4fca4a4d2e29ce47a1005fc408bf"
+                }
+              ],
+              "owner_files": [
+                {
+                  "name": "owner.lvz",
+                  "data_hex": "434f4e5401000000434f4e543000000000000000170000006f776e65722e626d3200789c73f2d5cd2fcf4b2dd24d2c2a7122820d00a41b116d"
+                }
+              ],
+              "packs": [
+                "example.zone-hud"
+              ],
+              "owner_pack": null
+            },
+            {
+              "name": "oldyard",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "frostbite",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "meadow",
+              "live": false,
+              "players": 0,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Meadow."
+                }
+              ],
+              "map": {
+                "name": "meadow.lvl",
+                "data_hex": "0a4001010b400101000220aa"
+              },
+              "pending_map": {
+                "name": "next.lvl",
+                "data_hex": "fff33fff"
+              },
+              "level_files": [],
+              "owner_files": [],
+              "packs": [],
+              "owner_pack": null
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "arenas"
+        ],
+        "bindings": {
+          "b_new": "Kite Flyer",
+          "b_nova": "Nova Pilot",
+          "b_gale": "Gale Runner",
+          "b_ash": "Ash Vane",
+          "b_frost": "Frost Byte",
+          "b_mod": "Zone Mod",
+          "b_sys": "Zone Sysop"
+        },
+        "groups": {
+          "zone mod": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "nova pilot": {
+            "global": [],
+            "arenas": {
+              "skyhall": [
+                "zonelink_arena",
+                "zonelink_arenas"
+              ]
+            }
+          }
+        },
+        "policy": {
+          "owner_writes": "settings, map, files, pack",
+          "owner_settings": "Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000",
+          "owner_setting_text": {
+            "Ship1.InitialSpeed.Label": "Starting speed",
+            "Ship1.InitialSpeed.Help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+            "Ship1.InitialSpeed.Group": "Ships",
+            "flag.flagdropondeath.LABEL": "  Drop flags on death  ",
+            "Flag.FlagDropOnDeath.Group": "Rules",
+            "Soccer.Mode.Group": "Scoring"
+          },
+          "owner_settings_more": {
+            "2": "Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3"
+          }
+        },
+        "records": [
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "gale runner",
+            "state": "requested",
+            "template": "default",
+            "pitch": "A tight cave for duels.",
+            "reason": null
+          },
+          {
+            "name": "oldyard",
+            "owner": "ash vane",
+            "state": "archived",
+            "template": "default",
+            "pitch": "Old base, still standing.",
+            "reason": null
+          },
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "name": "mossden",
+            "owner": "kite flyer",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Moss everywhere.",
+            "reason": "Too close to an existing arena."
+          },
+          {
+            "name": "meadow",
+            "owner": "frost byte",
+            "state": "active",
+            "template": "default",
+            "pitch": "Grass and a few walls.",
+            "reason": null
+          }
+        ],
+        "log": [
+          {
+            "seq": 1,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "requested",
+            "owner": "nova pilot",
+            "by": "nova pilot",
+            "reason": null
+          },
+          {
+            "seq": 2,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "approved",
+            "owner": "nova pilot",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 3,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "created",
+            "owner": "nova pilot",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 4,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "requested",
+            "owner": "ash vane",
+            "by": "ash vane",
+            "reason": null
+          },
+          {
+            "seq": 5,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "approved",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 6,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "created",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 7,
+            "at": 1764800000,
+            "arena": "oldyard",
+            "kind": "archived",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 8,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "requested",
+            "owner": "frost byte",
+            "by": "frost byte",
+            "reason": null
+          },
+          {
+            "seq": 9,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "approved",
+            "owner": "frost byte",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 10,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "created",
+            "owner": "frost byte",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 11,
+            "at": 1765000000,
+            "arena": "frostbite",
+            "kind": "suspended",
+            "owner": "frost byte",
+            "by": "zone mod",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "seq": 12,
+            "at": 1765100000,
+            "arena": "mossden",
+            "kind": "requested",
+            "owner": "kite flyer",
+            "by": "kite flyer",
+            "reason": null
+          },
+          {
+            "seq": 13,
+            "at": 1765200000,
+            "arena": "mossden",
+            "kind": "declined",
+            "owner": "kite flyer",
+            "by": "zone mod",
+            "reason": "Too close to an existing arena."
+          },
+          {
+            "seq": 14,
+            "at": 1765250000,
+            "arena": "rockpit",
+            "kind": "requested",
+            "owner": "gale runner",
+            "by": "gale runner",
+            "reason": null
+          }
+        ],
+        "known": [
+          "river wren"
+        ],
+        "now": 1765300000,
+        "request": {
+          "type": "req",
+          "id": "901",
+          "binding": "b_nova",
+          "op": "arena_content",
+          "args": {
+            "name": "skyhall"
+          }
+        },
+        "arena_changes": true
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "901",
+              "ok": {
+                "arena": "skyhall",
+                "settings": [
+                  {
+                    "section": "Misc",
+                    "key": "GreetMessage",
+                    "type": {
+                      "type": "text",
+                      "max": 40
+                    },
+                    "value": "Welcome to Skyhall."
+                  },
+                  {
+                    "section": "Ship1",
+                    "key": "InitialSpeed",
+                    "type": {
+                      "type": "int",
+                      "min": 0,
+                      "max": 5000
+                    },
+                    "label": "Starting speed",
+                    "help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+                    "group": "Ships",
+                    "value": "2000"
+                  },
+                  {
+                    "section": "Flag",
+                    "key": "FlagDropOnDeath",
+                    "type": {
+                      "type": "bool"
+                    },
+                    "label": "Drop flags on death",
+                    "group": "Rules",
+                    "value": null
+                  },
+                  {
+                    "section": "Soccer",
+                    "key": "Mode",
+                    "type": {
+                      "type": "choice",
+                      "options": [
+                        "0",
+                        "1",
+                        "2",
+                        "3"
+                      ]
+                    },
+                    "group": "Scoring",
+                    "value": null
+                  }
+                ],
+                "map": {
+                  "name": "sky.lvl",
+                  "size": 12,
+                  "sha256": "512dc88032cf9fdd48390f5c7e50e94437f902ba1aadc78b62a513a8517ea05e"
+                },
+                "pending_map": null,
+                "files": [
+                  {
+                    "name": "owner.lvz",
+                    "size": 57,
+                    "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
+                  }
+                ],
+                "pack": null,
+                "npc_pack": null,
+                "features": []
+              }
+            }
+          ],
+          "after": {
+            "records": [
+              {
+                "name": "frostbite",
+                "owner": "frost byte",
+                "state": "suspended",
+                "template": "default",
+                "pitch": "Ice map.",
+                "reason": "Pitch broke the zone rules."
+              },
+              {
+                "name": "meadow",
+                "owner": "frost byte",
+                "state": "active",
+                "template": "default",
+                "pitch": "Grass and a few walls.",
+                "reason": null
+              },
+              {
+                "name": "mossden",
+                "owner": "kite flyer",
+                "state": "declined",
+                "template": "default",
+                "pitch": "Moss everywhere.",
+                "reason": "Too close to an existing arena."
+              },
+              {
+                "name": "oldyard",
+                "owner": "ash vane",
+                "state": "archived",
+                "template": "default",
+                "pitch": "Old base, still standing.",
+                "reason": null
+              },
+              {
+                "name": "rockpit",
+                "owner": "gale runner",
+                "state": "requested",
+                "template": "default",
+                "pitch": "A tight cave for duels.",
+                "reason": null
+              },
+              {
+                "name": "skyhall",
+                "owner": "nova pilot",
+                "state": "active",
+                "template": "default",
+                "pitch": "Open sky, long lanes.",
+                "reason": null
+              }
+            ],
+            "events": [],
+            "content": {
+              "arena": "skyhall",
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "type": {
+                    "type": "text",
+                    "max": 40
+                  },
+                  "value": "Welcome to Skyhall."
+                },
+                {
+                  "section": "Ship1",
+                  "key": "InitialSpeed",
+                  "type": {
+                    "type": "int",
+                    "min": 0,
+                    "max": 5000
+                  },
+                  "label": "Starting speed",
+                  "help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+                  "group": "Ships",
+                  "value": "2000"
+                },
+                {
+                  "section": "Flag",
+                  "key": "FlagDropOnDeath",
+                  "type": {
+                    "type": "bool"
+                  },
+                  "label": "Drop flags on death",
+                  "group": "Rules",
+                  "value": null
+                },
+                {
+                  "section": "Soccer",
+                  "key": "Mode",
+                  "type": {
+                    "type": "choice",
+                    "options": [
+                      "0",
+                      "1",
+                      "2",
+                      "3"
+                    ]
+                  },
+                  "group": "Scoring",
+                  "value": null
+                }
+              ],
+              "map": {
+                "name": "sky.lvl",
+                "size": 12,
+                "sha256": "512dc88032cf9fdd48390f5c7e50e94437f902ba1aadc78b62a513a8517ea05e"
+              },
+              "pending_map": null,
+              "files": [
+                {
+                  "name": "owner.lvz",
+                  "size": 57,
+                  "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
+                }
+              ],
+              "pack": null,
+              "npc_pack": null,
+              "features": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "osk-content-gap",
+      "description": "OwnerSettings3 with no OwnerSettings2 is not read: only OwnerSettings's two entries are owner settings.",
+      "section": "several-keys",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.4.0"
+          },
+          "players": 6,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "base",
+              "live": true,
+              "players": 1,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel7",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "skyhall",
+              "live": true,
+              "players": 2,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Welcome to Skyhall."
+                },
+                {
+                  "section": "Ship1",
+                  "key": "InitialSpeed",
+                  "value": "2000"
+                },
+                {
+                  "section": "General",
+                  "key": "Map",
+                  "value": "sky.lvl"
+                },
+                {
+                  "section": "Team",
+                  "key": "MaxPerTeam",
+                  "value": "8"
+                }
+              ],
+              "map": {
+                "name": "sky.lvl",
+                "data_hex": "0a4001010b400101000220aa"
+              },
+              "level_files": [
+                {
+                  "name": "zone.lvz",
+                  "data_hex": "434f4e5401000000434f4e5415000000000000001100000000789ccb4fca4a4d2e29ce47a1005fc408bf"
+                }
+              ],
+              "owner_files": [
+                {
+                  "name": "owner.lvz",
+                  "data_hex": "434f4e5401000000434f4e543000000000000000170000006f776e65722e626d3200789c73f2d5cd2fcf4b2dd24d2c2a7122820d00a41b116d"
+                }
+              ],
+              "packs": [
+                "example.zone-hud"
+              ],
+              "owner_pack": null
+            },
+            {
+              "name": "oldyard",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "frostbite",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "meadow",
+              "live": false,
+              "players": 0,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Meadow."
+                }
+              ],
+              "map": {
+                "name": "meadow.lvl",
+                "data_hex": "0a4001010b400101000220aa"
+              },
+              "pending_map": {
+                "name": "next.lvl",
+                "data_hex": "fff33fff"
+              },
+              "level_files": [],
+              "owner_files": [],
+              "packs": [],
+              "owner_pack": null
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "arenas"
+        ],
+        "bindings": {
+          "b_new": "Kite Flyer",
+          "b_nova": "Nova Pilot",
+          "b_gale": "Gale Runner",
+          "b_ash": "Ash Vane",
+          "b_frost": "Frost Byte",
+          "b_mod": "Zone Mod",
+          "b_sys": "Zone Sysop"
+        },
+        "groups": {
+          "zone mod": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "nova pilot": {
+            "global": [],
+            "arenas": {
+              "skyhall": [
+                "zonelink_arena",
+                "zonelink_arenas"
+              ]
+            }
+          }
+        },
+        "policy": {
+          "owner_writes": "settings, map, files, pack",
+          "owner_settings": "Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000",
+          "owner_setting_text": {
+            "Ship1.InitialSpeed.Label": "Starting speed",
+            "Ship1.InitialSpeed.Help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+            "Ship1.InitialSpeed.Group": "Ships",
+            "flag.flagdropondeath.LABEL": "  Drop flags on death  ",
+            "Flag.FlagDropOnDeath.Group": "Rules",
+            "Soccer.Mode.Group": "Scoring"
+          },
+          "owner_settings_more": {
+            "3": "Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3"
+          }
+        },
+        "records": [
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "gale runner",
+            "state": "requested",
+            "template": "default",
+            "pitch": "A tight cave for duels.",
+            "reason": null
+          },
+          {
+            "name": "oldyard",
+            "owner": "ash vane",
+            "state": "archived",
+            "template": "default",
+            "pitch": "Old base, still standing.",
+            "reason": null
+          },
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "name": "mossden",
+            "owner": "kite flyer",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Moss everywhere.",
+            "reason": "Too close to an existing arena."
+          },
+          {
+            "name": "meadow",
+            "owner": "frost byte",
+            "state": "active",
+            "template": "default",
+            "pitch": "Grass and a few walls.",
+            "reason": null
+          }
+        ],
+        "log": [
+          {
+            "seq": 1,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "requested",
+            "owner": "nova pilot",
+            "by": "nova pilot",
+            "reason": null
+          },
+          {
+            "seq": 2,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "approved",
+            "owner": "nova pilot",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 3,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "created",
+            "owner": "nova pilot",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 4,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "requested",
+            "owner": "ash vane",
+            "by": "ash vane",
+            "reason": null
+          },
+          {
+            "seq": 5,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "approved",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 6,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "created",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 7,
+            "at": 1764800000,
+            "arena": "oldyard",
+            "kind": "archived",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 8,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "requested",
+            "owner": "frost byte",
+            "by": "frost byte",
+            "reason": null
+          },
+          {
+            "seq": 9,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "approved",
+            "owner": "frost byte",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 10,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "created",
+            "owner": "frost byte",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 11,
+            "at": 1765000000,
+            "arena": "frostbite",
+            "kind": "suspended",
+            "owner": "frost byte",
+            "by": "zone mod",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "seq": 12,
+            "at": 1765100000,
+            "arena": "mossden",
+            "kind": "requested",
+            "owner": "kite flyer",
+            "by": "kite flyer",
+            "reason": null
+          },
+          {
+            "seq": 13,
+            "at": 1765200000,
+            "arena": "mossden",
+            "kind": "declined",
+            "owner": "kite flyer",
+            "by": "zone mod",
+            "reason": "Too close to an existing arena."
+          },
+          {
+            "seq": 14,
+            "at": 1765250000,
+            "arena": "rockpit",
+            "kind": "requested",
+            "owner": "gale runner",
+            "by": "gale runner",
+            "reason": null
+          }
+        ],
+        "known": [
+          "river wren"
+        ],
+        "now": 1765300000,
+        "request": {
+          "type": "req",
+          "id": "901",
+          "binding": "b_nova",
+          "op": "arena_content",
+          "args": {
+            "name": "skyhall"
+          }
+        },
+        "arena_changes": true
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "901",
+              "ok": {
+                "arena": "skyhall",
+                "settings": [
+                  {
+                    "section": "Misc",
+                    "key": "GreetMessage",
+                    "type": {
+                      "type": "text",
+                      "max": 40
+                    },
+                    "value": "Welcome to Skyhall."
+                  },
+                  {
+                    "section": "Ship1",
+                    "key": "InitialSpeed",
+                    "type": {
+                      "type": "int",
+                      "min": 0,
+                      "max": 5000
+                    },
+                    "label": "Starting speed",
+                    "help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+                    "group": "Ships",
+                    "value": "2000"
+                  }
+                ],
+                "map": {
+                  "name": "sky.lvl",
+                  "size": 12,
+                  "sha256": "512dc88032cf9fdd48390f5c7e50e94437f902ba1aadc78b62a513a8517ea05e"
+                },
+                "pending_map": null,
+                "files": [
+                  {
+                    "name": "owner.lvz",
+                    "size": 57,
+                    "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
+                  }
+                ],
+                "pack": null,
+                "npc_pack": null,
+                "features": []
+              }
+            }
+          ],
+          "after": {
+            "records": [
+              {
+                "name": "frostbite",
+                "owner": "frost byte",
+                "state": "suspended",
+                "template": "default",
+                "pitch": "Ice map.",
+                "reason": "Pitch broke the zone rules."
+              },
+              {
+                "name": "meadow",
+                "owner": "frost byte",
+                "state": "active",
+                "template": "default",
+                "pitch": "Grass and a few walls.",
+                "reason": null
+              },
+              {
+                "name": "mossden",
+                "owner": "kite flyer",
+                "state": "declined",
+                "template": "default",
+                "pitch": "Moss everywhere.",
+                "reason": "Too close to an existing arena."
+              },
+              {
+                "name": "oldyard",
+                "owner": "ash vane",
+                "state": "archived",
+                "template": "default",
+                "pitch": "Old base, still standing.",
+                "reason": null
+              },
+              {
+                "name": "rockpit",
+                "owner": "gale runner",
+                "state": "requested",
+                "template": "default",
+                "pitch": "A tight cave for duels.",
+                "reason": null
+              },
+              {
+                "name": "skyhall",
+                "owner": "nova pilot",
+                "state": "active",
+                "template": "default",
+                "pitch": "Open sky, long lanes.",
+                "reason": null
+              }
+            ],
+            "events": [],
+            "content": {
+              "arena": "skyhall",
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "type": {
+                    "type": "text",
+                    "max": 40
+                  },
+                  "value": "Welcome to Skyhall."
+                },
+                {
+                  "section": "Ship1",
+                  "key": "InitialSpeed",
+                  "type": {
+                    "type": "int",
+                    "min": 0,
+                    "max": 5000
+                  },
+                  "label": "Starting speed",
+                  "help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+                  "group": "Ships",
+                  "value": "2000"
+                }
+              ],
+              "map": {
+                "name": "sky.lvl",
+                "size": 12,
+                "sha256": "512dc88032cf9fdd48390f5c7e50e94437f902ba1aadc78b62a513a8517ea05e"
+              },
+              "pending_map": null,
+              "files": [
+                {
+                  "name": "owner.lvz",
+                  "size": 57,
+                  "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
+                }
+              ],
+              "pack": null,
+              "npc_pack": null,
+              "features": []
+            }
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "osk-content-empty-key",
+      "description": "An empty OwnerSettings2 is present: reading goes on to OwnerSettings3.",
+      "section": "several-keys",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.4.0"
+          },
+          "players": 6,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "base",
+              "live": true,
+              "players": 1,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel7",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "skyhall",
+              "live": true,
+              "players": 2,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Welcome to Skyhall."
+                },
+                {
+                  "section": "Ship1",
+                  "key": "InitialSpeed",
+                  "value": "2000"
+                },
+                {
+                  "section": "General",
+                  "key": "Map",
+                  "value": "sky.lvl"
+                },
+                {
+                  "section": "Team",
+                  "key": "MaxPerTeam",
+                  "value": "8"
+                }
+              ],
+              "map": {
+                "name": "sky.lvl",
+                "data_hex": "0a4001010b400101000220aa"
+              },
+              "level_files": [
+                {
+                  "name": "zone.lvz",
+                  "data_hex": "434f4e5401000000434f4e5415000000000000001100000000789ccb4fca4a4d2e29ce47a1005fc408bf"
+                }
+              ],
+              "owner_files": [
+                {
+                  "name": "owner.lvz",
+                  "data_hex": "434f4e5401000000434f4e543000000000000000170000006f776e65722e626d3200789c73f2d5cd2fcf4b2dd24d2c2a7122820d00a41b116d"
+                }
+              ],
+              "packs": [
+                "example.zone-hud"
+              ],
+              "owner_pack": null
+            },
+            {
+              "name": "oldyard",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "frostbite",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "meadow",
+              "live": false,
+              "players": 0,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Meadow."
+                }
+              ],
+              "map": {
+                "name": "meadow.lvl",
+                "data_hex": "0a4001010b400101000220aa"
+              },
+              "pending_map": {
+                "name": "next.lvl",
+                "data_hex": "fff33fff"
+              },
+              "level_files": [],
+              "owner_files": [],
+              "packs": [],
+              "owner_pack": null
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "arenas"
+        ],
+        "bindings": {
+          "b_new": "Kite Flyer",
+          "b_nova": "Nova Pilot",
+          "b_gale": "Gale Runner",
+          "b_ash": "Ash Vane",
+          "b_frost": "Frost Byte",
+          "b_mod": "Zone Mod",
+          "b_sys": "Zone Sysop"
+        },
+        "groups": {
+          "zone mod": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "nova pilot": {
+            "global": [],
+            "arenas": {
+              "skyhall": [
+                "zonelink_arena",
+                "zonelink_arenas"
+              ]
+            }
+          }
+        },
+        "policy": {
+          "owner_writes": "settings, map, files, pack",
+          "owner_settings": "Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000",
+          "owner_setting_text": {
+            "Ship1.InitialSpeed.Label": "Starting speed",
+            "Ship1.InitialSpeed.Help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+            "Ship1.InitialSpeed.Group": "Ships",
+            "flag.flagdropondeath.LABEL": "  Drop flags on death  ",
+            "Flag.FlagDropOnDeath.Group": "Rules",
+            "Soccer.Mode.Group": "Scoring"
+          },
+          "owner_settings_more": {
+            "2": "",
+            "3": "Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3"
+          }
+        },
+        "records": [
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "gale runner",
+            "state": "requested",
+            "template": "default",
+            "pitch": "A tight cave for duels.",
+            "reason": null
+          },
+          {
+            "name": "oldyard",
+            "owner": "ash vane",
+            "state": "archived",
+            "template": "default",
+            "pitch": "Old base, still standing.",
+            "reason": null
+          },
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "name": "mossden",
+            "owner": "kite flyer",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Moss everywhere.",
+            "reason": "Too close to an existing arena."
+          },
+          {
+            "name": "meadow",
+            "owner": "frost byte",
+            "state": "active",
+            "template": "default",
+            "pitch": "Grass and a few walls.",
+            "reason": null
+          }
+        ],
+        "log": [
+          {
+            "seq": 1,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "requested",
+            "owner": "nova pilot",
+            "by": "nova pilot",
+            "reason": null
+          },
+          {
+            "seq": 2,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "approved",
+            "owner": "nova pilot",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 3,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "created",
+            "owner": "nova pilot",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 4,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "requested",
+            "owner": "ash vane",
+            "by": "ash vane",
+            "reason": null
+          },
+          {
+            "seq": 5,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "approved",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 6,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "created",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 7,
+            "at": 1764800000,
+            "arena": "oldyard",
+            "kind": "archived",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 8,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "requested",
+            "owner": "frost byte",
+            "by": "frost byte",
+            "reason": null
+          },
+          {
+            "seq": 9,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "approved",
+            "owner": "frost byte",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 10,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "created",
+            "owner": "frost byte",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 11,
+            "at": 1765000000,
+            "arena": "frostbite",
+            "kind": "suspended",
+            "owner": "frost byte",
+            "by": "zone mod",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "seq": 12,
+            "at": 1765100000,
+            "arena": "mossden",
+            "kind": "requested",
+            "owner": "kite flyer",
+            "by": "kite flyer",
+            "reason": null
+          },
+          {
+            "seq": 13,
+            "at": 1765200000,
+            "arena": "mossden",
+            "kind": "declined",
+            "owner": "kite flyer",
+            "by": "zone mod",
+            "reason": "Too close to an existing arena."
+          },
+          {
+            "seq": 14,
+            "at": 1765250000,
+            "arena": "rockpit",
+            "kind": "requested",
+            "owner": "gale runner",
+            "by": "gale runner",
+            "reason": null
+          }
+        ],
+        "known": [
+          "river wren"
+        ],
+        "now": 1765300000,
+        "request": {
+          "type": "req",
+          "id": "901",
+          "binding": "b_nova",
+          "op": "arena_content",
+          "args": {
+            "name": "skyhall"
+          }
+        },
+        "arena_changes": true
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "901",
+              "ok": {
+                "arena": "skyhall",
+                "settings": [
+                  {
+                    "section": "Misc",
+                    "key": "GreetMessage",
+                    "type": {
+                      "type": "text",
+                      "max": 40
+                    },
+                    "value": "Welcome to Skyhall."
+                  },
+                  {
+                    "section": "Ship1",
+                    "key": "InitialSpeed",
+                    "type": {
+                      "type": "int",
+                      "min": 0,
+                      "max": 5000
+                    },
+                    "label": "Starting speed",
+                    "help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+                    "group": "Ships",
+                    "value": "2000"
+                  },
+                  {
+                    "section": "Flag",
+                    "key": "FlagDropOnDeath",
+                    "type": {
+                      "type": "bool"
+                    },
+                    "label": "Drop flags on death",
+                    "group": "Rules",
+                    "value": null
+                  },
+                  {
+                    "section": "Soccer",
+                    "key": "Mode",
+                    "type": {
+                      "type": "choice",
+                      "options": [
+                        "0",
+                        "1",
+                        "2",
+                        "3"
+                      ]
+                    },
+                    "group": "Scoring",
+                    "value": null
+                  }
+                ],
+                "map": {
+                  "name": "sky.lvl",
+                  "size": 12,
+                  "sha256": "512dc88032cf9fdd48390f5c7e50e94437f902ba1aadc78b62a513a8517ea05e"
+                },
+                "pending_map": null,
+                "files": [
+                  {
+                    "name": "owner.lvz",
+                    "size": 57,
+                    "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
+                  }
+                ],
+                "pack": null,
+                "npc_pack": null,
+                "features": []
+              }
+            }
+          ],
+          "after": {
+            "records": [
+              {
+                "name": "frostbite",
+                "owner": "frost byte",
+                "state": "suspended",
+                "template": "default",
+                "pitch": "Ice map.",
+                "reason": "Pitch broke the zone rules."
+              },
+              {
+                "name": "meadow",
+                "owner": "frost byte",
+                "state": "active",
+                "template": "default",
+                "pitch": "Grass and a few walls.",
+                "reason": null
+              },
+              {
+                "name": "mossden",
+                "owner": "kite flyer",
+                "state": "declined",
+                "template": "default",
+                "pitch": "Moss everywhere.",
+                "reason": "Too close to an existing arena."
+              },
+              {
+                "name": "oldyard",
+                "owner": "ash vane",
+                "state": "archived",
+                "template": "default",
+                "pitch": "Old base, still standing.",
+                "reason": null
+              },
+              {
+                "name": "rockpit",
+                "owner": "gale runner",
+                "state": "requested",
+                "template": "default",
+                "pitch": "A tight cave for duels.",
+                "reason": null
+              },
+              {
+                "name": "skyhall",
+                "owner": "nova pilot",
+                "state": "active",
+                "template": "default",
+                "pitch": "Open sky, long lanes.",
+                "reason": null
+              }
+            ],
+            "events": [],
+            "content": {
+              "arena": "skyhall",
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "type": {
+                    "type": "text",
+                    "max": 40
+                  },
+                  "value": "Welcome to Skyhall."
+                },
+                {
+                  "section": "Ship1",
+                  "key": "InitialSpeed",
+                  "type": {
+                    "type": "int",
+                    "min": 0,
+                    "max": 5000
+                  },
+                  "label": "Starting speed",
+                  "help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+                  "group": "Ships",
+                  "value": "2000"
+                },
+                {
+                  "section": "Flag",
+                  "key": "FlagDropOnDeath",
+                  "type": {
+                    "type": "bool"
+                  },
+                  "label": "Drop flags on death",
+                  "group": "Rules",
+                  "value": null
+                },
+                {
+                  "section": "Soccer",
+                  "key": "Mode",
+                  "type": {
+                    "type": "choice",
+                    "options": [
+                      "0",
+                      "1",
+                      "2",
+                      "3"
+                    ]
+                  },
+                  "group": "Scoring",
+                  "value": null
+                }
+              ],
+              "map": {
+                "name": "sky.lvl",
+                "size": 12,
+                "sha256": "512dc88032cf9fdd48390f5c7e50e94437f902ba1aadc78b62a513a8517ea05e"
+              },
+              "pending_map": null,
+              "files": [
+                {
+                  "name": "owner.lvz",
+                  "size": 57,
+                  "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
+                }
+              ],
+              "pack": null,
+              "npc_pack": null,
+              "features": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "osk-content-duplicate",
+      "description": "An entry in OwnerSettings2 for a setting OwnerSettings already lists is ignored: the first, with its range, wins.",
+      "section": "several-keys",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.4.0"
+          },
+          "players": 6,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "base",
+              "live": true,
+              "players": 1,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel7",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "skyhall",
+              "live": true,
+              "players": 2,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Welcome to Skyhall."
+                },
+                {
+                  "section": "Ship1",
+                  "key": "InitialSpeed",
+                  "value": "2000"
+                },
+                {
+                  "section": "General",
+                  "key": "Map",
+                  "value": "sky.lvl"
+                },
+                {
+                  "section": "Team",
+                  "key": "MaxPerTeam",
+                  "value": "8"
+                }
+              ],
+              "map": {
+                "name": "sky.lvl",
+                "data_hex": "0a4001010b400101000220aa"
+              },
+              "level_files": [
+                {
+                  "name": "zone.lvz",
+                  "data_hex": "434f4e5401000000434f4e5415000000000000001100000000789ccb4fca4a4d2e29ce47a1005fc408bf"
+                }
+              ],
+              "owner_files": [
+                {
+                  "name": "owner.lvz",
+                  "data_hex": "434f4e5401000000434f4e543000000000000000170000006f776e65722e626d3200789c73f2d5cd2fcf4b2dd24d2c2a7122820d00a41b116d"
+                }
+              ],
+              "packs": [
+                "example.zone-hud"
+              ],
+              "owner_pack": null
+            },
+            {
+              "name": "oldyard",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "frostbite",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "meadow",
+              "live": false,
+              "players": 0,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Meadow."
+                }
+              ],
+              "map": {
+                "name": "meadow.lvl",
+                "data_hex": "0a4001010b400101000220aa"
+              },
+              "pending_map": {
+                "name": "next.lvl",
+                "data_hex": "fff33fff"
+              },
+              "level_files": [],
+              "owner_files": [],
+              "packs": [],
+              "owner_pack": null
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "arenas"
+        ],
+        "bindings": {
+          "b_new": "Kite Flyer",
+          "b_nova": "Nova Pilot",
+          "b_gale": "Gale Runner",
+          "b_ash": "Ash Vane",
+          "b_frost": "Frost Byte",
+          "b_mod": "Zone Mod",
+          "b_sys": "Zone Sysop"
+        },
+        "groups": {
+          "zone mod": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "nova pilot": {
+            "global": [],
+            "arenas": {
+              "skyhall": [
+                "zonelink_arena",
+                "zonelink_arenas"
+              ]
+            }
+          }
+        },
+        "policy": {
+          "owner_writes": "settings, map, files, pack",
+          "owner_settings": "Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000",
+          "owner_setting_text": {
+            "Ship1.InitialSpeed.Label": "Starting speed",
+            "Ship1.InitialSpeed.Help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+            "Ship1.InitialSpeed.Group": "Ships",
+            "flag.flagdropondeath.LABEL": "  Drop flags on death  ",
+            "Flag.FlagDropOnDeath.Group": "Rules",
+            "Soccer.Mode.Group": "Scoring"
+          },
+          "owner_settings_more": {
+            "2": "ship1:initialspeed int 0 100, Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3"
+          }
+        },
+        "records": [
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "gale runner",
+            "state": "requested",
+            "template": "default",
+            "pitch": "A tight cave for duels.",
+            "reason": null
+          },
+          {
+            "name": "oldyard",
+            "owner": "ash vane",
+            "state": "archived",
+            "template": "default",
+            "pitch": "Old base, still standing.",
+            "reason": null
+          },
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "name": "mossden",
+            "owner": "kite flyer",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Moss everywhere.",
+            "reason": "Too close to an existing arena."
+          },
+          {
+            "name": "meadow",
+            "owner": "frost byte",
+            "state": "active",
+            "template": "default",
+            "pitch": "Grass and a few walls.",
+            "reason": null
+          }
+        ],
+        "log": [
+          {
+            "seq": 1,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "requested",
+            "owner": "nova pilot",
+            "by": "nova pilot",
+            "reason": null
+          },
+          {
+            "seq": 2,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "approved",
+            "owner": "nova pilot",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 3,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "created",
+            "owner": "nova pilot",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 4,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "requested",
+            "owner": "ash vane",
+            "by": "ash vane",
+            "reason": null
+          },
+          {
+            "seq": 5,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "approved",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 6,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "created",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 7,
+            "at": 1764800000,
+            "arena": "oldyard",
+            "kind": "archived",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 8,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "requested",
+            "owner": "frost byte",
+            "by": "frost byte",
+            "reason": null
+          },
+          {
+            "seq": 9,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "approved",
+            "owner": "frost byte",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 10,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "created",
+            "owner": "frost byte",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 11,
+            "at": 1765000000,
+            "arena": "frostbite",
+            "kind": "suspended",
+            "owner": "frost byte",
+            "by": "zone mod",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "seq": 12,
+            "at": 1765100000,
+            "arena": "mossden",
+            "kind": "requested",
+            "owner": "kite flyer",
+            "by": "kite flyer",
+            "reason": null
+          },
+          {
+            "seq": 13,
+            "at": 1765200000,
+            "arena": "mossden",
+            "kind": "declined",
+            "owner": "kite flyer",
+            "by": "zone mod",
+            "reason": "Too close to an existing arena."
+          },
+          {
+            "seq": 14,
+            "at": 1765250000,
+            "arena": "rockpit",
+            "kind": "requested",
+            "owner": "gale runner",
+            "by": "gale runner",
+            "reason": null
+          }
+        ],
+        "known": [
+          "river wren"
+        ],
+        "now": 1765300000,
+        "request": {
+          "type": "req",
+          "id": "901",
+          "binding": "b_nova",
+          "op": "arena_content",
+          "args": {
+            "name": "skyhall"
+          }
+        },
+        "arena_changes": true
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "901",
+              "ok": {
+                "arena": "skyhall",
+                "settings": [
+                  {
+                    "section": "Misc",
+                    "key": "GreetMessage",
+                    "type": {
+                      "type": "text",
+                      "max": 40
+                    },
+                    "value": "Welcome to Skyhall."
+                  },
+                  {
+                    "section": "Ship1",
+                    "key": "InitialSpeed",
+                    "type": {
+                      "type": "int",
+                      "min": 0,
+                      "max": 5000
+                    },
+                    "label": "Starting speed",
+                    "help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+                    "group": "Ships",
+                    "value": "2000"
+                  },
+                  {
+                    "section": "Flag",
+                    "key": "FlagDropOnDeath",
+                    "type": {
+                      "type": "bool"
+                    },
+                    "label": "Drop flags on death",
+                    "group": "Rules",
+                    "value": null
+                  },
+                  {
+                    "section": "Soccer",
+                    "key": "Mode",
+                    "type": {
+                      "type": "choice",
+                      "options": [
+                        "0",
+                        "1",
+                        "2",
+                        "3"
+                      ]
+                    },
+                    "group": "Scoring",
+                    "value": null
+                  }
+                ],
+                "map": {
+                  "name": "sky.lvl",
+                  "size": 12,
+                  "sha256": "512dc88032cf9fdd48390f5c7e50e94437f902ba1aadc78b62a513a8517ea05e"
+                },
+                "pending_map": null,
+                "files": [
+                  {
+                    "name": "owner.lvz",
+                    "size": 57,
+                    "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
+                  }
+                ],
+                "pack": null,
+                "npc_pack": null,
+                "features": []
+              }
+            }
+          ],
+          "after": {
+            "records": [
+              {
+                "name": "frostbite",
+                "owner": "frost byte",
+                "state": "suspended",
+                "template": "default",
+                "pitch": "Ice map.",
+                "reason": "Pitch broke the zone rules."
+              },
+              {
+                "name": "meadow",
+                "owner": "frost byte",
+                "state": "active",
+                "template": "default",
+                "pitch": "Grass and a few walls.",
+                "reason": null
+              },
+              {
+                "name": "mossden",
+                "owner": "kite flyer",
+                "state": "declined",
+                "template": "default",
+                "pitch": "Moss everywhere.",
+                "reason": "Too close to an existing arena."
+              },
+              {
+                "name": "oldyard",
+                "owner": "ash vane",
+                "state": "archived",
+                "template": "default",
+                "pitch": "Old base, still standing.",
+                "reason": null
+              },
+              {
+                "name": "rockpit",
+                "owner": "gale runner",
+                "state": "requested",
+                "template": "default",
+                "pitch": "A tight cave for duels.",
+                "reason": null
+              },
+              {
+                "name": "skyhall",
+                "owner": "nova pilot",
+                "state": "active",
+                "template": "default",
+                "pitch": "Open sky, long lanes.",
+                "reason": null
+              }
+            ],
+            "events": [],
+            "content": {
+              "arena": "skyhall",
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "type": {
+                    "type": "text",
+                    "max": 40
+                  },
+                  "value": "Welcome to Skyhall."
+                },
+                {
+                  "section": "Ship1",
+                  "key": "InitialSpeed",
+                  "type": {
+                    "type": "int",
+                    "min": 0,
+                    "max": 5000
+                  },
+                  "label": "Starting speed",
+                  "help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+                  "group": "Ships",
+                  "value": "2000"
+                },
+                {
+                  "section": "Flag",
+                  "key": "FlagDropOnDeath",
+                  "type": {
+                    "type": "bool"
+                  },
+                  "label": "Drop flags on death",
+                  "group": "Rules",
+                  "value": null
+                },
+                {
+                  "section": "Soccer",
+                  "key": "Mode",
+                  "type": {
+                    "type": "choice",
+                    "options": [
+                      "0",
+                      "1",
+                      "2",
+                      "3"
+                    ]
+                  },
+                  "group": "Scoring",
+                  "value": null
+                }
+              ],
+              "map": {
+                "name": "sky.lvl",
+                "size": 12,
+                "sha256": "512dc88032cf9fdd48390f5c7e50e94437f902ba1aadc78b62a513a8517ea05e"
+              },
+              "pending_map": null,
+              "files": [
+                {
+                  "name": "owner.lvz",
+                  "size": 57,
+                  "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
+                }
+              ],
+              "pack": null,
+              "npc_pack": null,
+              "features": []
+            }
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "osk-content-all-later",
+      "description": "all is read only at the start of OwnerSettings: in OwnerSettings2 it is an entry that breaks the rules, ignored, and the rest of that key is read.",
+      "section": "several-keys",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.4.0"
+          },
+          "players": 6,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "base",
+              "live": true,
+              "players": 1,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel7",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "skyhall",
+              "live": true,
+              "players": 2,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Welcome to Skyhall."
+                },
+                {
+                  "section": "Ship1",
+                  "key": "InitialSpeed",
+                  "value": "2000"
+                },
+                {
+                  "section": "General",
+                  "key": "Map",
+                  "value": "sky.lvl"
+                },
+                {
+                  "section": "Team",
+                  "key": "MaxPerTeam",
+                  "value": "8"
+                }
+              ],
+              "map": {
+                "name": "sky.lvl",
+                "data_hex": "0a4001010b400101000220aa"
+              },
+              "level_files": [
+                {
+                  "name": "zone.lvz",
+                  "data_hex": "434f4e5401000000434f4e5415000000000000001100000000789ccb4fca4a4d2e29ce47a1005fc408bf"
+                }
+              ],
+              "owner_files": [
+                {
+                  "name": "owner.lvz",
+                  "data_hex": "434f4e5401000000434f4e543000000000000000170000006f776e65722e626d3200789c73f2d5cd2fcf4b2dd24d2c2a7122820d00a41b116d"
+                }
+              ],
+              "packs": [
+                "example.zone-hud"
+              ],
+              "owner_pack": null
+            },
+            {
+              "name": "oldyard",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "frostbite",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "meadow",
+              "live": false,
+              "players": 0,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Meadow."
+                }
+              ],
+              "map": {
+                "name": "meadow.lvl",
+                "data_hex": "0a4001010b400101000220aa"
+              },
+              "pending_map": {
+                "name": "next.lvl",
+                "data_hex": "fff33fff"
+              },
+              "level_files": [],
+              "owner_files": [],
+              "packs": [],
+              "owner_pack": null
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "arenas"
+        ],
+        "bindings": {
+          "b_new": "Kite Flyer",
+          "b_nova": "Nova Pilot",
+          "b_gale": "Gale Runner",
+          "b_ash": "Ash Vane",
+          "b_frost": "Frost Byte",
+          "b_mod": "Zone Mod",
+          "b_sys": "Zone Sysop"
+        },
+        "groups": {
+          "zone mod": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "nova pilot": {
+            "global": [],
+            "arenas": {
+              "skyhall": [
+                "zonelink_arena",
+                "zonelink_arenas"
+              ]
+            }
+          }
+        },
+        "policy": {
+          "owner_writes": "settings, map, files, pack",
+          "owner_settings": "Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000",
+          "owner_setting_text": {
+            "Ship1.InitialSpeed.Label": "Starting speed",
+            "Ship1.InitialSpeed.Help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+            "Ship1.InitialSpeed.Group": "Ships",
+            "flag.flagdropondeath.LABEL": "  Drop flags on death  ",
+            "Flag.FlagDropOnDeath.Group": "Rules",
+            "Soccer.Mode.Group": "Scoring"
+          },
+          "owner_settings_more": {
+            "2": "all, Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3"
+          }
+        },
+        "records": [
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "gale runner",
+            "state": "requested",
+            "template": "default",
+            "pitch": "A tight cave for duels.",
+            "reason": null
+          },
+          {
+            "name": "oldyard",
+            "owner": "ash vane",
+            "state": "archived",
+            "template": "default",
+            "pitch": "Old base, still standing.",
+            "reason": null
+          },
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "name": "mossden",
+            "owner": "kite flyer",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Moss everywhere.",
+            "reason": "Too close to an existing arena."
+          },
+          {
+            "name": "meadow",
+            "owner": "frost byte",
+            "state": "active",
+            "template": "default",
+            "pitch": "Grass and a few walls.",
+            "reason": null
+          }
+        ],
+        "log": [
+          {
+            "seq": 1,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "requested",
+            "owner": "nova pilot",
+            "by": "nova pilot",
+            "reason": null
+          },
+          {
+            "seq": 2,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "approved",
+            "owner": "nova pilot",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 3,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "created",
+            "owner": "nova pilot",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 4,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "requested",
+            "owner": "ash vane",
+            "by": "ash vane",
+            "reason": null
+          },
+          {
+            "seq": 5,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "approved",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 6,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "created",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 7,
+            "at": 1764800000,
+            "arena": "oldyard",
+            "kind": "archived",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 8,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "requested",
+            "owner": "frost byte",
+            "by": "frost byte",
+            "reason": null
+          },
+          {
+            "seq": 9,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "approved",
+            "owner": "frost byte",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 10,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "created",
+            "owner": "frost byte",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 11,
+            "at": 1765000000,
+            "arena": "frostbite",
+            "kind": "suspended",
+            "owner": "frost byte",
+            "by": "zone mod",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "seq": 12,
+            "at": 1765100000,
+            "arena": "mossden",
+            "kind": "requested",
+            "owner": "kite flyer",
+            "by": "kite flyer",
+            "reason": null
+          },
+          {
+            "seq": 13,
+            "at": 1765200000,
+            "arena": "mossden",
+            "kind": "declined",
+            "owner": "kite flyer",
+            "by": "zone mod",
+            "reason": "Too close to an existing arena."
+          },
+          {
+            "seq": 14,
+            "at": 1765250000,
+            "arena": "rockpit",
+            "kind": "requested",
+            "owner": "gale runner",
+            "by": "gale runner",
+            "reason": null
+          }
+        ],
+        "known": [
+          "river wren"
+        ],
+        "now": 1765300000,
+        "request": {
+          "type": "req",
+          "id": "901",
+          "binding": "b_nova",
+          "op": "arena_content",
+          "args": {
+            "name": "skyhall"
+          }
+        },
+        "arena_changes": true
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "901",
+              "ok": {
+                "arena": "skyhall",
+                "settings": [
+                  {
+                    "section": "Misc",
+                    "key": "GreetMessage",
+                    "type": {
+                      "type": "text",
+                      "max": 40
+                    },
+                    "value": "Welcome to Skyhall."
+                  },
+                  {
+                    "section": "Ship1",
+                    "key": "InitialSpeed",
+                    "type": {
+                      "type": "int",
+                      "min": 0,
+                      "max": 5000
+                    },
+                    "label": "Starting speed",
+                    "help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+                    "group": "Ships",
+                    "value": "2000"
+                  },
+                  {
+                    "section": "Flag",
+                    "key": "FlagDropOnDeath",
+                    "type": {
+                      "type": "bool"
+                    },
+                    "label": "Drop flags on death",
+                    "group": "Rules",
+                    "value": null
+                  },
+                  {
+                    "section": "Soccer",
+                    "key": "Mode",
+                    "type": {
+                      "type": "choice",
+                      "options": [
+                        "0",
+                        "1",
+                        "2",
+                        "3"
+                      ]
+                    },
+                    "group": "Scoring",
+                    "value": null
+                  }
+                ],
+                "map": {
+                  "name": "sky.lvl",
+                  "size": 12,
+                  "sha256": "512dc88032cf9fdd48390f5c7e50e94437f902ba1aadc78b62a513a8517ea05e"
+                },
+                "pending_map": null,
+                "files": [
+                  {
+                    "name": "owner.lvz",
+                    "size": 57,
+                    "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
+                  }
+                ],
+                "pack": null,
+                "npc_pack": null,
+                "features": []
+              }
+            }
+          ],
+          "after": {
+            "records": [
+              {
+                "name": "frostbite",
+                "owner": "frost byte",
+                "state": "suspended",
+                "template": "default",
+                "pitch": "Ice map.",
+                "reason": "Pitch broke the zone rules."
+              },
+              {
+                "name": "meadow",
+                "owner": "frost byte",
+                "state": "active",
+                "template": "default",
+                "pitch": "Grass and a few walls.",
+                "reason": null
+              },
+              {
+                "name": "mossden",
+                "owner": "kite flyer",
+                "state": "declined",
+                "template": "default",
+                "pitch": "Moss everywhere.",
+                "reason": "Too close to an existing arena."
+              },
+              {
+                "name": "oldyard",
+                "owner": "ash vane",
+                "state": "archived",
+                "template": "default",
+                "pitch": "Old base, still standing.",
+                "reason": null
+              },
+              {
+                "name": "rockpit",
+                "owner": "gale runner",
+                "state": "requested",
+                "template": "default",
+                "pitch": "A tight cave for duels.",
+                "reason": null
+              },
+              {
+                "name": "skyhall",
+                "owner": "nova pilot",
+                "state": "active",
+                "template": "default",
+                "pitch": "Open sky, long lanes.",
+                "reason": null
+              }
+            ],
+            "events": [],
+            "content": {
+              "arena": "skyhall",
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "type": {
+                    "type": "text",
+                    "max": 40
+                  },
+                  "value": "Welcome to Skyhall."
+                },
+                {
+                  "section": "Ship1",
+                  "key": "InitialSpeed",
+                  "type": {
+                    "type": "int",
+                    "min": 0,
+                    "max": 5000
+                  },
+                  "label": "Starting speed",
+                  "help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+                  "group": "Ships",
+                  "value": "2000"
+                },
+                {
+                  "section": "Flag",
+                  "key": "FlagDropOnDeath",
+                  "type": {
+                    "type": "bool"
+                  },
+                  "label": "Drop flags on death",
+                  "group": "Rules",
+                  "value": null
+                },
+                {
+                  "section": "Soccer",
+                  "key": "Mode",
+                  "type": {
+                    "type": "choice",
+                    "options": [
+                      "0",
+                      "1",
+                      "2",
+                      "3"
+                    ]
+                  },
+                  "group": "Scoring",
+                  "value": null
+                }
+              ],
+              "map": {
+                "name": "sky.lvl",
+                "size": 12,
+                "sha256": "512dc88032cf9fdd48390f5c7e50e94437f902ba1aadc78b62a513a8517ea05e"
+              },
+              "pending_map": null,
+              "files": [
+                {
+                  "name": "owner.lvz",
+                  "size": 57,
+                  "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
+                }
+              ],
+              "pack": null,
+              "npc_pack": null,
+              "features": []
+            }
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "osk-zone-info-split",
+      "description": "Owner settings over three keys give the same zone_info owner_settings as one key.",
+      "section": "several-keys",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.4.0"
+          },
+          "players": 6,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "base",
+              "live": true,
+              "players": 1,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel7",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "skyhall",
+              "live": true,
+              "players": 2,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "oldyard",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "frostbite",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "arenas"
+        ],
+        "bindings": {
+          "b_new": "Kite Flyer",
+          "b_nova": "Nova Pilot",
+          "b_gale": "Gale Runner",
+          "b_ash": "Ash Vane",
+          "b_frost": "Frost Byte",
+          "b_mod": "Zone Mod",
+          "b_sys": "Zone Sysop"
+        },
+        "groups": {
+          "zone mod": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "nova pilot": {
+            "global": [],
+            "arenas": {
+              "skyhall": [
+                "zonelink_arena",
+                "zonelink_arenas"
+              ]
+            }
+          }
+        },
+        "policy": {
+          "owner_writes": " PACK, settings ,bogus, map",
+          "owner_settings": "Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000",
+          "writes_per_minute": 5,
+          "map_max_bytes": 3000000,
+          "files_max": 3,
+          "file_max_bytes": 100000,
+          "sources": [
+            "https://maps.example.org"
+          ],
+          "owner_setting_text": {
+            "Ship1.InitialSpeed.Label": "Starting speed",
+            "Ship1.InitialSpeed.Help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+            "Ship1.InitialSpeed.Group": "Ships",
+            "flag.flagdropondeath.LABEL": "  Drop flags on death  ",
+            "Flag.FlagDropOnDeath.Group": "Rules",
+            "Soccer.Mode.Group": "Scoring"
+          },
+          "owner_settings_more": {
+            "2": "Flag:FlagDropOnDeath bool",
+            "3": "Soccer:Mode choice 0|1|2|3"
+          }
+        },
+        "records": [
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "gale runner",
+            "state": "requested",
+            "template": "default",
+            "pitch": "A tight cave for duels.",
+            "reason": null
+          },
+          {
+            "name": "oldyard",
+            "owner": "ash vane",
+            "state": "archived",
+            "template": "default",
+            "pitch": "Old base, still standing.",
+            "reason": null
+          },
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "name": "mossden",
+            "owner": "kite flyer",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Moss everywhere.",
+            "reason": "Too close to an existing arena."
+          }
+        ],
+        "log": [
+          {
+            "seq": 1,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "requested",
+            "owner": "nova pilot",
+            "by": "nova pilot",
+            "reason": null
+          },
+          {
+            "seq": 2,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "approved",
+            "owner": "nova pilot",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 3,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "created",
+            "owner": "nova pilot",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 4,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "requested",
+            "owner": "ash vane",
+            "by": "ash vane",
+            "reason": null
+          },
+          {
+            "seq": 5,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "approved",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 6,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "created",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 7,
+            "at": 1764800000,
+            "arena": "oldyard",
+            "kind": "archived",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 8,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "requested",
+            "owner": "frost byte",
+            "by": "frost byte",
+            "reason": null
+          },
+          {
+            "seq": 9,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "approved",
+            "owner": "frost byte",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 10,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "created",
+            "owner": "frost byte",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 11,
+            "at": 1765000000,
+            "arena": "frostbite",
+            "kind": "suspended",
+            "owner": "frost byte",
+            "by": "zone mod",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "seq": 12,
+            "at": 1765100000,
+            "arena": "mossden",
+            "kind": "requested",
+            "owner": "kite flyer",
+            "by": "kite flyer",
+            "reason": null
+          },
+          {
+            "seq": 13,
+            "at": 1765200000,
+            "arena": "mossden",
+            "kind": "declined",
+            "owner": "kite flyer",
+            "by": "zone mod",
+            "reason": "Too close to an existing arena."
+          },
+          {
+            "seq": 14,
+            "at": 1765250000,
+            "arena": "rockpit",
+            "kind": "requested",
+            "owner": "gale runner",
+            "by": "gale runner",
+            "reason": null
+          }
+        ],
+        "known": [
+          "river wren"
+        ],
+        "now": 1765300000,
+        "request": {
+          "type": "req",
+          "id": "921",
+          "op": "zone_info",
+          "binding": "b_new",
+          "args": {}
+        }
+      },
+      "expect": {
+        "ok": {
+          "type": "res",
+          "id": "921",
+          "ok": {
+            "name": "Example Zone",
+            "software": {
+              "name": "example-server",
+              "version": "1.4.0"
+            },
+            "protocol": 1,
+            "ops": [
+              "zone_info",
+              "list_arenas",
+              "get_settings",
+              "get_map",
+              "list_files",
+              "my_rights",
+              "list_features",
+              "check_feature",
+              "install_feature",
+              "configure_feature",
+              "update_feature",
+              "remove_feature",
+              "feature_log",
+              "list_zone_packs",
+              "configure_zone_pack",
+              "request_arena",
+              "arena_status",
+              "list_my_arenas",
+              "arena_log",
+              "approve_arena",
+              "decline_arena",
+              "suspend_arena",
+              "archive_arena",
+              "revive_arena",
+              "transfer_arena",
+              "adopt_arena",
+              "create_arena",
+              "set_arena_limit",
+              "list_arena_limits",
+              "add_arena_comod",
+              "remove_arena_comod",
+              "set_arena_settings",
+              "set_arena_map",
+              "add_arena_file",
+              "remove_arena_file",
+              "set_arena_pack",
+              "set_arena_npc_pack",
+              "arena_content",
+              "list_arena_scripts",
+              "get_arena_script",
+              "set_arena_script",
+              "remove_arena_script",
+              "set_arena_script_enabled",
+              "arena_script_log",
+              "wipe_arena_script_data",
+              "install_arena_feature",
+              "set_arena_feature_settings",
+              "set_arena_feature_graphics",
+              "remove_arena_feature",
+              "get_arena_timers",
+              "set_arena_timers",
+              "arena_controls",
+              "set_arena_privacy",
+              "restart_arena",
+              "cancel_restart",
+              "set_arena_messages"
+            ],
+            "scopes": [
+              "read",
+              "arenas"
+            ],
+            "players": 6,
+            "arenas": {
+              "mode": "auto",
+              "per_player": 1,
+              "per_day": 5,
+              "archive_after_days": 30,
+              "templates": [
+                "default"
+              ],
+              "owner_may": "none",
+              "owner_list": [],
+              "owner_look_text": "on",
+              "owner_writes": [
+                "settings",
+                "map",
+                "pack"
+              ],
+              "owner_settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "type": {
+                    "type": "text",
+                    "max": 40
+                  }
+                },
+                {
+                  "section": "Ship1",
+                  "key": "InitialSpeed",
+                  "type": {
+                    "type": "int",
+                    "min": 0,
+                    "max": 5000
+                  },
+                  "label": "Starting speed",
+                  "help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+                  "group": "Ships"
+                },
+                {
+                  "section": "Flag",
+                  "key": "FlagDropOnDeath",
+                  "type": {
+                    "type": "bool"
+                  },
+                  "label": "Drop flags on death",
+                  "group": "Rules"
+                },
+                {
+                  "section": "Soccer",
+                  "key": "Mode",
+                  "type": {
+                    "type": "choice",
+                    "options": [
+                      "0",
+                      "1",
+                      "2",
+                      "3"
+                    ]
+                  },
+                  "group": "Scoring"
+                }
+              ],
+              "owner_settings_all": false,
+              "owner_scripts": "off",
+              "script_store_max_bytes": 65536,
+              "writes_per_minute": 5,
+              "map_max_bytes": 2097152,
+              "files_max": 3,
+              "file_max_bytes": 100000,
+              "sources": [
+                "https://maps.example.org"
+              ],
+              "features_max": 5,
+              "comods_max": 5,
+              "timers_max": 8,
+              "owner_controls": [],
+              "invites_max": 50,
+              "messages_max": 5,
+              "message_min_secs": 300,
+              "restarts_per_hour": 4
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "osk-content-first-absent",
+      "description": "With OwnerSettings absent no later key is read, even though OwnerSettings2 is present: the arena has no owner settings.",
+      "section": "several-keys",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.4.0"
+          },
+          "players": 6,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "base",
+              "live": true,
+              "players": 1,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel7",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "skyhall",
+              "live": true,
+              "players": 2,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Welcome to Skyhall."
+                },
+                {
+                  "section": "Ship1",
+                  "key": "InitialSpeed",
+                  "value": "2000"
+                },
+                {
+                  "section": "General",
+                  "key": "Map",
+                  "value": "sky.lvl"
+                },
+                {
+                  "section": "Team",
+                  "key": "MaxPerTeam",
+                  "value": "8"
+                }
+              ],
+              "map": {
+                "name": "sky.lvl",
+                "data_hex": "0a4001010b400101000220aa"
+              },
+              "level_files": [
+                {
+                  "name": "zone.lvz",
+                  "data_hex": "434f4e5401000000434f4e5415000000000000001100000000789ccb4fca4a4d2e29ce47a1005fc408bf"
+                }
+              ],
+              "owner_files": [
+                {
+                  "name": "owner.lvz",
+                  "data_hex": "434f4e5401000000434f4e543000000000000000170000006f776e65722e626d3200789c73f2d5cd2fcf4b2dd24d2c2a7122820d00a41b116d"
+                }
+              ],
+              "packs": [
+                "example.zone-hud"
+              ],
+              "owner_pack": null
+            },
+            {
+              "name": "oldyard",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "frostbite",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "meadow",
+              "live": false,
+              "players": 0,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Meadow."
+                }
+              ],
+              "map": {
+                "name": "meadow.lvl",
+                "data_hex": "0a4001010b400101000220aa"
+              },
+              "pending_map": {
+                "name": "next.lvl",
+                "data_hex": "fff33fff"
+              },
+              "level_files": [],
+              "owner_files": [],
+              "packs": [],
+              "owner_pack": null
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "arenas"
+        ],
+        "bindings": {
+          "b_new": "Kite Flyer",
+          "b_nova": "Nova Pilot",
+          "b_gale": "Gale Runner",
+          "b_ash": "Ash Vane",
+          "b_frost": "Frost Byte",
+          "b_mod": "Zone Mod",
+          "b_sys": "Zone Sysop"
+        },
+        "groups": {
+          "zone mod": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "nova pilot": {
+            "global": [],
+            "arenas": {
+              "skyhall": [
+                "zonelink_arena",
+                "zonelink_arenas"
+              ]
+            }
+          }
+        },
+        "policy": {
+          "owner_writes": "settings, map, files, pack",
+          "owner_settings": null,
+          "owner_setting_text": {
+            "Ship1.InitialSpeed.Label": "Starting speed",
+            "Ship1.InitialSpeed.Help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+            "Ship1.InitialSpeed.Group": "Ships",
+            "flag.flagdropondeath.LABEL": "  Drop flags on death  ",
+            "Flag.FlagDropOnDeath.Group": "Rules",
+            "Soccer.Mode.Group": "Scoring"
+          },
+          "owner_settings_more": {
+            "2": "Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000, Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3"
+          }
+        },
+        "records": [
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "gale runner",
+            "state": "requested",
+            "template": "default",
+            "pitch": "A tight cave for duels.",
+            "reason": null
+          },
+          {
+            "name": "oldyard",
+            "owner": "ash vane",
+            "state": "archived",
+            "template": "default",
+            "pitch": "Old base, still standing.",
+            "reason": null
+          },
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "name": "mossden",
+            "owner": "kite flyer",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Moss everywhere.",
+            "reason": "Too close to an existing arena."
+          },
+          {
+            "name": "meadow",
+            "owner": "frost byte",
+            "state": "active",
+            "template": "default",
+            "pitch": "Grass and a few walls.",
+            "reason": null
+          }
+        ],
+        "log": [
+          {
+            "seq": 1,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "requested",
+            "owner": "nova pilot",
+            "by": "nova pilot",
+            "reason": null
+          },
+          {
+            "seq": 2,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "approved",
+            "owner": "nova pilot",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 3,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "created",
+            "owner": "nova pilot",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 4,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "requested",
+            "owner": "ash vane",
+            "by": "ash vane",
+            "reason": null
+          },
+          {
+            "seq": 5,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "approved",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 6,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "created",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 7,
+            "at": 1764800000,
+            "arena": "oldyard",
+            "kind": "archived",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 8,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "requested",
+            "owner": "frost byte",
+            "by": "frost byte",
+            "reason": null
+          },
+          {
+            "seq": 9,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "approved",
+            "owner": "frost byte",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 10,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "created",
+            "owner": "frost byte",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 11,
+            "at": 1765000000,
+            "arena": "frostbite",
+            "kind": "suspended",
+            "owner": "frost byte",
+            "by": "zone mod",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "seq": 12,
+            "at": 1765100000,
+            "arena": "mossden",
+            "kind": "requested",
+            "owner": "kite flyer",
+            "by": "kite flyer",
+            "reason": null
+          },
+          {
+            "seq": 13,
+            "at": 1765200000,
+            "arena": "mossden",
+            "kind": "declined",
+            "owner": "kite flyer",
+            "by": "zone mod",
+            "reason": "Too close to an existing arena."
+          },
+          {
+            "seq": 14,
+            "at": 1765250000,
+            "arena": "rockpit",
+            "kind": "requested",
+            "owner": "gale runner",
+            "by": "gale runner",
+            "reason": null
+          }
+        ],
+        "known": [
+          "river wren"
+        ],
+        "now": 1765300000,
+        "request": {
+          "type": "req",
+          "id": "901",
+          "binding": "b_nova",
+          "op": "arena_content",
+          "args": {
+            "name": "skyhall"
+          }
+        },
+        "arena_changes": true
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "901",
+              "ok": {
+                "arena": "skyhall",
+                "settings": [],
+                "map": {
+                  "name": "sky.lvl",
+                  "size": 12,
+                  "sha256": "512dc88032cf9fdd48390f5c7e50e94437f902ba1aadc78b62a513a8517ea05e"
+                },
+                "pending_map": null,
+                "files": [
+                  {
+                    "name": "owner.lvz",
+                    "size": 57,
+                    "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
+                  }
+                ],
+                "pack": null,
+                "npc_pack": null,
+                "features": []
+              }
+            }
+          ],
+          "after": {
+            "records": [
+              {
+                "name": "frostbite",
+                "owner": "frost byte",
+                "state": "suspended",
+                "template": "default",
+                "pitch": "Ice map.",
+                "reason": "Pitch broke the zone rules."
+              },
+              {
+                "name": "meadow",
+                "owner": "frost byte",
+                "state": "active",
+                "template": "default",
+                "pitch": "Grass and a few walls.",
+                "reason": null
+              },
+              {
+                "name": "mossden",
+                "owner": "kite flyer",
+                "state": "declined",
+                "template": "default",
+                "pitch": "Moss everywhere.",
+                "reason": "Too close to an existing arena."
+              },
+              {
+                "name": "oldyard",
+                "owner": "ash vane",
+                "state": "archived",
+                "template": "default",
+                "pitch": "Old base, still standing.",
+                "reason": null
+              },
+              {
+                "name": "rockpit",
+                "owner": "gale runner",
+                "state": "requested",
+                "template": "default",
+                "pitch": "A tight cave for duels.",
+                "reason": null
+              },
+              {
+                "name": "skyhall",
+                "owner": "nova pilot",
+                "state": "active",
+                "template": "default",
+                "pitch": "Open sky, long lanes.",
+                "reason": null
+              }
+            ],
+            "events": [],
+            "content": {
+              "arena": "skyhall",
+              "settings": [],
+              "map": {
+                "name": "sky.lvl",
+                "size": 12,
+                "sha256": "512dc88032cf9fdd48390f5c7e50e94437f902ba1aadc78b62a513a8517ea05e"
+              },
+              "pending_map": null,
+              "files": [
+                {
+                  "name": "owner.lvz",
+                  "size": 57,
+                  "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
+                }
+              ],
+              "pack": null,
+              "npc_pack": null,
+              "features": []
+            }
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "osk-content-all-later-empty",
+      "description": "With OwnerSettings empty, all at the start of OwnerSettings2 is still not every setting: it is an ignored entry, and the rest of the key is read.",
+      "section": "several-keys",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.4.0"
+          },
+          "players": 6,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "base",
+              "live": true,
+              "players": 1,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel7",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "skyhall",
+              "live": true,
+              "players": 2,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Welcome to Skyhall."
+                },
+                {
+                  "section": "Ship1",
+                  "key": "InitialSpeed",
+                  "value": "2000"
+                },
+                {
+                  "section": "General",
+                  "key": "Map",
+                  "value": "sky.lvl"
+                },
+                {
+                  "section": "Team",
+                  "key": "MaxPerTeam",
+                  "value": "8"
+                }
+              ],
+              "map": {
+                "name": "sky.lvl",
+                "data_hex": "0a4001010b400101000220aa"
+              },
+              "level_files": [
+                {
+                  "name": "zone.lvz",
+                  "data_hex": "434f4e5401000000434f4e5415000000000000001100000000789ccb4fca4a4d2e29ce47a1005fc408bf"
+                }
+              ],
+              "owner_files": [
+                {
+                  "name": "owner.lvz",
+                  "data_hex": "434f4e5401000000434f4e543000000000000000170000006f776e65722e626d3200789c73f2d5cd2fcf4b2dd24d2c2a7122820d00a41b116d"
+                }
+              ],
+              "packs": [
+                "example.zone-hud"
+              ],
+              "owner_pack": null
+            },
+            {
+              "name": "oldyard",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "frostbite",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "meadow",
+              "live": false,
+              "players": 0,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Meadow."
+                }
+              ],
+              "map": {
+                "name": "meadow.lvl",
+                "data_hex": "0a4001010b400101000220aa"
+              },
+              "pending_map": {
+                "name": "next.lvl",
+                "data_hex": "fff33fff"
+              },
+              "level_files": [],
+              "owner_files": [],
+              "packs": [],
+              "owner_pack": null
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "arenas"
+        ],
+        "bindings": {
+          "b_new": "Kite Flyer",
+          "b_nova": "Nova Pilot",
+          "b_gale": "Gale Runner",
+          "b_ash": "Ash Vane",
+          "b_frost": "Frost Byte",
+          "b_mod": "Zone Mod",
+          "b_sys": "Zone Sysop"
+        },
+        "groups": {
+          "zone mod": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "nova pilot": {
+            "global": [],
+            "arenas": {
+              "skyhall": [
+                "zonelink_arena",
+                "zonelink_arenas"
+              ]
+            }
+          }
+        },
+        "policy": {
+          "owner_writes": "settings, map, files, pack",
+          "owner_settings": "",
+          "owner_setting_text": {
+            "Ship1.InitialSpeed.Label": "Starting speed",
+            "Ship1.InitialSpeed.Help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+            "Ship1.InitialSpeed.Group": "Ships",
+            "flag.flagdropondeath.LABEL": "  Drop flags on death  ",
+            "Flag.FlagDropOnDeath.Group": "Rules",
+            "Soccer.Mode.Group": "Scoring"
+          },
+          "owner_settings_more": {
+            "2": "all, Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000, Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3"
+          }
+        },
+        "records": [
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "gale runner",
+            "state": "requested",
+            "template": "default",
+            "pitch": "A tight cave for duels.",
+            "reason": null
+          },
+          {
+            "name": "oldyard",
+            "owner": "ash vane",
+            "state": "archived",
+            "template": "default",
+            "pitch": "Old base, still standing.",
+            "reason": null
+          },
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "name": "mossden",
+            "owner": "kite flyer",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Moss everywhere.",
+            "reason": "Too close to an existing arena."
+          },
+          {
+            "name": "meadow",
+            "owner": "frost byte",
+            "state": "active",
+            "template": "default",
+            "pitch": "Grass and a few walls.",
+            "reason": null
+          }
+        ],
+        "log": [
+          {
+            "seq": 1,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "requested",
+            "owner": "nova pilot",
+            "by": "nova pilot",
+            "reason": null
+          },
+          {
+            "seq": 2,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "approved",
+            "owner": "nova pilot",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 3,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "created",
+            "owner": "nova pilot",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 4,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "requested",
+            "owner": "ash vane",
+            "by": "ash vane",
+            "reason": null
+          },
+          {
+            "seq": 5,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "approved",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 6,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "created",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 7,
+            "at": 1764800000,
+            "arena": "oldyard",
+            "kind": "archived",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 8,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "requested",
+            "owner": "frost byte",
+            "by": "frost byte",
+            "reason": null
+          },
+          {
+            "seq": 9,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "approved",
+            "owner": "frost byte",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 10,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "created",
+            "owner": "frost byte",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 11,
+            "at": 1765000000,
+            "arena": "frostbite",
+            "kind": "suspended",
+            "owner": "frost byte",
+            "by": "zone mod",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "seq": 12,
+            "at": 1765100000,
+            "arena": "mossden",
+            "kind": "requested",
+            "owner": "kite flyer",
+            "by": "kite flyer",
+            "reason": null
+          },
+          {
+            "seq": 13,
+            "at": 1765200000,
+            "arena": "mossden",
+            "kind": "declined",
+            "owner": "kite flyer",
+            "by": "zone mod",
+            "reason": "Too close to an existing arena."
+          },
+          {
+            "seq": 14,
+            "at": 1765250000,
+            "arena": "rockpit",
+            "kind": "requested",
+            "owner": "gale runner",
+            "by": "gale runner",
+            "reason": null
+          }
+        ],
+        "known": [
+          "river wren"
+        ],
+        "now": 1765300000,
+        "request": {
+          "type": "req",
+          "id": "901",
+          "binding": "b_nova",
+          "op": "arena_content",
+          "args": {
+            "name": "skyhall"
+          }
+        },
+        "arena_changes": true
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "901",
+              "ok": {
+                "arena": "skyhall",
+                "settings": [
+                  {
+                    "section": "Misc",
+                    "key": "GreetMessage",
+                    "type": {
+                      "type": "text",
+                      "max": 40
+                    },
+                    "value": "Welcome to Skyhall."
+                  },
+                  {
+                    "section": "Ship1",
+                    "key": "InitialSpeed",
+                    "type": {
+                      "type": "int",
+                      "min": 0,
+                      "max": 5000
+                    },
+                    "label": "Starting speed",
+                    "help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+                    "group": "Ships",
+                    "value": "2000"
+                  },
+                  {
+                    "section": "Flag",
+                    "key": "FlagDropOnDeath",
+                    "type": {
+                      "type": "bool"
+                    },
+                    "label": "Drop flags on death",
+                    "group": "Rules",
+                    "value": null
+                  },
+                  {
+                    "section": "Soccer",
+                    "key": "Mode",
+                    "type": {
+                      "type": "choice",
+                      "options": [
+                        "0",
+                        "1",
+                        "2",
+                        "3"
+                      ]
+                    },
+                    "group": "Scoring",
+                    "value": null
+                  }
+                ],
+                "map": {
+                  "name": "sky.lvl",
+                  "size": 12,
+                  "sha256": "512dc88032cf9fdd48390f5c7e50e94437f902ba1aadc78b62a513a8517ea05e"
+                },
+                "pending_map": null,
+                "files": [
+                  {
+                    "name": "owner.lvz",
+                    "size": 57,
+                    "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
+                  }
+                ],
+                "pack": null,
+                "npc_pack": null,
+                "features": []
+              }
+            }
+          ],
+          "after": {
+            "records": [
+              {
+                "name": "frostbite",
+                "owner": "frost byte",
+                "state": "suspended",
+                "template": "default",
+                "pitch": "Ice map.",
+                "reason": "Pitch broke the zone rules."
+              },
+              {
+                "name": "meadow",
+                "owner": "frost byte",
+                "state": "active",
+                "template": "default",
+                "pitch": "Grass and a few walls.",
+                "reason": null
+              },
+              {
+                "name": "mossden",
+                "owner": "kite flyer",
+                "state": "declined",
+                "template": "default",
+                "pitch": "Moss everywhere.",
+                "reason": "Too close to an existing arena."
+              },
+              {
+                "name": "oldyard",
+                "owner": "ash vane",
+                "state": "archived",
+                "template": "default",
+                "pitch": "Old base, still standing.",
+                "reason": null
+              },
+              {
+                "name": "rockpit",
+                "owner": "gale runner",
+                "state": "requested",
+                "template": "default",
+                "pitch": "A tight cave for duels.",
+                "reason": null
+              },
+              {
+                "name": "skyhall",
+                "owner": "nova pilot",
+                "state": "active",
+                "template": "default",
+                "pitch": "Open sky, long lanes.",
+                "reason": null
+              }
+            ],
+            "events": [],
+            "content": {
+              "arena": "skyhall",
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "type": {
+                    "type": "text",
+                    "max": 40
+                  },
+                  "value": "Welcome to Skyhall."
+                },
+                {
+                  "section": "Ship1",
+                  "key": "InitialSpeed",
+                  "type": {
+                    "type": "int",
+                    "min": 0,
+                    "max": 5000
+                  },
+                  "label": "Starting speed",
+                  "help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+                  "group": "Ships",
+                  "value": "2000"
+                },
+                {
+                  "section": "Flag",
+                  "key": "FlagDropOnDeath",
+                  "type": {
+                    "type": "bool"
+                  },
+                  "label": "Drop flags on death",
+                  "group": "Rules",
+                  "value": null
+                },
+                {
+                  "section": "Soccer",
+                  "key": "Mode",
+                  "type": {
+                    "type": "choice",
+                    "options": [
+                      "0",
+                      "1",
+                      "2",
+                      "3"
+                    ]
+                  },
+                  "group": "Scoring",
+                  "value": null
+                }
+              ],
+              "map": {
+                "name": "sky.lvl",
+                "size": 12,
+                "sha256": "512dc88032cf9fdd48390f5c7e50e94437f902ba1aadc78b62a513a8517ea05e"
+              },
+              "pending_map": null,
+              "files": [
+                {
+                  "name": "owner.lvz",
+                  "size": 57,
+                  "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
+                }
+              ],
+              "pack": null,
+              "npc_pack": null,
+              "features": []
+            }
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "osk-content-limit",
+      "description": "Keys up to OwnerSettings16 are read, empty ones included; OwnerSettings17 and OwnerSettings1 are never read.",
+      "section": "several-keys",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.4.0"
+          },
+          "players": 6,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "base",
+              "live": true,
+              "players": 1,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel7",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "skyhall",
+              "live": true,
+              "players": 2,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Welcome to Skyhall."
+                },
+                {
+                  "section": "Ship1",
+                  "key": "InitialSpeed",
+                  "value": "2000"
+                },
+                {
+                  "section": "General",
+                  "key": "Map",
+                  "value": "sky.lvl"
+                },
+                {
+                  "section": "Team",
+                  "key": "MaxPerTeam",
+                  "value": "8"
+                }
+              ],
+              "map": {
+                "name": "sky.lvl",
+                "data_hex": "0a4001010b400101000220aa"
+              },
+              "level_files": [
+                {
+                  "name": "zone.lvz",
+                  "data_hex": "434f4e5401000000434f4e5415000000000000001100000000789ccb4fca4a4d2e29ce47a1005fc408bf"
+                }
+              ],
+              "owner_files": [
+                {
+                  "name": "owner.lvz",
+                  "data_hex": "434f4e5401000000434f4e543000000000000000170000006f776e65722e626d3200789c73f2d5cd2fcf4b2dd24d2c2a7122820d00a41b116d"
+                }
+              ],
+              "packs": [
+                "example.zone-hud"
+              ],
+              "owner_pack": null
+            },
+            {
+              "name": "oldyard",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "frostbite",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "meadow",
+              "live": false,
+              "players": 0,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Meadow."
+                }
+              ],
+              "map": {
+                "name": "meadow.lvl",
+                "data_hex": "0a4001010b400101000220aa"
+              },
+              "pending_map": {
+                "name": "next.lvl",
+                "data_hex": "fff33fff"
+              },
+              "level_files": [],
+              "owner_files": [],
+              "packs": [],
+              "owner_pack": null
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "arenas"
+        ],
+        "bindings": {
+          "b_new": "Kite Flyer",
+          "b_nova": "Nova Pilot",
+          "b_gale": "Gale Runner",
+          "b_ash": "Ash Vane",
+          "b_frost": "Frost Byte",
+          "b_mod": "Zone Mod",
+          "b_sys": "Zone Sysop"
+        },
+        "groups": {
+          "zone mod": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "nova pilot": {
+            "global": [],
+            "arenas": {
+              "skyhall": [
+                "zonelink_arena",
+                "zonelink_arenas"
+              ]
+            }
+          }
+        },
+        "policy": {
+          "owner_writes": "settings, map, files, pack",
+          "owner_settings": "Misc:GreetMessage text 40",
+          "owner_setting_text": {
+            "Ship1.InitialSpeed.Label": "Starting speed",
+            "Ship1.InitialSpeed.Help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+            "Ship1.InitialSpeed.Group": "Ships",
+            "flag.flagdropondeath.LABEL": "  Drop flags on death  ",
+            "Flag.FlagDropOnDeath.Group": "Rules",
+            "Soccer.Mode.Group": "Scoring"
+          },
+          "owner_settings_more": {
+            "2": "",
+            "3": "",
+            "4": "",
+            "5": "",
+            "6": "",
+            "7": "",
+            "8": "",
+            "9": "",
+            "10": "",
+            "11": "",
+            "12": "",
+            "13": "",
+            "14": "",
+            "15": "",
+            "16": "Ship1:InitialSpeed int 0 5000",
+            "17": "Flag:FlagDropOnDeath bool",
+            "1": "Soccer:Mode choice 0|1|2|3"
+          }
+        },
+        "records": [
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "gale runner",
+            "state": "requested",
+            "template": "default",
+            "pitch": "A tight cave for duels.",
+            "reason": null
+          },
+          {
+            "name": "oldyard",
+            "owner": "ash vane",
+            "state": "archived",
+            "template": "default",
+            "pitch": "Old base, still standing.",
+            "reason": null
+          },
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "name": "mossden",
+            "owner": "kite flyer",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Moss everywhere.",
+            "reason": "Too close to an existing arena."
+          },
+          {
+            "name": "meadow",
+            "owner": "frost byte",
+            "state": "active",
+            "template": "default",
+            "pitch": "Grass and a few walls.",
+            "reason": null
+          }
+        ],
+        "log": [
+          {
+            "seq": 1,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "requested",
+            "owner": "nova pilot",
+            "by": "nova pilot",
+            "reason": null
+          },
+          {
+            "seq": 2,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "approved",
+            "owner": "nova pilot",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 3,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "created",
+            "owner": "nova pilot",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 4,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "requested",
+            "owner": "ash vane",
+            "by": "ash vane",
+            "reason": null
+          },
+          {
+            "seq": 5,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "approved",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 6,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "created",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 7,
+            "at": 1764800000,
+            "arena": "oldyard",
+            "kind": "archived",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 8,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "requested",
+            "owner": "frost byte",
+            "by": "frost byte",
+            "reason": null
+          },
+          {
+            "seq": 9,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "approved",
+            "owner": "frost byte",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 10,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "created",
+            "owner": "frost byte",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 11,
+            "at": 1765000000,
+            "arena": "frostbite",
+            "kind": "suspended",
+            "owner": "frost byte",
+            "by": "zone mod",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "seq": 12,
+            "at": 1765100000,
+            "arena": "mossden",
+            "kind": "requested",
+            "owner": "kite flyer",
+            "by": "kite flyer",
+            "reason": null
+          },
+          {
+            "seq": 13,
+            "at": 1765200000,
+            "arena": "mossden",
+            "kind": "declined",
+            "owner": "kite flyer",
+            "by": "zone mod",
+            "reason": "Too close to an existing arena."
+          },
+          {
+            "seq": 14,
+            "at": 1765250000,
+            "arena": "rockpit",
+            "kind": "requested",
+            "owner": "gale runner",
+            "by": "gale runner",
+            "reason": null
+          }
+        ],
+        "known": [
+          "river wren"
+        ],
+        "now": 1765300000,
+        "request": {
+          "type": "req",
+          "id": "901",
+          "binding": "b_nova",
+          "op": "arena_content",
+          "args": {
+            "name": "skyhall"
+          }
+        },
+        "arena_changes": true
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "901",
+              "ok": {
+                "arena": "skyhall",
+                "settings": [
+                  {
+                    "section": "Misc",
+                    "key": "GreetMessage",
+                    "type": {
+                      "type": "text",
+                      "max": 40
+                    },
+                    "value": "Welcome to Skyhall."
+                  },
+                  {
+                    "section": "Ship1",
+                    "key": "InitialSpeed",
+                    "type": {
+                      "type": "int",
+                      "min": 0,
+                      "max": 5000
+                    },
+                    "label": "Starting speed",
+                    "help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+                    "group": "Ships",
+                    "value": "2000"
+                  }
+                ],
+                "map": {
+                  "name": "sky.lvl",
+                  "size": 12,
+                  "sha256": "512dc88032cf9fdd48390f5c7e50e94437f902ba1aadc78b62a513a8517ea05e"
+                },
+                "pending_map": null,
+                "files": [
+                  {
+                    "name": "owner.lvz",
+                    "size": 57,
+                    "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
+                  }
+                ],
+                "pack": null,
+                "npc_pack": null,
+                "features": []
+              }
+            }
+          ],
+          "after": {
+            "records": [
+              {
+                "name": "frostbite",
+                "owner": "frost byte",
+                "state": "suspended",
+                "template": "default",
+                "pitch": "Ice map.",
+                "reason": "Pitch broke the zone rules."
+              },
+              {
+                "name": "meadow",
+                "owner": "frost byte",
+                "state": "active",
+                "template": "default",
+                "pitch": "Grass and a few walls.",
+                "reason": null
+              },
+              {
+                "name": "mossden",
+                "owner": "kite flyer",
+                "state": "declined",
+                "template": "default",
+                "pitch": "Moss everywhere.",
+                "reason": "Too close to an existing arena."
+              },
+              {
+                "name": "oldyard",
+                "owner": "ash vane",
+                "state": "archived",
+                "template": "default",
+                "pitch": "Old base, still standing.",
+                "reason": null
+              },
+              {
+                "name": "rockpit",
+                "owner": "gale runner",
+                "state": "requested",
+                "template": "default",
+                "pitch": "A tight cave for duels.",
+                "reason": null
+              },
+              {
+                "name": "skyhall",
+                "owner": "nova pilot",
+                "state": "active",
+                "template": "default",
+                "pitch": "Open sky, long lanes.",
+                "reason": null
+              }
+            ],
+            "events": [],
+            "content": {
+              "arena": "skyhall",
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "type": {
+                    "type": "text",
+                    "max": 40
+                  },
+                  "value": "Welcome to Skyhall."
+                },
+                {
+                  "section": "Ship1",
+                  "key": "InitialSpeed",
+                  "type": {
+                    "type": "int",
+                    "min": 0,
+                    "max": 5000
+                  },
+                  "label": "Starting speed",
+                  "help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+                  "group": "Ships",
+                  "value": "2000"
+                }
+              ],
+              "map": {
+                "name": "sky.lvl",
+                "size": 12,
+                "sha256": "512dc88032cf9fdd48390f5c7e50e94437f902ba1aadc78b62a513a8517ea05e"
+              },
+              "pending_map": null,
+              "files": [
+                {
+                  "name": "owner.lvz",
+                  "size": 57,
+                  "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
+                }
+              ],
+              "pack": null,
+              "npc_pack": null,
+              "features": []
+            }
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "osk-set-key-2",
+      "description": "set_arena_settings may change settings listed only in OwnerSettings2, and the event writes their section and key as that key does.",
+      "section": "several-keys",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.4.0"
+          },
+          "players": 6,
+          "arenas": [
+            {
+              "name": "0",
+              "live": true,
+              "players": 3,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "base",
+              "live": true,
+              "players": 1,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "duel7",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "skyhall",
+              "live": true,
+              "players": 2,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Welcome to Skyhall."
+                },
+                {
+                  "section": "Ship1",
+                  "key": "InitialSpeed",
+                  "value": "2000"
+                },
+                {
+                  "section": "General",
+                  "key": "Map",
+                  "value": "sky.lvl"
+                },
+                {
+                  "section": "Team",
+                  "key": "MaxPerTeam",
+                  "value": "8"
+                }
+              ],
+              "map": {
+                "name": "sky.lvl",
+                "data_hex": "0a4001010b400101000220aa"
+              },
+              "level_files": [
+                {
+                  "name": "zone.lvz",
+                  "data_hex": "434f4e5401000000434f4e5415000000000000001100000000789ccb4fca4a4d2e29ce47a1005fc408bf"
+                }
+              ],
+              "owner_files": [
+                {
+                  "name": "owner.lvz",
+                  "data_hex": "434f4e5401000000434f4e543000000000000000170000006f776e65722e626d3200789c73f2d5cd2fcf4b2dd24d2c2a7122820d00a41b116d"
+                }
+              ],
+              "packs": [
+                "example.zone-hud"
+              ],
+              "owner_pack": null
+            },
+            {
+              "name": "oldyard",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "frostbite",
+              "live": false,
+              "players": 0,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "meadow",
+              "live": false,
+              "players": 0,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Meadow."
+                }
+              ],
+              "map": {
+                "name": "meadow.lvl",
+                "data_hex": "0a4001010b400101000220aa"
+              },
+              "pending_map": {
+                "name": "next.lvl",
+                "data_hex": "fff33fff"
+              },
+              "level_files": [],
+              "owner_files": [],
+              "packs": [],
+              "owner_pack": null
+            }
+          ]
+        },
+        "scopes": [
+          "read",
+          "arenas"
+        ],
+        "bindings": {
+          "b_new": "Kite Flyer",
+          "b_nova": "Nova Pilot",
+          "b_gale": "Gale Runner",
+          "b_ash": "Ash Vane",
+          "b_frost": "Frost Byte",
+          "b_mod": "Zone Mod",
+          "b_sys": "Zone Sysop"
+        },
+        "groups": {
+          "zone mod": {
+            "global": [
+              "zonelink_arenas"
+            ],
+            "arenas": {}
+          },
+          "zone sysop": {
+            "global": [
+              "zonelink_zone",
+              "zonelink_features"
+            ],
+            "arenas": {}
+          },
+          "nova pilot": {
+            "global": [],
+            "arenas": {
+              "skyhall": [
+                "zonelink_arena",
+                "zonelink_arenas"
+              ]
+            }
+          }
+        },
+        "policy": {
+          "owner_writes": "settings, map, files, pack",
+          "owner_settings": "Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000",
+          "owner_setting_text": {
+            "Ship1.InitialSpeed.Label": "Starting speed",
+            "Ship1.InitialSpeed.Help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+            "Ship1.InitialSpeed.Group": "Ships",
+            "flag.flagdropondeath.LABEL": "  Drop flags on death  ",
+            "Flag.FlagDropOnDeath.Group": "Rules",
+            "Soccer.Mode.Group": "Scoring"
+          },
+          "owner_settings_more": {
+            "2": "Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3"
+          }
+        },
+        "records": [
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "gale runner",
+            "state": "requested",
+            "template": "default",
+            "pitch": "A tight cave for duels.",
+            "reason": null
+          },
+          {
+            "name": "oldyard",
+            "owner": "ash vane",
+            "state": "archived",
+            "template": "default",
+            "pitch": "Old base, still standing.",
+            "reason": null
+          },
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "name": "mossden",
+            "owner": "kite flyer",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Moss everywhere.",
+            "reason": "Too close to an existing arena."
+          },
+          {
+            "name": "meadow",
+            "owner": "frost byte",
+            "state": "active",
+            "template": "default",
+            "pitch": "Grass and a few walls.",
+            "reason": null
+          }
+        ],
+        "log": [
+          {
+            "seq": 1,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "requested",
+            "owner": "nova pilot",
+            "by": "nova pilot",
+            "reason": null
+          },
+          {
+            "seq": 2,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "approved",
+            "owner": "nova pilot",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 3,
+            "at": 1764400000,
+            "arena": "skyhall",
+            "kind": "created",
+            "owner": "nova pilot",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 4,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "requested",
+            "owner": "ash vane",
+            "by": "ash vane",
+            "reason": null
+          },
+          {
+            "seq": 5,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "approved",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 6,
+            "at": 1764500000,
+            "arena": "oldyard",
+            "kind": "created",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 7,
+            "at": 1764800000,
+            "arena": "oldyard",
+            "kind": "archived",
+            "owner": "ash vane",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 8,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "requested",
+            "owner": "frost byte",
+            "by": "frost byte",
+            "reason": null
+          },
+          {
+            "seq": 9,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "approved",
+            "owner": "frost byte",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 10,
+            "at": 1764900000,
+            "arena": "frostbite",
+            "kind": "created",
+            "owner": "frost byte",
+            "by": null,
+            "reason": null
+          },
+          {
+            "seq": 11,
+            "at": 1765000000,
+            "arena": "frostbite",
+            "kind": "suspended",
+            "owner": "frost byte",
+            "by": "zone mod",
+            "reason": "Pitch broke the zone rules."
+          },
+          {
+            "seq": 12,
+            "at": 1765100000,
+            "arena": "mossden",
+            "kind": "requested",
+            "owner": "kite flyer",
+            "by": "kite flyer",
+            "reason": null
+          },
+          {
+            "seq": 13,
+            "at": 1765200000,
+            "arena": "mossden",
+            "kind": "declined",
+            "owner": "kite flyer",
+            "by": "zone mod",
+            "reason": "Too close to an existing arena."
+          },
+          {
+            "seq": 14,
+            "at": 1765250000,
+            "arena": "rockpit",
+            "kind": "requested",
+            "owner": "gale runner",
+            "by": "gale runner",
+            "reason": null
+          }
+        ],
+        "known": [
+          "river wren"
+        ],
+        "now": 1765300000,
+        "request": {
+          "type": "req",
+          "id": "905",
+          "binding": "b_nova",
+          "op": "set_arena_settings",
+          "args": {
+            "name": "skyhall",
+            "changes": [
+              {
+                "section": "flag",
+                "key": "FLAGDROPONDEATH",
+                "value": "1"
+              },
+              {
+                "section": "Soccer",
+                "key": "Mode",
+                "value": "2"
+              }
+            ]
+          }
+        },
+        "arena_changes": true
+      },
+      "expect": {
+        "ok": {
+          "frames": [
+            {
+              "type": "res",
+              "id": "905",
+              "ok": {
+                "arena": "skyhall",
+                "settings": [
+                  {
+                    "section": "Flag",
+                    "key": "FlagDropOnDeath",
+                    "value": "1"
+                  },
+                  {
+                    "section": "Soccer",
+                    "key": "Mode",
+                    "value": "2"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "arena_event",
+              "event": {
+                "seq": 15,
+                "at": 1765300000,
+                "arena": "skyhall",
+                "kind": "changed",
+                "owner": "nova pilot",
+                "by": "nova pilot",
+                "reason": null,
+                "change": {
+                  "what": "settings",
+                  "settings": [
+                    {
+                      "section": "Flag",
+                      "key": "FlagDropOnDeath",
+                      "value": "1"
+                    },
+                    {
+                      "section": "Soccer",
+                      "key": "Mode",
+                      "value": "2"
+                    }
+                  ]
+                }
+              },
+              "record": {
+                "name": "skyhall",
+                "owner": "nova pilot",
+                "state": "active",
+                "template": "default",
+                "pitch": "Open sky, long lanes.",
+                "reason": null
+              }
+            }
+          ],
+          "after": {
+            "records": [
+              {
+                "name": "frostbite",
+                "owner": "frost byte",
+                "state": "suspended",
+                "template": "default",
+                "pitch": "Ice map.",
+                "reason": "Pitch broke the zone rules."
+              },
+              {
+                "name": "meadow",
+                "owner": "frost byte",
+                "state": "active",
+                "template": "default",
+                "pitch": "Grass and a few walls.",
+                "reason": null
+              },
+              {
+                "name": "mossden",
+                "owner": "kite flyer",
+                "state": "declined",
+                "template": "default",
+                "pitch": "Moss everywhere.",
+                "reason": "Too close to an existing arena."
+              },
+              {
+                "name": "oldyard",
+                "owner": "ash vane",
+                "state": "archived",
+                "template": "default",
+                "pitch": "Old base, still standing.",
+                "reason": null
+              },
+              {
+                "name": "rockpit",
+                "owner": "gale runner",
+                "state": "requested",
+                "template": "default",
+                "pitch": "A tight cave for duels.",
+                "reason": null
+              },
+              {
+                "name": "skyhall",
+                "owner": "nova pilot",
+                "state": "active",
+                "template": "default",
+                "pitch": "Open sky, long lanes.",
+                "reason": null
+              }
+            ],
+            "events": [
+              {
+                "seq": 15,
+                "at": 1765300000,
+                "arena": "skyhall",
+                "kind": "changed",
+                "owner": "nova pilot",
+                "by": "nova pilot",
+                "reason": null,
+                "change": {
+                  "what": "settings",
+                  "settings": [
+                    {
+                      "section": "Flag",
+                      "key": "FlagDropOnDeath",
+                      "value": "1"
+                    },
+                    {
+                      "section": "Soccer",
+                      "key": "Mode",
+                      "value": "2"
+                    }
+                  ]
+                }
+              }
+            ],
+            "content": {
+              "arena": "skyhall",
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "type": {
+                    "type": "text",
+                    "max": 40
+                  },
+                  "value": "Welcome to Skyhall."
+                },
+                {
+                  "section": "Ship1",
+                  "key": "InitialSpeed",
+                  "type": {
+                    "type": "int",
+                    "min": 0,
+                    "max": 5000
+                  },
+                  "label": "Starting speed",
+                  "help": "How fast a Warbird moves when it spawns, in pixels per 10 seconds.",
+                  "group": "Ships",
+                  "value": "2000"
+                },
+                {
+                  "section": "Flag",
+                  "key": "FlagDropOnDeath",
+                  "type": {
+                    "type": "bool"
+                  },
+                  "label": "Drop flags on death",
+                  "group": "Rules",
+                  "value": "1"
+                },
+                {
+                  "section": "Soccer",
+                  "key": "Mode",
+                  "type": {
+                    "type": "choice",
+                    "options": [
+                      "0",
+                      "1",
+                      "2",
+                      "3"
+                    ]
+                  },
+                  "group": "Scoring",
+                  "value": "2"
+                }
+              ],
+              "map": {
+                "name": "sky.lvl",
+                "size": 12,
+                "sha256": "512dc88032cf9fdd48390f5c7e50e94437f902ba1aadc78b62a513a8517ea05e"
+              },
+              "pending_map": null,
+              "files": [
+                {
+                  "name": "owner.lvz",
+                  "size": 57,
+                  "sha256": "8bc2b19200220799b3e3e59fb2d398aca6a123638e04b7361bcf73545b18f4c7"
+                }
+              ],
+              "pack": null,
+              "npc_pack": null,
+              "features": []
+            }
+          }
+        }
+      }
+    }
+  ]
+}

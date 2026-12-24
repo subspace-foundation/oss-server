@@ -123,7 +123,16 @@
 //!   is one NPC and has neither.
 //! - **Actions.** `spawn` and `spawn_group` spawn into the arena's world at
 //!   the place or pixels given, within the zone's NPC limits as the
-//!   engine's own spawns are (one with no room is refused, logged);
+//!   engine's own spawns are (one with no room is refused, logged). A
+//!   refused spawn with a `ref` is tried again once a second while its
+//!   attempt runs, before the step's new spawns and under the same limits
+//!   (never the boss reserve), so a goal on its `@ref` can still be met: one
+//!   for each of the attempt's refs (a new spawn of the ref drops it), at
+//!   most [`MAX_WAITING_SPAWNS`] in the arena, and none once the arena's
+//!   world is dropped as idle. One without a `ref` is not retried; a count
+//!   by NPC id is met by any NPC of the id. When a quest's attempt ends with
+//!   none of its players left (the last one left), the NPCs it spawned are
+//!   despawned; an event's stay, since it goes on with nobody in it.
 //!   `despawn` and `bark` act on the quest's NPC, or on the living NPCs of
 //!   the id. `message` goes to the participants or the arena as an arena
 //!   message, `banner` to the HUD (and as a message to players without a
@@ -161,8 +170,9 @@
 //!   the engine's life, for the arena's next quest flag, and given back to
 //!   the game (`flagcore::release_flag`). A ball or flag the
 //!   quests didn't spawn reaches the engine under an index no spawn is
-//!   given ([`UNSPAWNED`]), so a goal on a `@ref` counts only the one it
-//!   names.
+//!   given ([`ARENA_BALL`] plus its id, npc 0.19.0), so a goal on a `@ref`
+//!   counts only the one it names, and the engine follows the carrier of a
+//!   zone ball as of a quest's.
 //! - **Other world actions.** `prize` gives each
 //!   participant in a ship the prize, as a purchase does; `warp` sends them
 //!   to the place's point. A ball's `lvz` has no host call to draw an object
@@ -200,7 +210,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use oss_npc::engine::Region;
+use oss_npc::engine::{Region, SpawnFrom};
 use oss_npc::quest::{Action as Do, Engine, Event as QuestEvent, Npc, Spot, Trigger};
 use oss_proto::common::{Brick, chat_type};
 use oss_proto::s2c::{PrizeReceive, WarpTo};
@@ -395,6 +405,8 @@ struct Info {
     /// Its start's `region`, its attempts' anchor unless one is picked.
     region: String,
     stages: Vec<StageInfo>,
+    /// An event (`kind = "event"`): it runs on when nobody is in it.
+    event: bool,
 }
 
 #[derive(Debug, Default)]
@@ -464,6 +476,21 @@ struct Member {
     watching: bool,
 }
 
+/// A quest spawn the NPC room refused, waiting for a place.
+#[derive(Debug, Clone)]
+struct WaitingSpawn {
+    /// The attempt that spawned it.
+    inst: usize,
+    /// The NPC's id.
+    npc: String,
+    /// Where, in pixels.
+    at: (i64, i64),
+    /// Its quest NPC index.
+    index: usize,
+    /// The `ref` it was spawned under.
+    name: String,
+}
+
 /// A running attempt, as its events tell it.
 #[derive(Debug)]
 struct Run {
@@ -512,6 +539,14 @@ pub struct ArenaQuests {
     next: Vec<Trigger>,
     /// Players who left, removed after this tick's step.
     leaving: Vec<i64>,
+    /// The quest NPC indices each attempt spawned, by its engine instance,
+    /// while it runs ([`abandoned`]).
+    spawned: BTreeMap<usize, BTreeSet<usize>>,
+    /// The quest spawns the arena's NPC room refused, tried again at each
+    /// step while their attempt runs ([`respawn_waiting`]).
+    waiting: Vec<WaitingSpawn>,
+    /// The zone tick at which the waiting spawns are next tried.
+    retry_at: u64,
     /// NPCs inside the places `npc_arrive` names (`""` for any point given
     /// as pixels).
     inside: BTreeSet<(usize, String)>,
@@ -558,6 +593,9 @@ pub struct ArenaQuests {
     /// The place each dropped flag was put, by the carrier's pid, used as
     /// their position for the `flag_drop` trigger's `at`.
     drop_at: BTreeMap<i64, (i64, i64)>,
+    /// Zone balls whose carrier just lost them, from `BallLost`: the next
+    /// `BallFire` for each is no `ball_drop`.
+    lost: BTreeSet<usize>,
     /// The quests that read hits, by name: while the watchdamage module
     /// isn't loaded, the arena's staff are told on entering.
     no_hit: Vec<String>,
@@ -740,13 +778,14 @@ fn prize_name(n: i16) -> Option<&'static str> {
 }
 
 /// Where the indices of the balls and flags the quests didn't spawn start:
-/// the zone's id plus this. The engine gives its spawns indices from 0 up,
-/// one each, so none reaches it, and a goal on a `@ref` never counts a ball
-/// or flag the quest didn't make. A goal naming no ball or flag counts any.
-pub const UNSPAWNED: usize = 1 << 30;
+/// the zone's id plus this (npc 0.19.0's arena balls). The engine gives its
+/// spawns indices from 0 up, one each, so none reaches it, and a goal on a
+/// `@ref` never counts a ball or flag the quest didn't make. A goal naming
+/// no ball or flag counts any.
+pub use oss_npc::quest::ARENA_BALL;
 
 /// The quest engine's ball index for the zone's ball `ball`: the index of
-/// the quest ball `spawn_ball` made there, else [`UNSPAWNED`] plus its id.
+/// the quest ball `spawn_ball` made there, else [`ARENA_BALL`] plus its id.
 fn ball_index(zone: &Zone, arena: ArenaId, ball: usize) -> usize {
     super::with(zone, |n| {
         n.quests
@@ -754,7 +793,7 @@ fn ball_index(zone: &Zone, arena: ArenaId, ball: usize) -> usize {
             .and_then(|q| q.balls.get(&ball).map(|h| h.index))
     })
     .flatten()
-    .unwrap_or(UNSPAWNED.saturating_add(ball))
+    .unwrap_or(ARENA_BALL.saturating_add(ball))
 }
 
 /// The quest engine's flag index for the zone's flag `fid`, as
@@ -766,7 +805,7 @@ fn flag_index(zone: &Zone, arena: ArenaId, fid: usize) -> usize {
             .and_then(|q| q.flags.get(&fid).map(|h| h.index))
     })
     .flatten()
-    .unwrap_or(UNSPAWNED.saturating_add(fid))
+    .unwrap_or(ARENA_BALL.saturating_add(fid))
 }
 
 /// `BallPickup`: the zone's ball `ev.ball` was picked up: `ball_carry`.
@@ -781,8 +820,30 @@ pub fn on_ball_pickup(zone: &mut Zone, ev: &balls::BallPickup) {
     );
 }
 
-/// `BallFire`: the zone's ball `ev.ball` was thrown or dropped: `ball_drop`.
+/// `BallLost`: the zone's ball `ev.ball` left a carrier who died, changed
+/// ship or team, or left: the [`balls::BallFire`] that follows is no
+/// `ball_drop` (npc 0.19.0, as for `flag_drop`). The engine ends that carry
+/// on the `death`, `ship_change`, `freq_change` or `leave_arena` it is fed.
+pub fn on_ball_lost(zone: &mut Zone, ev: &balls::BallLost) {
+    super::with(zone, |n| {
+        if let Some(q) = n.quests.get_mut(&ev.arena) {
+            q.lost.insert(ev.ball);
+        }
+    });
+}
+
+/// `BallFire`: the zone's ball `ev.ball` was thrown or dropped: `ball_drop`,
+/// unless its carrier lost it ([`on_ball_lost`]).
 pub fn on_ball_fire(zone: &mut Zone, ev: &balls::BallFire) {
+    let lost = super::with(zone, |n| {
+        n.quests
+            .get_mut(&ev.arena)
+            .is_some_and(|q| q.lost.remove(&ev.ball))
+    })
+    .unwrap_or(false);
+    if lost {
+        return;
+    }
     fire(
         zone,
         ev.arena,
@@ -793,8 +854,10 @@ pub fn on_ball_fire(zone: &mut Zone, ev: &balls::BallFire) {
     );
 }
 
-/// `Goal`: the zone's ball `ev.ball` scored: `ball_goal`. A quest ball
-/// scored is put back where it was spawned at the next step.
+/// `Goal`: the zone's ball `ev.ball` scored: `ball_goal`, at the pixel
+/// centre of the goal tile (npc 0.18.1), which a `ball_goal`'s `at` is
+/// matched on. A quest ball scored is put back where it was spawned at the
+/// next step.
 pub fn on_goal(zone: &mut Zone, ev: &balls::Goal) {
     super::with(zone, |n| {
         if let Some(q) = n.quests.get_mut(&ev.arena)
@@ -808,8 +871,15 @@ pub fn on_goal(zone: &mut Zone, ev: &balls::Goal) {
         ev.arena,
         Trigger::BallGoal {
             ball: ball_index(zone, ev.arena, ev.ball),
+            x: Some(tile_centre(ev.x)),
+            y: Some(tile_centre(ev.y)),
         },
     );
+}
+
+/// The pixel centre of map tile `t`.
+fn tile_centre(t: i16) -> i64 {
+    i64::from(t) * 16 + 8
 }
 
 /// `FlagGain`: `ev.fid` was taken: `flag_pickup`, at the player's position.
@@ -1332,6 +1402,7 @@ fn read_quests(files: &BTreeMap<String, String>) -> Read {
                 time_limit: int(&t, "time_limit").unwrap_or(0),
                 region: start.map(|s| text(s, "region")).unwrap_or_default(),
                 stages,
+                event: text(&t, "kind") == "event",
             },
         );
     }
@@ -1580,6 +1651,9 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
         bricks: BTreeMap::new(),
         next: Vec::new(),
         leaving: Vec::new(),
+        spawned: BTreeMap::new(),
+        waiting: Vec::new(),
+        retry_at: 0,
         inside: BTreeSet::new(),
         hp: BTreeMap::new(),
         placed: BTreeMap::new(),
@@ -1597,6 +1671,7 @@ pub fn build(zone: &mut Zone, arena: ArenaId) {
         flag_warned: false,
         drops: BTreeMap::new(),
         drop_at: BTreeMap::new(),
+        lost: BTreeSet::new(),
         no_hit,
         pack,
     };
@@ -2266,6 +2341,11 @@ fn step(
         .iter()
         .filter(|t| PURE_KINDS.contains(&kind(t)))
         .count() as u64;
+    // the spawns waiting for room, before this step's new ones take it
+    if !q.waiting.is_empty() && zone.now().0 >= q.retry_at {
+        q.retry_at = zone.now().0 + TICKS_PER_SECOND;
+        respawn_waiting(zone, arena, q);
+    }
     q.engine.step(fired);
     drain(zone, arena, q);
     // the leavers, once what they did this tick is carried out and stored
@@ -2285,6 +2365,16 @@ fn step(
     for inst in ended {
         lift_inst_bricks(zone, arena, q, inst);
         release_inst(zone, arena, q, inst);
+        let spawned = q.spawned.remove(&inst).unwrap_or_default();
+        q.waiting.retain(|w| w.inst != inst);
+        // a quest ends with nobody in it only when its last participant
+        // left; an event runs on without them, and ends as its pack says
+        if q.runs
+            .get(&inst)
+            .is_some_and(|r| r.members.is_empty() && !q.info.get(&r.quest).is_some_and(|i| i.event))
+        {
+            abandoned(zone, arena, &spawned);
+        }
         if let Some(r) = q.runs.remove(&inst) {
             for pid in r.members {
                 retrack(zone, q, pid, inst);
@@ -2918,9 +3008,19 @@ fn countdown(zone: &mut Zone, q: &mut ArenaQuests) {
 fn action(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, a: Do, row: &J) {
     let i = inst(row);
     match a {
-        Do::Spawn { npc, at, index } => spawn(zone, arena, q, &npc, &at, &[index]),
-        Do::SpawnGroup { npc, at, index } => spawn(zone, arena, q, &npc, &at, &index),
+        Do::Spawn { npc, at, index } => {
+            // only a spawn with a `ref` waits for room: a goal or rule on
+            // its `@ref` names that spawn alone, while one counting by NPC
+            // id counts any of the id, which other spawns can meet
+            let named = row["ref"].as_str();
+            spawn(zone, arena, q, (i, named), &npc, &at, &[index]);
+        }
+        Do::SpawnGroup { npc, at, index } => spawn(zone, arena, q, (i, None), &npc, &at, &index),
         Do::Despawn { npc, index } => {
+            // one still waiting for room is never spawned
+            if let Some(n) = index {
+                q.waiting.retain(|w| w.index != n);
+            }
             let ns = targets(zone, arena, &npc, index);
             on_world(zone, arena, |zone, st| {
                 for n in ns {
@@ -3050,8 +3150,24 @@ fn targets(zone: &Zone, arena: ArenaId, npc: &str, index: Option<usize>) -> Vec<
 }
 
 /// Spawns NPC `npc` at `at` into `arena`'s world, once for each of the
-/// quest's indices `index`.
-fn spawn(zone: &mut Zone, arena: ArenaId, q: &ArenaQuests, npc: &str, at: &Spot, index: &[usize]) {
+/// quest's indices `index`, for attempt `inst` (with the spawn's `ref`, if
+/// it has one). Each is recorded as the attempt's ([`abandoned`]). A spawn
+/// with a `ref` that the arena's NPC room refuses waits for a place
+/// ([`respawn_waiting`]), so a goal or rule on its `@ref` can still be met:
+/// at most one for each of the attempt's refs, as the ref names its newest
+/// spawn (a new one, refused or not, drops the one waiting), and at most
+/// [`MAX_WAITING_SPAWNS`] in the arena. One without a `ref` is not
+/// retried: only a count by NPC id can name it, and another NPC of the id
+/// meets that.
+fn spawn(
+    zone: &mut Zone,
+    arena: ArenaId,
+    q: &mut ArenaQuests,
+    (inst, named): (Option<usize>, Option<&str>),
+    npc: &str,
+    at: &Spot,
+    index: &[usize],
+) {
     let point = match at {
         Spot::Pixels(x, y) => Some((*x, *y)),
         Spot::Place(name) => q.places.point(name),
@@ -3060,10 +3176,49 @@ fn spawn(zone: &mut Zone, arena: ArenaId, q: &ArenaQuests, npc: &str, at: &Spot,
         tracing::warn!(target: "npc", npc, "quest spawn: no such place");
         return;
     };
+    if let Some(i) = inst {
+        q.spawned.entry(i).or_default().extend(index);
+    }
+    let named = inst.zip(named);
+    if let Some((i, name)) = named {
+        // the ref names this spawn now: an older one could never meet it
+        q.waiting.retain(|w| w.inst != i || w.name != name);
+    }
+    let refused = spawn_at(zone, arena, npc, point, index);
+    if let Some((i, name)) = named {
+        for index in refused {
+            if q.waiting.len() >= MAX_WAITING_SPAWNS {
+                tracing::warn!(target: "npc", npc, index, "quest spawn dropped: the arena's NPC room is full, and {MAX_WAITING_SPAWNS} quest spawns already wait for it");
+                continue;
+            }
+            tracing::info!(target: "npc", npc, index, "quest spawn waiting: the arena's NPC room is full");
+            q.waiting.push(WaitingSpawn {
+                inst: i,
+                npc: npc.to_owned(),
+                at: point,
+                index,
+                name: name.to_owned(),
+            });
+        }
+    }
+}
+
+/// Spawns NPC `npc` at `point` into `arena`'s world, once for each of the
+/// quest's indices `index`. Returns the indices the arena's NPC room
+/// refused; one refused for another reason (an unknown or disabled NPC, no
+/// world) is warned of and not returned.
+fn spawn_at(
+    zone: &mut Zone,
+    arena: ArenaId,
+    npc: &str,
+    point: (i64, i64),
+    index: &[usize],
+) -> Vec<usize> {
     if let Err(e) = super::ensure_world(zone, arena, false) {
         tracing::warn!(target: "npc", npc, "quest spawn: no world: {e:?}");
-        return;
+        return Vec::new();
     }
+    let mut refused = Vec::new();
     super::with(zone, |w| {
         // the room the zone's limits leave, as for the engine's own spawns:
         // the queue's places and the boss reserve kept
@@ -3079,10 +3234,80 @@ fn spawn(zone: &mut Zone, arena: ArenaId, q: &ArenaQuests, npc: &str, at: &Spot,
                     st.quest_spawns.insert(n, i);
                 }
                 None => {
-                    st.world.take_waiting();
-                    tracing::warn!(target: "npc", npc, index = i, "quest spawn refused: unknown, disabled or no room");
+                    // the room's refusals are listed as the host's
+                    let room = st
+                        .world
+                        .take_waiting()
+                        .iter()
+                        .any(|x| x.id == npc && x.from == SpawnFrom::Host);
+                    if room {
+                        refused.push(i);
+                    } else {
+                        tracing::warn!(target: "npc", npc, index = i, "quest spawn refused: unknown, disabled or over the arena's limit");
+                    }
                 }
             }
+        }
+    });
+    refused
+}
+
+/// Tries again, once a second, the quest spawns the arena's NPC room
+/// refused, for the attempts still running, in the order refused; those
+/// that still find no place wait on. The room is the one a quest spawn
+/// always has, so a retry never takes the boss reserve. A world dropped as
+/// idle is not built again for them: they are dropped with it.
+fn respawn_waiting(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests) {
+    // the worlds taken (never while the engines step): tried next second
+    let Some(world) =
+        super::with(zone, |w| (!w.taken).then(|| w.arenas.contains_key(&arena))).flatten()
+    else {
+        return;
+    };
+    if !world {
+        tracing::debug!(target: "npc", arena = arena.0, count = q.waiting.len(), "waiting quest spawns dropped: the NPC world was dropped");
+        q.waiting.clear();
+        return;
+    }
+    let waiting = std::mem::take(&mut q.waiting);
+    for w in waiting {
+        if !q.runs.get(&w.inst).is_some_and(|r| !r.ended) {
+            continue;
+        }
+        if spawn_at(zone, arena, &w.npc, w.at, &[w.index]).is_empty() {
+            tracing::info!(target: "npc", npc = w.npc, index = w.index, "quest spawn made, after waiting for room");
+        } else {
+            q.waiting.push(w);
+        }
+    }
+}
+
+/// Despawns the NPCs attempt `inst` spawned, once it ended with nobody
+/// left in it: its last participant left the arena, and nothing a pack
+/// could catch ended it, so its NPCs would otherwise stay (hostile, or
+/// parked at their path's end) and take the arena's NPC room. An attempt
+/// that completes or fails while it has participants leaves its NPCs to
+/// the pack, as the npc spec has them outlive it.
+fn abandoned(zone: &mut Zone, arena: ArenaId, spawned: &BTreeSet<usize>) {
+    let ns: Vec<usize> = super::with(zone, |w| {
+        let st = w.arenas.get(&arena)?;
+        Some(
+            st.quest_spawns
+                .iter()
+                .filter(|(_, i)| spawned.contains(i))
+                .map(|(n, _)| *n)
+                .collect(),
+        )
+    })
+    .flatten()
+    .unwrap_or_default();
+    if ns.is_empty() {
+        return;
+    }
+    tracing::debug!(target: "npc", arena = arena.0, count = ns.len(), "quest NPCs despawned: their attempt ended with nobody in it");
+    on_world(zone, arena, |zone, st| {
+        for n in ns {
+            world::despawn(zone, st, n);
         }
     });
 }
@@ -3192,6 +3417,10 @@ fn banner(
     }
     tell_to(zone, &who, text);
 }
+
+/// The most quest spawns that wait for the NPC room in one arena at once
+/// (tried again once a second); one refused past that is dropped, warned.
+pub const MAX_WAITING_SPAWNS: usize = 16;
 
 // ---- bricks and LVZ objects
 

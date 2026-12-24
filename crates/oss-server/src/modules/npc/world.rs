@@ -18,6 +18,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::time::Instant;
 
 use oss_npc::check::{CheckContext, NpcPack, PACK_MAX_UNPACKED, SettingDecl, standard_settings};
 use oss_npc::engine::{PlayerState, Region, ShipFlight, WorldOptions};
@@ -84,6 +85,43 @@ pub struct ArenaNpcs {
     /// The NPCs the arena's quests spawned: each one's index in the quest
     /// engine, by NPC index.
     pub quest_spawns: BTreeMap<usize, usize>,
+    /// Time spent in its step and in hit tracking, since the world was
+    /// built ([`timings`]).
+    pub timings: Timings,
+}
+
+/// The time one arena's NPC world has taken since it was built, for the
+/// NPC benchmark (docs/benchmarks/npc.md): cumulative, so a reader takes
+/// the difference between two reads. Only an arena with a world steps, so
+/// one with no NPC pack has none and takes no time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Timings {
+    /// Nanoseconds in the npc tick: the world's whole [`step`] (players fed
+    /// in, the weapon tap's hits, the engine's step with its behaviours,
+    /// skills and emits, and the step's events acted on).
+    pub tick_ns: u64,
+    /// Its steps.
+    pub ticks: u64,
+    /// Nanoseconds in hit tracking: the weapon tap taking a player's shot
+    /// near an NPC ([`combat::on_position`](super::combat::on_position), from
+    /// the arena's lookup on), and the tap's step of the shots in flight,
+    /// which the npc tick also counts.
+    pub track_ns: u64,
+    /// The shots the tap took, and its steps with shots in flight.
+    pub track_calls: u64,
+}
+
+/// Nanoseconds since `start`.
+pub(super) fn ns_since(start: Instant) -> u64 {
+    u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// `arena`'s [`Timings`] since its world was built; all zero while it has
+/// none (no NPC pack, or the world dropped as idle).
+pub fn timings(zone: &Zone, arena: ArenaId) -> Timings {
+    super::with(zone, |n| n.arenas.get(&arena).map(|st| st.timings))
+        .flatten()
+        .unwrap_or_default()
 }
 
 impl ArenaNpcs {
@@ -546,6 +584,7 @@ pub fn build_from(arena: ArenaId, inputs: Inputs) -> Result<ArenaNpcs, BuildErro
         emits: EmitCounts::default(),
         at: BTreeMap::new(),
         tap: None,
+        timings: Timings::default(),
     })
 }
 
@@ -609,10 +648,20 @@ pub fn tracked(st: &ArenaNpcs, (x, y): (i64, i64)) -> bool {
 }
 
 /// Steps one arena's world a tick and acts on its events, after the hits
-/// of players' shots in flight.
+/// of players' shots in flight; the time it takes goes into its
+/// [`Timings`].
 pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere: usize) {
+    let start = Instant::now();
+    step_world(zone, arena, st, fakes_elsewhere);
+    st.timings.tick_ns = st.timings.tick_ns.saturating_add(ns_since(start));
+    st.timings.ticks += 1;
+}
+
+/// [`step`]'s work.
+fn step_world(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere: usize) {
     feed_players(zone, arena, st);
     if st.tap.as_ref().is_some_and(|t| t.in_flight() > 0) {
+        let tracking = Instant::now();
         let targets = targets(st);
         let hits = st
             .tap
@@ -623,6 +672,8 @@ pub fn step(zone: &mut Zone, arena: ArenaId, st: &mut ArenaNpcs, fakes_elsewhere
             st.world
                 .hit(h.npc, h.pid, h.part.as_deref(), h.weapon, h.damage);
         }
+        st.timings.track_ns = st.timings.track_ns.saturating_add(ns_since(tracking));
+        st.timings.track_calls += 1;
     }
     let t = st.t;
     st.world.step(t);
