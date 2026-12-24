@@ -1038,8 +1038,33 @@ impl Api for ServerApi {
         super::ledger::install(self, lua, env, host)?;
         super::matchmaking::install(self, lua, env, host)?;
         super::grants::install(self, lua, env, host)?;
-        super::game::install(self, lua, env, host)
+        super::game::install(self, lua, env, host)?;
+        if self.shared.borrow().owner_script {
+            leave_out_for_owner_scripts(env)?;
+        }
+        Ok(())
     }
+}
+
+/// The globals zone-link's owner scripts have not: an owner script is one
+/// chunk (no `require`), runs only when its load, an event or a command
+/// calls it (no `timer`), and has no pack, ledger, matchmaking or grants.
+pub const OWNER_SCRIPT_ABSENT: [&str; 12] = [
+    "require", "timer", "settings", "wallet", "items", "ledger", "pstore", "mm", "npc", "rpg",
+    "quest", "grants",
+];
+
+/// Takes [`OWNER_SCRIPT_ABSENT`] and `server.send` and `server.send_large`
+/// out of an owner script's global table, whatever the zone configures
+/// (`[Grants] ScriptKinds` included). The sandbox has set `require` and
+/// `timer` before the API installs, so this runs last.
+fn leave_out_for_owner_scripts(env: &Table) -> mlua::Result<()> {
+    for name in OWNER_SCRIPT_ABSENT {
+        env.raw_set(name, mlua::Value::Nil)?;
+    }
+    let server: Table = env.raw_get("server")?;
+    server.raw_set("send", mlua::Value::Nil)?;
+    server.raw_set("send_large", mlua::Value::Nil)
 }
 
 fn store_key(key: &mlua::Value) -> mlua::Result<String> {
