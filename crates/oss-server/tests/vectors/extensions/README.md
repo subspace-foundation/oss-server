@@ -313,3 +313,10 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   count. The `rights` results and `my_rights` answers of
   `staff-levels.json`, written before 0.34.0, are compared without
   `staff`, as the spec says.
+- `zone-link/dry-run.json` (copied at commit
+  `efbe2e0b6034a6a67b2e1d9129ba67dded122ad5`, as zone-link 0.30.3 wrote
+  it): the feature settings dry run of `set_arena_feature_settings`
+  (zone-link 0.30.0). `tests/zonelink_features_vectors.rs` runs every case
+  and checks the case count, comparing `after.content` without `npc_pack`
+  and the features' `graphics` and `graphics_name`, parts of the page this
+  server's `arena_content` does not build yet.
