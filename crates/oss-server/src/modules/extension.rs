@@ -134,6 +134,12 @@
 //! loses packs. A client that doesn't offer the capability gets the same
 //! frames as from a zone with no signatures.
 //!
+//! The signature file is read once, with its archive, when the pack first
+//! loads: adding, replacing or removing a `.pack.sig` beside a pack the zone
+//! has already loaded takes a restart. A feature bundle may carry its pack's
+//! signature, which [`super::features::bundle::pack_signature`] checks; an
+//! install doesn't yet keep it beside the archive (oss-server#577).
+//!
 //! Nothing else the client offers is granted yet.
 //!
 //! # Pack data
@@ -1115,6 +1121,9 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
             listed.clone()
         },
     };
+    // signatures left out to make the CAPS_ACK fit: one line for them all,
+    // at debug, since every such client's CAPS meets the same full list
+    let mut unsigned = 0usize;
     let frame = loop {
         let f = Frame::control(Message::CapsAck(ack.clone()));
         match f.encode(Via::DATAGRAM) {
@@ -1124,7 +1133,7 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
             Err(_) if ack.packs.iter().any(|p| p.signature.is_some()) => {
                 if let Some(p) = ack.packs.iter_mut().rev().find(|p| p.signature.is_some()) {
                     p.signature = None;
-                    tracing::warn!(target: "extension", pack = %p.pack.id, "pack list too long for CAPS_ACK; signature left out");
+                    unsigned += 1;
                 }
             }
             Err(_) if !ack.packs.is_empty() => {
@@ -1137,6 +1146,9 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
             }
         }
     };
+    if unsigned > 0 {
+        tracing::debug!(target: "extension", pid = player.0, signatures = unsigned, "pack list too long for CAPS_ACK; signatures left out");
+    }
     let grant = match check_ack(caps, &ack) {
         Ok(g) => g,
         Err(e) => {

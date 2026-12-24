@@ -1,5 +1,5 @@
 //! The feature-bundle conformance vectors (`parse_feature`, `check_feature`,
-//! `verify_signature`, `resolve` and `migrate`, vendored in
+//! `pack_signature`, `verify_signature`, `resolve` and `migrate`, vendored in
 //! `tests/vectors/extensions/`) against `oss_server::modules::features::bundle`.
 
 use std::collections::BTreeMap;
@@ -184,14 +184,30 @@ fn parse_case(c: &Value) -> Value {
 
 /// Runs a file's `parse_feature` and `check_feature` cases.
 fn run_bundle_cases(name: &str, count: usize) {
+    run_bundle_cases_except(name, count, &[]);
+}
+
+/// [`run_bundle_cases`], leaving out the cases `skip` names (id, and the
+/// issue that will run it), each of which must exist.
+fn run_bundle_cases_except(name: &str, count: usize, skip: &[(&str, &str)]) {
     let (cases, fixtures) = vectors(name);
     assert_eq!(cases.len(), count, "{name} case count");
+    for (id, _) in skip {
+        assert!(
+            cases.iter().any(|c| c["id"] == *id),
+            "{name}: no case {id} to skip"
+        );
+    }
     let mut bad = Vec::new();
     for c in &cases {
         let id = c["id"].as_str().expect("id");
+        if skip.iter().any(|(s, _)| *s == id) {
+            continue;
+        }
         let got = match c["op"].as_str().expect("op") {
             "parse_feature" => parse_case(c),
             "check_feature" => check_case(c, &fixtures),
+            "pack_signature" => pack_signature_case(c, &fixtures),
             op => panic!("{id}: op {op}"),
         };
         check(&mut bad, id, &got, &c["expect"]["ok"]);
@@ -227,6 +243,33 @@ fn look_vectors() {
 #[test]
 fn npc_vectors() {
     run_bundle_cases("npc.json", 30);
+}
+
+/// feature-bundle 0.13.0: the pack's signature carried in the bundle, its
+/// layout checks, and what a zone keeps of it. `order-graphics` puts
+/// `graphics_undeclared` before `pack_signature_undeclared`; graphics slots
+/// (feature-bundle 0.12.0) are not implemented here yet, so that bundle is
+/// still `unexpected_path`.
+#[test]
+fn pack_signature_vectors() {
+    run_bundle_cases_except(
+        "pack-signature.json",
+        25,
+        &[("order-graphics", "oss-server#578, graphics slots")],
+    );
+}
+
+/// What a zone keeps of a valid bundle's pack signature: the file's text,
+/// or the code of the problem that kept it out.
+fn pack_signature_case(c: &Value, fixtures: &std::path::Path) -> Value {
+    let file = c["input"]["archive_file"].as_str().expect("file");
+    let bytes = std::fs::read(fixtures.join(file)).expect("fixture");
+    let b = bundle::check_feature(&bytes).expect("a valid bundle");
+    let kept = bundle::pack_signature(&b);
+    json!({
+        "signature": kept.signature,
+        "problem": kept.problem.map(|e| e.code),
+    })
 }
 
 fn check_case(c: &Value, fixtures: &std::path::Path) -> Value {
