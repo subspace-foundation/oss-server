@@ -4,10 +4,14 @@
 //! [`crate::modules::zonelink::timers`]; here are the triggers (the arena
 //! loaded or its timers set, its first player in and last out, a win of its
 //! own flag game, a goal) and `HUD_TIMER` (game-hud 0.4.0), sent to the
-//! players whose pack reads it, at most 10 a second each, held and never
-//! dropped, clears first.
+//! players whose pack reads it, at most 10 in any second each, held and
+//! never dropped, clears first.
+//!
+//! An arena runs the timers kept for its own name, except that every public
+//! arena (`0`, `1`, ...) runs those of the public arenas' folder,
+//! `arenas/(public)/`, so they all run what is set on `0`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use crate::arena::{ArenaId, ArenaStatus};
@@ -20,9 +24,11 @@ use crate::zone::Zone;
 
 /// How often timers are looked at, in ticks (100 ms).
 pub const CHECK: u64 = 10;
-/// The most `HUD_TIMER`s a player is sent in a second for timers that
-/// start, stop or change.
-pub const MAX_PER_SEC: u32 = 10;
+/// The most `HUD_TIMER`s a player is sent in any one second (a sliding
+/// window) for timers that start, stop or change.
+pub const MAX_PER_SEC: usize = 10;
+/// The rate's window, in ms.
+const WINDOW_MS: u64 = 1000;
 
 /// A `HUD_TIMER` waiting for a player's rate to allow it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,20 +37,31 @@ enum Held {
     Clear,
 }
 
+/// Where a player's timers go: their arena, their team, and the pack that
+/// draws them ([`hud::timer_pack`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Synced {
+    arena: ArenaId,
+    freq: u16,
+    pack: String,
+}
+
+/// `HUD_TIMER` payloads to send, each with the pack it goes to.
+type Sends = Vec<(String, Vec<u8>)>;
+
 /// What one player has been sent of their arena's timers.
 #[derive(Debug, Default)]
 struct Feed {
-    /// The arena and team it was last brought up to date for: a change of
-    /// either (entering, a new team) sends the whole set again, outside
-    /// the rate.
-    synced: Option<(ArenaId, u16)>,
-    /// The timer ids the player's pack shows.
+    /// What it was last brought up to date for: a change of any part
+    /// (entering, a new team, another pack taking over) sends the whole set
+    /// again, outside the rate.
+    synced: Option<Synced>,
+    /// The timer ids the synced pack shows.
     shown: BTreeSet<String>,
     /// Held messages, in order; one per id, the latest.
     held: Vec<(String, Held)>,
-    /// The second of the rate window, and how many were sent in it.
-    second: u64,
-    sent: u32,
+    /// When each message of the last second went, oldest first, in ms.
+    recent: VecDeque<u64>,
 }
 
 /// One live arena's timers, and the players in it who count.
@@ -66,8 +83,9 @@ fn now_ms(zone: &Zone) -> u64 {
     zone.now().0 * (1000 / crate::time::TICKS_PER_SECOND)
 }
 
-/// The arena's timers as the zone keeps them; none when they can't be
-/// read (that is logged).
+/// The timers a live arena runs, those kept for its name (for a public
+/// arena, the public arenas'); none when they can't be read (that is
+/// logged).
 fn kept(zone: &Zone, arena: ArenaId) -> Vec<Timer> {
     let Some(name) = zone.arenas.get(arena).map(|a| a.name.to_ascii_lowercase()) else {
         return Vec::new();
@@ -96,7 +114,7 @@ pub(super) fn stopped(zone: &mut Zone, arena: ArenaId) {
     if let Some(t) = zone.res.get_mut::<Timers>() {
         t.arenas.remove(&arena);
         for f in t.feeds.values_mut() {
-            if f.synced.is_some_and(|(a, _)| a == arena) {
+            if f.synced.as_ref().is_some_and(|s| s.arena == arena) {
                 *f = Feed::default();
             }
         }
@@ -104,13 +122,19 @@ pub(super) fn stopped(zone: &mut Zone, arena: ArenaId) {
 }
 
 /// `set_arena_timers` replaced the timers of the arena named `name`: in
-/// each of its live arenas every running timer becomes idle (its `clear`
-/// sent), the new list goes in, and then `set` happens.
+/// each live arena that runs them (the arena of that name, or for `0` every
+/// public arena), every running timer becomes idle (its `clear` sent), the
+/// new list goes in, and then `set` happens.
 pub(super) fn replaced(zone: &mut Zone, name: &str) {
+    let folder = |n: &str| {
+        super::owner::folder_base(zone, n)
+            .unwrap_or_else(|| super::owner::base_of(&n.to_ascii_lowercase()))
+    };
+    let base = folder(name);
     let ids: Vec<ArenaId> = zone
         .arenas
         .iter()
-        .filter(|a| a.name.eq_ignore_ascii_case(name) && a.status == ArenaStatus::Running)
+        .filter(|a| a.status == ArenaStatus::Running && folder(&a.name).eq_ignore_ascii_case(&base))
         .map(|a| a.id)
         .collect();
     for arena in ids {
@@ -315,6 +339,18 @@ fn set_payload(t: &Timer, end: u64, now: u64) -> Vec<u8> {
     )
 }
 
+/// The `set` of the running timer `id`, when a player on `freq` sees it.
+fn set_of(run: &Run, id: &str, freq: u16, now: u64) -> Option<Vec<u8>> {
+    let i = run
+        .running()
+        .find(|&i| run.timers().get(i).is_some_and(|t| t.id == id))?;
+    let t = &run.timers()[i];
+    if t.team.is_some_and(|team| team != freq) {
+        return None;
+    }
+    Some(set_payload(t, run.end(i)?, now))
+}
+
 /// The running timers player `p` on `freq` sees, by id, with their `set`.
 fn visible(run: &Run, freq: u16, now: u64) -> Vec<(String, Vec<u8>)> {
     run.running()
@@ -328,46 +364,63 @@ fn visible(run: &Run, freq: u16, now: u64) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
-/// What to send one player now: a whole new set when their arena or team
-/// changed or they just got the pack (clears first, outside the rate), or
-/// else their held messages, clears first, as the rate allows.
-fn due(f: &mut Feed, arena: ArenaId, freq: u16, run: &Run, now: u64) -> Vec<Vec<u8>> {
+/// What to send one player now, each with the pack it goes to: when their
+/// arena, team or pack changed, a whole new set (outside the rate) after
+/// clears for what no longer shows, every row to a pack that no longer
+/// draws their timers; or else their held messages, clears first, as the
+/// rate allows. Nothing is built when nothing is due.
+fn due(f: &mut Feed, to: &Synced, run: &Run, now: u64) -> Sends {
     let mut out = Vec::new();
-    let want = visible(run, freq, now);
-    if f.synced != Some((arena, freq)) {
+    if f.synced.as_ref() != Some(to) {
         f.held.clear();
+        let want = visible(run, to.freq, now);
         let keep: BTreeSet<String> = want.iter().map(|(id, _)| id.clone()).collect();
-        for id in f.shown.difference(&keep) {
-            out.push(hud::timer(id, None));
+        match f.synced.take() {
+            // another pack draws them now: the old one keeps no stale row
+            Some(old) if old.pack != to.pack => {
+                for id in &f.shown {
+                    out.push((old.pack.clone(), hud::timer(id, None)));
+                }
+            }
+            _ => {
+                for id in f.shown.difference(&keep) {
+                    out.push((to.pack.clone(), hud::timer(id, None)));
+                }
+            }
         }
-        out.extend(want.into_iter().map(|(_, b)| b));
+        out.extend(want.into_iter().map(|(_, b)| (to.pack.clone(), b)));
         f.shown = keep;
-        f.synced = Some((arena, freq));
+        f.synced = Some(to.clone());
         return out;
     }
-    let second = now / 1000;
-    if second != f.second {
-        f.second = second;
-        f.sent = 0;
+    if f.held.is_empty() {
+        return out;
+    }
+    while f
+        .recent
+        .front()
+        .is_some_and(|&t| now.saturating_sub(t) >= WINDOW_MS)
+    {
+        f.recent.pop_front();
     }
     // clears first, so a pack never holds a seventeenth timer
     f.held.sort_by_key(|(_, k)| *k != Held::Clear);
-    while f.sent < MAX_PER_SEC && !f.held.is_empty() {
+    while f.recent.len() < MAX_PER_SEC && !f.held.is_empty() {
         let (id, kind) = f.held.remove(0);
         let payload = match kind {
             Held::Clear if f.shown.remove(&id) => hud::timer(&id, None),
             Held::Clear => continue,
-            Held::Set => match want.iter().find(|(w, _)| *w == id) {
-                Some((_, b)) => {
+            Held::Set => match set_of(run, &id, to.freq, now) {
+                Some(b) => {
                     f.shown.insert(id);
-                    b.clone()
+                    b
                 }
                 // stopped since, and its clear is held or sent
                 None => continue,
             },
         };
-        f.sent += 1;
-        out.push(payload);
+        f.recent.push_back(now);
+        out.push((to.pack.clone(), payload));
     }
     out
 }
@@ -393,22 +446,37 @@ pub(super) fn check(zone: &mut Zone) {
             let timers = a.run.timers().to_vec();
             carry_out(zone, arena, &timers, effects);
         }
-        let holders: Vec<(PlayerId, u16, String)> = zone
+        let holders: Vec<(PlayerId, Synced)> = zone
             .players
             .in_arena(arena)
             .filter(|p| p.is_playing_in(arena))
-            .filter_map(|p| Some((p.id, p.freq, hud::timer_pack(zone, p.id)?)))
+            .filter_map(|p| {
+                let pack = hud::timer_pack(zone, p.id)?;
+                Some((
+                    p.id,
+                    Synced {
+                        arena,
+                        freq: p.freq,
+                        pack,
+                    },
+                ))
+            })
             .collect();
-        for (p, freq, pack) in holders {
-            let sends = {
-                let Some(t) = zone.res.get_mut::<Timers>() else {
-                    return;
-                };
-                let Some(a) = t.arenas.get(&arena) else { break };
-                let run = a.run.clone();
-                due(t.feeds.entry(p).or_default(), arena, freq, &run, now)
+        let sends: Vec<(PlayerId, Sends)> = {
+            let Some(Timers { arenas, feeds }) = zone.res.get_mut::<Timers>() else {
+                return;
             };
-            for b in sends {
+            let Some(a) = arenas.get(&arena) else {
+                continue;
+            };
+            holders
+                .into_iter()
+                .map(|(p, to)| (p, due(feeds.entry(p).or_default(), &to, &a.run, now)))
+                .filter(|(_, out)| !out.is_empty())
+                .collect()
+        };
+        for (p, out) in sends {
+            for (pack, b) in out {
                 extension::send_data(zone, p, &pack, &b);
             }
         }
@@ -432,6 +500,24 @@ mod tests {
         run(serde_json::Value::Array(list))
     }
 
+    fn to(arena: u32, freq: u16, pack: &str) -> Synced {
+        Synced {
+            arena: ArenaId(arena),
+            freq,
+            pack: pack.into(),
+        }
+    }
+
+    /// The payloads of what `due` sends, all to pack `p`.
+    fn on_p(out: Vec<(String, Vec<u8>)>) -> Vec<Vec<u8>> {
+        out.into_iter()
+            .map(|(pack, b)| {
+                assert_eq!(pack, "p");
+                b
+            })
+            .collect()
+    }
+
     fn op(b: &[u8]) -> (u8, String) {
         (
             b[1],
@@ -444,8 +530,7 @@ mod tests {
         let mut r = sixteen();
         r.trigger(&Trigger::Set, 0);
         let mut f = Feed::default();
-        let a = ArenaId(1);
-        let out = due(&mut f, a, 0, &r, 500);
+        let out = on_p(due(&mut f, &to(1, 0, "p"), &r, 500));
         assert_eq!(out.len(), 16, "outside the rate");
         assert!(out.iter().all(|b| b[0] == hud::HUD_TIMER && b[1] == 1));
         // the time left when it was sent
@@ -458,23 +543,23 @@ mod tests {
     #[test]
     fn changes_are_held_at_ten_a_second_clears_first_never_dropped() {
         let mut r = sixteen();
-        let a = ArenaId(1);
+        let a = to(1, 0, "p");
         let mut f = Feed::default();
-        assert!(due(&mut f, a, 0, &r, 0).is_empty(), "nothing runs yet");
+        assert!(due(&mut f, &a, &r, 0).is_empty(), "nothing runs yet");
         r.trigger(&Trigger::Set, 0);
         for i in 0..16 {
             f.held.push((format!("t{i:02}"), Held::Set));
         }
-        let first = due(&mut f, a, 0, &r, 100);
+        let first = on_p(due(&mut f, &a, &r, 100));
         assert_eq!(first.len(), 10);
         assert!(
-            due(&mut f, a, 0, &r, 900).is_empty(),
-            "the second is used up"
+            due(&mut f, &a, &r, 1050).is_empty(),
+            "a second has not passed since they went"
         );
         // a clear for a shown timer goes before the held sets
         f.held.push(("t00".into(), Held::Clear));
         r.trigger(&Trigger::Set, 1000);
-        let next = due(&mut f, a, 0, &r, 1000);
+        let next = on_p(due(&mut f, &a, &r, 1100));
         assert_eq!(next.len(), 7);
         assert_eq!(op(&next[0]), (0, "t00".into()));
         assert!(next[1..].iter().all(|b| b[1] == 1));
@@ -485,16 +570,16 @@ mod tests {
     #[test]
     fn a_later_message_replaces_a_held_one_and_a_stopped_set_is_not_sent() {
         let mut r = run(json!([{"id": "a", "label": "A", "seconds": 5, "stop": ["empty"]}]));
-        let a = ArenaId(1);
+        let a = to(1, 0, "p");
         let mut f = Feed::default();
-        due(&mut f, a, 0, &r, 0);
+        due(&mut f, &a, &r, 0);
         r.trigger(&Trigger::Set, 0);
         f.held.push(("a".into(), Held::Set));
         r.trigger(&Trigger::Empty, 10);
         f.held.retain(|(h, _)| h != "a");
         f.held.push(("a".into(), Held::Clear));
         // never shown, so its clear is not needed either
-        assert!(due(&mut f, a, 0, &r, 20).is_empty());
+        assert!(due(&mut f, &a, &r, 20).is_empty());
     }
 
     #[test]
@@ -505,15 +590,68 @@ mod tests {
             {"id": "all", "label": "All", "seconds": 60},
         ]));
         r.trigger(&Trigger::Set, 0);
-        let a = ArenaId(1);
         let mut f = Feed::default();
-        let first: Vec<_> = due(&mut f, a, 0, &r, 0).iter().map(|b| op(b)).collect();
+        let first: Vec<_> = on_p(due(&mut f, &to(1, 0, "p"), &r, 0))
+            .iter()
+            .map(|b| op(b))
+            .collect();
         assert_eq!(first, vec![(1, "red".into()), (1, "all".into())]);
-        let moved: Vec<_> = due(&mut f, a, 1, &r, 10).iter().map(|b| op(b)).collect();
+        let moved: Vec<_> = on_p(due(&mut f, &to(1, 1, "p"), &r, 10))
+            .iter()
+            .map(|b| op(b))
+            .collect();
         assert_eq!(
             moved,
             vec![(0, "red".into()), (1, "blue".into()), (1, "all".into())]
         );
+    }
+
+    #[test]
+    fn the_window_slides_rather_than_resetting_each_calendar_second() {
+        let mut r = sixteen();
+        let a = to(1, 0, "p");
+        let mut f = Feed::default();
+        due(&mut f, &a, &r, 0);
+        r.trigger(&Trigger::Set, 0);
+        for i in 0..16 {
+            f.held.push((format!("t{i:02}"), Held::Set));
+        }
+        assert_eq!(due(&mut f, &a, &r, 900).len(), 10);
+        // a new calendar second, but not a second since they went
+        assert!(due(&mut f, &a, &r, 1000).is_empty());
+        assert!(due(&mut f, &a, &r, 1899).is_empty());
+        assert_eq!(due(&mut f, &a, &r, 1900).len(), 6);
+    }
+
+    #[test]
+    fn another_pack_taking_over_clears_the_old_one_and_gets_the_whole_set() {
+        let mut r = run(json!([
+            {"id": "a", "label": "A", "seconds": 60},
+            {"id": "b", "label": "B", "seconds": 60},
+        ]));
+        r.trigger(&Trigger::Set, 0);
+        let mut f = Feed::default();
+        assert_eq!(due(&mut f, &to(1, 0, "first"), &r, 0).len(), 2);
+        // nothing changed: nothing is sent
+        assert!(due(&mut f, &to(1, 0, "first"), &r, 100).is_empty());
+        let out: Vec<(String, (u8, String))> = due(&mut f, &to(1, 0, "second"), &r, 200)
+            .into_iter()
+            .map(|(p, b)| (p, op(&b)))
+            .collect();
+        assert_eq!(
+            out,
+            vec![
+                ("first".into(), (0, "a".into())),
+                ("first".into(), (0, "b".into())),
+                ("second".into(), (1, "a".into())),
+                ("second".into(), (1, "b".into())),
+            ]
+        );
+        // a clear now reaches the pack that shows it
+        f.held.push(("a".into(), Held::Clear));
+        let out = due(&mut f, &to(1, 0, "second"), &r, 300);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].0, "second");
     }
 
     #[test]

@@ -708,6 +708,9 @@ In the zone:
 - The timers run while the arena is live. They start from `set` when it
   loads, or restarts, and when `set_arena_timers` replaces them; the
   replacement first clears every timer that was running.
+- An arena runs the timers kept for its own name, except that every
+  public arena (`0`, `1`, ...) runs those of the public arenas' folder,
+  so a `set_arena_timers` on `0` reaches every live public arena.
 - `occupied` is the first player in an empty arena and `empty` the last one
   out, in a ship or spectating; bots don't count.
 - `flag_win` is a win of the arena's own flag game, the one its
@@ -720,8 +723,10 @@ In the zone:
   drawn (`HUD_TIMER`): the arena's `[Lua] HudPack` when they hold it and it
   does, else the first such pack they hold. A team's timer goes only to
   that team. They get every timer they should see when they enter, take the
-  pack or change team; a timer that starts or stops reaches them at most 10
-  times a second, held and never dropped, the clears first.
+  pack, change team, or when another pack takes over drawing them (the
+  first then has every row cleared); a timer that starts or stops reaches
+  them at most 10 times in any one second, held and never dropped, the
+  clears first.
 - Everyone else hears a timer's end in an arena message, `<label>: time is
   up.`, and a `banner` action's text as an arena message.
 

@@ -33,11 +33,15 @@ use serde_json::{Map, Value, json};
 
 const TIMER_PACK: &str = "example.timer-hud";
 const OLD_PACK: &str = "example.older-hud";
+/// A second pack that reads 0.4.0, which a test makes the arena's HUD pack.
+const ARENA_PACK: &str = "example.arena-hud";
 
 static TIMER_ARCHIVE: LazyLock<Vec<u8>> =
     LazyLock::new(|| pack_archive::build_archive(TIMER_PACK, "1.0.0", "game_hud = \"0.4.0\"", &[]));
 static OLD_ARCHIVE: LazyLock<Vec<u8>> =
     LazyLock::new(|| pack_archive::build_archive(OLD_PACK, "1.0.0", "game_hud = \"0.3.0\"", &[]));
+static ARENA_ARCHIVE: LazyLock<Vec<u8>> =
+    LazyLock::new(|| pack_archive::build_archive(ARENA_PACK, "1.0.0", "game_hud = \"0.4.0\"", &[]));
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -51,16 +55,22 @@ fn sha256(data: &[u8]) -> [u8; 32] {
 struct Sent {
     id: String,
     set: Option<(u32, u32, u16, String)>,
+    /// The pack it went to, as its session index.
+    pack: u16,
 }
 
-fn decode_timer(b: &[u8]) -> Sent {
+fn decode_timer(b: &[u8], pack: u16) -> Sent {
     assert_eq!(b[0], 0x0e);
     assert!(b[1] <= 1, "op");
     let n = b[2] as usize;
     let id = String::from_utf8(b[3..3 + n].to_vec()).expect("id");
     if b[1] == 0 {
         assert_eq!(b.len(), 3 + n, "a clear ends after its id");
-        return Sent { id, set: None };
+        return Sent {
+            id,
+            set: None,
+            pack,
+        };
     }
     let r = &b[3 + n..];
     let u32_at = |i: usize| u32::from_le_bytes(r[i..i + 4].try_into().expect("u32"));
@@ -75,6 +85,7 @@ fn decode_timer(b: &[u8]) -> Sent {
     Sent {
         id,
         set: Some((ms, total, freq, label)),
+        pack,
     }
 }
 
@@ -101,9 +112,9 @@ impl H {
         let dir = std::env::temp_dir().join(format!("arena-timers-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let global = format!(
-            "[Directory]\nName = Invented Zone\n[Chat]\nMessageReliable = 1\n[Packs]\nOptional = {TIMER_PACK} 1.0.0, {OLD_PACK} 1.0.0\n[Arenas]\n{arenas}\n"
+            "[Directory]\nName = Invented Zone\n[Chat]\nMessageReliable = 1\n[Packs]\nOptional = {TIMER_PACK} 1.0.0, {OLD_PACK} 1.0.0, {ARENA_PACK} 1.0.0\n[Arenas]\n{arenas}\n"
         );
-        let files: [(&str, &[u8]); 7] = [
+        let files: [(&str, &[u8]); 8] = [
             ("conf/global.conf", global.as_bytes()),
             (
                 "conf/passwd.conf",
@@ -117,6 +128,7 @@ impl H {
             ("arenas/(default)/arena.conf", arena_conf.as_bytes()),
             (&format!("packs/{TIMER_PACK}-1.0.0.zip"), &TIMER_ARCHIVE[..]),
             (&format!("packs/{OLD_PACK}-1.0.0.zip"), &OLD_ARCHIVE[..]),
+            (&format!("packs/{ARENA_PACK}-1.0.0.zip"), &ARENA_ARCHIVE[..]),
         ];
         for (path, data) in files {
             let p = dir.join(path);
@@ -159,12 +171,21 @@ impl H {
     }
 
     fn go(&mut self, p: PlayerId, arena: &str) {
+        self.go_type(p, if arena.is_empty() { -1 } else { -3 }, arena);
+    }
+
+    /// Enters public arena `n`.
+    fn go_public(&mut self, p: PlayerId, n: i16) {
+        self.go_type(p, n, "");
+    }
+
+    fn go_type(&mut self, p: PlayerId, arena_type: i16, arena: &str) {
         let mut buf = Vec::new();
         GoArena {
             ship: 8,
             x_res: 1024,
             y_res: 768,
-            arena_type: if arena.is_empty() { -1 } else { -3 },
+            arena_type,
             arena: FixedStr::new(arena.as_bytes()),
             ..Default::default()
         }
@@ -233,11 +254,14 @@ impl H {
         let mut lines = Vec::new();
         for (d, _) in self.lo.take(p) {
             if d.first() == Some(&ext::TYPE) {
-                let f = Frame::decode(&d, Via::DATAGRAM).expect("valid frame");
+                // a pack's archive goes as a sized transfer, the rest as datagrams
+                let f = Frame::decode(&d, Via::DATAGRAM)
+                    .or_else(|_| Frame::decode(&d, Via::Sized))
+                    .expect("valid frame");
                 if let ExtMessage::Data(b) = f.message
                     && b.first() == Some(&0x0e)
                 {
-                    timers.push(decode_timer(&b));
+                    timers.push(decode_timer(&b, f.pack_idx));
                 }
             } else if d.first() == Some(&s2c::kind::CHAT) {
                 let c = S2CChat::decode(&d).expect("chat").0;
@@ -275,10 +299,14 @@ impl H {
     }
 
     fn set(&mut self, timers: Value) -> Value {
+        self.set_on("0", timers)
+    }
+
+    fn set_on(&mut self, name: &str, timers: Value) -> Value {
         let res = self.op(
             "b_op",
             "set_arena_timers",
-            json!({"name": "0", "timers": timers}),
+            json!({"name": name, "timers": timers}),
         );
         assert!(res["error"].is_null(), "{res}");
         res["ok"].clone()
@@ -616,4 +644,72 @@ fn a_teams_timer_and_its_messages_reach_only_that_team() {
     assert_eq!(h.take(beta).1, vec!["Hold the base.", "Base: time is up."]);
     let heard = h.take(gamma).1;
     assert!(heard.is_empty(), "another team hears nothing: {heard:?}");
+}
+
+/// The session index of `pack` for player `p`.
+fn idx(h: &H, p: PlayerId, pack: &str) -> u16 {
+    let ids = oss_server::modules::extension::session_pack_ids(&h.zone, p);
+    ids.iter().position(|x| x == pack).expect("offered") as u16
+}
+
+#[test]
+fn a_pack_that_takes_over_after_the_first_sync_gets_the_set_and_the_first_is_cleared() {
+    let mut h = H::new(ON, &format!("[Lua]\nHudPack = {ARENA_PACK}\n"));
+    let alpha = h.join("alpha-tester", &[timer_pack()]);
+    h.set(json!([{"id": "round", "label": "Round", "seconds": 600}]));
+    h.tick(10);
+    let first = idx(&h, alpha, TIMER_PACK);
+    let sent = h.take(alpha).0;
+    assert_eq!(ids(&sent), vec![(true, "round")]);
+    assert_eq!(sent[0].pack, first, "the only 0.4.0 pack held");
+    // the arena's own HUD pack finishes downloading: it draws them now
+    let sha = sha256(&ARENA_ARCHIVE);
+    h.frame(alpha, Frame::control(ExtMessage::PackWant { sha256: sha }));
+    h.tick(10);
+    let arena = idx(&h, alpha, ARENA_PACK);
+    assert_ne!(arena, first);
+    let sent = h.take(alpha).0;
+    let got: Vec<(bool, &str, u16)> = sent
+        .iter()
+        .map(|x| (x.set.is_some(), x.id.as_str(), x.pack))
+        .collect();
+    assert_eq!(
+        got,
+        vec![(false, "round", first), (true, "round", arena)],
+        "the first pack keeps no stale row, the new one gets every timer"
+    );
+    // a later change reaches the pack that draws them
+    h.set(json!([]));
+    h.tick(10);
+    let sent = h.take(alpha).0;
+    assert_eq!(ids(&sent), vec![(false, "round")]);
+    assert_eq!(sent[0].pack, arena);
+}
+
+#[test]
+fn every_live_public_arena_runs_what_is_set_on_0() {
+    let mut h = H::new(ON, "");
+    let alpha = h.join("alpha-tester", &[timer_pack()]);
+    let beta = h.join("beta-tester", &[timer_pack()]);
+    h.go_public(beta, 1);
+    let (a0, a1) = (h.arena(alpha), h.arena(beta));
+    assert_ne!(a0, a1, "two public arenas");
+    h.take(alpha);
+    h.take(beta);
+    // set on 0, kept in (public): every live public arena runs them
+    h.set(json!([{"id": "round", "label": "Round", "seconds": 600}]));
+    h.tick(10);
+    assert_eq!(ids(&h.take(alpha).0), vec![(true, "round")]);
+    assert_eq!(
+        ids(&h.take(beta).0),
+        vec![(true, "round")],
+        "public arena 1 too"
+    );
+    // a public arena loaded later runs them as well
+    let gamma = h.join("gamma-tester", &[timer_pack()]);
+    h.take(gamma);
+    h.go_public(gamma, 2);
+    h.tick(10);
+    let sent = h.take(gamma).0;
+    assert_eq!(ids(&sent), vec![(true, "round")], "public arena 2");
 }

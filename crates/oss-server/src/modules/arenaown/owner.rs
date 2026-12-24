@@ -91,6 +91,12 @@ fn place(zone: &Zone, name: &str) -> Option<(PathBuf, String)> {
     })
 }
 
+/// The base name of the folder [`arena_dir`] finds for `name`: the name, or
+/// for a public arena `(public)`. `None` when it has none.
+pub fn folder_base(zone: &Zone, name: &str) -> Option<String> {
+    place(zone, name).map(|(_, b)| b)
+}
+
 /// `arenas/<name>/`, for a name that passed the arena-name check; for a
 /// public arena the public arenas' folder (zone-link 0.25.0).
 pub fn arena_dir(zone: &Zone, name: &str) -> Option<PathBuf> {
