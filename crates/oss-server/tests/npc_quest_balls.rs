@@ -545,6 +545,41 @@ fn a_ball_handed_straight_to_another_carrier_is_theirs_to_throw() {
 }
 
 #[test]
+fn a_ball_handed_to_a_player_in_the_box_is_carried_there() {
+    // oss-server#595: the handover is a ball_carry by the new carrier, so a
+    // `run` player handed the ball inside the box meets the goal
+    let mut h = H::new();
+    let p = h.join("forward");
+    let q = h.join("winger");
+    h.ship(q, 0);
+    let a = h.arena_of(p);
+    h.start(a, q, "run");
+    h.at(q, BOX);
+    h.carry(p);
+    assert_eq!(h.status(a).running, 1, "not met by someone else's carry");
+    balls::place_ball(
+        &mut h.zone,
+        a,
+        0,
+        Ball {
+            state: BallState::Carried,
+            x: BOX.0,
+            y: BOX.1,
+            carrier: Some(q),
+            ..Ball::default()
+        },
+    );
+    h.tick(5);
+    h.at(q, BOX);
+    h.tick(5);
+    assert_eq!(
+        h.status(a).running,
+        0,
+        "the handed ball, carried in the box"
+    );
+}
+
+#[test]
 fn the_ball_record_goes_with_its_arena() {
     // oss-server#595: an arena's record is dropped when the arena is
     let mut h = H::new();

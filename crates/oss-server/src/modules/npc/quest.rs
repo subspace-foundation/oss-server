@@ -879,33 +879,51 @@ pub fn on_ball_pickup(zone: &mut Zone, ev: &balls::BallPickup) {
 /// `flag_drop`); or the zone placed the ball anew or took it off the map
 /// (a game's end, a lower ball count), with no throw to follow
 /// (oss-server#517). Fed quest running or not. A ball the zone placed
-/// straight on another carrier is theirs from then on: it gets no lost
-/// mark, so their throw is a `ball_drop` (oss-server#595).
+/// straight on another carrier is theirs from then on, as a flag a kill
+/// hands over is: after the `ball_lost`, a `ball_carry` by the new carrier
+/// under the same index, and no lost mark, so their throw is a `ball_drop`
+/// (oss-server#595).
 pub fn on_ball_lost(zone: &mut Zone, ev: &balls::BallLost) {
     let taker = balls::balls(zone, ev.arena)
         .get(ev.ball)
         .filter(|b| b.state == balls::BallState::Carried)
         .and_then(|b| b.carrier)
-        .filter(|&c| c != ev.player)
-        .map(|c| (c, ball_index(zone, ev.arena, ev.ball)));
-    let carried = {
+        .filter(|&c| c != ev.player);
+    let carried = zone
+        .res
+        .get_or_default::<BallCarries>()
+        .0
+        .entry(ev.arena)
+        .or_default()
+        .carried
+        .remove(&ev.ball);
+    let ball = carried.map_or_else(|| ball_index(zone, ev.arena, ev.ball), |(_, b)| b);
+    {
         let mine = zone
             .res
             .get_or_default::<BallCarries>()
             .0
             .entry(ev.arena)
             .or_default();
-        let carried = mine.carried.remove(&ev.ball);
-        if let Some(t) = taker {
-            mine.carried.insert(ev.ball, t);
+        if let Some(c) = taker {
+            mine.carried.insert(ev.ball, (c, ball));
             mine.lost.remove(&ev.ball);
         } else {
             mine.lost.insert(ev.ball);
         }
-        carried
-    };
-    let ball = carried.map_or_else(|| ball_index(zone, ev.arena, ev.ball), |(_, b)| b);
+    }
     lose_ball(zone, ev.arena, ev.player, ball);
+    // after the loss, so the engine ends the old carry before the new one
+    if let Some(c) = taker {
+        fire(
+            zone,
+            ev.arena,
+            Trigger::BallCarry {
+                pid: i64::from(c.0),
+                ball,
+            },
+        );
+    }
 }
 
 /// `BallFire`: the zone's ball `ev.ball` was thrown or dropped: `ball_drop`,
