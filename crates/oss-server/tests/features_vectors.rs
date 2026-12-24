@@ -61,6 +61,7 @@ fn feature_json(f: &Feature) -> Value {
             })),
             "store": f.uses.store,
             "scope": f.uses.scope,
+            "banners": f.uses.banners,
         },
         "migrate": migrate,
         "owner": f.owner.as_ref().map(|o| {
@@ -95,13 +96,37 @@ fn feature_json(f: &Feature) -> Value {
             };
             (k.clone(), e)
         }).collect::<serde_json::Map<String, Value>>(),
+        "kind": f.kind,
     })
 }
 
 /// Results written before feature-bundle 0.5.0 lack `pack_settings` and the
-/// pack's `layouts`, which then compare as `{}` and `[]`.
+/// pack's `layouts`, which then compare as `{}` and `[]`; those written
+/// before 0.9.0 lack `kind`, `uses.banners` and `npc_pack`, which compare as
+/// `null`, `[]` and `null`.
 fn as_written_for(got: &Value, want: &Value) -> Value {
     let mut got = got.clone();
+    if let Some(f) = want.get("feature") {
+        if f.get("kind").is_none()
+            && got["feature"]["kind"].is_null()
+            && let Some(g) = got["feature"].as_object_mut()
+        {
+            g.remove("kind");
+        }
+        if f.get("uses").is_some_and(|u| u.get("banners").is_none())
+            && got["feature"]["uses"]["banners"] == json!([])
+            && let Some(u) = got["feature"]["uses"].as_object_mut()
+        {
+            u.remove("banners");
+        }
+    }
+    if want.get("valid") == Some(&json!(true))
+        && want.get("npc_pack").is_none()
+        && got.get("npc_pack") == Some(&Value::Null)
+        && let Some(g) = got.as_object_mut()
+    {
+        g.remove("npc_pack");
+    }
     if want
         .get("feature")
         .is_some_and(|f| f.get("pack_settings").is_none())
@@ -199,6 +224,11 @@ fn look_vectors() {
     run_bundle_cases("look.json", 11);
 }
 
+#[test]
+fn npc_vectors() {
+    run_bundle_cases("npc.json", 30);
+}
+
 fn check_case(c: &Value, fixtures: &std::path::Path) -> Value {
     {
         let input = &c["input"];
@@ -220,6 +250,9 @@ fn check_case(c: &Value, fixtures: &std::path::Path) -> Value {
                     "archive_sha256_hex": pack_archive::hex(&p.checked.archive_sha256),
                     "content_hash_hex": pack_archive::hex(&p.checked.content_hash),
                     "layouts": p.checked.manifest.layouts.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(),
+                })),
+                "npc_pack": b.npc_pack.as_ref().map(|n| json!({
+                    "npcs": n.npcs, "quests": n.quests, "hooks": n.hooks,
                 })),
             }),
             Err(e) => invalid(&e),

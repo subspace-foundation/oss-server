@@ -1419,6 +1419,9 @@ pub struct FeatureBegun {
     pub fetch: Option<FeatureFetch>,
     /// The `settings` argument; `None` removes a key.
     pub settings: BTreeMap<String, Option<String>>,
+    /// `set_arena_feature_settings`' `dry_run` (zone-link 0.30.0): not
+    /// begun, not counted, nothing changed.
+    pub dry_run: bool,
 }
 
 /// What `install_arena_feature` names to fetch.
@@ -1444,8 +1447,17 @@ fn feature_args(op: &str, args: &Map<String, Value>) -> Option<(String, FeatureB
             ("signature", true),
             ("settings", false),
         ],
-        "set_arena_feature_settings" => &[("name", true), ("id", true), ("settings", true)],
+        "set_arena_feature_settings" => &[
+            ("name", true),
+            ("id", true),
+            ("settings", true),
+            ("dry_run", false),
+        ],
         _ => &[("name", true), ("id", true)],
+    };
+    let dry_run = match args.get("dry_run") {
+        None => false,
+        Some(v) => v.as_bool()?,
     };
     if args.keys().any(|k| !spec.iter().any(|(n, _)| n == k))
         || spec.iter().any(|(n, req)| *req && !args.contains_key(*n))
@@ -1508,6 +1520,7 @@ fn feature_args(op: &str, args: &Map<String, Value>) -> Option<(String, FeatureB
             id: id.to_owned(),
             fetch,
             settings,
+            dry_run,
         },
     ))
 }
@@ -1601,6 +1614,12 @@ pub fn begin_feature(
             "wrong_state",
             "The arena's record does not allow that now.",
         ));
+    }
+    // a dry run (zone-link 0.30.0) skips step 2: it is not begun and not
+    // counted
+    if begun.dry_run {
+        begun.player = player;
+        return Ok(begun);
     }
     // 2. the per-minute limit, shared with the owner writes
     let now = world.now();

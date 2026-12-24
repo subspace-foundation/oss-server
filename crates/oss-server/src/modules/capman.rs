@@ -696,11 +696,12 @@ impl Groups for CapMan {
             .position(|(_, s)| order(*s) > order(source))
             .unwrap_or(counted.len());
         counted.insert(at, (group.to_owned(), source));
-        let g = from_counted(zone, counted);
-        change(zone, player, g);
+        // the staff list first, so GroupChanged's listeners read the new line
         if let (Some(sec), Some(staff)) = (section, files(zone).1) {
             zone.cfg.set(&staff, &sec, &name, group, Some(info), true);
         }
+        let g = from_counted(zone, counted);
+        change(zone, player, g);
     }
 
     fn remove_group(&self, zone: &mut Zone, player: PlayerId, info: &str) {
@@ -722,17 +723,18 @@ impl Groups for CapMan {
             .filter(|(_, s)| *s != old.source)
             .cloned()
             .collect();
-        let g = from_counted(zone, counted);
-        change(zone, player, g);
         let section = match old.source {
             Source::Global => Some(GLOBAL_SECTION.to_owned()),
             Source::Arena => Some(base),
             Source::Default | Source::Temp | Source::Owner => None,
         };
+        // the staff list first, so GroupChanged's listeners read the new line
         if let (Some(sec), Some(staff)) = (section, files(zone).1) {
             zone.cfg
                 .set(&staff, &sec, &name, DEFAULT_GROUP, Some(info), true);
         }
+        let g = from_counted(zone, counted);
+        change(zone, player, g);
     }
 
     fn check_group_password(&self, zone: &mut Zone, group: &str, password: &str) -> bool {
