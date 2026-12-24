@@ -680,17 +680,20 @@ fn install(h: &mut H, f: &Value, regions: &[String], names: &[String], order: u6
     let checked = bundle::check_feature(&bytes).expect("a good bundle");
     let sig = harness_sign(&sha_hex(&bytes));
     // a public arena (`0`, zone-link 0.25.0) has its config in `(public)`,
-    // which `install_feature` does not name: it is installed in a named
-    // arena and given the case's arenas below, as its scope is
+    // which `install_feature` does not name, and a numbered one (`field1`)
+    // reads its base name's folder, which `install_feature` refuses
+    // (oss-server#583): it is installed in a named arena and given the
+    // case's arenas below, as its scope is
+    let staff_named = |a: &str| folder(a) == a && oss_server::arena::basename(a) == a;
     let here: Vec<String> = strings(&f["arenas"])
         .into_iter()
-        .filter(|a| folder(a) == *a)
+        .filter(|a| staff_named(a))
         .filter(|a| h.zone.arenas.iter().any(|x| x.basename == *a) || folder_exists(h, a))
         .collect();
     let here = if here.is_empty() {
         names
             .iter()
-            .filter(|a| folder(a) == **a)
+            .filter(|a| staff_named(a))
             .take(1)
             .cloned()
             .collect()

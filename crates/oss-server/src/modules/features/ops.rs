@@ -262,6 +262,29 @@ fn valid_arena(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
+/// `bad_request` for an arena scope that names an arena by a name other
+/// than the folder it reads its config from (`arena::basename`): `duel1`
+/// reads `arenas/duel/`, `0` reads `arenas/(public)/`. A feature written
+/// for such a name would land in a folder no arena reads; writing the base
+/// name's folder instead would widen it to every arena sharing it. Not for
+/// `install_arena_feature`, whose owner arenas (`0` included) the zone-link
+/// spec names as they are (oss-server#583).
+fn own_config_folder(arena: &str) -> Result<(), OpError> {
+    let base = crate::arena::basename(arena);
+    if base == arena {
+        return Ok(());
+    }
+    Err(OpError::bad(if base == crate::arena::PUBLIC_BASENAME {
+        format!(
+            "Arena {arena} is a public arena: public arenas read their config from arenas/{base}/, so they take features only with scope \"zone\"."
+        )
+    } else {
+        format!(
+            "Arena {arena} reads its config from arenas/{base}/, as every arena named {base} with a number does: install to {base} instead."
+        )
+    }))
+}
+
 /// An arena that has its own config: `arenas/<name>/arena.conf`.
 fn arena_conf(p: &Paths, name: &str) -> PathBuf {
     p.root.join("arenas").join(name).join("arena.conf")
@@ -922,6 +945,9 @@ fn check_install_args(
                     "arenas must be 1 to 64 arena names, none repeated.",
                 ));
             }
+            for a in list {
+                own_config_folder(a)?;
+            }
             if let Some(a) = list
                 .iter()
                 .find(|a| !arena_conf(p, a).is_file() && zone.arenas.find(a).is_none())
@@ -1276,6 +1302,15 @@ fn update_args(
         ));
     };
     *from = Some(installed.version.clone());
+    // an install from before arena scopes named config folders; owner
+    // arenas (`install_arena_feature`) are named as the spec has them
+    for a in installed
+        .arenas
+        .iter()
+        .filter(|a| !installed.owner_arenas.contains(a))
+    {
+        own_config_folder(a)?;
+    }
     let newer = bundle::version_parts(&req.version) > bundle::version_parts(&installed.version);
     if !newer {
         return Err(OpError::new(

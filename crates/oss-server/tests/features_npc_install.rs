@@ -995,3 +995,115 @@ fn a_zone_wide_pack_clashing_with_the_public_arenas_pack_is_refused() {
 fn a_zone_wide_pack_clashing_with_a_running_public_arenas_pack_is_refused() {
     public_clash(true);
 }
+
+/// A config folder of its own for an arena that reads another's: a stray
+/// `arenas/<name>/arena.conf` no arena loads (oss-server#583).
+fn stray_conf(dir: &TempDir, name: &str) {
+    let a = dir.0.join(format!("arenas/{name}"));
+    std::fs::create_dir_all(&a).expect("mkdir");
+    std::fs::write(a.join("arena.conf"), ARENA_CONF).expect("write");
+}
+
+/// Every `arenas` list in the installed features that is `[from]`, made
+/// `[to]`.
+fn rename_installed_arena(dir: &TempDir, from: &str, to: &str) {
+    fn walk(v: &mut serde_json::Value, from: &str, to: &str) {
+        match v {
+            serde_json::Value::Object(m) => {
+                for (k, v) in m.iter_mut() {
+                    if k == "arenas" && *v == serde_json::json!([from]) {
+                        *v = serde_json::json!([to]);
+                    } else {
+                        walk(v, from, to);
+                    }
+                }
+            }
+            serde_json::Value::Array(a) => a.iter_mut().for_each(|v| walk(v, from, to)),
+            _ => {}
+        }
+    }
+    let path = dir.0.join("data/features/installed.json");
+    let text = std::fs::read_to_string(&path).expect("read");
+    let mut v: serde_json::Value = serde_json::from_str(&text).expect("json");
+    walk(&mut v, from, to);
+    let renamed = serde_json::to_string(&v).expect("json");
+    assert!(renamed.contains(&format!("\"{to}\"")), "renamed: {renamed}");
+    std::fs::write(&path, renamed).expect("write");
+}
+
+#[test]
+fn an_arena_scope_naming_a_numbered_arena_is_refused_naming_its_folder() {
+    let dir = temp_zone();
+    // even with folders of their own, which no arena reads
+    stray_conf(&dir, "rift2");
+    stray_conf(&dir, "0");
+    let mut h = H::new(&dir);
+    let before = tree(&dir);
+    for (name, folder) in [("rift2", "arenas/rift/"), ("0", "arenas/(public)/")] {
+        let req = install_in(ID, npc_bundle("1.0.0", 1, DRONE), "1.0.0", name);
+        let e = h.install(req).expect_err("refused");
+        assert_eq!((e.code, e.stage), ("bad_request", None), "{e}");
+        assert!(e.message.contains(folder), "{name}: {}", e.message);
+        assert!(tree(&dir) == before, "{name}: nothing changed");
+    }
+    let e = h
+        .install(install_in(
+            ID,
+            npc_bundle("1.0.0", 1, DRONE),
+            "1.0.0",
+            "rift2",
+        ))
+        .expect_err("refused");
+    assert!(e.message.contains("install to rift "), "{}", e.message);
+    // a name that is its own folder is unaffected
+    h.install(install_in(
+        ID,
+        npc_bundle("1.0.0", 1, DRONE),
+        "1.0.0",
+        ARENA,
+    ))
+    .expect("installed");
+    assert!(read(&dir, &format!("arenas/{ARENA}/arena.conf")).contains(&unpacked("1.0.0")));
+}
+
+#[test]
+fn an_update_of_an_install_naming_a_numbered_arena_is_refused() {
+    let dir = temp_zone();
+    stray_conf(&dir, "rift2");
+    let mut h = H::new(&dir);
+    h.install(install_req(npc_bundle("1.0.0", 1, DRONE), "1.0.0"))
+        .expect("installed");
+    // as an install from before arena scopes named config folders left it
+    rename_installed_arena(&dir, ARENA, "rift2");
+    let before = tree(&dir);
+    let up = Update {
+        id: ID.into(),
+        version: "1.1.0".into(),
+        bundle: npc_bundle("1.1.0", 2, DRONE),
+        settings: BTreeMap::new(),
+    };
+    let e = h.update(up).expect_err("refused");
+    assert_eq!((e.code, e.stage), ("bad_request", None), "{e}");
+    assert!(e.message.contains("arenas/rift/"), "{}", e.message);
+    assert!(tree(&dir) == before, "nothing changed");
+}
+
+#[test]
+fn an_owner_feature_in_a_numbered_arena_installs_and_updates_as_the_spec_names_it() {
+    // install_arena_feature names owner arenas as they are (`0`, `field1`
+    // in zone-link's owner-features vectors): not refused, and a staff
+    // update of such a feature is not refused for them either
+    let dir = temp_zone();
+    stray_conf(&dir, "rift2");
+    let mut h = H::new(&dir);
+    let server = rift_server();
+    h.owner_install("rift2", owner_npc_bundle("1.0.0", &server_refs(&server)))
+        .expect("the rift2 owner installs it");
+    let up = Update {
+        id: ID.into(),
+        version: "1.1.0".into(),
+        bundle: owner_npc_bundle("1.1.0", &server_refs(&server)),
+        settings: BTreeMap::new(),
+    };
+    h.update(up).expect("updated");
+}
