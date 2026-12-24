@@ -2013,3 +2013,73 @@ fn a_stale_or_made_up_ticket_is_refused_not_sent() {
     assert!(logins_sent(&s).is_empty(), "not sent");
     assert_eq!(h.login_code(q), Some(auth_code::BAD_PASSWORD));
 }
+
+/// Zone passwords an embedder changes while zones are connected.
+#[derive(Clone)]
+struct LiveKeys(Arc<Mutex<Vec<(String, String)>>>);
+
+impl oss_biller::ZonePasswords for LiveKeys {
+    fn zone_for(&self, password: &str) -> Option<String> {
+        let keys = self.0.lock().expect("keys");
+        keys.iter()
+            .find(|(p, _)| p == password)
+            .map(|(_, k)| k.clone())
+    }
+}
+
+/// An embedder that changes a zone's key drops the zone with
+/// `BillerHandle::drop_zone`: the zone reconnects by itself and gets its new
+/// key, and the other zone stays connected.
+#[test]
+fn a_dropped_zone_reconnects_and_is_checked_again() {
+    use oss_biller::{Biller, BillerConfig, BillerHandle, Store, ZoneCheck};
+    let live = LiveKeys(Arc::new(Mutex::new(vec![
+        ("secret_a".to_owned(), "z_a".to_owned()),
+        ("secret_b".to_owned(), "z_b".to_owned()),
+    ])));
+    let biller = BillerHandle::spawn(
+        ([127, 0, 0, 1], 0).into(),
+        Biller::new(
+            Store::in_memory().expect("db"),
+            BillerConfig {
+                zones: Some(ZoneCheck(Arc::new(live.clone()))),
+                ..BillerConfig::default()
+            },
+        ),
+    )
+    .expect("biller");
+    // a zone that lost the biller retries after a second, not three minutes
+    let zone = |id: u32, pw: &str| {
+        let g = format!(
+            "[Billing]\nIP = {}\nPort = {}\nServerID = {id}\nScoreID = 1\n\
+             ServerName = zone{id}\nPassword = {pw}\nRetryInterval = 1\n",
+            biller.addr().ip(),
+            biller.addr().port()
+        );
+        H::new(&g)
+    };
+    let mut a = zone(1, "secret_a");
+    let mut b = zone(2, "secret_b");
+    let state = |h: &H| oss_server::modules::billing_ssc::link_state(&h.zone);
+    wait(&mut [&mut a, &mut b], |hs| {
+        hs.iter().all(|h| state(h) == LinkState::LoggedIn)
+    });
+
+    live.0.lock().expect("keys")[0].1 = "z_a2".to_owned();
+    assert_eq!(biller.drop_zone("z_x"), Some(0), "no such zone");
+    assert_eq!(biller.drop_zone("z_a"), Some(1));
+    wait(&mut [&mut a, &mut b], |hs| {
+        state(hs[0]) != LinkState::LoggedIn
+    });
+    wait(&mut [&mut a, &mut b], |hs| {
+        state(hs[0]) == LinkState::LoggedIn
+    });
+    assert_eq!(state(&b), LinkState::LoggedIn, "the other zone stayed");
+    assert_eq!(biller.drop_zone("z_a"), Some(0), "the old key is gone");
+    assert_eq!(
+        biller.drop_zone("z_a2"),
+        Some(1),
+        "it came back under its new key"
+    );
+    biller.stop();
+}
