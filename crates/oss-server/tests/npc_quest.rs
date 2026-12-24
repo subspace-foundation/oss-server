@@ -2827,8 +2827,9 @@ fn past_the_cap_a_refused_spawn_is_not_kept() {
 
 #[test]
 fn waiting_spawns_go_with_a_world_dropped_as_idle() {
-    // the lighthouse's two NPCs fill the zone, so the reef's scout waits
-    let mut h = H::open(zone("MaxPerZone = 2"));
+    // the lighthouse's two NPCs and the reef's boss reserve (2, the
+    // default) fill the zone's four places, so the reef's scout waits
+    let mut h = H::open(zone("MaxPerZone = 4"));
     let keeper = h.join("lamp-keeper", false, "lighthouse");
     let p = h.join("reef-scout", false, "reef");
     let a = h.arena_of(p);
@@ -2840,12 +2841,22 @@ fn waiting_spawns_go_with_a_world_dropped_as_idle() {
     h.tick(62 * 100);
     assert!(!npc::has_world(&h.zone, a), "dropped while empty");
     // room again: the retry builds no world, and the scout is gone
-    for n in h.npcs(keeper, "keeper") {
-        h.sink(keeper, n, None);
+    for id in ["keeper", "barge"] {
+        for n in h.npcs(keeper, id) {
+            h.sink(keeper, n, None);
+        }
     }
     h.tick(300);
     assert!(!npc::has_world(&h.zone, a), "not built again");
     assert_eq!(h.status(p).running, 1, "the attempt runs on");
+    // a second pilot's recall builds the world again, with room for two:
+    // only its own scout comes, never the first attempt's stale one
+    let q = h.login("reef-second", false);
+    assert_eq!(h.go_refused(q, "reef"), a);
+    h.start(a, q, "recall");
+    h.tick(300);
+    assert!(npc::has_world(&h.zone, a), "built for the new spawn");
+    assert_eq!(h.spawned(p).len(), 1, "the second pilot's scout alone");
 }
 
 #[test]
