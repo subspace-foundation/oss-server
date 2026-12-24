@@ -137,8 +137,14 @@ pub(super) fn replaced(zone: &mut Zone, name: &str) {
     }
 }
 
+/// Whether `p` counts for `occupied` and `empty`: a player, in a ship or
+/// spectating, and no bot (zone-link 0.32.0), neither one the bots module
+/// runs nor a fake player the zone makes itself (an NPC, the assistant).
 fn counts(zone: &Zone, p: PlayerId) -> bool {
-    zone.players.get(p).is_some() && !crate::modules::bots::is_bot(zone, p)
+    zone.players
+        .get(p)
+        .is_some_and(|x| x.kind != crate::player::ClientKind::Fake)
+        && !crate::modules::bots::is_bot(zone, p)
 }
 
 /// A player entered the arena: `occupied` when it had none.

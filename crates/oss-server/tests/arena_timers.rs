@@ -24,7 +24,7 @@ use oss_server::modules::flagcore::{self, FlagGame, FlagReset};
 use oss_server::modules::pack_archive;
 use oss_server::modules::zonelink::writes::Begun;
 use oss_server::net::Loopback;
-use oss_server::player::{ClientKind, PlayerId};
+use oss_server::player::{ClientKind, PlayerId, Ship};
 use oss_server::registry::{Owner, Scope};
 use oss_server::runtime::ServerBuilder;
 use oss_server::time::Ticks;
@@ -429,6 +429,15 @@ fn occupied_waits_for_the_next_first_player_and_empty_stops() {
     h.zone.arenas.get_mut(arena).expect("arena").keep_alive = true;
     h.go(alpha, "elsewhere");
     h.go(beta, "elsewhere");
+    // a fake player the zone makes (an NPC, say) is a bot: entering the
+    // empty arena occupies nothing, so the timer stays stopped
+    let npc = oss_server::modules::fake::create(&mut h.zone, "npc-sentry", arena, Ship::SPEC, 0)
+        .expect("fake player");
+    h.zone.fire(&core_mod::PlayerAction {
+        player: npc,
+        action: core_mod::Action::EnterArena,
+        arena: Some(arena),
+    });
     h.tick(300);
     h.go(alpha, "");
     assert_eq!(h.arena(alpha), Some(arena), "the same live arena");
