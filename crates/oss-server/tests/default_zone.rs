@@ -289,6 +289,10 @@ fn an_init_zone_has_flags_in_its_ctf_arena() {
         zone.modules.loaded().any(|m| m == "fg_wz"),
         "the zone loads fg_wz"
     );
+    assert!(
+        zone.modules.loaded().any(|m| m == "fg_turf"),
+        "the zone loads fg_turf"
+    );
     // the zone password the zone made on its first start
     let passwd = std::fs::read_to_string(dir.join("conf/passwd.conf")).expect("passwd");
     let password = passwd
@@ -353,6 +357,14 @@ fn an_init_zone_has_flags_in_its_ctf_arena() {
         .filter(|f| f.state == FlagState::OnMap)
         .count();
     assert_eq!(on_map, 2, "the ctf arena's two flags are on its map");
+
+    // Loading both games starts neither in the public arena (oss-server#534).
+    oss_server::modules::arenaman::send_to_arena(&mut zone, p, "0", (0, 0));
+    tick(&mut zone, &mut lo, 700);
+    let public = zone.arenas.find("0").expect("public arena");
+    assert_eq!(zone.players.get(p).and_then(|x| x.arena), Some(public));
+    assert!(zone.iface_in::<dyn flagcore::FlagGame>(public).is_none());
+    assert_eq!(flagcore::flag_count(&zone, public), 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
