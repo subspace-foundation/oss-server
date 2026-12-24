@@ -1,6 +1,8 @@
 //! `points_goal` replayed against ASSS's own transcript
 //! (`fixtures/asss-vectors/soccer-goal.txt`, from `scoring/points_goal.c`
-//! compiled unmodified), across all seven `Soccer:Mode` values.
+//! compiled unmodified), across all seven `Soccer:Mode` values, each written
+//! once as its `GOAL_*` name and once as its number (oss-server#572): ASSS
+//! reads the setting as a number, as the client settings do.
 //!
 //! Two rules a port is likely to tidy up and get wrong. `RewardPoints`
 //! counts teams with `freq[p_freq % 4]` — four buckets, not distinct freqs —
@@ -52,12 +54,19 @@ struct H {
 }
 
 impl H {
-    fn new(settings: &HashMap<String, i64>) -> Self {
+    /// The arena for one scenario's `settings`, with `Soccer:Mode` written
+    /// as its number when `mode_as_number`, else as its `GOAL_*` name.
+    fn new(settings: &HashMap<String, i64>, mode_as_number: bool) -> Self {
         let g = |k: &str| settings.get(k).copied().unwrap_or(0);
-        let mode = MODES
-            .get(usize::try_from(g("mode")).unwrap_or(0))
-            .copied()
-            .unwrap_or("GOAL_ALL");
+        let mode = if mode_as_number {
+            g("mode").to_string()
+        } else {
+            MODES
+                .get(usize::try_from(g("mode")).unwrap_or(0))
+                .copied()
+                .unwrap_or("GOAL_ALL")
+                .to_owned()
+        };
         let freqtypes = if g("freqtypes") != 0 { 1 } else { 0 };
         let conf = format!(
             "[Modules]\nAttachModules = points_goal\n\
@@ -227,6 +236,18 @@ fn kv(line: &str) -> HashMap<String, i64> {
 
 #[test]
 fn soccer_scoring_matches_asss() {
+    replay(false);
+}
+
+/// `Mode = 1` scores as `Mode = GOAL_LEFTRIGHT` does, and so on for each
+/// mode: the number the clients read is the goal setup scoring uses.
+#[test]
+fn soccer_scoring_matches_asss_with_the_mode_as_a_number() {
+    replay(true);
+}
+
+/// Replays the transcript, writing `Soccer:Mode` as [`H::new`] says.
+fn replay(mode_as_number: bool) {
     let mut h: Option<H> = None;
     let mut label = String::new();
     let mut last_comment = String::new();
@@ -250,7 +271,7 @@ fn soccer_scoring_matches_asss() {
         match word {
             "settings" => {
                 label = std::mem::take(&mut last_comment);
-                h = Some(H::new(&kv(line)));
+                h = Some(H::new(&kv(line), mode_as_number));
                 scenarios += 1;
             }
             "seat" => {

@@ -10,7 +10,11 @@
 //! module, default, help text, tab-separated, sorted as ASSS sorts them.
 //!
 //! The `Npc` and `Banners` rows are this repository's own, kept in
-//! the same form; regenerating the file from ASSS must keep them.
+//! the same form; regenerating the file from ASSS must keep them. So must
+//! the `Soccer:Mode` row's help, amended to say the setting is written as
+//! a number (oss-server#572): ASSS's text names `$GOAL_*` macros, which
+//! neither ASSS 1.4.4's config nor this one expands, so a client reads such
+//! a value as 0.
 //!
 //! `?help section:key` (in playercmd) reads it through [`CfgHelp`].
 

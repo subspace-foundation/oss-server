@@ -3,7 +3,10 @@
 //!
 //! `Soccer:Mode` decides who a goal counts for: `GOAL_ALL` (the scorer's
 //! team), `GOAL_LEFTRIGHT` / `GOAL_TOPBOTTOM` (map halves, two teams), and
-//! the four-team corner/side modes. With positive `Soccer:CapturePoints`
+//! the four-team corner/side modes. It is read as the client settings read
+//! it, a number from 0 to 6 in that order, so the clients and scoring agree
+//! on the goals (oss-server#572); the bare `GOAL_*` names are also taken,
+//! though a client reads a name as 0, every goal. With positive `Soccer:CapturePoints`
 //! each team starts with that many points and goals steal them; with a
 //! negative value teams count goals up to `-CapturePoints` (and must lead by
 //! `Soccer:WinBy`). The winners get `Soccer:Reward` (negative = flat points,
@@ -50,15 +53,34 @@ pub enum GoalMode {
 }
 
 impl GoalMode {
+    /// `Soccer:Mode` as written: a `GOAL_*` name, or else a number read as
+    /// the client settings read it (ASSS `GetInt`), 0 to 6 in the clients'
+    /// order. Any other number, or no value, is every goal, as 0 is.
     fn from_cfg(s: Option<&str>) -> Self {
-        let s = s.unwrap_or("").trim().to_ascii_uppercase();
-        match s.as_str() {
+        let Some(s) = s else {
+            return Self::All;
+        };
+        match s.trim().to_ascii_uppercase().as_str() {
+            "GOAL_ALL" => Self::All,
             "GOAL_LEFTRIGHT" => Self::LeftRight,
             "GOAL_TOPBOTTOM" => Self::TopBottom,
             "GOAL_CORNERS_3_1" => Self::Corners3_1,
             "GOAL_CORNERS_1_3" => Self::Corners1_3,
             "GOAL_SIDES_3_1" => Self::Sides3_1,
             "GOAL_SIDES_1_3" => Self::Sides1_3,
+            _ => Self::from_number(crate::config::config_int(s)),
+        }
+    }
+
+    /// The clients' numbering of `Soccer:Mode`.
+    fn from_number(n: i32) -> Self {
+        match n {
+            1 => Self::LeftRight,
+            2 => Self::TopBottom,
+            3 => Self::Corners3_1,
+            4 => Self::Corners1_3,
+            5 => Self::Sides3_1,
+            6 => Self::Sides1_3,
             _ => Self::All,
         }
     }
@@ -450,6 +472,55 @@ impl Module for PointsGoalModule {
     fn detach(&self, zone: &mut Zone, _me: Owner, arena: ArenaId) {
         if let Some(a) = zone.arenas.get_mut(arena) {
             a.ext.remove::<Scores>();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GoalMode;
+    use crate::clientset;
+    use crate::config::ConfigFile;
+
+    /// The `Soccer:Mode` byte the client settings send for `value`.
+    fn client_byte(value: &str) -> u32 {
+        let cfg = ConfigFile::from_text(&format!("[Soccer]\nMode = {value}\n"));
+        let key = clientset::override_key("Soccer", "Mode").expect("a client setting");
+        clientset::load(&cfg).block.get(key)
+    }
+
+    #[test]
+    fn scoring_reads_the_mode_as_the_clients_do() {
+        // oss-server#572: each number and every other non-name value means
+        // the same goals to scoring as the byte the clients are sent
+        for value in ["0", "1", "2", "3", "4", "5", "6", " 1", "+2", "0x3", "y", "", "x"] {
+            let byte = client_byte(value);
+            let n = i32::try_from(byte).expect("a byte");
+            assert_eq!(
+                GoalMode::from_cfg(Some(value)),
+                GoalMode::from_number(n),
+                "{value:?}, sent as {byte}"
+            );
+        }
+        assert_eq!(GoalMode::from_cfg(Some("1")), GoalMode::LeftRight);
+        assert_eq!(GoalMode::from_cfg(Some("6")), GoalMode::Sides1_3);
+        assert_eq!(GoalMode::from_cfg(Some("7")), GoalMode::All);
+        assert_eq!(GoalMode::from_cfg(None), GoalMode::All);
+    }
+
+    #[test]
+    fn the_goal_names_are_still_taken() {
+        let names = [
+            ("GOAL_ALL", GoalMode::All),
+            ("GOAL_LEFTRIGHT", GoalMode::LeftRight),
+            ("goal_topbottom", GoalMode::TopBottom),
+            ("GOAL_CORNERS_3_1", GoalMode::Corners3_1),
+            ("GOAL_CORNERS_1_3", GoalMode::Corners1_3),
+            ("GOAL_SIDES_3_1", GoalMode::Sides3_1),
+            (" GOAL_SIDES_1_3 ", GoalMode::Sides1_3),
+        ];
+        for (name, mode) in names {
+            assert_eq!(GoalMode::from_cfg(Some(name)), mode, "{name}");
         }
     }
 }
