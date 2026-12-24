@@ -333,3 +333,12 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   answering `nil, "failed"`. `tests/lua_vectors.rs` runs every case with
   the test host's `grants.write_fails`, which keeps the grant table in a
   database that has none, so every write fails.
+- `zone-link/zone-arenas-audit.json` (copied at commit
+  `cd6c2d54065b45a2d692433c7cfe2f965a81b7b2`, zone-link 0.41.0): the zone
+  arenas' audit log, a staff write recorded done or refused and no dry
+  run recorded. `tests/zonelink_vectors.rs` (`zone_arena_audit_vectors`)
+  runs every case and checks the count, comparing all of `after` but
+  `zone_audit` and `after.content`'s `npc_pack` (a part of the page this
+  server's `arena_content` does not build yet); `tests/zone_arenas.rs`
+  runs each request on a live zone with the case's policy and checks the
+  `res` and the zone's audit log against `after.zone_audit`.
