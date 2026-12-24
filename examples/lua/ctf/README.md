@@ -51,7 +51,7 @@ both bases are the same region, or both teams are the same frequency.
 ## Bases an arena's owner draws
 
 The bases are plain `region` settings, so they work with the map's own regions (the eLVL `REGN`
-chunks). On a zone that lets an arena's owner set a feature's `region` settings (Lua server API
+chunks). On a zone that lets an arena's owner set a bundle's `region` settings (Lua server API
 0.9.0 with zone-link 0.5.0's owner features), an owner may draw a base as a rectangle of tiles: the
 zone gives it to the module as the region `ctf:BaseA` (or `ctf:BaseB`), and the module uses it by
 that name like any other. It never assumes a map's region names.
@@ -64,6 +64,8 @@ back, a base given as `ctf:BaseA`, and the settings that keep it from starting.
 
 ## Versions
 
+- **0.2.3**: no change to the module. The Hub's Capture the flag bundle 0.2.3 says "bundle" in its
+  README (website#368), and a bundle's version is its module's.
 - **0.2.2**: the manifest names its HUD pack, `hud = "foundation.ctf-hud"`, so the round's HUD
   messages reach the CTF HUD its feature bundle ships. Before, with no `[Lua] HudPack` in the
   arena, they went to `foundation.round-hud`, and the CTF HUD drew nothing (oss-server#264).
