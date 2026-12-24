@@ -7,7 +7,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oss_sandbox::Value;
 
-/// The `lua-server-api` version this host implements.
+/// The `lua-server-api` version this host implements. It has 0.11.0's
+/// grants and 0.13.0's staff levels, but only part of 0.10.0's NPCs
+/// (`npc` and `rpg`, oss-server#549), so it stays 0.9.0 until the rest
+/// lands: `quest` (oss-server#550), the NPC module's hook tap
+/// (oss-server#561) and the engine's other host calls (oss-server#579).
+/// Whichever of those three lands last bumps it.
 pub const API: (u64, u64, u64) = (0, 9, 0);
 /// The most settings a manifest declares.
 pub const MAX_SETTINGS: usize = 64;
@@ -302,14 +307,20 @@ fn valid_key(k: &str) -> bool {
 
 /// Parses `module.toml` and checks its schema.
 pub fn parse_manifest(text: &str) -> Result<Manifest, SettingsError> {
-    manifest(text, true)
+    manifest(text, Some(API))
+}
+
+/// [`parse_manifest`] for a zone that reports API `api` (a test zone's
+/// `features::ServerApi`): `api` takes the place of this server's.
+pub fn parse_manifest_for(text: &str, api: (u64, u64, u64)) -> Result<Manifest, SettingsError> {
+    manifest(text, Some(api))
 }
 
 /// [`parse_manifest`] without the check of `api` against this server's: a
 /// feature bundle's module manifest is checked so (feature-bundle, step
 /// 11.2), and the zone's `server_api` decides at install whether it runs.
 pub fn parse_manifest_any_api(text: &str) -> Result<Manifest, SettingsError> {
-    manifest(text, false)
+    manifest(text, None)
 }
 
 /// The module manifest's NPC fields (lua-server-api 0.10.0).
@@ -370,7 +381,9 @@ pub fn npc_fields(text: &str) -> Result<NpcFields, SettingsError> {
     })
 }
 
-fn manifest(text: &str, check_api: bool) -> Result<Manifest, SettingsError> {
+/// Reads and checks a manifest; its `api` against `host` (none: not
+/// checked).
+fn manifest(text: &str, host: Option<(u64, u64, u64)>) -> Result<Manifest, SettingsError> {
     let m: toml::Table = match text.parse() {
         Ok(m) => m,
         Err(e) => return bad(format!("not valid TOML: {}", e.message())),
@@ -391,10 +404,12 @@ fn manifest(text: &str, check_api: bool) -> Result<Manifest, SettingsError> {
     let Some(a) = semver(&api) else {
         return bad("api must be MAJOR.MINOR.PATCH");
     };
-    if check_api && (a.0 != API.0 || (a.0, a.1) > (API.0, API.1)) {
+    if let Some(h) = host
+        && (a.0 != h.0 || (a.0, a.1) > (h.0, h.1))
+    {
         return bad(format!(
             "api {api} is newer than this server's {}.{}.{}",
-            API.0, API.1, API.2
+            h.0, h.1, h.2
         ));
     }
     let summary = get_str(&m, "summary", 0, 200, false)?;
@@ -523,6 +538,9 @@ fn manifest(text: &str, check_api: bool) -> Result<Manifest, SettingsError> {
             _ => {}
         }
     }
+    // its NPC fields (0.10.0) are read apart ([`npc_fields`]), but a bad
+    // one is a bad manifest
+    npc_fields(text)?;
     Ok(Manifest {
         id,
         name,

@@ -1,0 +1,738 @@
+//! `npc` and `rpg` (lua-server-api 0.10.0, in part) in a zone: a module
+//! the zone admits spawns NPCs of its own pack through the NPC module's
+//! spawn path, reads and drives them through handles, and reads and gives
+//! players' progress through the `rpg` module, which keeps it; a module
+//! with no NPC fields, or one `[Lua] NpcModules` doesn't admit, sees `npc`
+//! and `rpg` as `nil`. Every name, pack and map here is invented for the
+//! test.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use oss_proto::Packet;
+use oss_proto::c2s::{self, GoArena, Login};
+use oss_proto::common::chat_type;
+use oss_proto::s2c::{self, ChatBody, S2CChat};
+use oss_proto::wire::FixedStr;
+
+use oss_server::arena::ArenaId;
+use oss_server::modules::DEFAULT_MODULES;
+use oss_server::modules::core as core_mod;
+use oss_server::modules::features::ServerApi;
+use oss_server::modules::npc;
+use oss_server::modules::npc::dialogue::Progression;
+use oss_server::net::Loopback;
+use oss_server::player::{ClientKind, PlayerId};
+use oss_server::runtime::ServerBuilder;
+use oss_server::time::Ticks;
+use oss_server::zone::Zone;
+
+const DRONE: &str = r#"format = 1
+id = "drone"
+name = "Scrap Drone"
+attitude = "neutral"
+[stats]
+hp = 300
+ship = 3
+[behaviour]
+initial = "patrol"
+states = [ { id = "patrol", kind = "idle" } ]
+"#;
+
+const BARGE: &str = r#"format = 1
+id = "barge"
+name = "Lantern Barge"
+attitude = "neutral"
+[stats]
+hp = 500
+ship = 5
+[behaviour]
+initial = "moored"
+states = [ { id = "moored", kind = "idle" } ]
+"#;
+
+/// Worth a level to the player who kills it (the curve's first is 100).
+const SCOUT: &str = r#"format = 1
+id = "scout"
+name = "Rift Scout"
+attitude = "neutral"
+[stats]
+hp = 100
+ship = 2
+[behaviour]
+initial = "watch"
+states = [ { id = "watch", kind = "idle" } ]
+[rewards]
+xp = 150
+"#;
+
+const PLACES: &str = "[point]\nhome = [8200, 8300]\n";
+
+const ARENA: &str = "\
+[General]
+Map = rift.lvl
+[Npc]
+Packs = packs/riftmode packs/dock
+MaxPerArena = 3
+BossReserve = 0
+[Lua]
+Modules = riftmode plain outsider
+";
+
+/// `riftmode`: its own pack is `riftmode` (no bundle carries it), it may
+/// use `harbor` too, which no arena runs, and it may spawn and pay.
+const RIFT_MANIFEST: &str = "id = \"riftmode\"\nname = \"Rift mode\"\nversion = \"1.0.0\"\n\
+api = \"0.10.0\"\nnpc = true\nnpcs = [\"harbor\"]\nnpc_access = [\"spawn\", \"rewards\"]\n";
+
+/// Commands answering `probe: ` and what the call returned.
+const RIFT: &str = r#"
+local h, first
+local function show(...)
+  local out = {}
+  for i = 1, select('#', ...) do out[#out + 1] = tostring((select(i, ...))) end
+  return table.concat(out, ' ')
+end
+local function say(p, ...) server.message(p.pid, 'probe: ' .. show(...)) end
+command.add('n', 'tables', function(p) say(p, type(npc), type(rpg)) end)
+command.add('s', 'spawn', function(p, args)
+  local id, at = args:match('^(%S+) (%S+)$')
+  local x, y = at:match('^(%d+),(%d+)$')
+  local a, b = npc.spawn(id, { at = x and { tonumber(x), tonumber(y) } or at })
+  if a then h = a; first = first or a end
+  say(p, a and a:id() or a, b)
+end)
+command.add('sq', 'queued spawn', function(p, args)
+  local a, b = npc.spawn(args, { at = 'home', queue = true })
+  say(p, a and a:pending() or a, b)
+end)
+command.add('h', 'handle', function(p) say(p, h:alive(), h:pid(), h:hp(), h:state(), h:pos()) end)
+command.add('h1', 'first handle', function(p) say(p, first:alive(), first:pid()) end)
+command.add('k', 'despawn', function(p) say(p, h:despawn()) end)
+command.add('f', 'find', function(p) say(p, #npc.find({ alive = true })) end)
+command.add('g', 'grant', function(p, args)
+  local pid, xp = args:match('^(%d+) (%d+)$')
+  say(p, rpg.grant(tonumber(pid), tonumber(xp), 'a test'))
+end)
+command.add('x', 'progress', function(p, args)
+  local pid = tonumber(args)
+  say(p, rpg.xp(pid), rpg.level(pid))
+end)
+command.add('q', 'quota', function(p)
+  local a, b
+  for _ = 1, 101 do a, b = rpg.grant(p.pid, 1, 'quota') end
+  say(p, a, b)
+end)
+command.add('w', 'who', function(p, args)
+  local q = server.player(tonumber(args))
+  say(p, q and q.bot, q and q.npc)
+end)
+command.add('ab', 'absent', function(p)
+  say(p, npc.spawn_group, npc.spawner, npc.roll_loot, npc.on, npc.on_group_cleared, quest,
+    h.set_state, h.use_skill, h.move_to, h.say, h.damage, h.set_encounter_open)
+end)
+-- the old version's NPCs stay when it goes; this asks to despawn its first
+-- and spawn another, which a reload's new version, numbering its own from 1,
+-- must not see
+on('module.unload', function()
+  if first then first:despawn() end
+  npc.spawn('drone', { at = 'home' })
+end)
+-- a level-up spawns a drone and wakes it: a handler that may run inside
+-- the NPC module's step (a kill's rewards)
+rpg.on('level_up', function(pid, level)
+  local a, b = npc.spawn('drone', { at = 'home' })
+  if a then a:signal('wake') end
+  server.message(pid, 'probe: level ' .. level .. ' ' .. show(a and a:id() or a, b))
+end)
+"#;
+
+const PLAIN_MANIFEST: &str =
+    "id = \"plain\"\nname = \"Plain\"\nversion = \"1.0.0\"\napi = \"0.10.0\"\n";
+const PLAIN: &str = r#"
+command.add('pl', 'plain', function(p) server.message(p.pid, 'probe: ' .. type(npc) .. ' ' .. type(rpg)) end)
+"#;
+
+const OUTSIDER_MANIFEST: &str =
+    "id = \"outsider\"\nname = \"Outsider\"\nversion = \"1.0.0\"\napi = \"0.10.0\"\nnpc = true\n";
+const OUTSIDER: &str = r#"
+command.add('ou', 'outsider', function(p) server.message(p.pid, 'probe: ' .. type(npc) .. ' ' .. type(rpg)) end)
+"#;
+
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+fn zone_dir() -> TempDir {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let n = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("oss-lua-npc-{}-{nanos}-{n}", std::process::id()));
+    std::fs::create_dir(&dir).expect("a directory of this name already exists");
+    let owned = TempDir(dir);
+    let files: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "conf/global.conf",
+            b"[Chat]\nMessageReliable = 1\nFloodLimit = 0\n\
+              [Rpg]\nXpFirst = 100\nXpGrowth = 120\nMaxLevel = 10\n\
+              [Lua]\nNpcModules = riftmode plain\n"
+                .to_vec(),
+        ),
+        (
+            "conf/passwd.conf",
+            b"[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n".to_vec(),
+        ),
+        (
+            "conf/groupdef.conf",
+            b"[default]\ncmd_n = 1\ncmd_s = 1\ncmd_h = 1\ncmd_k = 1\ncmd_f = 1\ncmd_g = 1\n\
+              cmd_x = 1\ncmd_q = 1\ncmd_w = 1\ncmd_pl = 1\ncmd_ou = 1\ncmd_ab = 1\ncmd_sq = 1\ncmd_h1 = 1\ncmd_luareload = 1\n"
+                .to_vec(),
+        ),
+        ("conf/staff.conf", Vec::new()),
+        ("arenas/(default)/arena.conf", ARENA.into()),
+        ("maps/rift.lvl", oss_formats::Level::default().to_bytes()),
+        ("packs/riftmode/server/npcs/drone.npc.toml", DRONE.into()),
+        ("packs/riftmode/server/npcs/scout.npc.toml", SCOUT.into()),
+        ("packs/riftmode/server/places.toml", PLACES.into()),
+        ("packs/dock/server/npcs/barge.npc.toml", BARGE.into()),
+        ("lua/riftmode/module.toml", RIFT_MANIFEST.into()),
+        ("lua/riftmode/main.lua", RIFT.into()),
+        ("lua/plain/module.toml", PLAIN_MANIFEST.into()),
+        ("lua/plain/main.lua", PLAIN.into()),
+        ("lua/outsider/module.toml", OUTSIDER_MANIFEST.into()),
+        ("lua/outsider/main.lua", OUTSIDER.into()),
+    ];
+    for (path, data) in files {
+        let p = owned.0.join(path);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, data).expect("write");
+    }
+    owned
+}
+
+struct H {
+    zone: Zone,
+    lo: Loopback,
+    t: u64,
+    dir: TempDir,
+}
+
+impl H {
+    fn new() -> Self {
+        Self::open(zone_dir())
+    }
+
+    /// Runs a zone in `dir`, as after a restart. It reports API 0.10.0,
+    /// whose manifests the modules have.
+    fn open(dir: TempDir) -> Self {
+        let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
+        modules.extend(["extension", "lua", "items", "fake", "npc", "rpg"]);
+        let mut zone = ServerBuilder::new(&dir.0)
+            .modules(modules)
+            .build_zone()
+            .expect("zone");
+        zone.res.insert(ServerApi([0, 10, 0]));
+        let mut h = Self {
+            zone,
+            lo: Loopback::default(),
+            t: 0,
+            dir,
+        };
+        h.tick(2);
+        h
+    }
+
+    fn restart(self) -> Self {
+        let H { zone, dir, .. } = self;
+        drop(zone);
+        Self::open(dir)
+    }
+
+    fn tick(&mut self, n: u64) {
+        for _ in 0..n {
+            self.t += 1;
+            self.zone.set_now(Ticks(self.t));
+            oss_server::timers::run_due(&mut self.zone);
+            self.lo.collect(&mut self.zone);
+        }
+    }
+
+    /// Logs in as `name` and enters the arena in a ship.
+    fn join(&mut self, name: &str) -> PlayerId {
+        let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
+        let mut buf = Vec::new();
+        Login {
+            kind: c2s::kind::LOGIN,
+            flags: 0,
+            name: FixedStr::new(name.as_bytes()),
+            password: FixedStr::new(b"x"),
+            machine_id: 1,
+            connect_type: 4,
+            timezone_bias: 0,
+            unknown1: 0,
+            client_version: 134,
+            field444: 444,
+            bound_ip: 0,
+            permission_id: 1,
+            server_ip: 0,
+            bound_port: 0,
+            redirect_id: 0,
+            using_proxy: 0,
+            unused: 0,
+            cont_id: None,
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(10);
+        let mut buf = Vec::new();
+        GoArena {
+            ship: 0,
+            x_res: 1024,
+            y_res: 768,
+            arena_type: -1,
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(20);
+        self.chat(p);
+        p
+    }
+
+    /// Says `text` in public chat; the chat lines `p` was sent.
+    fn say(&mut self, p: PlayerId, text: &str) -> Vec<String> {
+        let mut buf = Vec::new();
+        c2s::C2SChat(ChatBody {
+            kind: chat_type::PUBLIC,
+            sound: 0,
+            pid: 0,
+            text: text.as_bytes().to_vec(),
+        })
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(3);
+        self.chat(p)
+    }
+
+    fn chat(&mut self, p: PlayerId) -> Vec<String> {
+        self.lo
+            .take(p)
+            .into_iter()
+            .filter(|(d, _)| d.first() == Some(&s2c::kind::CHAT))
+            .map(|(d, _)| {
+                String::from_utf8_lossy(&S2CChat::decode(&d).expect("chat").0.text).into_owned()
+            })
+            .collect()
+    }
+
+    /// Sends `text` in public chat, with no tick after it.
+    fn chat_now(&mut self, p: PlayerId, text: &str) {
+        let mut buf = Vec::new();
+        c2s::C2SChat(ChatBody {
+            kind: chat_type::PUBLIC,
+            sound: 0,
+            pid: 0,
+            text: text.as_bytes().to_vec(),
+        })
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+    }
+
+    /// Replaces the `riftmode` module's main chunk.
+    fn rewrite(&self, source: &str) {
+        std::fs::write(self.dir.0.join("lua/riftmode/main.lua"), source).expect("write");
+    }
+
+    /// The arena's living NPCs' ids, sorted.
+    fn ids(&self, p: PlayerId) -> Vec<String> {
+        let mut ids: Vec<String> = self.alive(p).into_iter().map(|n| n.0).collect();
+        ids.sort();
+        ids
+    }
+
+    /// The probe's answer to `text`.
+    fn probe(&mut self, p: PlayerId, text: &str) -> String {
+        let lines = self.say(p, text);
+        lines
+            .iter()
+            .find_map(|l| l.strip_prefix("probe: ").map(str::to_owned))
+            .unwrap_or_else(|| panic!("no probe answer to {text}: {lines:?}"))
+    }
+
+    fn arena_of(&self, p: PlayerId) -> ArenaId {
+        self.zone
+            .players
+            .get(p)
+            .and_then(|x| x.arena)
+            .expect("in an arena")
+    }
+
+    /// The arena's living NPCs: (id, x, y, hp).
+    fn alive(&self, p: PlayerId) -> Vec<(String, i64, i64, i64)> {
+        let a = self.arena_of(p);
+        npc::with(&self.zone, |n| {
+            n.arenas.get(&a).map(|st| {
+                st.world
+                    .summary()
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|e| e["alive"] == true)
+                    .map(|e| {
+                        (
+                            e["id"].as_str().unwrap_or_default().to_owned(),
+                            e["x"].as_i64().unwrap_or(0),
+                            e["y"].as_i64().unwrap_or(0),
+                            e["hp"].as_i64().unwrap_or(0),
+                        )
+                    })
+                    .collect()
+            })
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    fn prog(&self) -> std::sync::Arc<dyn Progression> {
+        self.zone
+            .iface::<dyn Progression>()
+            .expect("the rpg module provides it")
+    }
+}
+
+#[test]
+fn only_an_admitted_module_with_npc_fields_has_npc_and_rpg() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, "?n"), "table table");
+    // no `npc` or `npcs` in its manifest
+    assert_eq!(h.probe(p, "?pl"), "nil nil");
+    // `npc = true`, but `[Lua] NpcModules` doesn't name it, and no bundle
+    // carries it
+    assert_eq!(h.probe(p, "?ou"), "nil nil");
+}
+
+#[test]
+fn a_spawn_goes_through_the_npc_modules_path_and_its_handle_follows_it() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, "?s drone home"), "riftmode/drone nil");
+    // the call answers before the host spawns: no pid, health or state yet
+    // (subspace-extensions#430)
+    h.tick(5);
+    assert_eq!(
+        h.alive(p),
+        vec![("drone".to_owned(), 8200, 8300, 300)],
+        "spawned at the place, with its health"
+    );
+    let handle = h.probe(p, "?h");
+    let words: Vec<&str> = handle.split(' ').collect();
+    assert_eq!(words[0], "true", "{handle}");
+    let pid: u16 = words[1].parse().expect("a pid once spawned");
+    assert_eq!(&words[2..], ["300", "patrol", "8200", "8300"], "{handle}");
+    // its body is a bot named by its NPC id
+    assert_eq!(h.probe(p, &format!("?w {pid}")), "true riftmode/drone");
+    assert_eq!(h.probe(p, &format!("?w {}", p.0)), "false nil");
+    assert_eq!(h.probe(p, "?f"), "1");
+    assert_eq!(h.probe(p, "?k"), "true");
+    h.tick(5);
+    assert!(h.alive(p).is_empty(), "despawned: {:?}", h.alive(p));
+    assert_eq!(h.probe(p, "?h"), "false nil nil nil nil");
+    assert_eq!(h.probe(p, "?k"), "nil dead");
+}
+
+/// What waits for the engine's host calls (oss-server#579), the NPC
+/// module's hook tap (oss-server#561) and `quest` (oss-server#550) is
+/// absent, so a module can test for it.
+#[test]
+fn calls_not_yet_supported_are_absent() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    h.probe(p, "?s drone home");
+    assert_eq!(h.probe(p, "?ab"), ["nil"; 12].join(" "));
+}
+
+#[test]
+fn a_spawn_is_refused_outside_the_modules_packs_and_for_an_unknown_npc_or_place() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    // the arena runs `dock`, but the module's `npcs` doesn't name it
+    assert_eq!(h.probe(p, "?s dock/barge 100,100"), "nil not_allowed");
+    assert_eq!(h.probe(p, "?s kraken 100,100"), "nil unknown");
+    assert_eq!(h.probe(p, "?s drone nowhere"), "nil unknown");
+    h.tick(5);
+    assert!(h.alive(p).is_empty(), "{:?}", h.alive(p));
+}
+
+/// No spawn waits for room until the spawn queue's grants reach modules
+/// (oss-server#561): at the limit a queued spawn is refused as an
+/// unqueued one is, and never answers a handle that would stay pending.
+#[test]
+fn a_queued_spawn_at_the_limit_is_refused_as_full() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    for _ in 0..3 {
+        assert_eq!(h.probe(p, "?s drone home"), "riftmode/drone nil");
+        h.tick(5);
+    }
+    assert_eq!(h.alive(p).len(), 3, "the arena's MaxPerArena");
+    assert_eq!(h.probe(p, "?s drone home"), "nil full");
+    assert_eq!(h.probe(p, "?sq drone"), "nil full");
+    h.tick(5);
+    assert_eq!(h.alive(p).len(), 3);
+}
+
+#[test]
+fn a_grant_is_kept_by_the_rpg_module_and_a_level_up_is_heard() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, &format!("?x {}", p.0)), "0 1");
+    // 150 experience passes the first level's 100
+    let lines = h.say(p, &format!("?g {} 150", p.0));
+    assert!(lines.contains(&"probe: 150".to_owned()), "{lines:?}");
+    h.tick(2);
+    let lines = [lines, h.chat(p)].concat();
+    assert!(
+        lines.contains(&"probe: level 2 riftmode/drone nil".to_owned()),
+        "{lines:?}"
+    );
+    assert_eq!(h.prog().xp(&h.zone, p), Some(150));
+    assert_eq!(h.probe(p, &format!("?x {}", p.0)), "150 2");
+    let mut h = h.restart();
+    let p = h.join("Wren");
+    assert_eq!(h.prog().xp(&h.zone, p), Some(150), "kept across a restart");
+    assert_eq!(h.probe(p, &format!("?x {}", p.0)), "150 2");
+}
+
+#[test]
+fn a_grant_to_an_npc_is_refused_as_a_bot() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    h.probe(p, "?s drone home");
+    h.tick(5);
+    let handle = h.probe(p, "?h");
+    let pid = handle.split(' ').nth(1).expect("pid").to_owned();
+    assert_eq!(h.probe(p, &format!("?g {pid} 10")), "nil bot");
+}
+
+#[test]
+fn calls_past_the_action_quota_are_refused() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    // 100 actions a second: the 101st grant of one call is over it (the
+    // 100 it paid reach level 2 too)
+    let lines = h.say(p, "?q");
+    assert!(lines.contains(&"probe: nil quota".to_owned()), "{lines:?}");
+    assert_eq!(h.prog().xp(&h.zone, p), Some(100));
+}
+
+/// A kill's rewards level the killer up inside the NPC module's step, which
+/// has taken the worlds: the level-up handler's spawn and signal are made at
+/// the host's next tick, on the real world, which keeps its NPCs.
+#[test]
+fn a_level_up_from_a_kill_spawns_and_signals_on_the_real_world() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, "?s drone home"), "riftmode/drone nil");
+    assert_eq!(h.probe(p, "?s scout 8400,8300"), "riftmode/scout nil");
+    h.tick(5);
+    assert_eq!(h.alive(p).len(), 2, "{:?}", h.alive(p));
+    let a = h.arena_of(p);
+    npc::with(&h.zone, |n| {
+        let st = n.arenas.get_mut(&a).expect("a world");
+        let scout = st
+            .world
+            .summary()
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|e| e["id"] == "scout")
+            .and_then(|e| e["npc"].as_u64())
+            .expect("the scout") as usize;
+        st.world.hit(scout, i64::from(p.0), None, "bullet", 1000);
+    });
+    h.tick(10);
+    let lines = h.chat(p);
+    assert!(
+        lines.contains(&"probe: level 2 riftmode/drone nil".to_owned()),
+        "{lines:?}"
+    );
+    assert_eq!(h.prog().level(&h.zone, p), 2);
+    let mut ids: Vec<String> = h.alive(p).into_iter().map(|n| n.0).collect();
+    ids.sort();
+    assert_eq!(
+        ids,
+        ["drone", "drone"],
+        "the first drone kept, the new one spawned"
+    );
+    assert_eq!(h.probe(p, "?f"), "2");
+}
+
+/// Reading `rpg.flag`'s flags before each call warns of nothing, though no
+/// arena runs `harbor`, a pack the module may use, as its progress track.
+#[test]
+fn reading_progress_for_a_pack_no_arena_runs_warns_of_nothing() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    let warned = warnings(|| {
+        h.tick(100);
+        // calls into the module read every pack it may use, harbor too
+        for _ in 0..5 {
+            assert_eq!(h.probe(p, &format!("?x {}", p.0)), "0 1");
+        }
+    });
+    assert_eq!(warned, 0, "no warnings");
+}
+
+/// The warnings logged on this thread while `f` runs. One subscriber for
+/// the whole run, counting each thread's own: a warning first met on a
+/// thread with no subscriber would be cached as never wanted.
+fn warnings(f: impl FnOnce()) -> usize {
+    use tracing_subscriber::layer::{Context, Layer};
+    use tracing_subscriber::prelude::*;
+
+    thread_local! {
+        static WARNS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    }
+    struct Warns;
+    impl<S: tracing::Subscriber> Layer<S> for Warns {
+        fn on_event(&self, ev: &tracing::Event<'_>, _: Context<'_, S>) {
+            if *ev.metadata().level() == tracing::Level::WARN {
+                WARNS.with(|w| w.set(w.get().map(|n| n + 1)));
+            }
+        }
+    }
+    static GLOBAL: std::sync::Once = std::sync::Once::new();
+    GLOBAL.call_once(|| {
+        let sub = tracing_subscriber::registry().with(Warns);
+        tracing::subscriber::set_global_default(sub).expect("the only global subscriber");
+    });
+    WARNS.with(|w| w.set(Some(0)));
+    f();
+    WARNS.with(|w| w.take()).unwrap_or(0)
+}
+
+/// A handle's NPC is gone with its world: dropped, or dropped and built
+/// anew (whose indices begin again, so its first NPC is not the old one).
+#[test]
+fn a_handle_is_dead_once_its_world_is_dropped_or_rebuilt() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    h.probe(p, "?s drone home");
+    h.tick(5);
+    assert!(h.probe(p, "?h1").starts_with("true "), "spawned");
+    let a = h.arena_of(p);
+    npc::drop_world(&mut h.zone, a);
+    h.tick(5);
+    assert_eq!(h.probe(p, "?h1"), "false nil", "its world dropped");
+    // a new world, and a drone at its first index
+    assert_eq!(h.probe(p, "?s drone home"), "riftmode/drone nil");
+    h.tick(5);
+    let now = h.probe(p, "?h");
+    assert!(
+        now.starts_with("true "),
+        "the new one: {now} {:?}",
+        h.alive(p)
+    );
+    assert_eq!(h.probe(p, "?h1"), "false nil", "still dead");
+}
+
+#[test]
+fn a_grant_to_a_player_not_in_the_arena_is_unknown() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, "?g 999 10"), "nil unknown");
+}
+
+/// A reload's old version goes with its handles: its `module.unload`
+/// handler's despawn of its handle 1 is not made, so neither its drone nor
+/// the new version's own handle 1 (a scout its main chunk spawns) goes.
+#[test]
+fn a_reloads_unload_changes_no_npc() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, "?s drone home"), "riftmode/drone nil");
+    h.tick(5);
+    h.rewrite(&format!("{RIFT}\nnpc.spawn('scout', {{ at = 'home' }})\n"));
+    h.say(p, "?luareload riftmode");
+    h.tick(5);
+    assert_eq!(h.ids(p), ["drone", "scout"]);
+    // the new version finds only its own scout: the old version's unload
+    // answered from its own view, so none of its spawns is pending here
+    assert_eq!(h.probe(p, "?f"), "1");
+}
+
+/// A reload that fails keeps the old version and its handles, and the
+/// failed chunk's spawn (its own handle 1) is not made onto the old one.
+#[test]
+fn a_failed_reload_spawns_nothing_and_keeps_the_old_handles() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    h.probe(p, "?s drone home");
+    h.tick(5);
+    let before = h.probe(p, "?h1");
+    assert!(before.starts_with("true "), "{before}");
+    h.rewrite("npc.spawn('scout', { at = { 8400, 8300 } })\nerror('broken')\n");
+    h.say(p, "?luareload riftmode");
+    h.tick(5);
+    assert_eq!(h.ids(p), ["drone"], "no scout");
+    assert_eq!(h.probe(p, "?h1"), before, "the old handle unchanged");
+}
+
+/// A spawn asked for in the tick a reload comes is not made: its handle
+/// went with the old version.
+#[test]
+fn a_spawn_before_a_reload_is_not_made() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    h.chat_now(p, "?s drone home");
+    h.chat_now(p, "?luareload riftmode");
+    h.tick(5);
+    let lines = h.chat(p);
+    assert!(
+        lines.contains(&"probe: riftmode/drone nil".to_owned()),
+        "asked: {lines:?}"
+    );
+    assert!(h.ids(p).is_empty(), "{:?}", h.ids(p));
+}
+
+/// A module that fails to load spawns nothing, though its chunk asked
+/// before the error.
+#[test]
+fn a_module_that_fails_to_load_spawns_nothing() {
+    let h = H::new();
+    h.rewrite("npc.spawn('scout', { at = 'home' })\nerror('broken')\n");
+    let mut h = h.restart();
+    let p = h.join("Wren");
+    h.tick(5);
+    assert!(h.ids(p).is_empty(), "{:?}", h.ids(p));
+}
+
+/// A feature bundle's pack, installed as `features/<id>/<version>`, is the
+/// pack `<id>` to a module, as it is to the NPC module.
+#[test]
+fn an_installed_bundles_pack_is_named_by_its_feature_id() {
+    let dir = zone_dir();
+    let conf = dir.0.join("arenas/(default)/arena.conf");
+    let arena = ARENA.replace(
+        "Packs = packs/riftmode packs/dock",
+        "Packs = packs/riftmode packs/dock features/harbor/1.0.0",
+    );
+    std::fs::write(&conf, arena).expect("write");
+    let npc = dir
+        .0
+        .join("features/harbor/1.0.0/server/npcs/skiff.npc.toml");
+    std::fs::create_dir_all(npc.parent().expect("parent")).expect("mkdir");
+    std::fs::write(npc, DRONE.replace("id = \"drone\"", "id = \"skiff\"")).expect("write");
+    let mut h = H::open(dir);
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, "?s harbor/skiff 8400,8300"), "harbor/skiff nil");
+    h.tick(5);
+    assert_eq!(h.ids(p), ["skiff"]);
+}
