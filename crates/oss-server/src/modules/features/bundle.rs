@@ -1925,8 +1925,8 @@ fn check_npc_files(
             ));
         }
     }
-    // the files as text. An NPC file must be UTF-8, as TOML is, and the
-    // loader reads it so; a script is only looked for by name.
+    // the files as text. An NPC file must be UTF-8 text (check_npc_pack:
+    // wrong_type, "{path} must be text."), as the loader reads it; a script is only looked for by name.
     let mut server = BTreeMap::new();
     for (p, d) in files.iter().filter(|(p, _)| p.starts_with("server/")) {
         let text = match std::str::from_utf8(d) {
@@ -1934,9 +1934,9 @@ fn check_npc_files(
             Err(_) if is_npc_file(p) => {
                 return Err(Problem {
                     code: "npc_pack_invalid",
-                    message: format!("{p} is not a valid NPC pack file: {p} is not valid TOML."),
+                    message: format!("{p} is not a valid NPC pack file: {p} must be text."),
                     at: Some(p.clone()),
-                    inner: Some("toml_syntax"),
+                    inner: Some("wrong_type"),
                 });
             }
             Err(_) => String::from_utf8_lossy(d).into_owned(),

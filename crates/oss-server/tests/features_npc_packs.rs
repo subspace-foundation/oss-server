@@ -114,10 +114,10 @@ fn an_npc_file_that_is_not_utf8_is_refused() {
     let e = data_only_with("server/npcs/drone.npc.toml", b"id = \"dr\xffone\"\n");
     assert_eq!(e.code, "npc_pack_invalid");
     assert_eq!(e.at.as_deref(), Some("server/npcs/drone.npc.toml"));
-    assert_eq!(e.inner, Some("toml_syntax"));
+    assert_eq!(e.inner, Some("wrong_type"));
     assert_eq!(
         e.message,
-        "server/npcs/drone.npc.toml is not a valid NPC pack file: server/npcs/drone.npc.toml is not valid TOML."
+        "server/npcs/drone.npc.toml is not a valid NPC pack file: server/npcs/drone.npc.toml must be text."
     );
 }
 
