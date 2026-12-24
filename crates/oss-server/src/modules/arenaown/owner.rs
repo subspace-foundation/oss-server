@@ -16,6 +16,8 @@
 //! - `scripts.json` (zone-link 0.27.0): the arena's owner scripts, their
 //!   saved data and their log, written whole like `owner.json`; it is no
 //!   part of the configuration, so writing it reloads nothing.
+//! - `timers.json` (zone-link 0.32.0): the arena's owner timers, written
+//!   whole in the same way, and likewise no part of the configuration.
 //!
 //! A write never touches `global.conf`. Its file is fetched, checked and
 //! written to a staging file off the game thread; on the game thread the
@@ -33,11 +35,13 @@ use super::{ArenaOwn, World, write_durably};
 use crate::config::search::{LVL_SEARCH_PATH, is_valid_path};
 use crate::modules::zonelink::arenas::ArenaWorld;
 use crate::modules::zonelink::scripts::Scripts;
+use crate::modules::zonelink::timers::{self, Timer};
 use crate::modules::zonelink::writes::{Change, Content, FileInfo, OwnerWorld, PackInfo};
 use crate::zone::Zone;
 
 const STATE: &str = "owner.json";
 const SCRIPTS: &str = "scripts.json";
+const TIMERS: &str = "timers.json";
 const CONF: &str = "owner.conf";
 const INCLUDE: &str = "#include owner.conf";
 /// The owner's files, in the arena's folder.
@@ -85,6 +89,12 @@ fn place(zone: &Zone, name: &str) -> Option<(PathBuf, String)> {
         let dir = root.join("arenas").join(&b);
         (is_valid_path(&b) && dir.join("arena.conf").is_file()).then_some((dir, b))
     })
+}
+
+/// The base name of the folder [`arena_dir`] finds for `name`: the name, or
+/// for a public arena `(public)`. `None` when it has none.
+pub fn folder_base(zone: &Zone, name: &str) -> Option<String> {
+    place(zone, name).map(|(_, b)| b)
 }
 
 /// `arenas/<name>/`, for a name that passed the arena-name check; for a
@@ -186,6 +196,44 @@ pub fn load_scripts(dir: &Path) -> Result<Scripts, String> {
             Scripts::default()
         })),
     }
+}
+
+/// The arena's owner timers; none when the file is missing. One that is
+/// damaged, or holds a timer that breaks the rules (edited by hand, say),
+/// is logged and read as none, so the zone never runs it; any other error
+/// reading it is an error, so a write never replaces timers it couldn't
+/// read.
+pub fn load_timers(dir: &Path) -> Result<Vec<Timer>, String> {
+    let file = dir.join(TIMERS);
+    match std::fs::read(&file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.to_string()),
+        Ok(b) => match serde_json::from_slice::<Vec<Timer>>(&b) {
+            Ok(t) if timers::valid(&t) => Ok(t),
+            Ok(_) => {
+                tracing::error!(target: "arenaown", file = %file.display(), "the arena's owner timers break the rules of timers and are left out");
+                Ok(Vec::new())
+            }
+            Err(e) => {
+                tracing::error!(target: "arenaown", file = %file.display(), "the arena's owner timers are damaged and left out: {e}");
+                Ok(Vec::new())
+            }
+        },
+    }
+}
+
+/// The owner timers of the arena `name`, from its folder.
+pub fn timers_of(zone: &Zone, name: &str) -> Result<Vec<Timer>, String> {
+    match arena_dir(zone, name) {
+        Some(d) => load_timers(&d),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn save_timers(zone: &mut Zone, name: &str, t: &[Timer]) -> Result<(), String> {
+    let dir = write_dir(zone, name).ok_or("the arena has no folder")?;
+    let json = serde_json::to_vec_pretty(t).map_err(|e| e.to_string())?;
+    write_durably(&dir.join(TIMERS), &json).map_err(|e| e.to_string())
 }
 
 /// The owner scripts of the arena `name`, from its folder.
@@ -521,6 +569,9 @@ pub fn apply(
     if let Change::Scripts(s) = change {
         return save_scripts(zone, name, s);
     }
+    if let Change::Timers(t) = change {
+        return save_timers(zone, name, t);
+    }
     let dir = write_dir(zone, name).ok_or("the arena has no folder")?;
     let base = place(zone, name).map_or_else(|| base_of(name), |(_, b)| b);
     let name = base.as_str();
@@ -582,7 +633,7 @@ pub fn apply(
             drop_after.push(dir.join(FILES).join(file));
         }
         // written above, without the configuration
-        Change::Scripts(_) => {}
+        Change::Scripts(_) | Change::Timers(_) => {}
         Change::Pack(None) => st.pack = None,
         Change::Pack(Some((p, _))) => {
             let to = pack_dir(zone)
@@ -765,6 +816,9 @@ impl OwnerWorld for Live<'_> {
     }
     fn scripts(&mut self, arena: &str) -> Result<Scripts, String> {
         scripts_of(self.w.zone, arena)
+    }
+    fn timers(&mut self, arena: &str) -> Result<Vec<Timer>, String> {
+        timers_of(self.w.zone, arena)
     }
     fn apply(&mut self, arena: &str, change: &Change) -> Result<(), String> {
         let r = apply(self.w.zone, arena, change, self.staged.as_deref());
