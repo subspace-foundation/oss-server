@@ -34,7 +34,7 @@ pub const PREFIX: &str = "zlc1.";
 /// How far ahead of the zone's clock a token's expiry may be, in seconds.
 pub const MAX_AHEAD: u64 = 60;
 /// The tag a ticket starts with.
-const TICKET_TAG: &str = "zlt.";
+pub const TICKET_TAG: &str = "zlt.";
 /// How long a ticket stays good, in seconds.
 const TICKET_SECS: u64 = 30;
 /// Tickets waiting at once; past it, token logins are refused until some
@@ -223,19 +223,22 @@ pub fn enabled(zone: &Zone) -> bool {
 }
 
 /// Checks `token` for a login as `name` at `now` and, when it is good,
-/// records its nonce and leaves a ticket for `auth_file` to take.
+/// records its nonce and leaves a ticket for the authenticator (`auth_file`,
+/// or `billing_ssc` with trusted logins on) to take.
 pub fn begin(zone: &mut Zone, name: &str, token: &str, now: u64) -> Begin {
     if !enabled(zone) || zone.res.get::<ChatTokens>().is_none() {
         return Begin::Off;
     }
-    // Only auth_file takes a ticket. With a biller as the authenticator the
-    // ticket would reach it as a wrong password, so the bridge answers
-    // instead and the biller never sees one.
+    // A biller knows nothing of tokens: with one as the authenticator a
+    // ticket is sent on as a trusted login (zone-link "Token logins through
+    // a biller"), and only when the operator turned those on. Otherwise the
+    // bridge answers, and the biller never sees the token.
     if zone
         .iface::<dyn crate::modules::billing_ssc::Billing>()
         .is_some()
+        && !crate::modules::billing_ssc::trusted_logins(zone)
     {
-        tracing::info!(target: "zonelink", name = ?name, "chat token refused: the zone's authenticator is a biller");
+        tracing::info!(target: "zonelink", name = ?name, "chat token refused: the zone's authenticator is a biller, and trusted logins are off");
         return Begin::Refused;
     }
     let link = zone.res.get::<ZoneLink>().and_then(|l| {
@@ -282,7 +285,7 @@ pub fn begin(zone: &mut Zone, name: &str, token: &str, now: u64) -> Begin {
 
 /// Takes the ticket `password` for a login as `name`: true once, within
 /// its time, for the name it was made for. `auth_file` calls this in place
-/// of its password check.
+/// of its password check, and `billing_ssc` to send a trusted login.
 pub fn take_ticket(zone: &mut Zone, name: &str, password: &str) -> bool {
     if !password.starts_with(TICKET_TAG) {
         return false;
