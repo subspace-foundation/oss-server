@@ -30,6 +30,13 @@ class DatagramTests(unittest.TestCase):
                 asyncio.run(gateway.main(args))
         self.assertEqual(configure.call_args.kwargs["max_datagram_size"], 1200)
 
+    def test_endpoint_record(self):
+        # zone IPv4, the gateway's port towards it, then the gateway's own limit
+        record = gateway.endpoint_record(0xC0000201, 40001)
+        self.assertEqual(len(record), 8)
+        self.assertEqual(record, bytes([192, 0, 2, 1, 0x9C, 0x41, 0x04, 0x80]))
+        self.assertEqual(int.from_bytes(record[6:], "big"), gateway.MAX_PACKET)
+
     def test_zone_to_browser(self):
         forward = Mock()
         zone = gateway.ZoneSocket(forward)
