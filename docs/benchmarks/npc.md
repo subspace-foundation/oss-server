@@ -9,7 +9,7 @@ CARGO_NET_OFFLINE=true cargo test -p oss-server --release --test npc_bench -- --
 The ignored test prints target verdicts. It fails if the workload or sampling
 checks fail, if a per-player bandwidth total is over its target (the bytes
 come from simulated ticks, so they are the same on any machine), or if the
-arena without the pack shows any NPC time. A failed tick time target is a
+arena without the pack shows any NPC time in any tick. A failed tick time target is a
 finding, printed but not failed, since wall time depends on the machine.
 CI does not run the ignored test.
 `cargo test -p oss-server --test npc_bench` runs a short smoke test.
@@ -119,8 +119,8 @@ same on every machine; tick times are this machine's.
 | NPC + tracking | 103666 / 282792 / 362541 | 104208 / 286041 / 373583 |
 | Tracking | 10084 / 13084 / 71375 | 10084 / 13251 / 71875 |
 
-The NPC step is nearly all of the loaded tick's extra time. Hit tracking is
-about a tenth of it.
+The NPC step is nearly all of the loaded tick's extra time. At p50, hit
+tracking is about a tenth of it.
 
 Both median and worst runs gave the following per-player rates.
 

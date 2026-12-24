@@ -174,8 +174,8 @@ pub fn load(dir: &Path) -> OwnerState {
 }
 
 /// The arena's owner scripts, their data and log; none when the file is
-/// missing, or damaged (that is logged, and the next script write replaces
-/// it). Any other error reading it is an error, so a write never replaces
+/// missing, or damaged (that is logged, and the next script write moves it
+/// aside before replacing it). Any other error reading it is an error, so a write never replaces
 /// scripts it couldn't read.
 pub fn load_scripts(dir: &Path) -> Result<Scripts, String> {
     match std::fs::read(dir.join(SCRIPTS)) {
@@ -197,11 +197,46 @@ pub fn scripts_of(zone: &Zone, name: &str) -> Result<Scripts, String> {
 }
 
 /// Writes the arena's owner scripts whole, in the folder a write to it
-/// lands in.
+/// lands in. A `scripts.json` there that doesn't parse is first moved
+/// aside ([`move_damaged_aside`]), so the write never loses it.
 fn save_scripts(zone: &mut Zone, name: &str, s: &Scripts) -> Result<(), String> {
     let dir = write_dir(zone, name).ok_or("the arena has no folder")?;
     let json = serde_json::to_vec_pretty(s).map_err(|e| e.to_string())?;
+    move_damaged_aside(&dir)?;
     write_durably(&dir.join(SCRIPTS), &json).map_err(|e| e.to_string())
+}
+
+/// The name a damaged `scripts.json` is moved to: `scripts.json.damaged`,
+/// or with `.2`, `.3` and so on after it when that is taken, so an earlier
+/// one is kept.
+fn damaged_name(dir: &Path) -> PathBuf {
+    let first = dir.join(format!("{SCRIPTS}.damaged"));
+    std::iter::once(first)
+        .chain((2u32..).map(|n| dir.join(format!("{SCRIPTS}.damaged.{n}"))))
+        .find(|p| !p.exists())
+        .expect("a free name")
+}
+
+/// Moves `dir`'s `scripts.json` aside when it is there and doesn't parse
+/// (oss-server#526), and logs where it went, so an operator can repair it
+/// and put it back. An error moving it refuses the write.
+fn move_damaged_aside(dir: &Path) -> Result<(), String> {
+    let file = dir.join(SCRIPTS);
+    let Ok(bytes) = std::fs::read(&file) else {
+        return Ok(());
+    };
+    let Err(e) = serde_json::from_slice::<Scripts>(&bytes) else {
+        return Ok(());
+    };
+    let aside = damaged_name(dir);
+    rename_in(&file, &aside).map_err(|why| {
+        format!(
+            "the arena's damaged owner scripts couldn't be moved aside to {}: {why}",
+            aside.display()
+        )
+    })?;
+    tracing::error!(target: "arenaown", file = %file.display(), moved_to = %aside.display(), "the arena's owner scripts were damaged ({e}): moved aside before this write replaced them");
+    Ok(())
 }
 
 /// `transfer_arena`'s part (zone-link 0.27.0): every owner script of the
