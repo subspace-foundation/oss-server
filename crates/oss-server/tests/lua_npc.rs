@@ -58,6 +58,8 @@ const ARENA: &str = "\
 Map = rift.lvl
 [Npc]
 Packs = packs/riftmode packs/dock
+MaxPerArena = 3
+BossReserve = 0
 [Lua]
 Modules = riftmode plain outsider
 ";
@@ -83,6 +85,10 @@ command.add('s', 'spawn', function(p, args)
   local a, b = npc.spawn(id, { at = x and { tonumber(x), tonumber(y) } or at })
   if a then h = a end
   say(p, a and a:id() or a, b)
+end)
+command.add('sq', 'queued spawn', function(p, args)
+  local a, b = npc.spawn(args, { at = 'home', queue = true })
+  say(p, a and a:pending() or a, b)
 end)
 command.add('h', 'handle', function(p) say(p, h:alive(), h:pid(), h:hp(), h:state(), h:pos()) end)
 command.add('k', 'despawn', function(p) say(p, h:despawn()) end)
@@ -156,7 +162,7 @@ fn zone_dir() -> TempDir {
         (
             "conf/groupdef.conf",
             b"[default]\ncmd_n = 1\ncmd_s = 1\ncmd_h = 1\ncmd_k = 1\ncmd_f = 1\ncmd_g = 1\n\
-              cmd_x = 1\ncmd_q = 1\ncmd_w = 1\ncmd_pl = 1\ncmd_ou = 1\ncmd_ab = 1\n"
+              cmd_x = 1\ncmd_q = 1\ncmd_w = 1\ncmd_pl = 1\ncmd_ou = 1\ncmd_ab = 1\ncmd_sq = 1\n"
                 .to_vec(),
         ),
         ("conf/staff.conf", Vec::new()),
@@ -407,6 +413,24 @@ fn a_spawn_is_refused_outside_the_modules_packs_and_for_an_unknown_npc_or_place(
     assert_eq!(h.probe(p, "?s drone nowhere"), "nil unknown");
     h.tick(5);
     assert!(h.alive(p).is_empty(), "{:?}", h.alive(p));
+}
+
+/// No spawn waits for room until the spawn queue's grants reach modules
+/// (oss-server#561): at the limit a queued spawn is refused as an
+/// unqueued one is, and never answers a handle that would stay pending.
+#[test]
+fn a_queued_spawn_at_the_limit_is_refused_as_full() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    for _ in 0..3 {
+        assert_eq!(h.probe(p, "?s drone home"), "riftmode/drone nil");
+        h.tick(5);
+    }
+    assert_eq!(h.alive(p).len(), 3, "the arena's MaxPerArena");
+    assert_eq!(h.probe(p, "?s drone home"), "nil full");
+    assert_eq!(h.probe(p, "?sq drone"), "nil full");
+    h.tick(5);
+    assert_eq!(h.alive(p).len(), 3);
 }
 
 #[test]

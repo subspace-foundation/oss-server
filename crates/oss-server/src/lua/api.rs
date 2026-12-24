@@ -475,19 +475,6 @@ pub enum Out {
         /// Its spawn parameters, name and value as `?npc spawn` takes them.
         params: Vec<(String, String)>,
     },
-    /// `npc.spawn` with `queue = true` at the limit: the NPC waits for room.
-    NpcPending {
-        /// The module's handle for it.
-        handle: u32,
-        /// `<pack_id>/<id>`.
-        id: String,
-        /// Where, in pixels.
-        x: u16,
-        /// Where, in pixels.
-        y: u16,
-        /// Its spawn parameters.
-        params: Vec<(String, String)>,
-    },
     /// A handle action (0.10.0) on a module's NPC.
     NpcAction {
         /// The module's handle.

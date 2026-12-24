@@ -7,7 +7,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oss_sandbox::Value;
 
-/// The `lua-server-api` version this host implements.
+/// The `lua-server-api` version this host implements. It has 0.11.0's
+/// grants and 0.13.0's staff levels, but only part of 0.10.0's NPCs
+/// (`npc` and `rpg`, oss-server#549), so it stays 0.9.0 until the rest
+/// lands: `quest` (oss-server#550), the NPC module's hook tap
+/// (oss-server#561) and the engine's other host calls (oss-server#579).
+/// Whichever of those three lands last bumps it.
 pub const API: (u64, u64, u64) = (0, 9, 0);
 /// The most settings a manifest declares.
 pub const MAX_SETTINGS: usize = 64;

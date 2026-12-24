@@ -38,9 +38,10 @@
 //! takes their weapon's armour, so it is not `h:damage`;
 //! `npc.on` and `npc.on_group_cleared` for the NPC module's hook tap
 //! (oss-server#561); `quest` for oss-server#550. Until then they are absent
-//! (`nil`), so a module can test for them. A spawn with `queue = true` at
-//! the limit answers a pending handle, but the zone makes no queued spawn
-//! for a module until the spawn queue's grants reach it (oss-server#561).
+//! (`nil`), so a module can test for them. Until the spawn queue's grants
+//! reach a module (oss-server#561), `queue = true` changes nothing: a spawn
+//! at the limit answers `nil, "full"` either way, and `h:pending()` is
+//! always `false`.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -366,11 +367,13 @@ fn spawn(lua: &Lua, sh: &Sh, host: &Host, ver: &Ver, args: MultiValue) -> mlua::
         }
         _ => return Err(runtime("opts.params must be a table")),
     }
-    let queue = match opts.raw_get::<mlua::Value>("queue")? {
-        mlua::Value::Nil => false,
-        mlua::Value::Boolean(b) => b,
-        _ => return Err(runtime("opts.queue must be a boolean")),
-    };
+    // checked, but no spawn waits for room yet (oss-server#561)
+    if !matches!(
+        opts.raw_get::<mlua::Value>("queue")?,
+        mlua::Value::Nil | mlua::Value::Boolean(_)
+    ) {
+        return Err(runtime("opts.queue must be a boolean"));
+    }
     if !charge(sh, host, COST_SPAWN) {
         return refused(lua, "quota");
     }
@@ -395,28 +398,25 @@ fn spawn(lua: &Lua, sh: &Sh, host: &Host, ver: &Ver, args: MultiValue) -> mlua::
         Some(a) => v.handles.iter().filter(|h| h.alive).count() < a.limit,
         None => v.room.is_none_or(|r| r > 0),
     };
-    if !room && !queue {
+    if !room {
         return refused(lua, "full");
     }
     let mut h = Handle {
         id: full.clone(),
-        alive: room,
-        pending: !room,
+        alive: true,
         pos: (x, y),
         ..Handle::default()
     };
-    if room {
-        if let Some(r) = v.room.as_mut() {
-            *r -= 1;
-        }
-        if let Some(a) = v.at_once.as_mut() {
-            h.pid = Some(a.next_pid);
-            a.next_pid = a.next_pid.wrapping_add(1);
-            if let Some((hp, state)) = a.stats.get(&full) {
-                h.hp = Some((*hp, *hp));
-                h.state = Some(state.clone());
-                h.phase = Some(0);
-            }
+    if let Some(r) = v.room.as_mut() {
+        *r -= 1;
+    }
+    if let Some(a) = v.at_once.as_mut() {
+        h.pid = Some(a.next_pid);
+        a.next_pid = a.next_pid.wrapping_add(1);
+        if let Some((hp, state)) = a.stats.get(&full) {
+            h.hp = Some((*hp, *hp));
+            h.state = Some(state.clone());
+            h.phase = Some(0);
         }
     }
     let pid = h.pid;
@@ -436,23 +436,13 @@ fn spawn(lua: &Lua, sh: &Sh, host: &Host, ver: &Ver, args: MultiValue) -> mlua::
             ..super::api::PlayerInfo::default()
         });
     }
-    let out = if room {
-        Out::NpcSpawn {
-            handle: n,
-            id: full,
-            pid,
-            x,
-            y,
-            params,
-        }
-    } else {
-        Out::NpcPending {
-            handle: n,
-            id: full,
-            x,
-            y,
-            params,
-        }
+    let out = Out::NpcSpawn {
+        handle: n,
+        id: full,
+        pid,
+        x,
+        y,
+        params,
     };
     record(ver, host, out);
     handle_table(lua, sh, host, ver, n)?.into_lua_multi(lua)

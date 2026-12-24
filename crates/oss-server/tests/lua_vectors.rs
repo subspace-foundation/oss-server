@@ -239,9 +239,6 @@ fn out_json(o: &Out) -> Json {
             json!({ "npc_spawn": { "handle": handle, "id": id, "pid": pid, "x": x, "y": y,
                 "params": params, "group": null } })
         }
-        Out::NpcPending { handle, id, .. } => {
-            json!({ "npc_pending": { "handle": handle, "id": id } })
-        }
         Out::NpcAction { handle, act, .. } => {
             let mut m = serde_json::Map::new();
             m.insert("handle".into(), json!(handle));
@@ -876,8 +873,9 @@ fn parse_settings(input: &Json) -> Result<Json, SettingsError> {
 /// lua-server-api 0.9.0 (owners' rectangle regions), which this server
 /// implements; `api-newer-patch` takes `api = "0.13.1"` as no newer, which
 /// holds for a 0.13 host. This server has 0.11.0's grants and 0.13.0's
-/// staff level calls but not 0.10.0's NPCs, so its manifests stay at API
-/// 0.9.0 (`settings::API`); [`a_newer_patch_of_this_servers_api_is_accepted`]
+/// staff level calls but only part of 0.10.0's NPCs, so its manifests stay
+/// at API 0.9.0 (`settings::API`; `npc.json` runs with the API unchecked,
+/// [`server_npc_vectors`]); [`a_newer_patch_of_this_servers_api_is_accepted`]
 /// checks the same rule at that version.
 const STALE_API: &[&str] = &["run-bad-manifest", "api-newer-patch"];
 
@@ -1052,7 +1050,9 @@ const NPC_LATER: &[(&str, &str)] = &[
 
 /// lua-server-api 0.10.0's NPC cases this server runs. Their manifests
 /// name API 0.10.0, newer than this server's (`settings::API`) until the
-/// rest of 0.10.0 lands, so their `api` is not checked here.
+/// rest of 0.10.0 lands (oss-server#550, #561 and #579), so they are
+/// parsed with `settings::parse_manifest_any_api`, as a feature bundle's
+/// module manifest is; the zone checks `api` when the module loads.
 #[test]
 fn server_npc_vectors() {
     check_with("npc", NPC, 53, NPC_LATER, true);

@@ -362,8 +362,10 @@ fn global_dir(zone: &Zone, key: &str, default: &str) -> PathBuf {
 type Sources = (Vec<u8>, BTreeMap<String, Vec<u8>>);
 
 /// The module's manifest, if it has one, checked against its name and
-/// the API the zone reports: `features::ServerApi` when set (a test zone
-/// that models another server), else this server's.
+/// the API the zone reports: `features::ServerApi` when set, else this
+/// server's ([`settings::API`]). Only tests set `ServerApi` (a test zone
+/// that models another server, such as one with all of 0.10.0); a running
+/// zone never does, so there a manifest is checked against `API`.
 fn read_manifest(zone: &Zone, dir: &Path, name: &str) -> Option<Result<Manifest, SettingsError>> {
     let bad = |why: &str| Some(Err(SettingsError::BadManifest(why.to_owned())));
     let path = dir.join("module.toml");
@@ -1721,12 +1723,6 @@ fn apply(zone: &mut Zone, mut d: Done) {
                 params,
                 ..
             } => npc_spawn(zone, d.arena, &d.module, handle, &id, (x, y), &params),
-            Out::NpcPending { handle, id, .. } => {
-                // the spawn queue's grants reach a module with the NPC
-                // module's hook tap (oss-server#561); until then a queued
-                // spawn is not made
-                tracing::info!(target: "lua", arena = %arena_name, module = %d.module, handle, id = %id, "npc spawn queued: not made yet");
-            }
             Out::NpcAction { handle, act, .. } => npc_act(zone, d.arena, &d.module, handle, &act),
             out @ (Out::RpgGrant { .. } | Out::RpgFlag { .. }) => {
                 rpg_apply(zone, &arena_name, &d.module, &out);
@@ -2152,7 +2148,6 @@ fn game_action(zone: &mut Zone, arena: ArenaId, module: &str, out: Out) {
         Out::Wallet { .. } | Out::Item { .. } | Out::GrantGive { .. } | Out::GrantTake { .. } => {}
         // done in `apply`
         Out::NpcSpawn { .. }
-        | Out::NpcPending { .. }
         | Out::NpcAction { .. }
         | Out::RpgGrant { .. }
         | Out::RpgFlag { .. } => {}
