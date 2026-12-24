@@ -679,8 +679,12 @@ fn install(h: &mut H, f: &Value, regions: &[String], names: &[String], order: u6
     let bytes = fixture(f["bundle_file"].as_str().expect("bundle_file"));
     let checked = bundle::check_feature(&bytes).expect("a good bundle");
     let sig = harness_sign(&sha_hex(&bytes));
+    // a public arena (`0`, zone-link 0.25.0) has its config in `(public)`,
+    // which `install_feature` does not name: it is installed in a named
+    // arena and given the case's arenas below, as its scope is
     let here: Vec<String> = strings(&f["arenas"])
         .into_iter()
+        .filter(|a| folder(a) == *a)
         .filter(|a| h.zone.arenas.iter().any(|x| x.basename == *a) || folder_exists(h, a))
         .collect();
     let here = if here.is_empty() {
@@ -1405,6 +1409,43 @@ fn one_pack_vectors() {
 #[test]
 fn look_vectors() {
     run_all(load("look"), 8);
+}
+
+/// zone-link 0.30.0, Feature settings dry run: `set_arena_feature_settings`
+/// with `dry_run` lists its changes and every refused key, changing,
+/// counting and logging nothing, and is refused `busy`, `blocked`,
+/// `wrong_state` and `not_installed` as the write is.
+#[test]
+fn dry_run_vectors() {
+    let cases: Vec<Value> = load("dry-run").iter().map(without_unbuilt).collect();
+    run_all(cases, 9);
+}
+
+/// A case whose `after.content` is compared without the members of parts
+/// of the page this server does not build yet: `npc_pack` (owner NPC
+/// packs, `set_arena_npc_pack`) and each feature's `graphics` and
+/// `graphics_name` (Feature graphics, zone-link 0.29.0). Its `arena_content`
+/// gives neither, so the dry-run cases, written at 0.30.0, are compared
+/// as one without them.
+fn without_unbuilt(c: &Value) -> Value {
+    let mut c = c.clone();
+    if let Some(content) = c
+        .pointer_mut("/expect/ok/after/content")
+        .and_then(Value::as_object_mut)
+    {
+        content.remove("npc_pack");
+        for f in content
+            .get_mut("features")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object_mut)
+        {
+            f.remove("graphics");
+            f.remove("graphics_name");
+        }
+    }
+    c
 }
 
 /// zone-link 0.23.0, Zone packs.
