@@ -413,13 +413,13 @@ fn trusted_session(zone: &Zone, p: PlayerId) -> bool {
 /// that could change the account (`password`, the squad commands, `chat=`)
 /// or that the zone does not know is refused.
 pub fn token_session_may_send(line: &str) -> bool {
-    let line = line.trim();
-    let end = line.find([' ', '=']).unwrap_or(line.len());
-    let (name, rest) = line.split_at(end);
-    let rest = rest.trim_start_matches([' ', '=']).trim();
-    match name.to_ascii_lowercase().as_str() {
+    let trimmed = line.trim();
+    let end = trimmed.find([' ', '=']).unwrap_or(trimmed.len());
+    match trimmed[..end].to_ascii_lowercase().as_str() {
         "find" | "squad" | "squadlist" => true,
-        "chat" => end == line.len() && rest.is_empty(),
+        // exactly `chat`: `chat ` would go out as `?chat=`, which sets the
+        // account's channels to none
+        "chat" => line.eq_ignore_ascii_case("chat"),
         _ => false,
     }
 }

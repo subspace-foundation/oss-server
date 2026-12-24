@@ -1967,7 +1967,6 @@ fn which_biller_commands_a_token_login_may_send() {
         "squadlist=Hawks",
         "chat",
         "CHAT",
-        " chat ",
     ] {
         assert!(may(ok), "{ok}");
     }
@@ -1985,6 +1984,9 @@ fn which_biller_commands_a_token_login_may_send() {
         "chat=a",
         "chat a",
         "chat=",
+        "chat ",
+        " chat ",
+        "Chat\t",
         "chats",
         "findx",
         "",

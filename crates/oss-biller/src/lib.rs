@@ -209,7 +209,8 @@ struct Online {
 pub fn trusted_may_run(name: &str, line: &str, params: &str) -> bool {
     match name {
         "find" | "squad" | "squadlist" => true,
-        "chat" => params.is_empty() && line.trim().len() == 4,
+        // exactly `chat`: `command` reads `chat ` as setting no channels
+        "chat" => params.is_empty() && line.len() == 4,
         _ => false,
     }
 }
@@ -1344,6 +1345,8 @@ mod tests {
         connect(&mut b, addr(1), "zonepw");
         marked_login(&mut b, addr(1), "Nova", 7);
         assert!(session(&b, addr(1), 7).expect("logged in").trusted);
+        let nova = b.store().user("Nova").expect("lookup").expect("nova").id;
+        b.store().set_chats(nova, "keep").expect("set");
         for text in [
             "?password=taken",
             "?PASSWORD=taken",
@@ -1355,6 +1358,7 @@ mod tests {
             "?squadleave",
             "?squaddissolve",
             "?chat=evil",
+            "?chat ",
         ] {
             b.packet(
                 addr(1),
@@ -1391,7 +1395,7 @@ mod tests {
         assert!(!b.store().check_password(u.id, "taken").expect("check"));
         assert_eq!(u.squad, "");
         assert!(b.store().squad("Evil").expect("lookup").is_none());
-        assert_eq!(u.chats, "");
+        assert_eq!(u.chats, "keep", "its channels kept");
         assert!(u.banner.iter().all(|&x| x == 0), "no banner kept");
         assert!(session(&b, addr(1), 7).expect("session").chats.is_empty());
     }
@@ -1403,6 +1407,8 @@ mod tests {
             ("squad", "squad", "", true),
             ("squadlist", "squadlist=Hawks", "Hawks", true),
             ("chat", "chat", "", true),
+            ("chat", "chat ", "", false),
+            ("chat", " chat", "", false),
             ("chat", "chat=", "", false),
             ("chat", "chat=evil", "evil", false),
             ("password", "password=x", "x", false),
