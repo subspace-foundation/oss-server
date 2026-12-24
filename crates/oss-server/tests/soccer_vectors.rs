@@ -1,6 +1,9 @@
 //! `points_goal` replayed against ASSS's own transcript
 //! (`fixtures/asss-vectors/soccer-goal.txt`, from `scoring/points_goal.c`
-//! compiled unmodified), across all seven `Soccer:Mode` values.
+//! compiled unmodified), across the `Soccer:Mode` values it records (0 to
+//! 5), each written once as its `GOAL_*` name and once as its number
+//! (oss-server#572): ASSS reads the setting as a number, as the client
+//! settings do.
 //!
 //! Two rules a port is likely to tidy up and get wrong. `RewardPoints`
 //! counts teams with `freq[p_freq % 4]` — four buckets, not distinct freqs —
@@ -17,6 +20,7 @@ use oss_proto::wire::FixedStr;
 
 use oss_server::arena::ArenaId;
 use oss_server::config::MemSource;
+use oss_server::modules::arenaman::{ArenaAction, ArenaActionKind};
 use oss_server::modules::balls::Goal;
 use oss_server::modules::core as core_mod;
 use oss_server::modules::points_goal;
@@ -52,12 +56,19 @@ struct H {
 }
 
 impl H {
-    fn new(settings: &HashMap<String, i64>) -> Self {
+    /// The arena for one scenario's `settings`, with `Soccer:Mode` written
+    /// as its number when `mode_as_number`, else as its `GOAL_*` name.
+    fn new(settings: &HashMap<String, i64>, mode_as_number: bool) -> Self {
         let g = |k: &str| settings.get(k).copied().unwrap_or(0);
-        let mode = MODES
-            .get(usize::try_from(g("mode")).unwrap_or(0))
-            .copied()
-            .unwrap_or("GOAL_ALL");
+        let mode = if mode_as_number {
+            g("mode").to_string()
+        } else {
+            MODES
+                .get(usize::try_from(g("mode")).unwrap_or(0))
+                .copied()
+                .unwrap_or("GOAL_ALL")
+                .to_owned()
+        };
         let freqtypes = if g("freqtypes") != 0 { 1 } else { 0 };
         let conf = format!(
             "[Modules]\nAttachModules = points_goal\n\
@@ -227,6 +238,63 @@ fn kv(line: &str) -> HashMap<String, i64> {
 
 #[test]
 fn soccer_scoring_matches_asss() {
+    replay(false);
+}
+
+/// `Mode = 1` scores as `Mode = GOAL_LEFTRIGHT` does, and so on for each
+/// mode: the number the clients read is the goal setup scoring uses.
+#[test]
+fn soccer_scoring_matches_asss_with_the_mode_as_a_number() {
+    replay(true);
+}
+
+/// A changed `Soccer:Mode` is read again when the arena's config changes,
+/// as the client settings are sent again, and the score is kept
+/// (oss-server#572).
+#[test]
+fn a_changed_mode_is_read_again_when_the_config_changes() {
+    // absolute scoring, so a goal adds one to the team it counts for
+    let settings: HashMap<String, i64> = [("mode", 2), ("cpts", -5)]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect();
+    let mut h = H::new(&settings, true);
+    h.seat("0w.1w.");
+    let arena = h.arena;
+    let goal = |h: &mut H| {
+        let player = h.players[0];
+        h.zone.fire(&Goal {
+            arena,
+            player,
+            ball: 0,
+            x: 100,
+            y: 900,
+        });
+        h.lo.collect(&mut h.zone);
+        points_goal::score(&mut h.zone, arena).expect("scores")
+    };
+    // top and bottom: the bottom half counts for freq 0
+    assert_eq!(goal(&mut h)[..2], [1, 0], "mode 2");
+    let file = h
+        .zone
+        .arenas
+        .get(arena)
+        .map(|a| a.cfg.clone())
+        .expect("cfg");
+    let next = h.zone.cfg.set(&file, "Soccer", "Mode", "1", None, false);
+    if let Some(a) = h.zone.arenas.get_mut(arena) {
+        a.cfg = next;
+    }
+    h.zone.fire(&ArenaAction {
+        arena,
+        action: ArenaActionKind::ConfChanged,
+    });
+    // left and right: the left half counts for freq 1, and the score stays
+    assert_eq!(goal(&mut h)[..2], [1, 1], "mode 1 after the change");
+}
+
+/// Replays the transcript, writing `Soccer:Mode` as [`H::new`] says.
+fn replay(mode_as_number: bool) {
     let mut h: Option<H> = None;
     let mut label = String::new();
     let mut last_comment = String::new();
@@ -250,7 +318,7 @@ fn soccer_scoring_matches_asss() {
         match word {
             "settings" => {
                 label = std::mem::take(&mut last_comment);
-                h = Some(H::new(&kv(line)));
+                h = Some(H::new(&kv(line), mode_as_number));
                 scenarios += 1;
             }
             "seat" => {
