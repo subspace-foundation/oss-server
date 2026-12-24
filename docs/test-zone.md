@@ -239,8 +239,10 @@ players pick any name and a password, and keep the name with that password.
   (Big Ship, Lighting) work there and scripted ones do not. (The fallback page is the
   classic-protocol client: no packs or extensions.)
 - The gateway carries datagrams of up to 1152 bytes each way, so both VIE and OpenSec fit,
-  and packs download in larger slices: the browser client offers the zone that size as
-  `max_datagram`, or its browser's own WebTransport datagram limit if that is smaller.
+  and packs download in larger slices. It tells the browser client so in the endpoint record
+  it sends first, and the client offers the zone that size as `max_datagram`, or its browser's
+  own WebTransport datagram limit if that is smaller. A client from before oss-client #529
+  can't read that record, so serve this gateway only with a client that can.
 
 Every browser player reaches the zone from the gateway's address (`127.0.0.1` here). IP bans
 and per-IP limits therefore treat them all as one player.
