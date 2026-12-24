@@ -434,10 +434,12 @@ fn due(f: &mut Feed, to: &Synced, run: &Run, now: u64) -> Sends {
     out
 }
 
-/// Brings the feed of each player in `arena` who isn't yet synced there up
-/// to date as showing nothing. [`check`] skips an idle arena, so a player who
-/// entered it while it had no timers was never synced; without this, the
-/// timers set now would reach them all at once instead of at the rate.
+/// Brings the feed of each player in `arena` whose pack shows nothing up to
+/// date: their arena, team and pack as they are now. [`check`] skips an idle
+/// arena, so a player who entered it while it had no timers was never
+/// synced, and one synced before its timers were cleared may since have
+/// changed team or pack; without this, the timers set now would reach them
+/// all at once instead of at the rate.
 fn sync_present(zone: &mut Zone, arena: ArenaId) {
     let present: Vec<(PlayerId, Synced)> = zone
         .players
@@ -458,7 +460,7 @@ fn sync_present(zone: &mut Zone, arena: ArenaId) {
     let t = zone.res.get_or_default::<Timers>();
     for (p, to) in present {
         let f = t.feeds.entry(p).or_default();
-        if f.synced.as_ref().is_none_or(|s| s.arena != arena) && f.shown.is_empty() {
+        if f.shown.is_empty() {
             f.held.clear();
             f.synced = Some(to);
         }

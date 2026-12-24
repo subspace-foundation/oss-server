@@ -430,6 +430,30 @@ fn sends_over_ten_a_second_are_held_never_dropped_clears_first() {
 }
 
 #[test]
+fn a_new_team_while_the_arena_had_no_timers_still_gets_new_timers_at_the_rate() {
+    let mut h = H::new("OwnerWrites = timers\nTimersMax = 16", "");
+    let alpha = h.join("alpha-tester", &[timer_pack()]);
+    h.set(json!([{"id": "a", "label": "A", "seconds": 600}]));
+    h.tick(10);
+    assert_eq!(ids(&h.take(alpha).0), vec![(true, "a")]);
+    h.set(json!([]));
+    h.tick(10);
+    assert_eq!(ids(&h.take(alpha).0), vec![(false, "a")]);
+    // the arena is idle now: the change of team happens unseen
+    oss_server::modules::game::set_freq(&mut h.zone, alpha, 3);
+    h.tick(100 - h.t % 100);
+    h.take(alpha);
+    let sixteen: Vec<Value> = (0..16)
+        .map(|i| json!({"id": format!("t{i:02}"), "label": "T", "seconds": 600}))
+        .collect();
+    h.set(Value::Array(sixteen));
+    h.tick(90);
+    assert_eq!(h.take(alpha).0.len(), 10, "at most 10 in a second");
+    h.tick(100);
+    assert_eq!(h.take(alpha).0.len(), 6, "the held ones follow");
+}
+
+#[test]
 fn occupied_waits_for_the_next_first_player_and_empty_stops() {
     let mut h = H::new(ON, "");
     let alpha = h.join("alpha-tester", &[timer_pack()]);
