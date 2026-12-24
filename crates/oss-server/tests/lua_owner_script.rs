@@ -136,3 +136,115 @@ fn a_module_that_is_not_an_owner_script_keeps_them() {
         assert_ne!(types[g], "nil", "{g}");
     }
 }
+
+/// zone-link's "What a script may call": the globals an owner script's
+/// table starts with, exactly. The base is the sandbox's without `require`.
+const OWNER_GLOBALS: [&str; 28] = [
+    "_G",
+    "assert",
+    "balls",
+    "command",
+    "config",
+    "error",
+    "flags",
+    "hud",
+    "ipairs",
+    "map",
+    "math",
+    "next",
+    "on",
+    "pairs",
+    "pcall",
+    "player",
+    "print",
+    "score",
+    "select",
+    "server",
+    "setmetatable",
+    "store",
+    "string",
+    "table",
+    "tonumber",
+    "tostring",
+    "type",
+    "xpcall",
+];
+
+/// The members of an owner script's `server`, exactly.
+const OWNER_SERVER: [&str; 7] = [
+    "arena",
+    "arena_message",
+    "message",
+    "now",
+    "player",
+    "players",
+    "prize_arena",
+];
+
+/// Every global name and every member of `server`, each list sorted and
+/// joined with spaces.
+const LIST_GLOBALS: &str = "local g = {} for k in pairs(_G) do g[#g + 1] = k end table.sort(g) \
+     local m = {} for k in pairs(server) do m[#m + 1] = k end table.sort(m) \
+     return table.concat(g, ' '), table.concat(m, ' ')";
+
+/// What [`LIST_GLOBALS`] returned, as two lists.
+fn lists(step: oss_server::lua::engine::Step) -> (Vec<String>, Vec<String>) {
+    let values = step.result.expect("the module runs");
+    let mut out = values.into_iter().map(|v| match v {
+        Value::String(t) => String::from_utf8(t)
+            .expect("utf-8")
+            .split(' ')
+            .map(str::to_owned)
+            .collect(),
+        other => panic!("{other:?}"),
+    });
+    (out.next().expect("globals"), out.next().expect("server"))
+}
+
+/// An owner script with every grant kind a zone might list for scripts.
+fn owner_shared() -> Rc<RefCell<Shared>> {
+    let mut s = Shared::default();
+    s.owner_script = true;
+    s.grants = Rc::new(RefCell::new(GrantView {
+        script_kinds: ["banner", "skin", "title"]
+            .map(str::to_owned)
+            .into_iter()
+            .collect(),
+        ..GrantView::default()
+    }));
+    Rc::new(RefCell::new(s))
+}
+
+/// The removal is a deny list, so this compares the whole table with
+/// zone-link's list: a global added to the server's API later fails here
+/// until zone-link lists it for owner scripts or it is left out for them.
+#[test]
+fn an_owner_script_s_globals_are_exactly_zone_link_s_list() {
+    let (_engine, step) = Engine::load(
+        LIST_GLOBALS.as_bytes(),
+        BTreeMap::new(),
+        owner_shared(),
+        Limits::default(),
+        0,
+    );
+    let (globals, server) = lists(step);
+    assert_eq!(globals, OWNER_GLOBALS);
+    assert_eq!(server, OWNER_SERVER);
+}
+
+/// A reload builds a new global table: it is an owner script's too.
+#[test]
+fn a_reloaded_owner_script_has_the_same_globals() {
+    let (mut engine, step) = Engine::load(
+        b"return 1",
+        BTreeMap::new(),
+        owner_shared(),
+        Limits::default(),
+        0,
+    );
+    step.result.expect("the first version loads");
+    let step = engine.reload(LIST_GLOBALS.as_bytes(), BTreeMap::new(), 1000);
+    let (globals, server) = lists(step);
+    assert_eq!(globals, OWNER_GLOBALS);
+    assert_eq!(server, OWNER_SERVER);
+}
