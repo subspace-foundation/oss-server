@@ -201,9 +201,6 @@ struct Samples {
     npc_ns: Vec<u64>,
     /// Per tick, all hit tracking (`track_ns`): the shots and the tap's step.
     track_ns: Vec<u64>,
-    /// The largest per-tick `tick_ns` over the run: 0 where the arena has
-    /// no pack, so no world.
-    empty_npc_ns: u64,
 }
 
 fn run(loaded: bool, warm: usize, seconds: usize) -> Samples {
@@ -263,12 +260,12 @@ fn run(loaded: bool, warm: usize, seconds: usize) -> Samples {
         );
         let npc_ns = (after.tick_ns - before.tick_ns) + (handled.track_ns - before.track_ns);
         if !loaded {
+            // the empty NPC tick time target (0): checked every tick
             assert_eq!(
                 after,
                 npc::world::Timings::default(),
                 "no pack, no npc time"
             );
-            samples.empty_npc_ns = samples.empty_npc_ns.max(after.tick_ns - before.tick_ns);
         }
         assert_eq!(npc::has_world(&h.zone, arena), loaded);
         assert_eq!(npc::tap_registered(&h.zone), loaded);
@@ -335,7 +332,6 @@ fn run(loaded: bool, warm: usize, seconds: usize) -> Samples {
 #[test]
 fn smoke() {
     let base = run(false, 0, 2);
-    assert_eq!(base.empty_npc_ns, 0);
     assert!(base.npc_ns.is_empty() && base.track_ns.is_empty());
     let s = run(true, 1, 2);
     assert_eq!(s.npc_ns.len(), 2 * HZ);
@@ -375,7 +371,7 @@ fn report(rows: &[Vec<i64>]) -> Vec<String> {
             None => "-",
             Some(r) if v.iter().all(|x| r.contains(x)) => "PASS",
             _ => {
-                if name.contains(" B/s ") || name.starts_with("empty ") {
+                if name.contains(" B/s ") {
                     over.push(format!("{name}: {worst}"));
                 }
                 "FAIL"
@@ -420,8 +416,8 @@ fn report(rows: &[Vec<i64>]) -> Vec<String> {
             show(&format!("{label} ns {p}"), (p == "p99").then_some(0..=p99));
         }
     }
-    show("empty npc tick ns max", Some(0..=0));
     println!("no pack | no world or tap | PASS");
+    println!("no pack | npc tick time 0, checked every tick | PASS");
     over
 }
 
@@ -453,12 +449,11 @@ fn npc_load() {
             v.sort_unstable();
             row.extend([50, 99, 100].map(|p| quantile(&v, p) as i64));
         }
-        row.push(base.empty_npc_ns as i64);
         rows.push(row);
     }
     let over = report(&rows);
     assert!(
         over.is_empty(),
-        "per-player bytes over their targets, or npc time with no pack (docs/benchmarks/npc.md): {over:?}"
+        "per-player bytes over their targets (docs/benchmarks/npc.md): {over:?}"
     );
 }

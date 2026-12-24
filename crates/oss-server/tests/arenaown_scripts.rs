@@ -436,7 +436,7 @@ fn an_arena_with_no_folder_has_no_scripts_and_transfers() {
 }
 
 #[test]
-fn a_damaged_scripts_file_reads_as_none_and_the_next_write_replaces_it() {
+fn a_damaged_scripts_file_reads_as_none_and_is_moved_aside_before_the_next_write() {
     let mut t = T::new(ON);
     write(&t.dir, "arenas/duel/scripts.json", b"{ not json");
     let list = t.ok("b_alice", "list_arena_scripts", json!({"name": "duel"}));
@@ -447,6 +447,37 @@ fn a_damaged_scripts_file_reads_as_none_and_the_next_write_replaces_it() {
         json!({"name": "duel", "script": "game", "source": GREET}),
     );
     assert_eq!(t.kept()["scripts"][0]["script"], "game");
+    // oss-server#526: the old bytes are kept next to the new file
+    assert_eq!(
+        t.file("arenas/duel/scripts.json.damaged").as_deref(),
+        Some(&b"{ not json"[..])
+    );
+
+    // a sound file is replaced as before, with nothing moved aside
+    t.ok(
+        "b_alice",
+        "set_arena_script",
+        json!({"name": "duel", "script": "rounds", "source": GREET}),
+    );
+    assert_eq!(t.kept()["scripts"].as_array().map(Vec::len), Some(2));
+    assert!(t.file("arenas/duel/scripts.json.damaged.2").is_none());
+
+    // damaged again: an earlier damaged file is kept, and this one numbered
+    write(&t.dir, "arenas/duel/scripts.json", b"[ also not json");
+    t.ok(
+        "b_alice",
+        "set_arena_script",
+        json!({"name": "duel", "script": "game", "source": GREET}),
+    );
+    assert_eq!(
+        t.file("arenas/duel/scripts.json.damaged").as_deref(),
+        Some(&b"{ not json"[..])
+    );
+    assert_eq!(
+        t.file("arenas/duel/scripts.json.damaged.2").as_deref(),
+        Some(&b"[ also not json"[..])
+    );
+    assert_eq!(t.kept()["scripts"].as_array().map(Vec::len), Some(1));
 }
 
 #[test]
