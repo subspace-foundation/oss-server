@@ -1,0 +1,2096 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "feature-bundle",
+  "spec_version": "0.12.1",
+  "description": "Graphics slots (0.12.0, vectors 0.12.1): [[graphics_slot]] in feature.toml, and the stock pictures in graphics/ that slots name.",
+  "cases": [
+    {
+      "id": "parse-slots",
+      "description": "A sheet slot and an object slot with a stock picture, read in the manifest's order, each with every member (null where it gives none).",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"flag\"\nlabel = \"Flag\"\nhint = \"The flags on the map and on a carrier.\"\nsheet = \"flag\"\n\n[[graphics_slot]]\nid = \"beacon\"\nlabel = \"Beacon\"\nhint = \"The beacon the attackers push along the route.\"\nobject = 7000\nmax_width = 96\nmax_height = 96\nstock = \"graphics/beacon.bmp\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "feature": {
+            "id": "example.beacon-run",
+            "version": "1.0.0",
+            "name": "Beacon run",
+            "summary": "Carry the beacon through every gate before time runs out.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": "server/",
+            "pack": null,
+            "requires": {
+              "server_api": ">=0.12",
+              "client_api": null,
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ],
+              "banners": []
+            },
+            "migrate": {},
+            "owner": null,
+            "pack_settings": {},
+            "kind": null,
+            "graphics_slots": [
+              {
+                "id": "flag",
+                "label": "Flag",
+                "hint": "The flags on the map and on a carrier.",
+                "sheet": "flag",
+                "object": null,
+                "max_width": null,
+                "max_height": null,
+                "stock": null
+              },
+              {
+                "id": "beacon",
+                "label": "Beacon",
+                "hint": "The beacon the attackers push along the route.",
+                "sheet": null,
+                "object": 7000,
+                "max_width": 96,
+                "max_height": 96,
+                "stock": "graphics/beacon.bmp"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "parse-absent",
+      "description": "Without [[graphics_slot]], graphics_slots is [].",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "feature": {
+            "id": "example.beacon-run",
+            "version": "1.0.0",
+            "name": "Beacon run",
+            "summary": "Carry the beacon through every gate before time runs out.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": "server/",
+            "pack": null,
+            "requires": {
+              "server_api": ">=0.12",
+              "client_api": null,
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ],
+              "banners": []
+            },
+            "migrate": {},
+            "owner": null,
+            "pack_settings": {},
+            "kind": null,
+            "graphics_slots": []
+          }
+        }
+      }
+    },
+    {
+      "id": "parse-hud-sheet",
+      "description": "A sheet slot may name a HUD sheet, from the second table; without hint or stock those are null.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"icons\"\nlabel = \"Item icons\"\nsheet = \"icons\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "feature": {
+            "id": "example.beacon-run",
+            "version": "1.0.0",
+            "name": "Beacon run",
+            "summary": "Carry the beacon through every gate before time runs out.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": "server/",
+            "pack": null,
+            "requires": {
+              "server_api": ">=0.12",
+              "client_api": null,
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ],
+              "banners": []
+            },
+            "migrate": {},
+            "owner": null,
+            "pack_settings": {},
+            "kind": null,
+            "graphics_slots": [
+              {
+                "id": "icons",
+                "label": "Item icons",
+                "hint": null,
+                "sheet": "icons",
+                "object": null,
+                "max_width": null,
+                "max_height": null,
+                "stock": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "parse-sheet-no-module",
+      "description": "A bundle with no module may have sheet slots (here one with a native server half).",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\n\n[requires]\nserver = [\"ledger>=1\"]\n\n[[graphics_slot]]\nid = \"flag\"\nlabel = \"Flag\"\nhint = \"The flags on the map and on a carrier.\"\nsheet = \"flag\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "feature": {
+            "id": "example.beacon-run",
+            "version": "1.0.0",
+            "name": "Beacon run",
+            "summary": "Carry the beacon through every gate before time runs out.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": null,
+            "pack": null,
+            "requires": {
+              "server_api": null,
+              "client_api": null,
+              "server": [
+                "ledger>=1"
+              ],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ],
+              "banners": []
+            },
+            "migrate": {},
+            "owner": null,
+            "pack_settings": {},
+            "kind": null,
+            "graphics_slots": [
+              {
+                "id": "flag",
+                "label": "Flag",
+                "hint": "The flags on the map and on a carrier.",
+                "sheet": "flag",
+                "object": null,
+                "max_width": null,
+                "max_height": null,
+                "stock": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "parse-bounds",
+      "description": "The bounds themselves are allowed: object 0 and 32767, a 24-character id, sizes 1 and 2048, a 48-character label and a 200-character hint.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"abbbbbbbbbbbbbbbbbbbbbbb\"\nlabel = \"LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL\"\nhint = \"hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh\"\nobject = 0\nmax_width = 1\nmax_height = 2048\n\n[[graphics_slot]]\nid = \"z9_\"\nlabel = \"Z\"\nobject = 32767\nmax_width = 2048\nmax_height = 1\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "feature": {
+            "id": "example.beacon-run",
+            "version": "1.0.0",
+            "name": "Beacon run",
+            "summary": "Carry the beacon through every gate before time runs out.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": "server/",
+            "pack": null,
+            "requires": {
+              "server_api": ">=0.12",
+              "client_api": null,
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ],
+              "banners": []
+            },
+            "migrate": {},
+            "owner": null,
+            "pack_settings": {},
+            "kind": null,
+            "graphics_slots": [
+              {
+                "id": "abbbbbbbbbbbbbbbbbbbbbbb",
+                "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+                "hint": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh",
+                "sheet": null,
+                "object": 0,
+                "max_width": 1,
+                "max_height": 2048,
+                "stock": null
+              },
+              {
+                "id": "z9_",
+                "label": "Z",
+                "hint": null,
+                "sheet": null,
+                "object": 32767,
+                "max_width": 2048,
+                "max_height": 1,
+                "stock": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "parse-sixteen",
+      "description": "Sixteen slots are allowed.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"s0\"\nlabel = \"S\"\nobject = 100\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s1\"\nlabel = \"S\"\nobject = 101\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s2\"\nlabel = \"S\"\nobject = 102\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s3\"\nlabel = \"S\"\nobject = 103\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s4\"\nlabel = \"S\"\nobject = 104\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s5\"\nlabel = \"S\"\nobject = 105\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s6\"\nlabel = \"S\"\nobject = 106\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s7\"\nlabel = \"S\"\nobject = 107\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s8\"\nlabel = \"S\"\nobject = 108\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s9\"\nlabel = \"S\"\nobject = 109\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s10\"\nlabel = \"S\"\nobject = 110\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s11\"\nlabel = \"S\"\nobject = 111\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s12\"\nlabel = \"S\"\nobject = 112\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s13\"\nlabel = \"S\"\nobject = 113\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s14\"\nlabel = \"S\"\nobject = 114\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s15\"\nlabel = \"S\"\nobject = 115\nmax_width = 8\nmax_height = 8\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "feature": {
+            "id": "example.beacon-run",
+            "version": "1.0.0",
+            "name": "Beacon run",
+            "summary": "Carry the beacon through every gate before time runs out.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": "server/",
+            "pack": null,
+            "requires": {
+              "server_api": ">=0.12",
+              "client_api": null,
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ],
+              "banners": []
+            },
+            "migrate": {},
+            "owner": null,
+            "pack_settings": {},
+            "kind": null,
+            "graphics_slots": [
+              {
+                "id": "s0",
+                "label": "S",
+                "hint": null,
+                "sheet": null,
+                "object": 100,
+                "max_width": 8,
+                "max_height": 8,
+                "stock": null
+              },
+              {
+                "id": "s1",
+                "label": "S",
+                "hint": null,
+                "sheet": null,
+                "object": 101,
+                "max_width": 8,
+                "max_height": 8,
+                "stock": null
+              },
+              {
+                "id": "s2",
+                "label": "S",
+                "hint": null,
+                "sheet": null,
+                "object": 102,
+                "max_width": 8,
+                "max_height": 8,
+                "stock": null
+              },
+              {
+                "id": "s3",
+                "label": "S",
+                "hint": null,
+                "sheet": null,
+                "object": 103,
+                "max_width": 8,
+                "max_height": 8,
+                "stock": null
+              },
+              {
+                "id": "s4",
+                "label": "S",
+                "hint": null,
+                "sheet": null,
+                "object": 104,
+                "max_width": 8,
+                "max_height": 8,
+                "stock": null
+              },
+              {
+                "id": "s5",
+                "label": "S",
+                "hint": null,
+                "sheet": null,
+                "object": 105,
+                "max_width": 8,
+                "max_height": 8,
+                "stock": null
+              },
+              {
+                "id": "s6",
+                "label": "S",
+                "hint": null,
+                "sheet": null,
+                "object": 106,
+                "max_width": 8,
+                "max_height": 8,
+                "stock": null
+              },
+              {
+                "id": "s7",
+                "label": "S",
+                "hint": null,
+                "sheet": null,
+                "object": 107,
+                "max_width": 8,
+                "max_height": 8,
+                "stock": null
+              },
+              {
+                "id": "s8",
+                "label": "S",
+                "hint": null,
+                "sheet": null,
+                "object": 108,
+                "max_width": 8,
+                "max_height": 8,
+                "stock": null
+              },
+              {
+                "id": "s9",
+                "label": "S",
+                "hint": null,
+                "sheet": null,
+                "object": 109,
+                "max_width": 8,
+                "max_height": 8,
+                "stock": null
+              },
+              {
+                "id": "s10",
+                "label": "S",
+                "hint": null,
+                "sheet": null,
+                "object": 110,
+                "max_width": 8,
+                "max_height": 8,
+                "stock": null
+              },
+              {
+                "id": "s11",
+                "label": "S",
+                "hint": null,
+                "sheet": null,
+                "object": 111,
+                "max_width": 8,
+                "max_height": 8,
+                "stock": null
+              },
+              {
+                "id": "s12",
+                "label": "S",
+                "hint": null,
+                "sheet": null,
+                "object": 112,
+                "max_width": 8,
+                "max_height": 8,
+                "stock": null
+              },
+              {
+                "id": "s13",
+                "label": "S",
+                "hint": null,
+                "sheet": null,
+                "object": 113,
+                "max_width": 8,
+                "max_height": 8,
+                "stock": null
+              },
+              {
+                "id": "s14",
+                "label": "S",
+                "hint": null,
+                "sheet": null,
+                "object": 114,
+                "max_width": 8,
+                "max_height": 8,
+                "stock": null
+              },
+              {
+                "id": "s15",
+                "label": "S",
+                "hint": null,
+                "sheet": null,
+                "object": 115,
+                "max_width": 8,
+                "max_height": 8,
+                "stock": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "not-array",
+      "description": "graphics_slot must be an array of tables.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\ngraphics_slot = \"flag\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot \"graphics_slot\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "not-array-table",
+      "description": "A single [graphics_slot] table is not an array of tables.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[graphics_slot]\nid = \"flag\"\nlabel = \"Flag\"\nsheet = \"flag\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot \"graphics_slot\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "entry-not-table",
+      "description": "Each entry is a table; for one that is not, the entry's number is the value.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\ngraphics_slot = [{ id = \"flag\", label = \"Flag\", sheet = \"flag\" }, \"beacon\"]\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot \"2\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "too-many",
+      "description": "Seventeen slots: the value is the number of slots.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"s0\"\nlabel = \"S\"\nobject = 100\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s1\"\nlabel = \"S\"\nobject = 101\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s2\"\nlabel = \"S\"\nobject = 102\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s3\"\nlabel = \"S\"\nobject = 103\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s4\"\nlabel = \"S\"\nobject = 104\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s5\"\nlabel = \"S\"\nobject = 105\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s6\"\nlabel = \"S\"\nobject = 106\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s7\"\nlabel = \"S\"\nobject = 107\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s8\"\nlabel = \"S\"\nobject = 108\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s9\"\nlabel = \"S\"\nobject = 109\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s10\"\nlabel = \"S\"\nobject = 110\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s11\"\nlabel = \"S\"\nobject = 111\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s12\"\nlabel = \"S\"\nobject = 112\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s13\"\nlabel = \"S\"\nobject = 113\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s14\"\nlabel = \"S\"\nobject = 114\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s15\"\nlabel = \"S\"\nobject = 115\nmax_width = 8\nmax_height = 8\n\n[[graphics_slot]]\nid = \"s16\"\nlabel = \"S\"\nobject = 116\nmax_width = 8\nmax_height = 8\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot \"17\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "id-missing",
+      "description": "id is required.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nlabel = \"Flag\"\nsheet = \"flag\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"id\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "id-type",
+      "description": "id of the wrong type gives the member's name.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = 5\nlabel = \"Flag\"\nsheet = \"flag\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"id\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "id-capital",
+      "description": "An id with capital letters breaks the rule; the value is reported.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"Flag\"\nlabel = \"Flag\"\nsheet = \"flag\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"Flag\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "id-digit-first",
+      "description": "An id with a digit first breaks the rule; the value is reported.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"1flag\"\nlabel = \"Flag\"\nsheet = \"flag\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"1flag\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "id-long",
+      "description": "An id with 25 characters breaks the rule; the value is reported.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"fffffffffffffffffffffffff\"\nlabel = \"Flag\"\nsheet = \"flag\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"fffffffffffffffffffffffff\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "id-empty",
+      "description": "An id with an empty id breaks the rule; the value is reported.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"\"\nlabel = \"Flag\"\nsheet = \"flag\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "id-dash",
+      "description": "An id with a dash breaks the rule; the value is reported.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"team-flag\"\nlabel = \"Flag\"\nsheet = \"flag\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"team-flag\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "id-repeat",
+      "description": "Two slots may not share an id; the later one is reported.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"flag\"\nlabel = \"Flag\"\nhint = \"The flags on the map and on a carrier.\"\nsheet = \"flag\"\n\n[[graphics_slot]]\nid = \"flag\"\nlabel = \"Flag 2\"\nsheet = \"wall\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[2] \"flag\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "label-missing",
+      "description": "label is required, before the kind is looked at.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"flag\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"label\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "label-long",
+      "description": "A label of 49 characters.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"flag\"\nlabel = \"LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL\"\nsheet = \"flag\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hint-empty",
+      "description": "A hint given is 1 to 200 characters.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"flag\"\nlabel = \"Flag\"\nhint = \"\"\nsheet = \"flag\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hint-long",
+      "description": "A hint of 201 characters.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"flag\"\nlabel = \"Flag\"\nhint = \"hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh\"\nsheet = \"flag\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "kind-neither",
+      "description": "A slot with neither sheet nor object reports sheet.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"flag\"\nlabel = \"Flag\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"sheet\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "kind-both",
+      "description": "A slot with both sheet and object reports object.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"flag\"\nlabel = \"Flag\"\nsheet = \"flag\"\nobject = 7000\nmax_width = 8\nmax_height = 8\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"object\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "sheet-unknown",
+      "description": "sheet names a stock sheet; flags is not one.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"flag\"\nlabel = \"Flag\"\nsheet = \"flags\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"flags\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "sheet-case",
+      "description": "Sheet names are written in lower case.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"flag\"\nlabel = \"Flag\"\nsheet = \"Flag\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"Flag\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "sheet-repeat",
+      "description": "Two slots may not replace the same sheet.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"flag\"\nlabel = \"Flag\"\nhint = \"The flags on the map and on a carrier.\"\nsheet = \"flag\"\n\n[[graphics_slot]]\nid = \"flag2\"\nlabel = \"Flag 2\"\nsheet = \"flag\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[2] \"flag\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "sheet-type",
+      "description": "sheet of the wrong type gives the member's name.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"flag\"\nlabel = \"Flag\"\nsheet = 3\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"sheet\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "object-over",
+      "description": "object 32768 is outside 0 to 32767.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"beacon\"\nlabel = \"Beacon\"\nobject = 32768\nmax_width = 8\nmax_height = 8\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"32768\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "object-negative",
+      "description": "object -1 is outside 0 to 32767.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"beacon\"\nlabel = \"Beacon\"\nobject = -1\nmax_width = 8\nmax_height = 8\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"-1\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "object-float",
+      "description": "object is a whole number: 7000.0 is of the wrong type.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"beacon\"\nlabel = \"Beacon\"\nobject = 7000.0\nmax_width = 8\nmax_height = 8\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"object\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "object-text",
+      "description": "object written as text is of the wrong type.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"beacon\"\nlabel = \"Beacon\"\nobject = \"7000\"\nmax_width = 8\nmax_height = 8\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"object\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "object-repeat",
+      "description": "Two slots may not share an object number.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"beacon\"\nlabel = \"Beacon\"\nhint = \"The beacon the attackers push along the route.\"\nobject = 7000\nmax_width = 96\nmax_height = 96\nstock = \"graphics/beacon.bmp\"\n\n[[graphics_slot]]\nid = \"beacon2\"\nlabel = \"Beacon 2\"\nobject = 7000\nmax_width = 8\nmax_height = 8\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[2] \"7000\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "object-no-module",
+      "description": "An object slot needs a module to drive it: bad_requires, at the object.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\n\n[requires]\nserver = [\"ledger>=1\"]\n\n[[graphics_slot]]\nid = \"beacon\"\nlabel = \"Beacon\"\nobject = 7000\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_requires",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1].object is only for a bundle with a module."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "max-missing",
+      "description": "An object slot needs max_width.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"beacon\"\nlabel = \"Beacon\"\nobject = 7000\nmax_height = 8\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"max_width\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "max-height-missing",
+      "description": "An object slot needs max_height.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"beacon\"\nlabel = \"Beacon\"\nobject = 7000\nmax_width = 8\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"max_height\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "max-on-sheet",
+      "description": "A sheet slot takes its size from the sheet: max_width is not allowed.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"flag\"\nlabel = \"Flag\"\nsheet = \"flag\"\nmax_width = 8\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"max_width\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "max-zero",
+      "description": "Sizes are 1 to 2048: 0 is outside.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"beacon\"\nlabel = \"Beacon\"\nobject = 7000\nmax_width = 0\nmax_height = 8\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"0\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "max-over",
+      "description": "Sizes are 1 to 2048: 2049 is outside.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"beacon\"\nlabel = \"Beacon\"\nobject = 7000\nmax_width = 8\nmax_height = 2049\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"2049\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "stock-outside",
+      "description": "A stock picture outside graphics/ is refused.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"beacon\"\nlabel = \"Beacon\"\nobject = 7000\nmax_width = 8\nmax_height = 8\nstock = \"assets/beacon.png\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"assets/beacon.png\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "stock-ending",
+      "description": "A stock picture with another ending is refused.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"beacon\"\nlabel = \"Beacon\"\nobject = 7000\nmax_width = 8\nmax_height = 8\nstock = \"graphics/beacon.gif\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"graphics/beacon.gif\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "stock-nested",
+      "description": "A stock picture in a subfolder is refused.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"beacon\"\nlabel = \"Beacon\"\nobject = 7000\nmax_width = 8\nmax_height = 8\nstock = \"graphics/art/beacon.png\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"graphics/art/beacon.png\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "stock-capital",
+      "description": "A stock picture breaking the path rules is refused.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"beacon\"\nlabel = \"Beacon\"\nobject = 7000\nmax_width = 8\nmax_height = 8\nstock = \"graphics/Beacon.png\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"graphics/Beacon.png\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "stock-dotdot",
+      "description": "A stock picture climbing out is refused.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"beacon\"\nlabel = \"Beacon\"\nobject = 7000\nmax_width = 8\nmax_height = 8\nstock = \"graphics/../feature.toml\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"graphics/../feature.toml\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "unknown-member",
+      "description": "An unknown member is reported last, by name.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"flag\"\nlabel = \"Flag\"\nsheet = \"flag\"\ncolour = \"red\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"colour\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "first-problem",
+      "description": "Checking stops at the first problem, in slot order: slot 1's unknown member before slot 2's bad id.",
+      "section": "graphics-slots",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"1.0.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.12\"\n\n[[graphics_slot]]\nid = \"flag\"\nlabel = \"Flag\"\nsheet = \"flag\"\ncolour = \"red\"\n\n[[graphics_slot]]\nid = \"Beacon\"\nlabel = \"B\"\nsheet = \"wall\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_graphics_slot",
+          "where": "graphics_slot",
+          "message": "graphics_slot[1] \"colour\" is not allowed in [[graphics_slot]]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "archive-valid",
+      "description": "A mode with a flag sheet slot whose stock is a 160x32 PNG and a beacon object slot whose stock is a 96x96 BMP.",
+      "section": "graphics-slots",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-archive-valid.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "bec7abe77034f0a1ebeee5f6c039c2580f4527280e649cf9a3fc511afc434550",
+          "feature": {
+            "id": "example.beacon-run",
+            "version": "1.0.0",
+            "name": "Beacon run",
+            "summary": "Carry the beacon through every gate before time runs out.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": "server/",
+            "pack": null,
+            "requires": {
+              "server_api": ">=0.12",
+              "client_api": null,
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ],
+              "banners": []
+            },
+            "migrate": {},
+            "owner": null,
+            "pack_settings": {},
+            "kind": null,
+            "graphics_slots": [
+              {
+                "id": "flag",
+                "label": "Flag",
+                "hint": "The flags on the map and on a carrier.",
+                "sheet": "flag",
+                "object": null,
+                "max_width": null,
+                "max_height": null,
+                "stock": "graphics/flag.png"
+              },
+              {
+                "id": "beacon",
+                "label": "Beacon",
+                "hint": "The beacon the attackers push along the route.",
+                "sheet": null,
+                "object": 7000,
+                "max_width": 96,
+                "max_height": 96,
+                "stock": "graphics/beacon.bmp"
+              }
+            ]
+          },
+          "module": {
+            "id": "beacon_run",
+            "version": "1.0.0",
+            "api": "0.12.0"
+          },
+          "pack": null,
+          "npc_pack": null
+        }
+      }
+    },
+    {
+      "id": "archive-smaller-top-down",
+      "description": "An object's picture may be smaller than its maximum, and a BMP stored top row first (negative height) counts its height's absolute value: 40x-96 fits 96x96.",
+      "section": "graphics-slots",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-archive-smaller-top-down.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "a795d526f341dbaa7bd4eb1a738abaa59b6acab1355176b6dbf17e1089b3bd0e",
+          "feature": {
+            "id": "example.beacon-run",
+            "version": "1.0.0",
+            "name": "Beacon run",
+            "summary": "Carry the beacon through every gate before time runs out.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": "server/",
+            "pack": null,
+            "requires": {
+              "server_api": ">=0.12",
+              "client_api": null,
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ],
+              "banners": []
+            },
+            "migrate": {},
+            "owner": null,
+            "pack_settings": {},
+            "kind": null,
+            "graphics_slots": [
+              {
+                "id": "beacon",
+                "label": "Beacon",
+                "hint": "The beacon the attackers push along the route.",
+                "sheet": null,
+                "object": 7000,
+                "max_width": 96,
+                "max_height": 96,
+                "stock": "graphics/beacon.bmp"
+              }
+            ]
+          },
+          "module": {
+            "id": "beacon_run",
+            "version": "1.0.0",
+            "api": "0.12.0"
+          },
+          "pack": null,
+          "npc_pack": null
+        }
+      }
+    },
+    {
+      "id": "archive-missing",
+      "description": "A slot's stock that is not in the bundle.",
+      "section": "graphics-slots",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-archive-missing.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "graphics_missing",
+          "where": "graphics/beacon.bmp",
+          "message": "graphics_slot \"beacon\" names graphics/beacon.bmp, but the bundle has no such file."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "archive-undeclared",
+      "description": "A file in graphics/ that no slot names.",
+      "section": "graphics-slots",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-archive-undeclared.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "graphics_undeclared",
+          "where": "graphics/spare.png",
+          "message": "graphics/spare.png is in graphics/, but no graphics slot names it."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "archive-missing-first",
+      "description": "graphics_missing comes before graphics_undeclared.",
+      "section": "graphics-slots",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-archive-missing-first.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "graphics_missing",
+          "where": "graphics/beacon.bmp",
+          "message": "graphics_slot \"beacon\" names graphics/beacon.bmp, but the bundle has no such file."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "archive-sheet-size",
+      "description": "A sheet slot's picture is exactly its sheet's size: flag is 160x32.",
+      "section": "graphics-slots",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-archive-sheet-size.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "graphics_size",
+          "where": "graphics/flag.png",
+          "message": "graphics/flag.png is 160×33; graphics_slot \"flag\" takes exactly 160×32."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "archive-object-size",
+      "description": "An object slot's picture is at most its maximum.",
+      "section": "graphics-slots",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-archive-object-size.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "graphics_size",
+          "where": "graphics/beacon.bmp",
+          "message": "graphics/beacon.bmp is 97×96; graphics_slot \"beacon\" takes at most 96×96."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "archive-slot-order",
+      "description": "Pictures are checked in slot order, not zip order.",
+      "section": "graphics-slots",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-archive-slot-order.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "graphics_size",
+          "where": "graphics/flag.png",
+          "message": "graphics/flag.png is 1×1; graphics_slot \"flag\" takes exactly 160×32."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "image-not-png",
+      "description": "Stock pictures are read from their headers: a GIF named .png is not readable.",
+      "section": "graphics-slots",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-image-not-png.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "graphics_image",
+          "where": "graphics/beacon.png",
+          "message": "graphics/beacon.png is not a PNG image whose size can be read."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "image-short",
+      "description": "Stock pictures are read from their headers: a PNG cut off inside its header is not readable.",
+      "section": "graphics-slots",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-image-short.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "graphics_image",
+          "where": "graphics/beacon.png",
+          "message": "graphics/beacon.png is not a PNG image whose size can be read."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "image-zero",
+      "description": "Stock pictures are read from their headers: a PNG 0 pixels wide is not readable.",
+      "section": "graphics-slots",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-image-zero.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "graphics_image",
+          "where": "graphics/beacon.png",
+          "message": "graphics/beacon.png is not a PNG image whose size can be read."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "bmp-core-header",
+      "description": "Stock pictures are read from their headers: a BMP with the old 12-byte header is not readable.",
+      "section": "graphics-slots",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-bmp-core-header.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "graphics_image",
+          "where": "graphics/beacon.bmp",
+          "message": "graphics/beacon.bmp is not a BMP image whose size can be read."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "bmp-not-bm",
+      "description": "Stock pictures are read from their headers: a BMP without BM is not readable.",
+      "section": "graphics-slots",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-bmp-not-bm.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "graphics_image",
+          "where": "graphics/beacon.bmp",
+          "message": "graphics/beacon.bmp is not a BMP image whose size can be read."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "bmp-negative-width",
+      "description": "Stock pictures are read from their headers: a BMP with a negative width is not readable.",
+      "section": "graphics-slots",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-bmp-negative-width.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "graphics_image",
+          "where": "graphics/beacon.bmp",
+          "message": "graphics/beacon.bmp is not a BMP image whose size can be read."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "png-exactly-24",
+      "description": "Exactly the 24 bytes a PNG's size is read from, and nothing after: the size is read (96x96) and fits.",
+      "section": "graphics-slots",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-png-exactly-24.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "2dd25729510ad4d9c7aae538c56ec312a64f9a32cf5096ddbad4a78eaa7ecd86",
+          "feature": {
+            "id": "example.beacon-run",
+            "version": "1.0.0",
+            "name": "Beacon run",
+            "summary": "Carry the beacon through every gate before time runs out.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": "server/",
+            "pack": null,
+            "requires": {
+              "server_api": ">=0.12",
+              "client_api": null,
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ],
+              "banners": []
+            },
+            "migrate": {},
+            "owner": null,
+            "pack_settings": {},
+            "kind": null,
+            "graphics_slots": [
+              {
+                "id": "beacon",
+                "label": "Beacon",
+                "hint": "The beacon the attackers push along the route.",
+                "sheet": null,
+                "object": 7000,
+                "max_width": 96,
+                "max_height": 96,
+                "stock": "graphics/beacon.png"
+              }
+            ]
+          },
+          "module": {
+            "id": "beacon_run",
+            "version": "1.0.0",
+            "api": "0.12.0"
+          },
+          "pack": null,
+          "npc_pack": null
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "png-cut-23",
+      "description": "Stock pictures are read from their headers: a PNG cut at 23 bytes, one short of its height is not readable.",
+      "section": "graphics-slots",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-png-cut-23.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "graphics_image",
+          "where": "graphics/beacon.png",
+          "message": "graphics/beacon.png is not a PNG image whose size can be read."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "png-height-zero",
+      "description": "Stock pictures are read from their headers: a PNG 0 pixels high is not readable.",
+      "section": "graphics-slots",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-png-height-zero.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "graphics_image",
+          "where": "graphics/beacon.png",
+          "message": "graphics/beacon.png is not a PNG image whose size can be read."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "png-width-max",
+      "description": "A PNG's width is unsigned: 0xFFFFFFFF is read as 4294967295, and does not fit.",
+      "section": "graphics-slots",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-png-width-max.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "graphics_size",
+          "where": "graphics/beacon.png",
+          "message": "graphics/beacon.png is 4294967295×8; graphics_slot \"beacon\" takes at most 96×96."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "bmp-cut-25",
+      "description": "Stock pictures are read from their headers: a BMP cut at 25 bytes, one short of its height is not readable.",
+      "section": "graphics-slots",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-bmp-cut-25.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "graphics_image",
+          "where": "graphics/beacon.bmp",
+          "message": "graphics/beacon.bmp is not a BMP image whose size can be read."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "bmp-height-min",
+      "description": "Stock pictures are read from their headers: a BMP of height -2147483648, which has no absolute value in 32 bits is not readable.",
+      "section": "graphics-slots",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-bmp-height-min.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "graphics_image",
+          "where": "graphics/beacon.bmp",
+          "message": "graphics/beacon.bmp is not a BMP image whose size can be read."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "bmp-height-zero",
+      "description": "Stock pictures are read from their headers: a BMP of height 0 is not readable.",
+      "section": "graphics-slots",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-bmp-height-zero.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "graphics_image",
+          "where": "graphics/beacon.bmp",
+          "message": "graphics/beacon.bmp is not a BMP image whose size can be read."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "bmp-header-huge",
+      "description": "A BMP header size of 0xFFFFFFFF is at least 40, and is never used to read further: the 26 bytes give 8x8, which fits.",
+      "section": "graphics-slots",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-bmp-header-huge.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "9d5c3a7d4581a219d05d7ad3cbeb5812075882732088e5a8d9fc22a26de96ee1",
+          "feature": {
+            "id": "example.beacon-run",
+            "version": "1.0.0",
+            "name": "Beacon run",
+            "summary": "Carry the beacon through every gate before time runs out.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": "server/",
+            "pack": null,
+            "requires": {
+              "server_api": ">=0.12",
+              "client_api": null,
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ],
+              "banners": []
+            },
+            "migrate": {},
+            "owner": null,
+            "pack_settings": {},
+            "kind": null,
+            "graphics_slots": [
+              {
+                "id": "beacon",
+                "label": "Beacon",
+                "hint": "The beacon the attackers push along the route.",
+                "sheet": null,
+                "object": 7000,
+                "max_width": 96,
+                "max_height": 96,
+                "stock": "graphics/beacon.bmp"
+              }
+            ]
+          },
+          "module": {
+            "id": "beacon_run",
+            "version": "1.0.0",
+            "api": "0.12.0"
+          },
+          "pack": null,
+          "npc_pack": null
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "graphics-symlink",
+      "description": "A stock picture that is a symbolic link.",
+      "section": "archive-problems",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-graphics-symlink.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "symlink",
+          "where": "graphics/beacon.bmp",
+          "message": "graphics/beacon.bmp is a symbolic link; bundles may not contain links."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "graphics-parent",
+      "description": "A graphics/ path with a parent reference.",
+      "section": "paths",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-graphics-parent.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "unsafe_path",
+          "where": "graphics/../beacon.bmp",
+          "message": "graphics/../beacon.bmp is not a valid bundle path: use relative paths with \"/\" and only lowercase letters, digits, \".\", \"_\" and \"-\"."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "graphics-capital",
+      "description": "A graphics/ path with a capital letter.",
+      "section": "paths",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-graphics-capital.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "unsafe_path",
+          "where": "graphics/Beacon.bmp",
+          "message": "graphics/Beacon.bmp is not a valid bundle path: use relative paths with \"/\" and only lowercase letters, digits, \".\", \"_\" and \"-\"."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "file-type",
+      "description": "Only PNG and BMP files in graphics/.",
+      "section": "file-types",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-file-type.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "file_type",
+          "where": "graphics/beacon.jpg",
+          "message": "graphics/beacon.jpg has a file type bundles may not contain there."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "file-nested",
+      "description": "Nothing nested in graphics/.",
+      "section": "file-types",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-file-nested.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "file_type",
+          "where": "graphics/art/beacon.bmp",
+          "message": "graphics/art/beacon.bmp has a file type bundles may not contain there."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "too-many-files",
+      "description": "Seventeen files in graphics/.",
+      "section": "limits",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-too-many-files.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "too_many_files",
+          "where": "graphics/",
+          "message": "The bundle has 17 files in graphics/; bundles may have at most 16 there."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "file-too-large",
+      "description": "A picture one byte over 1 MiB, by its declared size.",
+      "section": "limits",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/gs-file-too-large.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "file_too_large",
+          "where": "graphics/beacon.bmp",
+          "message": "graphics/beacon.bmp is 1048577 bytes; it may be at most 1048576 bytes."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    }
+  ]
+}

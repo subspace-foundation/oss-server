@@ -46,6 +46,65 @@ pub const MAX_ARENA_MAP: u64 = 2 * 1024 * 1024;
 pub const MAX_ARENA_LVZ: u64 = 4 * 1024 * 1024;
 /// Most files in `arena/` (0.9.0).
 pub const MAX_ARENA_FILES: usize = 16;
+/// Largest file in `graphics/` (0.12.0), declared size.
+pub const MAX_GRAPHICS: u64 = 1024 * 1024;
+/// Most files in `graphics/` (0.12.0).
+pub const MAX_GRAPHICS_FILES: usize = 16;
+/// Most `[[graphics_slot]]` entries (0.12.0).
+pub const MAX_GRAPHICS_SLOTS: usize = 16;
+/// Largest `max_width` or `max_height` of an object slot (0.12.0).
+pub const MAX_GRAPHICS_SIDE: i64 = 2048;
+/// Largest level-file object number an object slot may name (0.12.0).
+pub const MAX_GRAPHICS_OBJECT: i64 = 32767;
+
+/// The stock sheets a `sheet` slot may name (0.12.0), from both of the pack
+/// format's tables ("Stock sheets", the HUD sheets since pack-format
+/// 0.13.0), each with its width and height in pixels.
+pub const STOCK_SHEETS: [(&str, u32, u32); 43] = [
+    ("ships", 360, 1152),
+    ("ship1", 360, 144),
+    ("ship2", 360, 144),
+    ("ship3", 360, 144),
+    ("ship4", 360, 144),
+    ("ship5", 360, 144),
+    ("ship6", 360, 144),
+    ("ship7", 360, 144),
+    ("ship8", 360, 144),
+    ("bullets", 20, 50),
+    ("bombs", 160, 208),
+    ("mines", 160, 128),
+    ("shrapnel", 80, 48),
+    ("prizes", 160, 16),
+    ("explode0", 112, 16),
+    ("explode1", 288, 288),
+    ("powerb", 160, 48),
+    ("goal", 144, 32),
+    ("flag", 160, 32),
+    ("warppnt", 160, 16),
+    ("wall", 160, 32),
+    ("gradient", 14, 8),
+    ("explode2", 320, 880),
+    ("empburst", 400, 160),
+    ("warp", 288, 144),
+    ("exhaust", 304, 32),
+    ("trail", 160, 80),
+    ("rocket", 312, 48),
+    ("repel", 480, 192),
+    ("shield", 160, 16),
+    ("super", 160, 16),
+    ("over1", 240, 32),
+    ("over2", 320, 96),
+    ("over3", 240, 32),
+    ("over4", 480, 192),
+    ("over5", 320, 480),
+    ("hlthbar", 232, 28),
+    ("engyfont", 160, 24),
+    ("icons", 234, 144),
+    ("icondoor", 132, 26),
+    ("led", 70, 10),
+    ("radarh", 75, 7),
+    ("radarv", 7, 62),
+];
 /// Most banner packs in `[uses] banners` (0.9.0).
 const MAX_BANNERS: usize = 16;
 /// Longest bundle path, in bytes.
@@ -219,6 +278,53 @@ pub struct Feature {
     pub pack_settings: BTreeMap<String, PackChoice>,
     /// `kind` (0.9.0): `Some("npcs")` for an NPC pack.
     pub kind: Option<String>,
+    /// `[[graphics_slot]]` (0.12.0), in the manifest's order. Empty without
+    /// it.
+    pub graphics_slots: Vec<GraphicsSlot>,
+}
+
+/// A graphics slot (feature-bundle 0.12.0): a picture an arena may pick for
+/// the mode in place of the one it comes with. Exactly one of `sheet` and
+/// `object` is set, and `max_width` and `max_height` with `object` only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphicsSlot {
+    pub id: String,
+    pub label: String,
+    pub hint: Option<String>,
+    /// The stock sheet the pick replaces for everyone in the arena.
+    pub sheet: Option<String>,
+    /// The level-file object, 0–32767, that shows the picture.
+    pub object: Option<u16>,
+    pub max_width: Option<u32>,
+    pub max_height: Option<u32>,
+    /// The slot's own picture, directly in `graphics/`.
+    pub stock: Option<String>,
+}
+
+impl GraphicsSlot {
+    /// The largest picture the slot takes, and whether it must be exactly
+    /// that size (a sheet) or at most it (an object).
+    pub fn fits(&self) -> (u32, u32, bool) {
+        match &self.sheet {
+            Some(sheet) => {
+                let (w, h) = stock_sheet(sheet).unwrap_or((0, 0));
+                (w, h, true)
+            }
+            None => (
+                self.max_width.unwrap_or(0),
+                self.max_height.unwrap_or(0),
+                false,
+            ),
+        }
+    }
+}
+
+/// A stock sheet's width and height, if `name` is one.
+pub fn stock_sheet(name: &str) -> Option<(u32, u32)> {
+    STOCK_SHEETS
+        .iter()
+        .find(|(n, _, _)| *n == name)
+        .map(|(_, w, h)| (*w, *h))
 }
 
 impl Feature {
@@ -677,6 +783,11 @@ pub fn parse_feature(text_: &str) -> Result<Feature, Problem> {
         Some(_) if pack.is_none() => return Err(bad_requires("pack_settings", "a pack")),
         Some(v) => parse_pack_settings(v)?,
     };
+    // 0.12.0, after [pack_settings]
+    let graphics_slots = match doc.get("graphics_slot") {
+        None => Vec::new(),
+        Some(v) => parse_graphics_slots(v, module.is_some())?,
+    };
     Ok(Feature {
         id,
         version,
@@ -693,7 +804,147 @@ pub fn parse_feature(text_: &str) -> Result<Feature, Problem> {
         owner,
         pack_settings,
         kind,
+        graphics_slots,
     })
+}
+
+fn bad_graphics_slot(f: &str, v: &str) -> Problem {
+    Problem::new(
+        "bad_graphics_slot",
+        Some("graphics_slot"),
+        format!("{f} \"{v}\" is not allowed in [[graphics_slot]]."),
+    )
+}
+
+/// A slot id (0.12.0): 1–24 of `a`–`z`, `0`–`9` and `_`, beginning with a
+/// letter.
+fn is_slot_id(s: &str) -> bool {
+    (1..=24).contains(&s.len())
+        && s.starts_with(|c: char| c.is_ascii_lowercase())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// The members of a graphics slot, in the order they are checked.
+const SLOT_MEMBERS: [&str; 8] = [
+    "id",
+    "label",
+    "hint",
+    "sheet",
+    "object",
+    "max_width",
+    "max_height",
+    "stock",
+];
+
+/// `[[graphics_slot]]` (0.12.0, `bad_graphics_slot`), in the spec's order:
+/// the array and its length, then each entry in order, and within a slot
+/// its members in [`SLOT_MEMBERS`] order and an unknown member last. A
+/// valid `object` without a module is `bad_requires` before the slot's
+/// next member.
+fn parse_graphics_slots(v: &toml::Value, has_module: bool) -> Result<Vec<GraphicsSlot>, Problem> {
+    let list = v
+        .as_array()
+        .ok_or_else(|| bad_graphics_slot("graphics_slot", "graphics_slot"))?;
+    if list.len() > MAX_GRAPHICS_SLOTS {
+        return Err(bad_graphics_slot("graphics_slot", &list.len().to_string()));
+    }
+    let mut slots: Vec<GraphicsSlot> = Vec::new();
+    for (i, entry) in list.iter().enumerate() {
+        let n = i + 1;
+        let t = entry
+            .as_table()
+            .ok_or_else(|| bad_graphics_slot("graphics_slot", &n.to_string()))?;
+        let f = format!("graphics_slot[{n}]");
+        let bad = |v: &str| bad_graphics_slot(&f, v);
+        let text_member = |k: &str| -> Result<Option<&str>, Problem> {
+            match t.get(k) {
+                None => Ok(None),
+                Some(v) => v.as_str().map(Some).ok_or_else(|| bad(k)),
+            }
+        };
+        let id = text_member("id")?.ok_or_else(|| bad("id"))?;
+        if !is_slot_id(id) || slots.iter().any(|s| s.id == id) {
+            return Err(bad(id));
+        }
+        let label = text_member("label")?.ok_or_else(|| bad("label"))?;
+        if !(1..=48).contains(&chars(label)) {
+            return Err(bad(label));
+        }
+        let hint = text_member("hint")?;
+        if let Some(h) = hint
+            && !(1..=200).contains(&chars(h))
+        {
+            return Err(bad(h));
+        }
+        let sheet = text_member("sheet")?;
+        if let Some(sh) = sheet {
+            if stock_sheet(sh).is_none() || slots.iter().any(|s| s.sheet.as_deref() == Some(sh)) {
+                return Err(bad(sh));
+            }
+        } else if !t.contains_key("object") {
+            return Err(bad("sheet"));
+        }
+        let object = match t.get("object") {
+            None => None,
+            Some(_) if sheet.is_some() => return Err(bad("object")),
+            Some(toml::Value::Integer(o)) => {
+                if !(0..=MAX_GRAPHICS_OBJECT).contains(o)
+                    || slots.iter().any(|s| s.object.map(i64::from) == Some(*o))
+                {
+                    return Err(bad(&o.to_string()));
+                }
+                if !has_module {
+                    return Err(Problem::new(
+                        "bad_requires",
+                        Some("graphics_slot"),
+                        format!("{f}.object is only for a bundle with a module."),
+                    ));
+                }
+                Some(*o as u16)
+            }
+            Some(_) => return Err(bad("object")),
+        };
+        let side = |k: &str| -> Result<Option<u32>, Problem> {
+            match (t.get(k), object) {
+                (None, None) => Ok(None),
+                (None, Some(_)) | (Some(_), None) => Err(bad(k)),
+                (Some(toml::Value::Integer(n)), Some(_)) => {
+                    if (1..=MAX_GRAPHICS_SIDE).contains(n) {
+                        Ok(Some(*n as u32))
+                    } else {
+                        Err(bad(&n.to_string()))
+                    }
+                }
+                (Some(_), Some(_)) => Err(bad(k)),
+            }
+        };
+        let max_width = side("max_width")?;
+        let max_height = side("max_height")?;
+        let stock = text_member("stock")?;
+        if let Some(p) = stock {
+            let ok = is_bundle_path(p)
+                && direct(p, "graphics/").is_some()
+                && (p.ends_with(".png") || p.ends_with(".bmp"));
+            if !ok {
+                return Err(bad(p));
+            }
+        }
+        if let Some(k) = t.keys().find(|k| !SLOT_MEMBERS.contains(&k.as_str())) {
+            return Err(bad(k));
+        }
+        slots.push(GraphicsSlot {
+            id: id.to_string(),
+            label: label.to_string(),
+            hint: hint.map(str::to_string),
+            sheet: sheet.map(str::to_string),
+            object,
+            max_width,
+            max_height,
+            stock: stock.map(str::to_string),
+        });
+    }
+    Ok(slots)
 }
 
 /// Whether `[requires] server` names the capability `name`.
@@ -1432,10 +1683,11 @@ fn layout_ok(path: &str, is_dir: bool) -> bool {
     if is_dir {
         return matches!(
             path,
-            "server" | "server/scripts" | "pack" | "media" | "arena"
+            "server" | "server/scripts" | "pack" | "media" | "arena" | "graphics"
         ) || path.starts_with("server/scripts/")
             || path.starts_with("media/")
             || path.starts_with("arena/")
+            || path.starts_with("graphics/")
             || NPC_DIRS
                 .iter()
                 .any(|d| path == &d[..d.len() - 1] || path.starts_with(d));
@@ -1447,6 +1699,7 @@ fn layout_ok(path: &str, is_dir: bool) -> bool {
             path.starts_with("server/scripts/")
                 || path.starts_with("media/")
                 || path.starts_with("arena/")
+                || path.starts_with("graphics/")
                 || is_npc_file(path)
                 || (path.starts_with("pack/") && !path["pack/".len()..].contains('/'))
         }
@@ -1500,6 +1753,10 @@ fn file_type_ok(path: &str) -> bool {
         _ if path.starts_with("arena/") => {
             direct(path, "arena/").is_some() && matches!(ext, Some("lvl" | "lvz"))
         }
+        // 0.12.0: stock pictures, directly in graphics/
+        _ if path.starts_with("graphics/") => {
+            direct(path, "graphics/").is_some() && matches!(ext, Some("png" | "bmp"))
+        }
         _ if path.starts_with("server/scripts/") => ext == Some("lua"),
         // 0.13.0: also a name ending .pack.sig, the pack's signature
         _ if path.starts_with("pack/") => ext == Some("zip") || is_pack_signature_path(path),
@@ -1522,6 +1779,7 @@ fn file_limit(path: &str) -> Option<(u64, &'static str)> {
         _ if path.starts_with("server/") => Some((MAX_SCRIPT, "script_too_large")),
         _ if path.starts_with("pack/") => Some((MAX_PACK, "file_too_large")),
         _ if path.starts_with("media/") => Some((MAX_MEDIA, "file_too_large")),
+        _ if path.starts_with("graphics/") => Some((MAX_GRAPHICS, "file_too_large")),
         _ => None,
     }
 }
@@ -1642,6 +1900,19 @@ pub fn check_feature(bytes: &[u8]) -> Result<CheckedBundle, Problem> {
             "too_many_files",
             Some("arena/"),
             format!("The bundle has {arena} files in arena/; bundles may have at most 16 there."),
+        ));
+    }
+    let graphics = entries
+        .iter()
+        .filter(|e| !e.is_dir() && e.name.starts_with("graphics/"))
+        .count();
+    if graphics > MAX_GRAPHICS_FILES {
+        return Err(Problem::new(
+            "too_many_files",
+            Some("graphics/"),
+            format!(
+                "The bundle has {graphics} files in graphics/; bundles may have at most 16 there."
+            ),
         ));
     }
     let unpacked: u64 = entries.iter().filter(|e| !e.is_dir()).map(|e| e.size).sum();
@@ -1780,6 +2051,35 @@ fn check_files_in(
             format!("{p} is an arena file, which a bundle of kind \"npcs\" may not have."),
         ));
     }
+    // 10, 0.12.0: each slot's stock in slot order, then each graphics/
+    // file in zip order
+    for slot in &feature.graphics_slots {
+        if let Some(p) = &slot.stock
+            && !files.contains_key(p)
+        {
+            return Err(Problem::new(
+                "graphics_missing",
+                Some(p),
+                format!(
+                    "graphics_slot \"{}\" names {p}, but the bundle has no such file.",
+                    slot.id
+                ),
+            ));
+        }
+    }
+    if let Some(p) = order.iter().find(|p| {
+        p.starts_with("graphics/")
+            && !feature
+                .graphics_slots
+                .iter()
+                .any(|s| s.stock.as_deref() == Some(p.as_str()))
+    }) {
+        return Err(Problem::new(
+            "graphics_undeclared",
+            Some(p),
+            format!("{p} is in graphics/, but no graphics slot names it."),
+        ));
+    }
     // 10, 0.13.0: a .pack.sig that isn't the bundle's pack's signature
     let signature = feature.pack.as_ref().map(PackDecl::signature_path);
     if let Some(p) = order
@@ -1852,6 +2152,7 @@ fn check_files_in(
         None
     };
     check_arena_files(order, &files)?;
+    check_graphics(&feature, &files)?;
     Ok(CheckedBundle {
         archive_sha256,
         feature,
@@ -2135,6 +2436,72 @@ fn check_arena_files(order: &[String], files: &BTreeMap<String, Vec<u8>>) -> Res
                 "arena_file_invalid",
                 Some(p),
                 format!("{p} does not pass the zone link's check for a {t}."),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A picture's width and height from its header (0.12.0, "Stock
+/// pictures"), by its file's ending: only those bytes are read, and nothing
+/// is decoded. `None` when the header isn't there or a side isn't at least
+/// 1.
+pub fn picture_size(path: &str, data: &[u8]) -> Option<(u32, u32)> {
+    let be = |i: usize| u32::from_be_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
+    let le = |i: usize| u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
+    let (w, h) = if path.ends_with(".png") {
+        if data.len() < 24
+            || data[..8] != [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
+            || &data[12..16] != b"IHDR"
+        {
+            return None;
+        }
+        (be(16), be(20))
+    } else {
+        if data.len() < 26 || &data[..2] != b"BM" || le(14) < 40 {
+            return None;
+        }
+        let w = le(18) as i32;
+        let h = le(22) as i32;
+        // a negative height is stored top row first; i32::MIN has no
+        // absolute value in 32 bits
+        if w < 1 {
+            return None;
+        }
+        (w as u32, h.checked_abs()? as u32)
+    };
+    (w >= 1 && h >= 1).then_some((w, h))
+}
+
+/// Step 16 (0.12.0): each slot's `stock`, in slot order: its header
+/// (`graphics_image`), then whether it fits the slot (`graphics_size`).
+fn check_graphics(feature: &Feature, files: &BTreeMap<String, Vec<u8>>) -> Result<(), Problem> {
+    for slot in &feature.graphics_slots {
+        let Some(p) = &slot.stock else { continue };
+        let data = files.get(p).map(Vec::as_slice).unwrap_or_default();
+        let Some((w, h)) = picture_size(p, data) else {
+            let t = if p.ends_with(".png") { "PNG" } else { "BMP" };
+            return Err(Problem::new(
+                "graphics_image",
+                Some(p),
+                format!("{p} is not a {t} image whose size can be read."),
+            ));
+        };
+        let (mw, mh, exact) = slot.fits();
+        let fits = if exact {
+            (w, h) == (mw, mh)
+        } else {
+            w <= mw && h <= mh
+        };
+        if !fits {
+            let d = if exact { "exactly" } else { "at most" };
+            return Err(Problem::new(
+                "graphics_size",
+                Some(p),
+                format!(
+                    "{p} is {w}\u{d7}{h}; graphics_slot \"{}\" takes {d} {mw}\u{d7}{mh}.",
+                    slot.id
+                ),
             ));
         }
     }
@@ -2593,4 +2960,69 @@ pub fn migrate(feature: &Feature, from: &str, settings: &BTreeMap<String, String
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::picture_size;
+
+    fn png(w: u32, h: u32, chunk: &[u8; 4]) -> Vec<u8> {
+        let mut d = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+        d.extend_from_slice(chunk);
+        d.extend_from_slice(&w.to_be_bytes());
+        d.extend_from_slice(&h.to_be_bytes());
+        d
+    }
+
+    fn bmp(header: u32, w: i32, h: i32) -> Vec<u8> {
+        let mut d = b"BM".to_vec();
+        d.extend_from_slice(&[0; 12]);
+        d.extend_from_slice(&header.to_le_bytes());
+        d.extend_from_slice(&w.to_le_bytes());
+        d.extend_from_slice(&h.to_le_bytes());
+        d
+    }
+
+    #[test]
+    fn a_png_size_is_read_from_its_ihdr_chunk_only() {
+        assert_eq!(
+            picture_size("graphics/a.png", &png(160, 32, b"IHDR")),
+            Some((160, 32))
+        );
+        // the chunk's length is not looked at; its type is
+        let mut any_length = png(5, 6, b"IHDR");
+        any_length[8..12].copy_from_slice(&[0xFF; 4]);
+        assert_eq!(picture_size("graphics/a.png", &any_length), Some((5, 6)));
+        assert_eq!(picture_size("graphics/a.png", &png(160, 32, b"IDAT")), None);
+        assert_eq!(picture_size("graphics/a.png", &png(0, 32, b"IHDR")), None);
+        assert_eq!(
+            picture_size("graphics/a.png", &png(160, 32, b"IHDR")[..23]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_bmp_size_is_read_from_its_info_header() {
+        assert_eq!(
+            picture_size("graphics/a.bmp", &bmp(40, 96, 96)),
+            Some((96, 96))
+        );
+        assert_eq!(
+            picture_size("graphics/a.bmp", &bmp(40, 96, -50)),
+            Some((96, 50)),
+            "top row first"
+        );
+        assert_eq!(
+            picture_size("graphics/a.bmp", &bmp(124, 3, 4)),
+            Some((3, 4))
+        );
+        assert_eq!(
+            picture_size("graphics/a.bmp", &bmp(12, 3, 4)),
+            None,
+            "a core header"
+        );
+        assert_eq!(picture_size("graphics/a.bmp", &bmp(40, -3, 4)), None);
+        assert_eq!(picture_size("graphics/a.bmp", &bmp(40, 3, i32::MIN)), None);
+        assert_eq!(picture_size("graphics/a.bmp", &bmp(40, 3, 0)), None);
+    }
 }
