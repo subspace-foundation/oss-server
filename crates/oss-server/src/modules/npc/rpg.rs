@@ -676,6 +676,29 @@ fn reason_of(reason: &str) -> Reason {
     }
 }
 
+/// A player reached a new level in a pack's progress, by any gain (a kill,
+/// a quest, a dialogue or a Lua module's `rpg.grant`), before it is shown
+/// to them. Lua modules hear it as `rpg.on("level_up")`.
+#[derive(Debug, Clone)]
+pub struct LevelUp {
+    /// The player's arena, if they are in one.
+    pub arena: Option<ArenaId>,
+    /// Player.
+    pub player: PlayerId,
+    /// The pack whose progress it is.
+    pub pack: String,
+    /// The level reached.
+    pub level: i64,
+    /// Their experience now.
+    pub xp: u64,
+}
+
+impl crate::registry::Event for LevelUp {
+    fn arena(&self) -> Option<ArenaId> {
+        self.arena
+    }
+}
+
 /// Experience stored for a player, to be shown ([`announce`]).
 struct Gain {
     track: Track,
@@ -716,6 +739,15 @@ fn store_xp(zone: &Zone, player: PlayerId, amount: i64, reason: &str) -> Option<
 /// Shows `player` a [`Gain`]: on the HUD, and a new level in a chat
 /// message when it couldn't go there.
 fn announce(zone: &mut Zone, player: PlayerId, g: &Gain, reason: &str) {
+    if let Some(level) = g.up {
+        zone.fire(&LevelUp {
+            arena: zone.players.get(player).and_then(|p| p.arena),
+            player,
+            pack: g.track.key.pack.clone(),
+            level: i64::from(level),
+            xp: g.xp,
+        });
+    }
     let by_hud = send(
         zone,
         player,
