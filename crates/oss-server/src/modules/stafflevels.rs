@@ -27,7 +27,10 @@
 //! arena with a level above 0), then an update when a player with a level
 //! above 0 enters, and when a player's level changes: through the staff list
 //! (`?setgroup`, `?rmgroup`, the group capman works out on arena entry), or
-//! through `global.conf` (`ShowLevels`, or a group's definition). Every
+//! through `ShowLevels` in `global.conf`. Group definitions live in
+//! `groupdef.conf`, whose reload raises no event, so a group whose rank
+//! changes there shows its new level from each player's next arena entry or
+//! group change. Every
 //! frame is a reliable datagram within the session's frame limit, never a
 //! sized transfer, so an update never overtakes the full list before it; a
 //! list too long for one frame goes as a full first part and updates for
@@ -44,7 +47,7 @@ use crate::registry::{Owner, Scope};
 use crate::zone::Zone;
 
 use super::arenaman::GlobalConfChanged;
-use super::capman::{self, Counted, GroupChanged};
+use super::capman::{self, GroupChanged};
 use super::core::{Action, PlayerAction};
 use super::extension::{self, StaffLevelsGranted};
 use super::zonelink::rights::{COMOD_GROUP, Level, OWNER_GROUP};
@@ -140,24 +143,11 @@ fn level_now(zone: &mut Zone, player: PlayerId) -> u8 {
     else {
         return staff_level::NONE;
     };
-    // capman's zone-wide group: it is up to date when GroupChanged fires,
-    // before `?setgroup` has written the staff list. A session group
-    // (`?grplogin`, `?setgroup -t`) stands in for every other there, and
-    // counts for nothing here: the staff list's zone-wide group is shown.
-    // (`default` may stand beside the staff list's group: the higher counts.)
-    let mut groups: Vec<String> = capman::counted_groups_of(zone, player)
-        .into_iter()
-        .filter(|(_, from)| *from == Counted::ZoneWide)
-        .map(|(g, _)| g)
-        .collect();
-    if groups.is_empty() {
-        groups.push(capman::zone_group_of(zone, &name));
-    }
-    let level = groups
-        .iter()
-        .map(|g| zone_wide_level(g, |g| capman::level_of(zone, g)))
-        .max()
-        .unwrap_or(Level::Default);
+    // The staff list's zone-wide group, whatever capman counts for the
+    // session: a session group (`?grplogin`, `?setgroup -t`) never shows,
+    // and capman writes the staff list before it raises GroupChanged.
+    let group = capman::zone_group_of(zone, &name);
+    let level = zone_wide_level(&group, |g| capman::level_of(zone, g));
     shown_level(level, Some(show))
 }
 
@@ -259,7 +249,7 @@ fn recheck(zone: &mut Zone, player: PlayerId) {
     }
 }
 
-/// `global.conf` changed: `ShowLevels` or a group's rank may have.
+/// `global.conf` changed: `ShowLevels` may have; every level is checked again.
 fn on_global(zone: &mut Zone) {
     let before = show(zone);
     let now = read_show(zone.cfg.global());

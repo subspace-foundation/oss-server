@@ -6,7 +6,9 @@
 
 use oss_proto::Packet;
 use oss_proto::c2s::{self, GoArena, Login};
+use oss_proto::common::chat_type;
 use oss_proto::ext::{self, Capabilities, Caps, Frame, Message, StaffList, Via};
+use oss_proto::s2c::ChatBody;
 use oss_proto::wire::FixedStr;
 use oss_server::config::MemSource;
 use oss_server::modules::DEFAULT_MODULES;
@@ -93,10 +95,16 @@ impl H {
                 "conf/passwd.conf",
                 "[General]\nAllowUnknown=yes\nAllowAnyLogin=yes\n".to_owned(),
             ),
-            ("conf/groupdef.conf", String::new()),
+            (
+                "conf/groupdef.conf",
+                "[default]\ncmd_grplogin\ncmd_go\n[smod]\nhigher_than_mod\nhigher_than_default\n[sysop]\ncmd_go\n"
+                    .to_owned(),
+            ),
             (
                 "conf/staff.conf",
-                "[(global)]\nzed=sysop\nsue=smod\nmo=mod\n[(public)]\nann=sysop\n".to_owned(),
+                "[(global)]\nzed=sysop\nsue=smod\nmo=mod\ngina=smod\n\
+                 [(public)]\nann=sysop\ngina=mod\n[GroupPasswords]\nsysop=letmein\n"
+                    .to_owned(),
             ),
             ("arenas/(default)/arena.conf", String::new()),
         ]);
@@ -123,6 +131,11 @@ impl H {
     /// Logs in as `name` (logged in with a known password), does `client`'s
     /// handshake and enters the public arena.
     fn join(&mut self, name: &str, client: Client) -> PlayerId {
+        self.join_to(name, client, None)
+    }
+
+    /// [`H::join`], entering arena `arena` by name, or the public arena.
+    fn join_to(&mut self, name: &str, client: Client, arena: Option<&str>) -> PlayerId {
         let p = core_mod::new_connection(&mut self.zone, ClientKind::Vie, None).expect("slot");
         let mut buf = Vec::new();
         Login {
@@ -166,19 +179,55 @@ impl H {
                 .handle_packet(p, &caps.encode(Via::DATAGRAM).expect("encode"));
             self.tick(2);
         }
+        self.go(p, arena);
+        p
+    }
+
+    /// Sends `p` to arena `arena` by name, or to the public arena.
+    fn go(&mut self, p: PlayerId, arena: Option<&str>) {
         let mut buf = Vec::new();
         GoArena {
             ship: 8,
             x_res: 1024,
             y_res: 768,
-            arena_type: -1,
-            arena: FixedStr::new(b""),
+            arena_type: if arena.is_some() {
+                c2s::arena_type::NAMED
+            } else {
+                -1
+            },
+            arena: FixedStr::new(arena.unwrap_or_default().as_bytes()),
             ..Default::default()
         }
         .encode(&mut buf);
         self.zone.handle_packet(p, &buf);
         self.tick(20);
-        p
+    }
+
+    fn command(&mut self, p: PlayerId, text: &str) {
+        let mut buf = Vec::new();
+        c2s::C2SChat(ChatBody {
+            kind: chat_type::PUBLIC,
+            sound: 0,
+            pid: 0,
+            text: text.as_bytes().to_vec(),
+        })
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(2);
+    }
+
+    /// `?rmgroup` on `p`: capman drops the group `p` is reported in.
+    fn rmgroup(&mut self, p: PlayerId) {
+        let groups = self.zone.iface::<dyn Groups>().expect("capman");
+        groups.remove_group(&mut self.zone, p, "test");
+        self.tick(2);
+    }
+
+    fn group(&self, p: PlayerId) -> String {
+        self.zone
+            .iface::<dyn Groups>()
+            .expect("capman")
+            .group(&self.zone, p)
     }
 
     /// The `STAFF_LEVELS` bodies sent to `p` since the last call, as
@@ -265,7 +314,7 @@ fn full_list_on_entry_then_updates() {
         (Some('Z'), Some('M'), None, None),
         "ann is staff in the public arenas only"
     );
-    // ann's list came with her own entry, and later entries as updates
+    // ann's list came on entry, and later entries as updates
     let ann_got = h.frames(ann);
     assert!(ann_got[0].full);
     assert_eq!(sorted(entries(&ann_got[0])), sorted(vec![(zed.0, 3)]));
@@ -401,4 +450,108 @@ fn long_list_is_split() {
     }
     assert!(staff.iter().all(|p| list.tag(p.0) == Some('M')));
     assert_eq!(list.iter().count(), 170);
+}
+
+/// `?rmgroup` of a zone-wide smod who also has a staff line for the arena:
+/// the arena line is all that counts in the arena now, and it never shows,
+/// so the zone-wide level drops to none.
+#[test]
+fn rmgroup_beside_an_arena_line() {
+    let mut h = H::new(Some("mod"));
+    let viewer = h.join("viewer", Client::Staff);
+    assert_eq!(h.frames(viewer).len(), 1, "its own full list, empty");
+    let gina = h.join("gina", Client::Classic);
+    let got = h.frames(viewer);
+    assert_eq!(
+        got.iter().map(|m| (m.full, entries(m))).collect::<Vec<_>>(),
+        vec![(false, vec![(gina.0, 2)])]
+    );
+    assert_eq!(h.group(gina), "smod");
+    h.rmgroup(gina);
+    assert_eq!(h.group(gina), "mod", "the arena line is left");
+    let got = h.frames(viewer);
+    assert_eq!(
+        got.iter().map(|m| (m.full, entries(m))).collect::<Vec<_>>(),
+        vec![(false, vec![(gina.0, 0)])]
+    );
+    // and later lists leave the player out
+    let late = h.join("late", Client::Staff);
+    let got = h.frames(late);
+    assert_eq!(got.len(), 1);
+    assert!(entries(&got[0]).iter().all(|&(p, _)| p != gina.0));
+}
+
+/// A session group never shows, and taking it away leaves the staff list's
+/// zone-wide tag where it was.
+#[test]
+fn session_group_then_rmgroup() {
+    let mut h = H::new(Some("mod"));
+    let viewer = h.join("viewer", Client::Staff);
+    let zed = h.join("zed", Client::Classic);
+    h.frames(viewer);
+    {
+        let groups = h.zone.iface::<dyn Groups>().expect("capman");
+        groups.set_temp_group(&mut h.zone, zed, "default");
+    }
+    h.tick(2);
+    assert_eq!(h.group(zed), "default");
+    assert!(h.frames(viewer).is_empty(), "a session group says nothing");
+    h.rmgroup(zed);
+    assert!(h.frames(viewer).is_empty(), "the tag stays");
+    let late = h.join("late", Client::Staff);
+    let got = h.frames(late);
+    assert_eq!(got.len(), 1);
+    assert!(entries(&got[0]).contains(&(zed.0, 3)));
+}
+
+/// `?grplogin` into sysop is a session group: it doesn't show.
+#[test]
+fn grplogin_does_not_show() {
+    let mut h = H::new(Some("mod"));
+    let viewer = h.join("viewer", Client::Staff);
+    let pat = h.join("pat", Client::Classic);
+    h.frames(viewer);
+    h.command(pat, "?grplogin sysop letmein");
+    assert_eq!(h.group(pat), "sysop", "the login worked");
+    assert!(h.frames(viewer).is_empty());
+    let late = h.join("late", Client::Staff);
+    let got = h.frames(late);
+    assert_eq!(got.len(), 1);
+    assert!(entries(&got[0]).iter().all(|&(p, _)| p != pat.0));
+}
+
+/// Moving between arenas: each entry brings that arena's full list, and a
+/// player who comes in is announced to those already there.
+#[test]
+fn moving_between_arenas() {
+    let mut h = H::new(Some("mod"));
+    let viewer = h.join("viewer", Client::Staff);
+    assert_eq!(h.frames(viewer).len(), 1, "its own full list, empty");
+    let zed = h.join("zed", Client::Classic);
+    let mo = h.join_to("mo", Client::Classic, Some("duel"));
+    let got = h.frames(viewer);
+    assert_eq!(
+        got.iter().map(|m| (m.full, entries(m))).collect::<Vec<_>>(),
+        vec![(false, vec![(zed.0, 3)])],
+        "mo is in another arena"
+    );
+    h.go(viewer, Some("duel"));
+    let got = h.frames(viewer);
+    assert_eq!(
+        got.iter().map(|m| (m.full, entries(m))).collect::<Vec<_>>(),
+        vec![(true, vec![(mo.0, 1)])]
+    );
+    h.go(zed, Some("duel"));
+    let got = h.frames(viewer);
+    assert_eq!(
+        got.iter().map(|m| (m.full, entries(m))).collect::<Vec<_>>(),
+        vec![(false, vec![(zed.0, 3)])]
+    );
+    // back to the public arena, where nobody is staff now
+    h.go(viewer, None);
+    let got = h.frames(viewer);
+    assert_eq!(
+        got.iter().map(|m| (m.full, entries(m))).collect::<Vec<_>>(),
+        vec![(true, vec![])]
+    );
 }
