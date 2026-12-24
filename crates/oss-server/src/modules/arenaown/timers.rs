@@ -9,12 +9,14 @@
 //!
 //! An arena runs the timers kept for its own name, except that every public
 //! arena (`0`, `1`, ...) runs those of the public arenas' folder,
-//! `arenas/(public)/`, so they all run what is set on `0`.
+//! `arenas/(public)/`, so they all run what is set on `0`. That is where a
+//! public arena takes its configuration from, too: a folder of its own
+//! (`arenas/1/`) is not read for either.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
-use crate::arena::{ArenaId, ArenaStatus};
+use crate::arena::ArenaId;
 use crate::lua::hud::{self, NO_FREQ, Style, TimerView};
 use crate::modules::extension;
 use crate::modules::flagcore::{self, FlagGame};
@@ -77,6 +79,15 @@ struct Arena {
 pub(super) struct Timers {
     arenas: HashMap<ArenaId, Arena>,
     feeds: HashMap<PlayerId, Feed>,
+    /// How many times [`check`] has gathered an arena's players and their
+    /// packs (it skips an arena with nothing to send), for the tests.
+    gathered: u64,
+}
+
+/// The name of the folder an arena's timers are kept in: its own name, or
+/// for a public arena the public arenas' folder, as its configuration is.
+fn folder_of(name: &str) -> String {
+    super::owner::base_of(&name.to_ascii_lowercase())
 }
 
 fn now_ms(zone: &Zone) -> u64 {
@@ -87,7 +98,7 @@ fn now_ms(zone: &Zone) -> u64 {
 /// arena, the public arenas'); none when they can't be read (that is
 /// logged).
 fn kept(zone: &Zone, arena: ArenaId) -> Vec<Timer> {
-    let Some(name) = zone.arenas.get(arena).map(|a| a.name.to_ascii_lowercase()) else {
+    let Some(name) = zone.arenas.get(arena).map(|a| folder_of(&a.name)) else {
         return Vec::new();
     };
     super::owner::timers_of(zone, &name).unwrap_or_else(|e| {
@@ -122,22 +133,20 @@ pub(super) fn stopped(zone: &mut Zone, arena: ArenaId) {
 }
 
 /// `set_arena_timers` replaced the timers of the arena named `name`: in
-/// each live arena that runs them (the arena of that name, or for `0` every
+/// each arena that runs them (the arena of that name, or for `0` every
 /// public arena), every running timer becomes idle (its `clear` sent), the
-/// new list goes in, and then `set` happens.
+/// new list goes in, and then `set` happens. An arena still loading gets the
+/// new list too: the timers' table holds every arena from its creation on.
 pub(super) fn replaced(zone: &mut Zone, name: &str) {
-    let folder = |n: &str| {
-        super::owner::folder_base(zone, n)
-            .unwrap_or_else(|| super::owner::base_of(&n.to_ascii_lowercase()))
-    };
-    let base = folder(name);
+    let folder = folder_of(name);
     let ids: Vec<ArenaId> = zone
         .arenas
         .iter()
-        .filter(|a| a.status == ArenaStatus::Running && folder(&a.name).eq_ignore_ascii_case(&base))
+        .filter(|a| folder_of(&a.name) == folder)
         .map(|a| a.id)
         .collect();
     for arena in ids {
+        sync_present(zone, arena);
         let fresh = kept(zone, arena);
         let cleared = {
             let Some(a) = zone.res.get_or_default::<Timers>().arenas.get_mut(&arena) else {
@@ -425,6 +434,53 @@ fn due(f: &mut Feed, to: &Synced, run: &Run, now: u64) -> Sends {
     out
 }
 
+/// Brings the feed of each player in `arena` who isn't yet synced there up
+/// to date as showing nothing. [`check`] skips an idle arena, so a player who
+/// entered it while it had no timers was never synced; without this, the
+/// timers set now would reach them all at once instead of at the rate.
+fn sync_present(zone: &mut Zone, arena: ArenaId) {
+    let present: Vec<(PlayerId, Synced)> = zone
+        .players
+        .in_arena(arena)
+        .filter(|p| p.is_playing_in(arena))
+        .filter_map(|p| {
+            let pack = hud::timer_pack(zone, p.id)?;
+            Some((
+                p.id,
+                Synced {
+                    arena,
+                    freq: p.freq,
+                    pack,
+                },
+            ))
+        })
+        .collect();
+    let t = zone.res.get_or_default::<Timers>();
+    for (p, to) in present {
+        let f = t.feeds.entry(p).or_default();
+        if f.synced.as_ref().is_none_or(|s| s.arena != arena) && f.shown.is_empty() {
+            f.held.clear();
+            f.synced = Some(to);
+        }
+    }
+}
+
+/// Whether an arena has nothing to send anyone: it has no timers, and no
+/// player's feed there holds a message or shows a row. [`check`] then
+/// skips gathering its players and their packs.
+fn idle(zone: &Zone, arena: ArenaId) -> bool {
+    let Some(t) = zone.res.get::<Timers>() else {
+        return true;
+    };
+    t.arenas
+        .get(&arena)
+        .is_none_or(|a| a.run.timers().is_empty())
+        && !t.feeds.values().any(|f| {
+            f.synced.as_ref().is_some_and(|s| s.arena == arena)
+                && (!f.held.is_empty() || !f.shown.is_empty())
+        })
+}
+
 /// Every 100 ms: timers that reached 0 run out, then each player whose
 /// pack reads `HUD_TIMER` is sent what is due.
 pub(super) fn check(zone: &mut Zone) {
@@ -446,6 +502,12 @@ pub(super) fn check(zone: &mut Zone) {
             let timers = a.run.timers().to_vec();
             carry_out(zone, arena, &timers, effects);
         }
+        if idle(zone, arena) {
+            continue;
+        }
+        if let Some(t) = zone.res.get_mut::<Timers>() {
+            t.gathered += 1;
+        }
         let holders: Vec<(PlayerId, Synced)> = zone
             .players
             .in_arena(arena)
@@ -463,7 +525,7 @@ pub(super) fn check(zone: &mut Zone) {
             })
             .collect();
         let sends: Vec<(PlayerId, Sends)> = {
-            let Some(Timers { arenas, feeds }) = zone.res.get_mut::<Timers>() else {
+            let Some(Timers { arenas, feeds, .. }) = zone.res.get_mut::<Timers>() else {
                 return;
             };
             let Some(a) = arenas.get(&arena) else {
@@ -488,6 +550,66 @@ mod tests {
     use super::*;
     use crate::modules::zonelink::timers::{check as check_timers, parse};
     use serde_json::json;
+
+    fn zone() -> Zone {
+        let cfg = crate::config::ConfigManager::new(crate::config::MemSource::new([(
+            "conf/global.conf",
+            "",
+        )]))
+        .expect("cfg");
+        Zone::new(cfg, crate::module::ModuleCatalog::default())
+    }
+
+    #[test]
+    fn an_arena_with_no_timers_and_nothing_to_send_is_skipped() {
+        let mut z = zone();
+        let (quiet, busy) = (ArenaId(1), ArenaId(2));
+        let mut t = Timers::default();
+        for (a, r) in [(quiet, run(json!([]))), (busy, sixteen())] {
+            t.arenas.insert(
+                a,
+                Arena {
+                    run: r,
+                    players: BTreeSet::new(),
+                },
+            );
+        }
+        z.res.insert(t);
+        check(&mut z);
+        let gathered = |z: &Zone| z.res.get::<Timers>().expect("timers").gathered;
+        assert_eq!(gathered(&z), 1, "only the arena with timers");
+        // a feed there still showing a row (its timers just replaced by
+        // none): the arena is gathered until the clear is sent
+        let t = z.res.get_mut::<Timers>().expect("timers");
+        let mut f = Feed {
+            synced: Some(Synced {
+                arena: quiet,
+                freq: 0,
+                pack: "p".into(),
+            }),
+            ..Feed::default()
+        };
+        f.shown.insert("a".into());
+        t.feeds.insert(PlayerId(0), f);
+        check(&mut z);
+        assert_eq!(gathered(&z), 3);
+        assert!(!idle(&z, quiet));
+        z.res.get_mut::<Timers>().expect("timers").feeds.clear();
+        assert!(idle(&z, quiet));
+        assert!(!idle(&z, busy));
+    }
+
+    #[test]
+    fn public_arenas_keep_their_timers_in_the_public_folder() {
+        assert_eq!(folder_of("0"), crate::arena::PUBLIC_BASENAME);
+        assert_eq!(folder_of("12"), crate::arena::PUBLIC_BASENAME);
+        assert_eq!(folder_of("Rift"), "rift");
+        assert_eq!(
+            folder_of("field1"),
+            "field1",
+            "an owner arena keeps its name"
+        );
+    }
 
     fn run(v: serde_json::Value) -> Run {
         Run::new(check_timers(&parse(&v).expect("shape")).expect("values"))
