@@ -97,16 +97,33 @@ fn feature_json(f: &Feature) -> Value {
             (k.clone(), e)
         }).collect::<serde_json::Map<String, Value>>(),
         "kind": f.kind,
+        "graphics_slots": f.graphics_slots.iter().map(|g| json!({
+            "id": g.id,
+            "label": g.label,
+            "hint": g.hint,
+            "sheet": g.sheet,
+            "object": g.object,
+            "max_width": g.max_width,
+            "max_height": g.max_height,
+            "stock": g.stock,
+        })).collect::<Vec<_>>(),
     })
 }
 
 /// Results written before feature-bundle 0.5.0 lack `pack_settings` and the
 /// pack's `layouts`, which then compare as `{}` and `[]`; those written
 /// before 0.9.0 lack `kind`, `uses.banners` and `npc_pack`, which compare as
-/// `null`, `[]` and `null`.
+/// `null`, `[]` and `null`; those written before 0.12.0 lack
+/// `graphics_slots`, which compares as `[]`.
 fn as_written_for(got: &Value, want: &Value) -> Value {
     let mut got = got.clone();
     if let Some(f) = want.get("feature") {
+        if f.get("graphics_slots").is_none()
+            && got["feature"]["graphics_slots"] == json!([])
+            && let Some(g) = got["feature"].as_object_mut()
+        {
+            g.remove("graphics_slots");
+        }
         if f.get("kind").is_none()
             && got["feature"]["kind"].is_null()
             && let Some(g) = got["feature"].as_object_mut()
@@ -246,16 +263,24 @@ fn npc_vectors() {
 }
 
 /// feature-bundle 0.13.0: the pack's signature carried in the bundle, its
-/// layout checks, and what a zone keeps of it. `order-graphics` puts
-/// `graphics_undeclared` before `pack_signature_undeclared`; graphics slots
-/// (feature-bundle 0.12.0) are not implemented here yet, so that bundle is
-/// still `unexpected_path`.
+/// layout checks, and what a zone keeps of it.
 #[test]
 fn pack_signature_vectors() {
+    run_bundle_cases("pack-signature.json", 25);
+}
+
+/// feature-bundle 0.12.0 (vectors 0.12.1): graphics slots, the stock
+/// pictures in `graphics/`, and their header checks. Two cases expect
+/// slots their own fixtures' manifests don't have (subspace-extensions#446).
+#[test]
+fn graphics_vectors() {
     run_bundle_cases_except(
-        "pack-signature.json",
-        25,
-        &[("order-graphics", "oss-server#578, graphics slots")],
+        "graphics.json",
+        75,
+        &[
+            ("png-exactly-24", "subspace-extensions#446"),
+            ("bmp-header-huge", "subspace-extensions#446"),
+        ],
     );
 }
 
