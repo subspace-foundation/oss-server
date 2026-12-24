@@ -264,8 +264,11 @@ pub async fn serve(link: Link, req: Req, emit: Emit) {
         Err(e) => e.code.clone(),
     };
     // an owner feature op on a zone arena (zone-link 0.25.0) goes in the
-    // zone-arena audit log too, with how it ended
-    if super::writes::FEATURE_OPS.contains(&op.as_str()) {
+    // zone-arena audit log too, with how it ended; a dry run (0.30.0) goes
+    // in no audit log, answered or refused
+    let dry_run =
+        op == "set_arena_feature_settings" && args.get("dry_run") == Some(&Value::Bool(true));
+    if super::writes::FEATURE_OPS.contains(&op.as_str()) && !dry_run {
         let error = answer.as_ref().err().map(|e| e.code.clone());
         let (bindings, op, binding, args) = (
             link.bindings.clone(),
