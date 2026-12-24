@@ -712,6 +712,14 @@ fn requeue(
 /// The `npc` module.
 pub struct NpcModule;
 
+/// The native capability the module gives the zone (zone-link `capabilities`):
+/// what a feature bundle's `[requires] server = ["npc>=1"]` names, the NPC
+/// engine that runs an NPC pack's files.
+pub const NPC_CAPABILITY: &str = "npc";
+
+/// [`NPC_CAPABILITY`]'s version.
+pub const NPC_CAPABILITY_VERSION: u32 = 1;
+
 impl Module for NpcModule {
     fn load(&self, zone: &mut Zone, me: Owner) -> Result<(), ModuleError> {
         if zone.iface::<dyn Fake>().is_none() {
@@ -720,6 +728,11 @@ impl Module for NpcModule {
                 needs: "fake".into(),
             });
         }
+        // what a bundle's `[requires] server = ["npc>=1"]` needs
+        zone.res
+            .get_or_default::<crate::modules::features::NativeCapabilities>()
+            .0
+            .insert(NPC_CAPABILITY.into(), NPC_CAPABILITY_VERSION);
         // the table's entry is made where the zone runs, on first use
         zone.res
             .insert(NpcKey(NEXT_KEY.fetch_add(1, Ordering::Relaxed)));
@@ -764,6 +777,12 @@ impl Module for NpcModule {
             WORLDS.with(|w| w.borrow_mut().remove(&k));
         }
         dialogue::unregister(zone);
+        if let Some(c) = zone
+            .res
+            .get_mut::<crate::modules::features::NativeCapabilities>()
+        {
+            c.0.remove(NPC_CAPABILITY);
+        }
         zone.res.remove::<NpcKey>();
         zone.res.remove::<ReservedShips>();
         // the zone removes its handlers, the tap with them

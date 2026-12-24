@@ -122,6 +122,11 @@ pub struct Record {
     /// in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<serde_json::Value>,
+    /// Whether it is a data-only NPC pack (feature-bundle 0.9.0, "NPC
+    /// packs"): its unpacked folder goes in `[Npc] Packs` of each arena it
+    /// reaches, where the NPC engine reads its `server/` files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub npcs: bool,
 }
 
 /// What a pack choice chooses from, as a record keeps it. A record written
@@ -287,6 +292,13 @@ impl Record {
             .filter(|(k, _)| self.pack_choice(k).is_none())
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
+    }
+
+    /// For a data-only NPC pack, its unpacked folder as `[Npc] Packs`
+    /// names it: `features/<id>/<version>`, relative to the zone's root.
+    pub fn npc_pack_dir(&self) -> Option<String> {
+        self.npcs
+            .then(|| format!("features/{}/{}", self.id, self.version))
     }
 
     /// Whether its pack is offered only as an owner arena's: it runs in
