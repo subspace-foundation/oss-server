@@ -275,19 +275,63 @@ impl Takes {
     }
 }
 
-/// How long a bot program's `--help` may take.
-const HELP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long a bot program's `--help` may take in a zone.
+pub const HELP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Runs `program --help` and reads which flags it takes; none when it
-/// doesn't answer in 3 seconds.
-pub fn probe(program: &std::path::Path) -> Takes {
+/// Tries a spawn that fails with "text file busy" (`ETXTBSY`) this many
+/// times in all.
+const SPAWN_TRIES: u32 = 5;
+
+/// Spawns `cmd`, trying again after a short pause (10, 20, 40, 80 ms) when
+/// the program is busy being written (`ETXTBSY`): a program just replaced
+/// on disk, or one whose write handle another process's fork still holds.
+fn spawn(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    let mut pause = std::time::Duration::from_millis(10);
+    spawn_retrying(cmd, |_| {
+        std::thread::sleep(pause);
+        pause *= 2;
+    })
+}
+
+/// Spawns `cmd`, calling `busy` with the number of the try that failed and
+/// trying again each time the program is busy being written (`ETXTBSY`), up
+/// to [`SPAWN_TRIES`] tries in all. [`spawn`] waits in `busy`.
+fn spawn_retrying(
+    cmd: &mut std::process::Command,
+    mut busy: impl FnMut(u32),
+) -> std::io::Result<std::process::Child> {
+    let mut tries = 1;
+    loop {
+        match cmd.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < SPAWN_TRIES => {
+                busy(tries);
+                tries += 1;
+            }
+            r => return r,
+        }
+    }
+}
+
+/// How long a `--help` with no wait of its own ([`ProgramLauncher::help_wait`]
+/// `None`) may run before it counts as hung: a guard against a program that
+/// never exits, far past what any working one takes.
+pub const HELP_HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Runs `program --help` and reads which flags it takes. With `wait` it
+/// gives the program that long and takes none of the newer flags when it
+/// doesn't answer in time; with `None` it waits until the program exits,
+/// with only [`HELP_HANG_GUARD`] against one that never does.
+/// The help is read on a thread of its own while it waits, so a program
+/// that writes a lot never stalls on a full pipe.
+pub fn probe(program: &std::path::Path, wait: Option<std::time::Duration>) -> Takes {
     use std::io::Read;
-    let child = std::process::Command::new(program)
-        .arg("--help")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    let child = spawn(
+        std::process::Command::new(program)
+            .arg("--help")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null()),
+    );
     let mut child = match child {
         Ok(c) => c,
         Err(e) => {
@@ -295,25 +339,39 @@ pub fn probe(program: &std::path::Path) -> Takes {
             return Takes::default();
         }
     };
-    let deadline = std::time::Instant::now() + HELP_WAIT;
-    loop {
+    let (tx, help) = std::sync::mpsc::channel();
+    if let Some(mut out) = child.stdout.take() {
+        let reader = std::thread::Builder::new()
+            .name("bot-help".into())
+            .spawn(move || {
+                let mut text = Vec::new();
+                let _ = out.read_to_end(&mut text);
+                let _ = tx.send(String::from_utf8_lossy(&text).into_owned());
+            });
+        if let Err(e) = reader {
+            tracing::warn!(target: "bots", program = %program.display(), "can't read the bot program's --help: {e}");
+        }
+    }
+    let wait = wait.unwrap_or(HELP_HANG_GUARD);
+    let deadline = std::time::Instant::now() + wait;
+    let answered = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(_)) => break true,
             Ok(None) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                tracing::warn!(target: "bots", program = %program.display(), "the bot program's --help didn't answer: passing it none of --skill, --senses, --no-packs and --radar-px");
-                return Takes::default();
-            }
+            _ => break false,
         }
+    };
+    if !answered {
+        let _ = child.kill();
+        let _ = child.wait();
+        tracing::warn!(target: "bots", program = %program.display(), "the bot program's --help didn't answer: passing it none of --skill, --senses, --no-packs and --radar-px");
+        return Takes::default();
     }
-    let mut help = String::new();
-    if let Some(mut out) = child.stdout.take() {
-        let _ = out.read_to_string(&mut help);
-    }
+    // The program has exited, so its output ends unless something it
+    // started still holds it open: then wait no longer than for the program.
+    let help = help.recv_timeout(wait).unwrap_or_default();
     let takes = Takes::from_help(&help);
     tracing::info!(target: "bots", program = %program.display(), skill = takes.skill, senses = takes.senses, no_packs = takes.no_packs, radar_px = takes.radar_px, "the bot program's flags");
     takes
@@ -365,6 +423,22 @@ pub struct ProgramLauncher {
     /// Which newer flags it takes: `None` until the first bot, when the
     /// launcher asks it ([`probe`]).
     pub takes: Option<Takes>,
+    /// How long its `--help` may take ([`probe`]): [`HELP_WAIT`] in a zone;
+    /// `None` waits until it exits, so a slow machine is only slower, with
+    /// only [`HELP_HANG_GUARD`] against one that never does.
+    pub help_wait: Option<std::time::Duration>,
+}
+
+impl ProgramLauncher {
+    /// A launcher for `program`, as a zone runs it: asked on the first bot,
+    /// with [`HELP_WAIT`] for its `--help`.
+    pub fn new(program: PathBuf) -> Self {
+        Self {
+            program,
+            takes: None,
+            help_wait: Some(HELP_WAIT),
+        }
+    }
 }
 
 /// A bot program: the process and the last lines of its standard error.
@@ -495,7 +569,8 @@ impl Drop for Child {
 
 impl Launcher for ProgramLauncher {
     fn start(&mut self, l: &Launch) -> Result<Box<dyn BotProcess>, String> {
-        let takes = *self.takes.get_or_insert_with(|| probe(&self.program));
+        let wait = self.help_wait;
+        let takes = *self.takes.get_or_insert_with(|| probe(&self.program, wait));
         let mut cmd = std::process::Command::new(&self.program);
         cmd.args(launch_args_taking(l, takes))
             .env(PASS_ENV, &l.password);
@@ -504,7 +579,7 @@ impl Launcher for ProgramLauncher {
         cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped());
-        cmd.spawn()
+        spawn(&mut cmd)
             .map(|c| Box::new(Child::new(c)) as Box<dyn BotProcess>)
             .map_err(|e| format!("{}: {e}", self.program.display()))
     }
@@ -1062,10 +1137,8 @@ fn launch(zone: &mut Zone, l: &Launch) -> Result<Box<dyn BotProcess>, String> {
         let Some(program) = program(zone) else {
             return Err("no bot program: set Bots:Program".into());
         };
-        zone.res.insert(LauncherSlot(Some(Box::new(ProgramLauncher {
-            program,
-            takes: None,
-        }))));
+        zone.res
+            .insert(LauncherSlot(Some(Box::new(ProgramLauncher::new(program)))));
     }
     let slot = zone.res.get_mut::<LauncherSlot>().expect("just set");
     slot.0.as_mut().expect("just set").start(l)
@@ -2461,5 +2534,49 @@ impl Module for BotsModule {
         }
         finish_endings(zone, now);
         zone.res.remove::<Served>();
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    /// A program whose write handle is still open when it is run fails with
+    /// "text file busy" on Linux; the spawn tries again and starts it once
+    /// the handle is closed. The handle is closed by the busy hook on the
+    /// first refusal, so no pause or timing decides the result.
+    #[test]
+    fn a_busy_program_starts_once_it_is_written() {
+        let dir = std::env::temp_dir().join(format!(
+            "oss-bots-busy-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let script = dir.join("busy-bot.sh");
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o755)
+            .open(&script)
+            .unwrap();
+        file.write_all(b"#!/bin/sh\nexit 0\n").unwrap();
+        file.flush().unwrap();
+        // still open for writing: a plain spawn is refused
+        let err = std::process::Command::new(&script).spawn().unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::ExecutableFileBusy);
+        let mut open = Some(file);
+        let mut refused = Vec::new();
+        let started = super::spawn_retrying(&mut std::process::Command::new(&script), |n| {
+            refused.push(n);
+            drop(open.take());
+        });
+        let status = started.expect("started once written").wait().unwrap();
+        assert!(status.success());
+        assert_eq!(refused, [1], "refused once, while it was open");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
