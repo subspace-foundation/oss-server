@@ -8,7 +8,9 @@
 //! on the goals (oss-server#572); the bare `GOAL_*` names are also taken,
 //! though a client reads a name as 0, every goal, so a name is warned. It
 //! is read again when the arena's config changes, as the client settings
-//! are sent again. With positive `Soccer:CapturePoints`
+//! are sent again, which ASSS does not do; a switch between two and four
+//! teams starts the scores again (oss-server#598). With positive
+//! `Soccer:CapturePoints`
 //! each team starts with that many points and goals steal them; with a
 //! negative value teams count goals up to `-CapturePoints` (and must lead by
 //! `Soccer:WinBy`). The winners get `Soccer:Reward` (negative = flat points,
@@ -98,6 +100,16 @@ impl GoalMode {
 
     fn two_team(self) -> bool {
         matches!(self, Self::All | Self::LeftRight | Self::TopBottom)
+    }
+
+    /// How many teams the mode keeps scores for: none for `All`, whose
+    /// goals add to no score, else two or four.
+    fn teams(self) -> usize {
+        match self {
+            Self::All => 0,
+            Self::LeftRight | Self::TopBottom => 2,
+            _ => 4,
+        }
     }
 }
 
@@ -469,7 +481,21 @@ fn read_mode(cfg: &crate::config::ConfigFile, arena: ArenaId) -> GoalMode {
 
 /// The arena's config changed: `Soccer:Mode` is read again, as the client
 /// settings are sent again, so scoring keeps to the goals the clients see.
-/// The scores and the other settings are left as they are.
+///
+/// ASSS reads it only when the arena is created, and its source leaves the
+/// config change as still to do, so this is a departure (oss-server#598).
+/// It is kept because the clients are sent the new mode: scoring on the
+/// old one would count goals for teams the clients no longer draw.
+///
+/// A switch between a two-team and a four-team mode starts the scores
+/// again, as `?resetgame` would, and the arena is told. Scores kept across
+/// it belong to a different set of teams. With capture points a two-team
+/// goal takes a point from the other of freqs 0 and 1, so a team the
+/// four-team game had taken to 0 would go below it, and a game with
+/// negative scores never ends on its own. Clamping at 0 would still carry
+/// a lead from a game between other teams. A switch that keeps the number
+/// of teams (or to or from `All`, which keeps no scores) leaves the scores
+/// as they are, and so do the other settings.
 fn on_conf_changed(zone: &mut Zone, ev: &ArenaAction) {
     if ev.action != ArenaActionKind::ConfChanged {
         return;
@@ -478,9 +504,22 @@ fn on_conf_changed(zone: &mut Zone, ev: &ArenaAction) {
         return;
     };
     let mode = read_mode(&cfg, ev.arena);
-    if let Some(s) = scores(zone, ev.arena) {
-        s.mode = mode;
+    let Some(s) = scores(zone, ev.arena) else {
+        return;
+    };
+    let (was, now) = (s.mode.teams(), mode.teams());
+    s.mode = mode;
+    if was == 0 || now == 0 || was == now {
+        return;
     }
+    s.score = [s.steal; MAX_FREQ];
+    say_arena(
+        zone,
+        ev.arena,
+        SOUND_DING,
+        &format!("Soccer mode changed to {now} teams: scores reset."),
+    );
+    score_msg(zone, ev.arena, None);
 }
 
 impl Module for PointsGoalModule {
