@@ -35,6 +35,7 @@ fn load(name: &str) -> Vec<Value> {
         "zone-arenas" => include_str!("vectors/extensions/zone-link/zone-arenas.json"),
         "staff-levels" => include_str!("vectors/extensions/zone-link/staff-levels.json"),
         "owner-scripts" => include_str!("vectors/extensions/zone-link/owner-scripts.json"),
+        "my-rights-staff" => include_str!("vectors/extensions/zone-link/my-rights-staff.json"),
         _ => include_str!("vectors/extensions/zone-link/answer.json"),
     };
     let v: Value = serde_json::from_str(text).expect("json");
@@ -1704,6 +1705,64 @@ impl Rights for Defs<'_> {
     }
 }
 
+/// A `my_rights` `answer` case's answer.
+fn my_rights_answer(i: &Value) -> Value {
+    let (id, op, binding, args) = req(i);
+    let scopes: Vec<String> = serde_json::from_value(i["scopes"].clone()).expect("scopes");
+    let software: Software =
+        serde_json::from_value(i["zone"]["software"].clone()).expect("software");
+    let mut res = ops::answer(
+        &mut Model(i),
+        &software,
+        &scopes,
+        0,
+        &id,
+        &op,
+        &binding,
+        &args,
+    );
+    blank(&mut res);
+    serde_json::to_value(res).expect("value")
+}
+
+/// A `my_rights` answer with each arena entry's `staff` left out: the spec
+/// compares the answers in a file written before 0.34.0 without it.
+fn before_staff(mut v: Value) -> Value {
+    if let Some(arenas) = v
+        .get_mut("ok")
+        .and_then(|o| o.get_mut("arenas"))
+        .and_then(Value::as_array_mut)
+    {
+        for a in arenas {
+            if let Some(o) = a.as_object_mut() {
+                o.remove("staff");
+            }
+        }
+    }
+    v
+}
+
+/// zone-link 0.34.0: the `answer` case of `my-rights-staff.json`, a
+/// `my_rights` answer whose entries give their staff line on its own (its
+/// `rights` and `may` cases run in `zonelink_staff_levels`).
+#[test]
+fn my_rights_staff_answer_vector() {
+    let cases = load("my-rights-staff");
+    assert_eq!(cases.len(), 10);
+    let mut ran = 0;
+    for c in cases.iter().filter(|c| c["op"] == "answer") {
+        ran += 1;
+        let got = my_rights_answer(&c["input"]);
+        assert!(
+            matches(c, &Ok(got.clone())),
+            "{}: got {got}\n  want: {}",
+            c["id"],
+            c["expect"]
+        );
+    }
+    assert_eq!(ran, 1);
+}
+
 /// zone-link 0.28.0 staff levels: the `answer` cases of `staff-levels.json`
 /// (its `rights` and `may` cases run in `zonelink_staff_levels`, and the
 /// one with a features store in `zonelink_features_vectors`):
@@ -1722,25 +1781,8 @@ fn staff_level_answer_vectors() {
         let i = &c["input"];
         let op = i["request"]["op"].as_str().unwrap_or_default();
         let got = match op {
-            "my_rights" => {
-                let (id, op, binding, args) = req(i);
-                let scopes: Vec<String> =
-                    serde_json::from_value(i["scopes"].clone()).expect("scopes");
-                let software: Software =
-                    serde_json::from_value(i["zone"]["software"].clone()).expect("software");
-                let mut res = ops::answer(
-                    &mut Model(i),
-                    &software,
-                    &scopes,
-                    0,
-                    &id,
-                    &op,
-                    &binding,
-                    &args,
-                );
-                blank(&mut res);
-                serde_json::to_value(res).expect("value")
-            }
+            // a file written before 0.34.0: compared without `staff`
+            "my_rights" => before_staff(my_rights_answer(i)),
             "set_arena_map" | "set_arena_settings" | "set_arena_script" => owner_answer(i),
             "add_arena_comod" => arena_answer(i),
             "set_arena_privacy" => control_answer(i),
