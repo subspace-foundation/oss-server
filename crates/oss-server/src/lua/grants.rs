@@ -111,10 +111,9 @@ fn write(
     id: u32,
     reason: Option<&str>,
 ) -> Option<bool> {
-    let Ok(db) = db.lock() else {
-        tracing::warn!(target: "lua", module, kind, id, "grant store unavailable: change not written");
-        return None;
-    };
+    // a panic elsewhere while holding the lock leaves the connection usable,
+    // as persist::with_db treats it
+    let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let done = if given {
         let by = format!("lua:{module}");
         grants::store(&db, kind, name, id, &by, reason.unwrap_or(""))
