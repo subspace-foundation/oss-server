@@ -10,7 +10,8 @@ with bots' skill from 0.11.0 and senses from 0.12.0,
 arena co-moderators from 0.10.0, arena controls from 0.16.0,
 `adopt_arena` from 0.20.1, arena limits from 0.21.0, and staff levels and
 `my_rights` from 0.28.0, with each arena's staff line from 0.34.0 (see
-[Who may use the link](#who-may-use-the-link)).
+[Who may use the link](#who-may-use-the-link)), and the feature settings
+dry run from 0.30.0.
 
 - **The zone dials out.** It opens a WebSocket (`wss://`) to the site and keeps
   it open. The zone opens no port and works behind NAT.
@@ -339,8 +340,12 @@ manifests have an `[owner]` table, in that one arena, through the arena ops
 `install_arena_feature`, `set_arena_feature_settings` and
 `remove_arena_feature` ([Owner features](arenaown.md#owner-features)). Since
 zone-link 0.5.0 an owner's use of the scope-`features` ops is refused with
-`owner_route_removed`; staff use is unchanged. List only features you would
-accept in any owner's arena. `any` is reserved for a later version and, like
+`owner_route_removed`; staff use is unchanged. Since zone-link 0.30.0
+`set_arena_feature_settings` takes `dry_run`: the zone checks the settings
+as the write would and answers the `changes` it would make and every
+problem as `refused`, without changing, logging or counting anything (a dry
+run is not held against `WritesPerMinute`, and never keeps another feature
+op waiting). List only features you would accept in any owner's arena. `any` is reserved for a later version and, like
 any value the zone doesn't know, means `none`, with a warning in the log.
 
 ## Players
@@ -377,6 +382,9 @@ log a signed-in account in to the zone's chat as its bound name, with a
 short-lived chat token instead of the password (zone-link 0.26.0). It goes
 through the `webstatus` chat bridge; see
 [Logging in from a site account](webstatus.md#logging-in-from-a-site-account).
+A token login is never a verified password (a MUST since zone-link 0.30.0):
+it gets no staff group, and `?passwd` refuses it while
+`RequireAuthenticationToSetPassword` is on (the default).
 
 ### Join links
 
