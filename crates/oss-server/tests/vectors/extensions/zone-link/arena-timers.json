@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "zone-link",
-  "spec_version": "0.32.0",
+  "spec_version": "0.42.3",
   "description": "Owner timers (0.32.0): get_arena_timers and set_arena_timers, who may use them, TimersMax, and every rule of a timer.",
   "cases": [
     {
@@ -26212,7 +26212,7 @@
               ],
               "features_max": 5,
               "comods_max": 5,
-              "timers_max": 8,
+              "timers_max": 12,
               "owner_controls": [],
               "invites_max": 50,
               "messages_max": 5,

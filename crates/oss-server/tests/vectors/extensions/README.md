@@ -343,8 +343,8 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   runs each request on a live zone with the case's policy and checks the
   `res` and the zone's audit log against `after.zone_audit`.
 - `zone-link/arena-timers.json` and `zone-link/arena-timers-blank.json`
-  (copied at commit `cd6c2d54065b45a2d692433c7cfe2f965a81b7b2`, zone-link
-  0.41.0): owner timers (zone-link 0.32.0) and the white-space rule for
+  (copied at commit `ed6165e6d720517918da45914c1c431f26602258`, zone-link
+  0.42.3): owner timers (zone-link 0.32.0) and the white-space rule for
   their text (0.36.0), which `oss_server::modules::zonelink::{timers,
   writes}` implement. `tests/zonelink_vectors.rs` (`arena_timer_vectors`)
   runs every case of both and checks the counts, leaving out of
