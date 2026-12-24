@@ -33,6 +33,9 @@ fn load(name: &str) -> Vec<Value> {
         "adopt" => include_str!("vectors/extensions/zone-link/adopt.json"),
         "limits" => include_str!("vectors/extensions/zone-link/limits.json"),
         "zone-arenas" => include_str!("vectors/extensions/zone-link/zone-arenas.json"),
+        "zone-arenas-audit" => {
+            include_str!("vectors/extensions/zone-link/zone-arenas-audit.json")
+        }
         "staff-levels" => include_str!("vectors/extensions/zone-link/staff-levels.json"),
         "owner-scripts" => include_str!("vectors/extensions/zone-link/owner-scripts.json"),
         "my-rights-staff" => include_str!("vectors/extensions/zone-link/my-rights-staff.json"),
@@ -1139,6 +1142,51 @@ fn arena_vectors() {
         ran,
         281 + 4 + 17 + 52 + 15 - 12 - 1 - 2,
         "the owners' feature ops run elsewhere"
+    );
+}
+
+/// zone-link 0.41.0, the zone arenas' audit log: every case but its
+/// `after.zone_audit`, which the owner model has no part in (the live zone
+/// writes it; `zone_arenas.rs` checks it for these four requests), and
+/// `after.content`'s `npc_pack`, a part of the page this server's
+/// `arena_content` does not build yet (`set_arena_npc_pack`), as
+/// `zonelink_features_vectors` compares the dry-run cases.
+#[test]
+fn zone_arena_audit_vectors() {
+    let cases = load("zone-arenas-audit");
+    assert_eq!(cases.len(), 4);
+    let mut failed: Vec<String> = Vec::new();
+    for c in &cases {
+        assert_eq!(c["op"], "answer");
+        let i = &c["input"];
+        assert!(
+            writes::OPS.contains(&i["request"]["op"].as_str().unwrap_or_default()),
+            "{} is an owner write",
+            c["id"]
+        );
+        let mut want = c["expect"]["ok"].clone();
+        let after = want
+            .get_mut("after")
+            .and_then(Value::as_object_mut)
+            .expect("after");
+        assert!(
+            after.remove("zone_audit").is_some(),
+            "{} has zone_audit",
+            c["id"]
+        );
+        if let Some(content) = after.get_mut("content").and_then(Value::as_object_mut) {
+            assert_eq!(content.remove("npc_pack"), Some(Value::Null), "{}", c["id"]);
+        }
+        let got = owner_answer(i);
+        if got != want {
+            failed.push(format!("{}\n  got: {got}\n  want: {want}", c["id"]));
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} failed:\n{}",
+        failed.len(),
+        failed.join("\n")
     );
 }
 
