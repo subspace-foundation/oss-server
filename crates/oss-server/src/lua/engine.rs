@@ -169,6 +169,11 @@ impl Engine {
         self.script.disabled()
     }
 
+    /// Whether the running module has a timer due at `now_ms`.
+    pub fn timer_due(&self, now_ms: u64) -> bool {
+        self.is_running() && self.script.timer_due(now_ms)
+    }
+
     /// Whether the running module has a handler for `event`.
     pub fn handles(&self, event: &str) -> bool {
         self.is_running() && self.script.api().handler_count(event) > 0
@@ -337,7 +342,12 @@ impl Engine {
         if first.result.is_err() {
             return first;
         }
+        // the old version's handlers answer from its own NPC view, not the
+        // new version's (whose handles they would read and change)
+        let old = self.shared.borrow().npc_old.clone();
+        let new = std::mem::replace(&mut self.shared.borrow_mut().npc, old);
         let unload = self.fire("module.unload", &[], now_ms);
+        self.shared.borrow_mut().npc = new;
         first.effects.extend(without_hud(unload.effects));
         self.script = script;
         first.effects.extend(self.end_all_matches());
@@ -398,10 +408,14 @@ fn read_settings(
 /// An unloading version's effects without `hud.state`, `hud.marker` and
 /// `hud.track`: the version that would own them is going, so they would
 /// outlive their module.
+/// `module.unload`'s effects, less those that outlive the version: its HUD
+/// state, and its NPC spawns and handle actions (0.10.0), whose handles
+/// are the version's own and gone with it (a reload's new version numbers
+/// its own from 1).
 fn without_hud(effects: Vec<Out>) -> Vec<Out> {
     effects
         .into_iter()
-        .filter(|o| !matches!(o, Out::HudState(_) | Out::HudMark { .. }))
+        .filter(|o| !matches!(o, Out::HudState(_) | Out::HudMark { .. }) && !o.is_npc_change())
         .collect()
 }
 
