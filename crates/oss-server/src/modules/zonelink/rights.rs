@@ -596,7 +596,8 @@ pub fn effective<R: Rights + ?Sized>(r: &mut R, groups: &[(String, From)]) -> (S
 /// merges every group that counts there into `group`, `from` and
 /// `capabilities`, and since 0.34.0 also gives the staff list's line for the
 /// arena on its own in `staff` (its group, level and arena capabilities, or
-/// `null`): a numbered copy holds `zone`'s capabilities and `staff`'s.
+/// `null`): a numbered copy that has no entry of its own holds `zone`'s
+/// capabilities and `staff`'s.
 pub fn rights<R: Rights + ?Sized>(r: &mut R, book: &Book, player: &str) -> Value {
     let zone = r.zone_group(player);
     let zone_level = r.level(&zone);
@@ -633,7 +634,8 @@ pub fn rights<R: Rights + ?Sized>(r: &mut R, book: &Book, player: &str) -> Value
             })
             .collect();
         // since 0.34.0 the staff list's line on its own, so a site can tell
-        // what holds in a numbered copy, where the record does not count
+        // what holds in a numbered copy that has no entry of its own, where
+        // the base arena's record does not count
         let staff = match r.staff_group(player, &name) {
             Some(g) => {
                 let level = r.level(&g);
