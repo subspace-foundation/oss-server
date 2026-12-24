@@ -18,6 +18,9 @@ notes on GitHub cover what is listed under its version here.
   "Several keys"). `[Arenas] OwnerSettings` may go on in `OwnerSettings2`
   to `OwnerSettings16`, read in order as one list; reading stops at the
   first absent key, and the zone warns about keys it skips.
+- **Damaged owner scripts are kept** (oss-server#526). Before a script
+  write replaces a `scripts.json` that doesn't parse, the zone moves it to
+  `scripts.json.damaged` (or `.damaged.2` and on) and logs where it went.
 - **Quests tell several NPCs of one pack id apart** (oss-server#515,
   npc 0.20.0 and 0.24.0). The quest host gives each spawned NPC of a pack
   id its own instance number, so an `npc_hp` on the id reads the lowest health among
@@ -107,9 +110,6 @@ notes on GitHub cover what is listed under its version here.
 
 ### Changed
 
-- **Bundled zone:** `conf/modules.conf` loads `fg_wz`, so the ctf arena of
-  a new `--init-zone` zone has its flag game. An existing zone adds `fg_wz`
-  to its own `conf/modules.conf` (#478).
 - **Over the zone link, a staff list entry counts by the arena's base name**
   (oss-server#500, zone-link 0.28.1). A `[duel]` entry covers `duel2`, and
   a public arena (`0`, `1`, ...) takes the `[(public)]` entry, as in the game,
