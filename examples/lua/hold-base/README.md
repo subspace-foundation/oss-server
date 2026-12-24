@@ -41,7 +41,7 @@ The module does not start, and `?luastatus` says why, when `Base` names a region
 ## A base an arena's owner draws
 
 The base is a plain `region` setting, so it works with the map's own regions (the eLVL `REGN`
-chunks). On a zone that lets an arena's owner set a feature's `region` settings (Lua server API
+chunks). On a zone that lets an arena's owner set a bundle's `region` settings (Lua server API
 0.9.0 with zone-link 0.5.0's owner features), an owner may draw the base as a rectangle of tiles:
 the zone gives it to the module as the region `hold-base:Base`, and the module uses it by that name
 like any other. It never assumes a map's region names.
@@ -55,6 +55,8 @@ counting, the win, the clock with its leader and its draw, a reload starting afr
 
 ## Versions
 
+- **0.2.2**: no change to the module. The Hub's Hold the base bundle 0.2.2 says "bundle" in its
+  README (website#368), and a bundle's version is its module's.
 - **0.2.1**: the manifest names its HUD pack, `hud = "foundation.hold-base-hud"`, so the round's
   HUD messages reach the Hold Base HUD its feature bundle ships. Before, with no `[Lua] HudPack` in
   the arena, they went to `foundation.round-hud`, and the Hold Base HUD drew nothing
