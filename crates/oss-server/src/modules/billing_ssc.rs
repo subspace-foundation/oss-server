@@ -31,9 +31,17 @@
 //! it in, the player is not authenticated (no staff group) and nothing is
 //! recorded in the [`PasswordCache`]; while the biller is down a trusted
 //! login is not looked up in the cache. With it off, a ticket is refused
-//! here as a wrong password. A password that is a chat token itself
-//! (`zlc1.`, while `[ZoneLink] ChatTokens` is on) is always refused here as
-//! a wrong password: neither reaches the biller.
+//! here as a wrong password. While `[ZoneLink] ChatTokens` is on, a password
+//! that is a chat token itself (`zlc1.`), or that looks like a ticket
+//! (`zlt.`) but is not a live one for that name, is always refused here as a
+//! wrong password: none of them reaches the biller as a password.
+//!
+//! A token login reads and chats; it never changes the account. For the
+//! rest of its session the zone forwards to the biller only the commands
+//! [`token_session_may_send`] allows (`?find`, `?squad`, `?squadlist` and a
+//! bare `?chat`), and none of its banner or demographics: `?password=`,
+//! the squad commands and `?chat=` are refused here with a message. The
+//! biller refuses them too (`oss-biller`), for a zone that would not.
 //!
 //! The connection is made through a [`BillerConnector`]; the default one
 //! opens a UDP socket with the VIE handshake. Private builds can register
@@ -371,6 +379,10 @@ struct BillingPlayer {
     known: bool,
     demographics_set: bool,
     login: Option<LoginData>,
+    /// This session logged in with a token (a trusted login): it may only
+    /// read through the biller ([`token_session_may_send`]). Kept for the
+    /// whole session; `login` goes when the biller answers.
+    trusted: bool,
     /// The id the biller knows this player by, while it means this player.
     connection_id: Option<u32>,
     first_used: String,
@@ -385,6 +397,31 @@ fn pdata(zone: &mut Zone, p: PlayerId) -> Option<&mut BillingPlayer> {
     zone.players
         .get_mut(p)
         .map(|x| x.ext.get_or_default::<BillingPlayer>())
+}
+
+/// Whether `p`'s session logged in with a token.
+fn trusted_session(zone: &Zone, p: PlayerId) -> bool {
+    zone.players
+        .get(p)
+        .and_then(|x| x.ext.get::<BillingPlayer>())
+        .is_some_and(|d| d.trusted)
+}
+
+/// Whether a token login's session may send the biller command `line`
+/// (without its `?`): only the ones that read, `find`, `squad`,
+/// `squadlist` and a bare `chat`, matched without regard to case. Anything
+/// that could change the account (`password`, the squad commands, `chat=`)
+/// or that the zone does not know is refused.
+pub fn token_session_may_send(line: &str) -> bool {
+    let line = line.trim();
+    let end = line.find([' ', '=']).unwrap_or(line.len());
+    let (name, rest) = line.split_at(end);
+    let rest = rest.trim_start_matches([' ', '=']).trim();
+    match name.to_ascii_lowercase().as_str() {
+        "find" | "squad" | "squadlist" => true,
+        "chat" => end == line.len() && rest.is_empty(),
+        _ => false,
+    }
 }
 
 fn known(zone: &Zone, p: PlayerId) -> bool {
@@ -660,12 +697,16 @@ impl Auth for BillingAuth {
         let typed = lp.name.as_bytes();
         let name = latin1(typed);
         let password = latin1(lp.password.as_bytes());
-        // a chat token, or a ticket made from one, never reaches the biller
-        // as a password: a ticket goes as a trusted login, or not at all
+        // with chat tokens on, a chat token, or anything shaped like a
+        // ticket, never reaches the biller as a password: a live ticket goes
+        // as a trusted login, or not at all, and a stale or made-up one is a
+        // wrong password here
         use super::zonelink::chat_token;
         let ticket = chat_token::take_ticket(zone, &name, &password);
-        let token = chat_token::enabled(zone) && password.starts_with(chat_token::PREFIX);
-        if token || (ticket && !trusted_logins(zone)) {
+        let tokens = chat_token::enabled(zone);
+        let token = tokens && password.starts_with(chat_token::PREFIX);
+        let stale = tokens && !ticket && password.starts_with(chat_token::TICKET_TAG);
+        if token || stale || (ticket && !trusted_logins(zone)) {
             tracing::info!(target: "billing_ssc", name = ?name, "token login refused: not sent to the biller");
             super::core::auth_done(
                 zone,
@@ -680,6 +721,7 @@ impl Auth for BillingAuth {
         let cache = zone.iface::<dyn PasswordCache>();
         let Some(d) = pdata(zone, p) else { return };
         d.known = false;
+        d.trusted = ticket;
         d.login = Some(LoginData {
             name: name.chars().take(23).collect(),
             password: if cache.is_some() && !ticket {
@@ -966,6 +1008,15 @@ fn c_default(zone: &mut Zone, inv: &Invocation<'_>) {
         return;
     }
     let line = inv.params;
+    if trusted_session(zone, p) && !token_session_may_send(line) {
+        tracing::info!(target: "billing_ssc", pid = p.0, "biller command from a token login not sent: it may only read");
+        message(
+            zone,
+            p,
+            "A token login cannot change the account: log in with your password for that.",
+        );
+        return;
+    }
     let lower = line.get(..5).map(str::to_ascii_lowercase);
     let text = if lower.as_deref() == Some("chat ") || lower.as_deref() == Some("chat=") {
         let g = zone.cfg.global().clone();
@@ -1106,7 +1157,9 @@ fn on_demographics(zone: &mut Zone, p: PlayerId, pkt: &[u8]) {
         return;
     }
     let Some(d) = pdata(zone, p) else { return };
-    if d.demographics_set {
+    if d.trusted {
+        // a token login never writes to the account
+    } else if d.demographics_set {
         tracing::warn!(target: "billing_ssc", pid = p.0, "duplicate demographics packet");
     } else if d.known
         && let Some(connection_id) = d.connection_id
@@ -1126,8 +1179,10 @@ fn on_banner(zone: &mut Zone, ev: &BannerSet) {
     let p = ev.player;
     let now = zone.now();
     let last = st(zone).last_banner;
-    // at most one banner every 0.2 s gets to the biller; the rest are dropped
+    // at most one banner every 0.2 s gets to the biller; the rest are
+    // dropped, and a token login's never go: it never writes to the account
     if known(zone, p)
+        && !trusted_session(zone, p)
         && last.is_none_or(|l| now.since(l) > 20)
         && let Some(connection_id) = connection_id(zone, p)
     {

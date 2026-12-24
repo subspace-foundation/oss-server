@@ -34,7 +34,7 @@ pub const PREFIX: &str = "zlc1.";
 /// How far ahead of the zone's clock a token's expiry may be, in seconds.
 pub const MAX_AHEAD: u64 = 60;
 /// The tag a ticket starts with.
-const TICKET_TAG: &str = "zlt.";
+pub const TICKET_TAG: &str = "zlt.";
 /// How long a ticket stays good, in seconds.
 const TICKET_SECS: u64 = 30;
 /// Tickets waiting at once; past it, token logins are refused until some

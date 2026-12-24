@@ -149,11 +149,21 @@ It is an ordinary login:
   biller is down the cache is not asked. Turn it on only for a biller that honours the marker from
   this zone: any other sees an empty password. `oss-biller` honours it from the zones its operator
   names trusted (`BillerConfig::trusted_zones` by per-zone password, or `--trusted-logins` for the
-  one zone that holds its `--password-file` password); none by default.
+  one zone that holds its `--password-file` password); none by default. It never trusts a zone that
+  connected with an empty password, nor one while another connected zone holds the same password
+  or key, and `--trusted-logins` refuses to start without a password that is not empty.
+
+  A trusted login reads and chats; it never changes the account. For the rest of its session the
+  zone sends the biller only `?find`, `?squad`, `?squadlist` and a bare `?chat` (matched without
+  regard to case), and none of its banner or demographics. `?password=`, the squad commands that
+  change a squad and `?chat=` are refused with a message ("A token login cannot change the account:
+  log in with your password for that."). `oss-biller` refuses them too, for a zone that would send
+  them, and keeps no banner or demographics from such a session.
 
   With `TrustedLogins` off, tokens don't log in through a biller: the bridge answers them as a
   wrong password itself. A password that is a token (`zlc1.`) typed into a game client is also a
-  wrong password there. Neither ever reaches the biller.
+  wrong password there, and so is one shaped like a ticket (`zlt.`) that is not a live ticket for
+  that name. None of them ever reaches the biller as a password.
 - **No replays after a restart.** Used tokens are remembered in memory. A token that expires
   within 60 seconds of the zone's start is refused, because one used before the restart could still
   be in date. In practice token logins work again about a minute after a start; a page should try

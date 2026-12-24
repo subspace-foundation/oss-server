@@ -1605,17 +1605,12 @@ fn a_token_login_goes_to_the_biller_as_a_trusted_login_and_is_never_authenticate
         cache.sets.lock().expect("lock").is_empty(),
         "nothing cached"
     );
-    // and the ticket was used up
+    // and the ticket was used up: used again, it is a wrong password here,
+    // and never reaches the biller as a password
     let again = h.start_login("Nova", &ticket, false);
     h.tick(1);
-    let l = logins_sent(&s);
-    assert_eq!(l.len(), 1);
-    assert_eq!(
-        &l[0][80..82],
-        &[0xff, 0xff],
-        "an ordinary login: the sign bits"
-    );
-    assert!(h.zone.players.get(again).is_some());
+    assert!(logins_sent(&s).is_empty(), "not sent");
+    assert_eq!(h.login_code(again), Some(auth_code::BAD_PASSWORD));
 }
 
 #[test]
@@ -1798,6 +1793,13 @@ fn token_logins_through_oss_biller_from_a_trusted_zone_only() {
     assert_eq!(code(&mut b, other), Some(auth_code::BAD_PASSWORD));
 
     // Comet still has no account, and Nova's own password still works
+    // and a token login cannot change the account: not its password, not
+    // its squad (refused at the zone; the biller refuses them too)
+    a.enter(nova);
+    for t in ["?password=taken", "?squadcreate=Evil:pw"] {
+        a.chat(nova, chat_type::PUBLIC, 0, t);
+    }
+    a.tick(20);
     let real = b.start_login("Nova", "novapw", false);
     assert_eq!(code(&mut b, real), Some(auth_code::OK));
     assert!(b.authenticated(real));
@@ -1806,6 +1808,10 @@ fn token_logins_through_oss_biller_from_a_trusted_zone_only() {
         check.user("Comet").expect("lookup").is_none(),
         "no account made"
     );
+    let nova = check.user("Nova").expect("lookup").expect("nova");
+    assert!(!check.check_password(nova.id, "taken").expect("check"));
+    assert_eq!(nova.squad, "");
+    assert!(check.squad("Evil").expect("lookup").is_none());
     drop(check);
     biller.stop();
     let _ = std::fs::remove_file(&db);
@@ -1856,4 +1862,152 @@ fn trust_password_zone_needs_a_password() {
         assert_eq!(c, Some(want), "password {password:?}");
         biller.stop();
     }
+}
+
+/// A token login's session sends the biller only commands that read, and
+/// none of its banner or demographics; an ordinary session beside it sends
+/// them all as before.
+#[test]
+fn a_token_login_sends_the_biller_only_what_reads() {
+    let (mut h, s, _) = token_zone(true, true);
+    let ticket = h.ticket("Nova");
+    let p = h.start_login("Nova", &ticket, false);
+    h.tick(1);
+    let cid = login_cid(&s);
+    push(&s, LinkEvent::Packet(login_reply(cid, b"Nova")));
+    h.tick(10);
+    assert_eq!(h.login_code(p), Some(auth_code::OK));
+    h.enter(p);
+    sent(&s);
+    let refused = [
+        "?password=taken",
+        "?PassWord=taken",
+        "?squadcreate=Evil:pw",
+        "?squadjoin=Evil:pw",
+        "?squadpassword=x",
+        "?squadgrant=Comet",
+        "?squadkick=Comet",
+        "?squadleave",
+        "?squaddissolve",
+        "?SquadOwner=Evil",
+        "?chat=evil",
+        "?chat evil",
+    ];
+    // spaced out, under the zone's chat flood limit
+    for t in refused {
+        h.chat(p, chat_type::PUBLIC, 0, t);
+        h.tick(100);
+    }
+    for t in ["?find Comet", "?SQUAD", "?squadlist=Hawks", "?chat"] {
+        h.chat(p, chat_type::PUBLIC, 0, t);
+        h.tick(100);
+    }
+    h.tick(2);
+    let arena = h.zone.players.get(p).and_then(|x| x.arena).expect("arena");
+    h.zone.fire(&oss_server::modules::banners::BannerSet {
+        player: p,
+        arena,
+        banner: [9; 96],
+    });
+    let mut demo = vec![c2s::kind::REGISTRATION];
+    demo.extend([0; 40]);
+    h.send(p, &demo);
+    h.tick(2);
+    let got: Vec<ServerToBiller> = sent(&s)
+        .iter()
+        .map(|d| ServerToBiller::decode(d).expect("decode"))
+        .collect();
+    let cmd = |t: &[u8]| ServerToBiller::UserCommand {
+        connection_id: cid,
+        text: t.to_vec(),
+    };
+    assert_eq!(
+        got,
+        vec![
+            cmd(b"?find Comet"),
+            cmd(b"?SQUAD"),
+            cmd(b"?squadlist=Hawks"),
+            cmd(b"?chat"),
+        ],
+        "only the reads; no banner, no demographics"
+    );
+    let told = chats(&h.take(p))
+        .into_iter()
+        .filter(|(_, t)| t.starts_with("A token login cannot change the account"))
+        .count();
+    assert_eq!(told, refused.len(), "told each time");
+
+    // an ordinary session beside it changes its account as before
+    let q = login_as(&mut h, &s, "Comet");
+    h.enter(q);
+    sent(&s);
+    h.chat(q, chat_type::PUBLIC, 0, "?password=newpw");
+    h.tick(2);
+    let got: Vec<ServerToBiller> = sent(&s)
+        .iter()
+        .map(|d| ServerToBiller::decode(d).expect("decode"))
+        .collect();
+    assert!(
+        got.iter().any(
+            |g| matches!(g, ServerToBiller::UserCommand { text, .. } if text == b"?password=newpw")
+        ),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn which_biller_commands_a_token_login_may_send() {
+    use oss_server::modules::billing_ssc::token_session_may_send as may;
+    for ok in [
+        "find Nova",
+        "FIND=Nova",
+        "squad",
+        "Squad Nova",
+        "squadlist",
+        "squadlist=Hawks",
+        "chat",
+        "CHAT",
+        " chat ",
+    ] {
+        assert!(may(ok), "{ok}");
+    }
+    for no in [
+        "password=x",
+        "PASSWORD x",
+        "squadcreate=a:b",
+        "squadjoin=a:b",
+        "squadleave",
+        "squadkick=x",
+        "squadgrant=x",
+        "squadpassword=x",
+        "squaddissolve",
+        "squadowner",
+        "chat=a",
+        "chat a",
+        "chat=",
+        "chats",
+        "findx",
+        "",
+        "usage",
+    ] {
+        assert!(!may(no), "{no}");
+    }
+}
+
+/// With chat tokens on, a password shaped like a ticket that is not a live
+/// one is a wrong password here: it never reaches the biller.
+#[test]
+fn a_stale_or_made_up_ticket_is_refused_not_sent() {
+    let (mut h, s, cache) = token_zone(true, true);
+    let p = h.start_login("Nova", "zlt.00112233445566778899aabbccddeeff", false);
+    h.tick(1);
+    assert!(logins_sent(&s).is_empty(), "not sent");
+    assert_eq!(h.login_code(p), Some(auth_code::BAD_PASSWORD));
+    assert!(cache.checks.lock().expect("lock").is_empty());
+    // a live ticket for another name is no ticket for this one
+    let t = h.ticket("Comet");
+    let q = h.start_login("Nova", &t, false);
+    h.tick(1);
+    assert!(logins_sent(&s).is_empty(), "not sent");
+    assert_eq!(h.login_code(q), Some(auth_code::BAD_PASSWORD));
 }
