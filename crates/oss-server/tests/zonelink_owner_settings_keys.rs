@@ -71,7 +71,9 @@ fn the_keys_are_joined_in_order_through_the_zones_configuration() {
          OwnerSettings4 = Flag:FlagDropOnDeath bool\n\
          OwnerSettings6 = Soccer:Mode choice 0|1|2\n\
          OwnerSettings1 = Misc:BannerPoints int 0 9\n\
-         OwnerSettings17 = Misc:BannerPoints int 0 9",
+         OwnerSettings17 = Misc:BannerPoints int 0 9\n\
+         OwnerSettings100 = Misc:BannerPoints int 0 9\n\
+         OwnerSettings02 = Misc:BannerPoints int 0 9",
     );
     let (names, warn) = read(&t);
     assert_eq!(
@@ -84,7 +86,11 @@ fn the_keys_are_joined_in_order_through_the_zones_configuration() {
         "{warn:?}"
     );
     let has = |s: &str| warn.iter().any(|w| w.contains(s));
-    assert_eq!(warn.len(), 5, "{warn:?}");
+    assert_eq!(warn.len(), 7, "{warn:?}");
+    // any key above 16 is named, whatever its number, and one not written
+    // plainly is never read either
+    assert!(has("OwnerSettings100 is never read"), "{warn:?}");
+    assert!(has("OwnerSettings02 is never read"), "{warn:?}");
     assert!(
         has("OwnerSettings6 is not read: OwnerSettings5 is absent"),
         "{warn:?}"

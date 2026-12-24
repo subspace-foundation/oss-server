@@ -406,8 +406,9 @@ OwnerSettings2 = Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3
   any later key it skipped: with `OwnerSettings` absent, no key is read;
   with `OwnerSettings2` absent, `OwnerSettings3` is not read. An empty key
   (`OwnerSettings2 =`) is present: it adds nothing, and reading goes on.
-- `OwnerSettings1` and keys above 16 (`OwnerSettings17`) are never read;
-  the zone warns when one is set.
+- `OwnerSettings1`, any key above 16 (`OwnerSettings17`,
+  `OwnerSettings100`) and a number written with a leading zero
+  (`OwnerSettings02`) are never read; the zone warns about each one set.
 - An entry for a setting an earlier entry already lists, in the same key
   or an earlier one, is ignored with a warning: the first, with its range,
   wins.
@@ -493,7 +494,9 @@ In the arena's folder the zone keeps:
   waiting for the arena to empty;
 - `scripts.json`: the arena's [owner scripts](#owner-scripts), their saved
   data and their log. It is no part of the configuration, so a script op
-  reads nothing again.
+  reads nothing again. A damaged one is moved aside before a script write
+  replaces it, to `scripts.json.damaged` (then `.damaged.2`, `.damaged.3`
+  and so on, keeping earlier ones).
 
 ### How a write is checked
 
@@ -647,7 +650,11 @@ co-moderators. `list_arena_scripts`, `get_arena_script` and
 This server keeps the scripts, their data and log in `scripts.json` ([Where
 it goes](#where-it-goes)). While that file can't be read (other than being
 missing, or damaged, which is logged and reads as no scripts), the script
-ops answer `internal` and write nothing over it. The server does not run
+ops answer `internal` and write nothing over it. A damaged file is not
+lost: the next script write first moves it to `scripts.json.damaged`, or
+`scripts.json.damaged.2` and so on when that is taken, and logs where it
+went. To put it back, repair it and move it over `scripts.json`. If it
+can't be moved, the write answers `internal` and changes nothing. The server does not run
 owner scripts yet: an enabled script is `stopped`, never `running`, and its
 log and data hold only what is there already.
 

@@ -465,6 +465,14 @@ pub fn owner_policy(zone: &Zone) -> (OwnerPolicy, Vec<String>) {
     let g = zone.cfg.global();
     let (mut policy, mut warn) =
         OwnerPolicy::from_settings(|k| g.get("Arenas", k).map(str::to_owned));
+    // zone-link 0.31.0: OwnerSettings1, numbers above 16, and any other
+    // OwnerSettings<n> the zone never reads, whatever its number
+    warn.extend(writes::unread_owner_settings_keys(g.iter().filter_map(
+        |(k, _)| {
+            let (section, key) = k.split_once(':')?;
+            section.eq_ignore_ascii_case("Arenas").then_some(key)
+        },
+    )));
     let text = g.iter().filter_map(|(k, v)| {
         let (section, key) = k.split_once(':')?;
         section

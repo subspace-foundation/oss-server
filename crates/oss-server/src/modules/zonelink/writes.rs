@@ -230,17 +230,13 @@ fn owner_setting(entry: &str) -> Option<OwnerSetting> {
 /// `OwnerSettings16`.
 pub const OWNER_SETTINGS_KEYS: usize = 16;
 
-/// The highest key number checked for an `OwnerSettings<n>` the zone never
-/// reads, to tell its operator: `OwnerSettings17` and on, up to this.
-const OWNER_SETTINGS_CHECKED: usize = 64;
-
 /// The entries of the owner settings keys (zone-link 0.31.0, "Several
 /// keys"), each with the key it came from, in order: `OwnerSettings`, then
 /// `OwnerSettings2` to `OwnerSettings16`, as one list. Reading stops at the
 /// first absent key (with `OwnerSettings` absent, none is read); an empty
-/// key is present and adds nothing. A key present past the stop, and
-/// `OwnerSettings1` or one numbered past 16, is not read, and `warn` says
-/// so.
+/// key is present and adds nothing. A key present past the stop is not
+/// read, and `warn` says so; for the keys never read at all, see
+/// [`unread_owner_settings_keys`].
 pub fn owner_settings_entries(
     get: &impl Fn(&str) -> Option<String>,
     warn: &mut Vec<String>,
@@ -267,16 +263,39 @@ pub fn owner_settings_entries(
             (Some(_), None) => {}
         }
     }
-    for key in std::iter::once("OwnerSettings1".to_owned())
-        .chain((OWNER_SETTINGS_KEYS + 1..=OWNER_SETTINGS_CHECKED).map(name))
-    {
-        if get(&key).is_some() {
-            warn.push(format!(
-                "Arenas:{key} is never read: the owner settings go on in OwnerSettings2 to OwnerSettings{OWNER_SETTINGS_KEYS}"
-            ));
-        }
-    }
     entries
+}
+
+/// A warning for each of `keys` (the `[Arenas]` section's keys, as written)
+/// that is `OwnerSettings` and a number the zone never reads (zone-link
+/// 0.31.0): `OwnerSettings1`, any number above 16 such as `OwnerSettings17`
+/// or `OwnerSettings100`, and a number not written plainly, such as
+/// `OwnerSettings02` or `OwnerSettings0`. In key order.
+pub fn unread_owner_settings_keys<'a>(keys: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let read = |n: &str| {
+        !n.starts_with('0')
+            && n.parse::<usize>()
+                .is_ok_and(|n| (2..=OWNER_SETTINGS_KEYS).contains(&n))
+    };
+    let mut keys: Vec<&str> = keys
+        .into_iter()
+        .filter(|k| {
+            k.get(.."OwnerSettings".len())
+                .is_some_and(|p| p.eq_ignore_ascii_case("OwnerSettings"))
+                && k.get("OwnerSettings".len()..).is_some_and(|n| {
+                    !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && !read(n)
+                })
+        })
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    keys.into_iter()
+        .map(|key| {
+            format!(
+                "Arenas:{key} is never read: the owner settings go on in OwnerSettings2 to OwnerSettings{OWNER_SETTINGS_KEYS}"
+            )
+        })
+        .collect()
 }
 
 /// What the zone lets owners write (`[Arenas]`, since 0.4.0).
@@ -2368,19 +2387,48 @@ mod tests {
         let (p, warn) = OwnerPolicy::from_settings(keys(&[
             ("OwnerSettings2", "Misc:GreetMessage text 40"),
             ("OwnerSettings1", "Flag:FlagDropOnDeath bool"),
-            ("OwnerSettings17", "Soccer:Mode choice 0|1"),
         ]));
         assert!(p.settings.is_empty());
-        assert_eq!(warn.len(), 3, "{warn:?}");
+        assert_eq!(warn.len(), 1, "{warn:?}");
         assert!(
             warn[0].contains("OwnerSettings2 is not read: OwnerSettings is absent"),
             "{warn:?}"
         );
-        assert!(warn[1].contains("OwnerSettings1 is never read"), "{warn:?}");
-        assert!(
-            warn[2].contains("OwnerSettings17 is never read"),
+    }
+
+    #[test]
+    fn every_owner_settings_key_never_read_is_named() {
+        let warn = unread_owner_settings_keys([
+            "OwnerSettings",
+            "OwnerSettings2",
+            "ownersettings16",
+            "OwnerSettings1",
+            "OwnerSettings17",
+            "OwnerSettings100",
+            "OwnerSettings99999999999999999999999",
+            "OwnerSettings02",
+            "OwnerSettings0",
+            "OwnerSettingsX",
+            "OwnerSettings2b",
+            "OwnerWrites",
+        ]);
+        let named: Vec<_> = warn
+            .iter()
+            .map(|w| w.split(' ').next().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            named,
+            [
+                "Arenas:OwnerSettings0",
+                "Arenas:OwnerSettings02",
+                "Arenas:OwnerSettings1",
+                "Arenas:OwnerSettings100",
+                "Arenas:OwnerSettings17",
+                "Arenas:OwnerSettings99999999999999999999999",
+            ],
             "{warn:?}"
         );
+        assert!(warn.iter().all(|w| w.contains("is never read")), "{warn:?}");
     }
 
     #[test]
