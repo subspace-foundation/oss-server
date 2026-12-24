@@ -126,7 +126,11 @@ pub fn check_settings(
 
 /// Compiles and runs the module's main chunk in a host that has the
 /// arena's name, map regions and settings, delivers no events and sends
-/// nothing (the effects are dropped). Returns the failure's message.
+/// nothing (the effects are dropped). Returns the failure's message. The
+/// main chunk runs under the zone's own load limits
+/// ([`zone_limits`](crate::lua::engine::zone_limits)), so a module the
+/// zone would load is not refused here on a slower backstop
+/// (oss-server#600).
 pub fn throwaway(
     module: &ModuleHalf,
     arena: &str,
@@ -141,7 +145,7 @@ pub fn throwaway(
         &module.main,
         module.scripts.clone(),
         Rc::new(RefCell::new(shared)),
-        oss_sandbox::Limits::default(),
+        crate::lua::engine::zone_limits(),
         0,
         Some(Ok(module.manifest.clone())),
     );
@@ -199,5 +203,40 @@ mod tests {
             "server/scripts/util.lua:2: boom"
         );
         assert_eq!(f("domain: mainly fine"), "domain: mainly fine");
+    }
+
+    /// Puts back the held call backstop when the test ends, passed or not.
+    struct Release(Option<std::time::Duration>);
+
+    impl Drop for Release {
+        fn drop(&mut self) {
+            crate::lua::engine::hold_calls_to(self.0);
+        }
+    }
+
+    /// oss-server#600: the throwaway load is held to the zone's load
+    /// backstop, not the call's. With calls held to no time at all, a main
+    /// chunk past the sandbox's first wall-clock check only loads under the
+    /// zone's limits, however fast the machine is.
+    #[test]
+    fn the_throwaway_load_has_the_zone_load_backstop() {
+        use std::collections::BTreeMap;
+
+        let manifest = crate::lua::settings::parse_manifest_any_api(
+            "id = \"heavy\"\nname = \"Heavy\"\nversion = \"1.0.0\"\napi = \"0.4.0\"\n",
+        )
+        .expect("manifest");
+        let module = super::ModuleHalf {
+            manifest,
+            main: b"local s = 0 for i = 1, 5000 do s = s + i end".to_vec(),
+            scripts: BTreeMap::new(),
+            manifest_bytes: Vec::new(),
+            npc: crate::lua::settings::NpcFields::default(),
+        };
+        let _release = Release(crate::lua::engine::hold_calls_to(Some(
+            std::time::Duration::ZERO,
+        )));
+        let out = super::throwaway(&module, "duel", &BTreeMap::new(), BTreeMap::new());
+        assert_eq!(out, Ok(()));
     }
 }
