@@ -28,10 +28,14 @@
 //!   password or key with another connected zone, is not trusted while it
 //!   does. From any other zone it is a login with an empty password.
 //!
-//! An embedder that withdraws a zone's trust, or gives it a new password,
-//! drops the zone's connection with [`BillerHandle::drop_zone`] (or
-//! [`Biller::drop_zone`]): the biller reads a zone's key and trust only when
-//! it connects, so the zone must reconnect, and is checked again then.
+//! The biller reads a zone's key and trust only when the zone connects, and
+//! [`BillerConfig::trusted_zones`] is fixed once it runs. So an embedder
+//! withdraws a zone's trust (or changes its password) in this order: first
+//! its [`ZonePasswords::zone_for`] gives that zone's password a key not in
+//! `trusted_zones` (or refuses it), then [`BillerHandle::drop_zone`] (or
+//! [`Biller::drop_zone`]) drops the zone by its old key. The zone
+//! reconnects by itself and is checked again then; dropped before
+//! `zone_for` changed, it would come back trusted.
 //!
 //! It is meant for private and test zones on a LAN or localhost. The engine
 //! ([`Biller`]) does no I/O itself; [`run`] drives it on a UDP socket.
@@ -1233,19 +1237,20 @@ impl BillerHandle {
     }
 
     /// [`Biller::drop_zone`] on the running biller: drops every connected
-    /// zone whose key is `key`, so it reconnects and is checked again.
-    /// Returns how many connections were dropped; 0 if the biller has
-    /// stopped or doesn't answer within a second.
-    pub fn drop_zone(&self, key: &str) -> usize {
+    /// zone whose key is `key`, so it reconnects and is checked again (see
+    /// the crate docs for the order: change `zone_for` first).
+    ///
+    /// `Some(n)`: `n` connections were dropped (0: no zone had that key).
+    /// `None`: the biller has stopped, or didn't answer within a second, and
+    /// the zone may still be connected; a request that timed out may still
+    /// be carried out later. It blocks the calling thread for up to that
+    /// second: from async code, call it in `spawn_blocking`.
+    pub fn drop_zone(&self, key: &str) -> Option<usize> {
         let (answer, rx) = mpsc::channel();
-        if self
-            .requests
+        self.requests
             .send(Request::DropZone(key.to_owned(), answer))
-            .is_err()
-        {
-            return 0;
-        }
-        rx.recv_timeout(Duration::from_secs(1)).unwrap_or(0)
+            .ok()?;
+        rx.recv_timeout(Duration::from_secs(1)).ok()
     }
 
     /// The address it listens on.
@@ -1426,6 +1431,7 @@ mod tests {
             ("pw_a".to_owned(), "z_a".to_owned()),
             ("pw_b".to_owned(), "z_b".to_owned()),
         ])));
+        // the trusted list is fixed while the biller runs
         let mut b = biller(BillerConfig {
             zones: Some(ZoneCheck(Arc::new(live.clone()))),
             trusted_zones: ["z_a".to_owned(), "z_b".to_owned()].into(),
@@ -1435,9 +1441,9 @@ mod tests {
         connect(&mut b, addr(2), "pw_b");
         marked_login(&mut b, addr(1), "Nova", 7);
         assert!(session(&b, addr(1), 7).is_some_and(|o| o.trusted));
-        // the site withdraws z_a's trust and gives it a new password
-        b.cfg.trusted_zones.remove("z_a");
-        live.0.lock().expect("keys")[0].0 = "pw_a2".to_owned();
+        // the site withdraws z_a's trust: its password now gives a key not
+        // on the trusted list
+        live.0.lock().expect("keys")[0].1 = "z_a_untrusted".to_owned();
         // five seconds on: the session's play time is kept when it ends
         b.start = b.start.checked_sub(Duration::from_secs(5)).expect("clock");
         assert_eq!(b.drop_zone("z_x"), 0, "no such zone");
@@ -1447,20 +1453,34 @@ mod tests {
         assert_eq!(b.zones(), 1, "z_b stays");
         assert!(session(&b, addr(1), 7).is_none(), "the session ended");
         assert_eq!(b.players_online(), 0);
-        // the old password no longer gets in, and the new one isn't trusted
+        // back with the same password, under the key zone_for gives now
+        connect(&mut b, addr(1), "pw_a");
+        assert_eq!(b.zones(), 2);
+        assert!(!b.zone_trusted(addr(1)), "no longer trusted");
+        assert!(b.zone_trusted(addr(2)));
+        marked_login(&mut b, addr(1), "Nova", 8);
+        assert!(
+            !session(&b, addr(1), 8).is_some_and(|o| o.trusted),
+            "a marked login is not a trusted one"
+        );
+        // a revoked password is refused when the zone comes back
+        live.0.lock().expect("keys").remove(0);
+        assert_eq!(b.drop_zone("z_a_untrusted"), 1);
         connect(&mut b, addr(1), "pw_a");
         assert_eq!(b.zones(), 1, "refused");
-        connect(&mut b, addr(1), "pw_a2");
-        assert_eq!(b.zones(), 2);
-        assert!(!b.zone_trusted(addr(1)));
-        assert!(b.zone_trusted(addr(2)));
     }
 
     #[test]
     fn a_handle_drops_a_zone_on_its_running_biller() {
         let h = BillerHandle::spawn(([127, 0, 0, 1], 0).into(), biller(BillerConfig::default()))
             .expect("spawn");
-        assert_eq!(h.drop_zone("z_a"), 0, "answers, with nothing connected");
+        // an answer, not a timeout (a zone is dropped through a handle in
+        // oss-server's billing_flow)
+        assert_eq!(
+            h.drop_zone("z_a"),
+            Some(0),
+            "answers, with nothing connected"
+        );
         h.stop();
     }
 

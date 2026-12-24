@@ -2066,8 +2066,8 @@ fn a_dropped_zone_reconnects_and_is_checked_again() {
     });
 
     live.0.lock().expect("keys")[0].1 = "z_a2".to_owned();
-    assert_eq!(biller.drop_zone("z_x"), 0, "no such zone");
-    assert_eq!(biller.drop_zone("z_a"), 1);
+    assert_eq!(biller.drop_zone("z_x"), Some(0), "no such zone");
+    assert_eq!(biller.drop_zone("z_a"), Some(1));
     wait(&mut [&mut a, &mut b], |hs| {
         state(hs[0]) != LinkState::LoggedIn
     });
@@ -2075,10 +2075,10 @@ fn a_dropped_zone_reconnects_and_is_checked_again() {
         state(hs[0]) == LinkState::LoggedIn
     });
     assert_eq!(state(&b), LinkState::LoggedIn, "the other zone stayed");
-    assert_eq!(biller.drop_zone("z_a"), 0, "the old key is gone");
+    assert_eq!(biller.drop_zone("z_a"), Some(0), "the old key is gone");
     assert_eq!(
         biller.drop_zone("z_a2"),
-        1,
+        Some(1),
         "it came back under its new key"
     );
     biller.stop();
