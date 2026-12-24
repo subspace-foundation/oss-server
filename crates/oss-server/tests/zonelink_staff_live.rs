@@ -472,11 +472,13 @@ fn over_the_link_staff_entries_go_by_base_name() {
 /// player's staff list line for it on its own. In a numbered copy with no
 /// entry of its own (`duel2` of `duel`, public arena `1`) the capabilities
 /// that hold are exactly `zone`'s together with that line's; the line holds
-/// no zone-wide-only capability; an owner's line shows under an entry whose
-/// group is the record's; an arena with no line has `staff` `null`.
+/// no zone-wide-only capability, a sysop line's included; an owner's line
+/// shows under an entry whose group is the record's; an arena with no line
+/// has `staff` `null`.
 #[test]
 fn my_rights_gives_each_arena_s_staff_line_over_the_live_link() {
-    let mut t = T::with("[(public)]\npub mod = mod\n[skyhall]\nalice = mod\n");
+    let mut t =
+        T::with("[(public)]\npub mod = mod\n[skyhall]\nalice = mod\n[duel]\nduel sysop = sysop\n");
     for name in ["duel", "skyhall"] {
         t.op(
             "b_alice",
@@ -486,6 +488,7 @@ fn my_rights_gives_each_arena_s_staff_line_over_the_live_link() {
         .expect("request");
     }
     t.bindings.insert("b_pub".into(), "Pub Mod".into());
+    t.bindings.insert("b_dsys".into(), "Duel Sysop".into());
 
     let strings = |v: &Value| -> Vec<String> {
         v.as_array()
@@ -496,6 +499,8 @@ fn my_rights_gives_each_arena_s_staff_line_over_the_live_link() {
     };
     for (binding, player, arena, copy, group) in [
         ("b_duelsmod", "duel smod", "duel", "duel2", "smod"),
+        // sysop holds zonelink_link, _zone and _arenas, which staff leaves out
+        ("b_dsys", "duel sysop", "duel", "duel2", "sysop"),
         ("b_pub", "pub mod", "(public)", "1", "mod"),
     ] {
         let res = read(&mut t, binding, "my_rights", json!({}));
