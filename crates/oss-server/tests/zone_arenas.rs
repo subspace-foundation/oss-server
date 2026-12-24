@@ -455,6 +455,33 @@ fn ops_on_a_zone_arena_are_audited_done_or_refused() {
     assert!(t.file(arenaown::ZONE_ARENA_LOG).is_some());
 }
 
+/// No dry run goes in the zone-arena audit log, answered or refused
+/// (`forbidden` included); the write after them still does.
+#[test]
+fn a_set_arena_settings_dry_run_on_a_zone_arena_is_not_audited() {
+    let mut t = T::new(Some("[Lua]\nModules =\n"));
+    t.join("Carol", "0");
+    let dry = |value: &str| {
+        json!({
+            "name": "0",
+            "dry_run": true,
+            "changes": [{"section": "misc", "key": "greetmessage", "value": value}],
+        })
+    };
+    let (res, _) = t.write("b_op", "set_arena_settings", dry("Be kind."));
+    assert_eq!(ok(&res)["dry_run"], true, "{res}");
+    let (res, _) = t.write("b_alice", "set_arena_settings", dry("Mine now."));
+    assert_eq!(code(&res), "forbidden", "{res}");
+    assert!(arenaown::read_zone_audit(&t.zone).is_empty());
+
+    ok(&t.greet("b_op", "0", "Be kind.").0);
+    let ops: Vec<(String, String)> = arenaown::read_zone_audit(&t.zone)
+        .into_iter()
+        .map(|l| (l.op, l.result))
+        .collect();
+    assert_eq!(ops, [("set_arena_settings".to_owned(), "done".to_owned())]);
+}
+
 #[test]
 fn a_refused_write_on_public_arena_0_leaves_no_configuration_behind() {
     // the public arenas' folder has no arena.conf of its own
