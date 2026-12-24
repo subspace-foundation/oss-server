@@ -482,6 +482,16 @@ fn describe_kind(zone: &Zone, id: u32) -> Option<String> {
     catalog(zone)?.skin(id).map(|s| s.name.clone())
 }
 
+/// The `skin` kind's items, as [`describe_kind`] names them.
+fn list_kind(zone: &Zone) -> Vec<(u32, String)> {
+    catalog(zone).map_or_else(Vec::new, |c| {
+        c.skins
+            .iter()
+            .map(|s| (u32::from(s.id), s.name.clone()))
+            .collect()
+    })
+}
+
 /// An online player was given or lost a skin (the `grants` module): a new
 /// one is worn at once on any of its ships that wears none, and one they may
 /// no longer wear comes off.
@@ -666,6 +676,7 @@ impl Module for SkinsModule {
             owner: me,
             find: find_kind,
             describe: describe_kind,
+            list: list_kind,
             changed: kind_changed,
         };
         if grants::register_kind(zone, KIND, kind).is_err() {

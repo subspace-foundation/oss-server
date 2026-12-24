@@ -11,6 +11,7 @@ use oss_server::lua::api::{
     BallView, FlagView, Level, Out, PlayerInfo, RecordRole, Shared, Standing, Target,
 };
 use oss_server::lua::engine::{Engine, Step, chat_kind};
+use oss_server::lua::grants::{GrantItem, GrantView};
 use oss_server::lua::ledger::{Access, Book, Cap, Purse};
 use oss_server::lua::map::Region;
 use oss_server::lua::matchmaking::{MatchStart, MmEvent};
@@ -27,6 +28,9 @@ const API_0_6: &str = include_str!("vectors/extensions/lua-server-api/api-0-6.js
 const API_0_7: &str = include_str!("vectors/extensions/lua-server-api/api-0-7.json");
 const SETTINGS: &str = include_str!("vectors/extensions/lua-server-api/settings.json");
 const MATCHMAKING: &str = include_str!("vectors/extensions/lua-server-api/matchmaking.json");
+/// Copied unchanged from subspace-extensions at commit
+/// `cd73289d385b557ccd316e006d39bc3e75300acd` (lua-server-api 0.11.1).
+const GRANTS: &str = include_str!("vectors/extensions/lua-server-api/grants.json");
 const SANDBOX: [(&str, &str, usize); 5] = [
     (
         "globals",
@@ -203,6 +207,20 @@ fn out_json(o: &Out) -> Json {
             }
             json!({ "item": i })
         }
+        Out::GrantGive {
+            pid,
+            kind,
+            item,
+            reason,
+            ..
+        } => json!({ "grant_give": { "pid": pid, "kind": kind, "item": item, "reason": reason } }),
+        Out::GrantTake {
+            pid,
+            kind,
+            item,
+            reason,
+            ..
+        } => json!({ "grant_take": { "pid": pid, "kind": kind, "item": item, "reason": reason } }),
     }
 }
 
@@ -389,6 +407,7 @@ fn shared(host: &Json) -> Rc<RefCell<Shared>> {
             .map(|a| a.iter().map(|t| t.as_str().unwrap().to_owned()).collect())
             .unwrap_or_default();
     }
+    s.grants = Rc::new(RefCell::new(grant_view(host, &s.players)));
     if let Some(store) = host["store"].as_object() {
         s.store = store
             .iter()
@@ -396,6 +415,46 @@ fn shared(host: &Json) -> Rc<RefCell<Shared>> {
             .collect();
     }
     Rc::new(RefCell::new(s))
+}
+
+/// The test zone's grant store (0.11.0), `host.grants`: `items` (kind → the
+/// items' full names, numbered from 1 in order), `script_kinds`, and `held`
+/// (pid → `<kind>:<item>`), kept under the player's name as the zone keeps
+/// it.
+fn grant_view(host: &Json, players: &[PlayerInfo]) -> GrantView {
+    let g = &host["grants"];
+    let strings = |j: &Json| -> Vec<String> {
+        j.as_array()
+            .into_iter()
+            .flatten()
+            .map(|s| s.as_str().unwrap().to_owned())
+            .collect()
+    };
+    let mut view = GrantView {
+        script_kinds: strings(&g["script_kinds"]).into_iter().collect(),
+        ..GrantView::default()
+    };
+    for (kind, names) in g["items"].as_object().into_iter().flatten() {
+        let items = strings(names)
+            .into_iter()
+            .zip(1..)
+            .map(|(name, id)| GrantItem { id, name })
+            .collect();
+        view.items.insert(kind.clone(), items);
+    }
+    for (pid, held) in g["held"].as_object().into_iter().flatten() {
+        let pid: u16 = pid.parse().unwrap();
+        let name = players.iter().find(|p| p.pid == pid).unwrap().name.clone();
+        for entry in strings(held) {
+            let (kind, item) = entry.split_once(':').unwrap();
+            let id = view.find(kind, item).unwrap().id;
+            view.held
+                .entry(oss_server::modules::grants::name_key(&name))
+                .or_default()
+                .insert((kind.to_owned(), id));
+        }
+    }
+    view
 }
 
 /// The test ledger (0.5.0): `ledger`, `pstore` and `store_mode`.
@@ -666,8 +725,8 @@ fn parse_settings(input: &Json) -> Result<Json, SettingsError> {
 /// `run-bad-manifest` names API 0.9.0 as newer than the host's, from before
 /// lua-server-api 0.9.0 (owners' rectangle regions), which this server
 /// implements; `api-newer-patch` takes `api = "0.13.1"` as no newer, which
-/// holds for a 0.13 host. This server has 0.13.0's staff level calls but
-/// not 0.10.0's NPCs nor 0.11.0's grants, so its manifests stay at API
+/// holds for a 0.13 host. This server has 0.11.0's grants and 0.13.0's
+/// staff level calls but not 0.10.0's NPCs, so its manifests stay at API
 /// 0.9.0 (`settings::API`); [`a_newer_patch_of_this_servers_api_is_accepted`]
 /// checks the same rule at that version.
 const STALE_API: &[&str] = &["run-bad-manifest", "api-newer-patch"];
@@ -762,6 +821,11 @@ fn server_api_0_7_vectors() {
 #[test]
 fn server_matchmaking_vectors() {
     check("matchmaking", MATCHMAKING, 81);
+}
+
+#[test]
+fn server_grants_vectors() {
+    check("grants", GRANTS, 18);
 }
 
 #[test]

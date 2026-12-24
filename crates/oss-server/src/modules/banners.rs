@@ -605,6 +605,18 @@ pub(super) fn kind_describe(z: &Zone, id: u32) -> Option<String> {
         .or_else(|| packrewards::describe(z, KIND, id))
 }
 
+/// The `banner` grant kind's items, as [`kind_describe`] names them: each
+/// banner pack banner by its ref, then the banners packs' `rewards.toml`
+/// registered.
+pub(super) fn kind_list(z: &Zone) -> Vec<(u32, String)> {
+    let mut out: Vec<(u32, String)> = items(z)
+        .iter()
+        .map(|i| (i.id, i.reference.clone()))
+        .collect();
+    out.extend(packrewards::list(z, KIND));
+    out
+}
+
 /// The `banner` grant kind's change hook, as [`kind_find`]: only banner
 /// pack banners are worn, so a pack reward's banner leaves the choice alone.
 pub(super) fn kind_changed(z: &mut Zone, p: PlayerId, id: u32, given: bool) {
@@ -1181,6 +1193,7 @@ fn load_sequences(z: &mut Zone, me: Owner) -> Result<(), ModuleError> {
             owner: me,
             find: kind_find,
             describe: kind_describe,
+            list: kind_list,
             changed,
         },
     )

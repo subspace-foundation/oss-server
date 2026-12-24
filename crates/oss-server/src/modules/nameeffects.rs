@@ -641,6 +641,16 @@ fn describe_kind(zone: &Zone, id: u32) -> Option<String> {
     catalog(zone)?.effect(id).map(|e| e.name.clone())
 }
 
+/// The `name-effect` kind's items, as [`describe_kind`] names them.
+fn list_kind(zone: &Zone) -> Vec<(u32, String)> {
+    catalog(zone).map_or_else(Vec::new, |c| {
+        c.effects
+            .iter()
+            .map(|e| (u32::from(e.id), e.name.clone()))
+            .collect()
+    })
+}
+
 /// An online player was given or lost an effect (the `grants` module): a
 /// new one is worn at once if they wear none, and one they may no longer
 /// wear comes off.
@@ -755,6 +765,7 @@ impl Module for NameEffectsModule {
             owner: me,
             find: find_kind,
             describe: describe_kind,
+            list: list_kind,
             changed: kind_changed,
         };
         if grants::register_kind(zone, KIND, kind).is_err() {

@@ -73,6 +73,14 @@ pub(super) fn find(zone: &Zone, kind: &str, text: &str) -> Option<u32> {
         .map(|r| r.id.into())
 }
 
+/// Every reward of `kind` while its pack is installed, each with the name a
+/// Lua module's `grants` calls give it: `<pack>/<local id>`.
+pub(super) fn list(zone: &Zone, kind: &str) -> Vec<(u32, String)> {
+    rewards(zone, kind)
+        .map(|r| (u32::from(r.id), r.key.replacen(':', "/", 1)))
+        .collect()
+}
+
 pub(super) fn describe(zone: &Zone, kind: &str, id: u32) -> Option<String> {
     rewards(zone, kind)
         .find(|r| u32::from(r.id) == id)

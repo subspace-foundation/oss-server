@@ -153,10 +153,11 @@ mod tests {
         let d = data();
         // ASSS's 500 keys in 47 sections, the npc module's 12 in `Npc`, pack rewards'
         // PackStatItems in a new `Items` section (#302), 9 `Banners` settings (#308),
-        // the RPG layer's 3 in a new `Rpg` section (#301), and `Npc:QuestQueue`
-        // and `Rpg:EntryFlag` (#457).
-        assert_eq!(d.sections.iter().map(|s| s.keys.len()).sum::<usize>(), 526);
-        assert_eq!(d.sections.len(), 51);
+        // the RPG layer's 3 in a new `Rpg` section (#301), `Npc:QuestQueue`
+        // and `Rpg:EntryFlag` (#457), and `Grants:ScriptKinds` in a new
+        // `Grants` section (#309).
+        assert_eq!(d.sections.iter().map(|s| s.keys.len()).sum::<usize>(), 527);
+        assert_eq!(d.sections.len(), 52);
         let npc = CfgHelpImpl.find_section("npc").expect("Npc");
         let k = CfgHelpImpl.find_key(npc, "maxperarena").expect("key");
         assert_eq!(

@@ -13,7 +13,10 @@
 //! - it reads a player's grants with [`held`] (online, cached at login) or
 //!   [`held_by_name`] (anyone, from the database);
 //! - anything, staff or another module (an event, a score reward, later a
-//!   site account), gives and takes them with [`grant`] and [`revoke`].
+//!   site account), gives and takes them with [`grant`] and [`revoke`];
+//! - a Lua module does with `grants.give`, `grants.take` and `grants.has`
+//!   ([`crate::lua::grants`]), for the kinds global.conf's `[Grants]
+//!   ScriptKinds` lists, naming items as the kind's [`Kind::list`] does.
 //!
 //! Staff commands, for any registered kind:
 //!
@@ -78,6 +81,10 @@ pub struct Kind {
     pub find: fn(&Zone, &str) -> Option<u32>,
     /// A name for id `id` in lists, if it is one the kind knows.
     pub describe: fn(&Zone, u32) -> Option<String>,
+    /// Every item the kind knows now (each id `describe` names), with the
+    /// name a Lua module gives it in `grants` calls: for `banner`, the
+    /// banner's ref `<pack_id>/<key>`.
+    pub list: fn(&Zone) -> Vec<(u32, String)>,
     /// Called after online `player` was given (`true`) or lost (`false`)
     /// grant `id` of this kind.
     pub changed: fn(&mut Zone, PlayerId, u32, bool),
@@ -124,6 +131,12 @@ fn key(name: &str) -> String {
     name.trim().to_ascii_lowercase()
 }
 
+/// The form of a player name grants are stored under: the same for every
+/// spelling of the name in case and surrounding spaces.
+pub fn name_key(name: &str) -> String {
+    key(name)
+}
+
 fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -166,6 +179,12 @@ pub fn unregister_kinds(zone: &mut Zone, owner: Owner) {
 pub fn find(zone: &Zone, kind: &str, text: &str) -> Option<u32> {
     let k = kind_entry(zone, kind).ok()?;
     (k.find)(zone, text)
+}
+
+/// Every item of `kind` the zone knows now, as the module that registered
+/// the kind lists them (see [`Kind::list`]). Empty for an unknown kind.
+pub fn items(zone: &Zone, kind: &str) -> Vec<(u32, String)> {
+    kind_entry(zone, kind).map_or_else(|_| Vec::new(), |k| (k.list)(zone))
 }
 
 fn kind_entry(zone: &Zone, kind: &str) -> Result<Kind, GrantError> {
@@ -519,6 +538,7 @@ mod tests {
             owner: Owner(7),
             find: |_, text| (text == "regalia/laurel").then_some(12),
             describe: |_, _| None,
+            list: |_| Vec::new(),
             changed: |_, _, _, _| {},
         };
         register_kind(&mut zone, "banner", kind).expect("registered");
@@ -546,6 +566,7 @@ mod tests {
             owner: Owner(owner),
             find,
             describe: |_, _| None,
+            list: |_| Vec::new(),
             changed: |_, _, _, _| {},
         };
         register_kind(&mut zone, "banner", kind(1, |_, _| Some(1))).expect("first");

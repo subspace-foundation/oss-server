@@ -399,6 +399,50 @@ strings (any bytes) per player and module, keyed by the player's name, in the pe
 database (`lua_pstore`), so a streak or a chosen look follows the player
 into any arena the module runs in.
 
+## Grants
+
+Since API 0.11.0 a module can give players things the zone hands out by
+name, such as a banner of one of the zone's banner packs, through the
+zone's grant store (the `grants` module, which keeps grants under the
+player's name, so they last past the session and the arena):
+
+- `grants.give(pid, kind, item[, reason])` gives it: `true`, or `false` when
+  they held it already;
+- `grants.take(pid, kind, item[, reason])` takes it back: `true`, or `false`
+  when they didn't hold it;
+- `grants.has(pid, kind, item)` answers whether they hold it.
+
+A module may use only the kinds the zone lists in global.conf, which lists
+none by default:
+
+```ini
+; global.conf
+[Grants]
+ScriptKinds = banner         ; grant kinds, separated by spaces
+```
+
+An arena's configuration can't list a kind, and a zone that lists one
+trusts every module it runs with it. Load `persist`, then `grants`, then
+the module that registers the kind (`banners` for `banner`, `skins` for
+`skin`, `nameeffects` for `name-effect`, `titles` for `title`).
+
+`item` is a banner's ref, `<pack_id>/<key>`, or its bare key where only one
+of the zone's banner packs has it; for the other kinds, the name `?grants`
+shows. `reason`, up to 64 bytes, goes to the zone's log with the change. A
+refused call answers `nil` and a code and changes nothing: `not_allowed`
+(the kind isn't listed; `has` too), `unknown` (no such player in the arena,
+or no such item), `bot` (`give` to a bot; `has` answers `false` for one) or
+`quota`. `give` and `take` share the 100 a second of the other actions
+(`score.add`, `player.*`, ...), and cost one each once the kind is allowed,
+whatever they answer; `has` costs nothing.
+
+A change is answered at once and stored in the grant store when the call
+ends (the module's top level, a handler, timer or command), even if the
+call then fails; the kind's module hears of it as of any grant, so a player
+granted a banner while wearing only a still banner wears it at once. Every
+change is logged at info level (target `lua`) with the module, the player,
+the item and the reason; one that can't be stored is logged as a warning.
+
 ## Example
 
 [`examples/lua/flag-announcer`](../examples/lua/flag-announcer/README.md)
@@ -459,8 +503,10 @@ pack's shop on the ledger (API 0.7) in an arena with `[Items] Shop = 0`: it
 sends the catalogue with `server.send_large`, checks `BUY` and `SELL` in the
 shop page's order and applies each as one `ledger.transact`, and adds `?shop`,
 `?buy` and `?sell` for players without the pack. Its catalogue is a Lua file
-(`scripts/catalog.lua`) naming the zone's items by key. The init zone has it
-in `lua/shop`, switched off.
+(`scripts/catalog.lua`) naming the zone's items by key, and the banners it
+sells by chat command with `grants.give` (API 0.11) where the zone lists
+`banner` in `[Grants] ScriptKinds`. The init zone has it in `lua/shop`,
+switched off.
 
 ## Tests
 
@@ -470,4 +516,6 @@ checked at this server's API version instead), and `crates/oss-server/tests/game
 the game HUD messages. `crates/oss-server/tests/lua_zone.rs` runs modules in a
 test zone, and `crates/oss-server/tests/lua_ledger.rs` a module using the
 ledger and per-player data. `crates/oss-server/tests/lua_shop.rs` runs the
-shop example against the shop pack's messages.
+shop example against the shop pack's messages, and
+`crates/oss-server/tests/lua_grants.rs` runs `grants` against the zone's
+grant store, the shop selling a banner with it.
