@@ -7,6 +7,13 @@ notes on GitHub cover what is listed under its version here.
 
 ### Added
 
+- **Lua modules give, take and check grants** (oss-server#309,
+  lua-server-api 0.11.1 "Grants"). `grants.give`, `grants.take` and
+  `grants.has` reach the zone's grant store for the kinds `[Grants]
+  ScriptKinds` lists in global.conf, none by default. A change is stored
+  before the call answers; one the store can't write answers `failed`. The
+  shop example sells a banner with them. See
+  [docs/lua.md](docs/lua.md#grants).
 - **NPC timing counters** (oss-server#430). Each arena's NPC world keeps
   cumulative times for its npc tick and its hit tracking,
   `npc::world::timings(zone, arena)`; the NPC benchmark reports them

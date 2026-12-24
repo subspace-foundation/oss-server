@@ -8,12 +8,14 @@
 //! * [`engine`]: one module running: events, requests, timers, reloads.
 //! * [`host`]: the `lua` zone module that runs each arena's modules.
 //! * [`matchmaking`]: `mm` (0.8.0), a module as a matchmaking game mode.
+//! * [`grants`]: `grants` (0.11.0), the zone's grant store.
 //! * [`settings`]: a module's manifest and typed settings; [`map`]: the
 //!   `map` and `settings` globals.
 
 pub mod api;
 pub mod engine;
 pub mod game;
+pub mod grants;
 pub mod host;
 pub mod hud;
 pub mod ledger;

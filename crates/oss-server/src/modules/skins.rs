@@ -482,6 +482,23 @@ fn describe_kind(zone: &Zone, id: u32) -> Option<String> {
     catalog(zone)?.skin(id).map(|s| s.name.clone())
 }
 
+/// The `skin` kind's items, each skin [`describe_kind`] names: a pack's
+/// look (`rewards.toml`) as `<pack>/<local id>`, a skin of the zone's
+/// settings by its name.
+fn list_kind(zone: &Zone) -> Vec<grants::Listed> {
+    catalog(zone).map_or_else(Vec::new, |c| {
+        c.skins
+            .iter()
+            .map(|s| {
+                let id = u32::from(s.id);
+                let name = super::packrewards::lua_name_of(zone, KIND, id)
+                    .unwrap_or_else(|| s.name.clone());
+                grants::Listed::named(id, name)
+            })
+            .collect()
+    })
+}
+
 /// An online player was given or lost a skin (the `grants` module): a new
 /// one is worn at once on any of its ships that wears none, and one they may
 /// no longer wear comes off.
@@ -666,6 +683,7 @@ impl Module for SkinsModule {
             owner: me,
             find: find_kind,
             describe: describe_kind,
+            list: list_kind,
             changed: kind_changed,
         };
         if grants::register_kind(zone, KIND, kind).is_err() {
