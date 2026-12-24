@@ -372,6 +372,7 @@ OwnerWrites =
 OwnerSettings =
 WritesPerMinute = 20
 FeaturesMax = 5
+TimersMax = 8
 MapMaxBytes = 2097152
 FilesMax = 10
 FileMaxBytes = 5242880
@@ -380,10 +381,11 @@ Sources = https://subspacefoundation.com
 
 | Key | Meaning |
 |---|---|
-| `OwnerWrites` | Which kinds of write the zone takes, comma-separated: `settings`, `map`, `files`, `pack`, `bots`, `scripts` ([Owner scripts](#owner-scripts)). Empty takes none. A kind not listed is refused for staff too, except `bots`: staff with `zonelink_arenas` manage bots from the site whatever it says ([the zone link](zone-link.md#bots)). |
+| `OwnerWrites` | Which kinds of write the zone takes, comma-separated: `settings`, `map`, `files`, `pack`, `bots`, `scripts` ([Owner scripts](#owner-scripts)), `timers` ([Owner timers](#owner-timers)). Empty takes none. A kind not listed is refused for staff too, except `bots`: staff with `zonelink_arenas` manage bots from the site whatever it says ([the zone link](zone-link.md#bots)). |
 | `OwnerSettings` | The settings owners may change, comma-separated, each `Section:Key int <min> <max>`, `Section:Key text <max>`, and since zone-link 0.14.0 `Section:Key bool` (`0` or `1`) or `Section:Key choice <a|b|c>` (2–32 options of `A–Z a–z 0–9 _ - .`, matched exactly) (for example `Misc:GreetMessage text 40, Ship1:InitialSpeed int 0 5000, Flag:FlagDropOnDeath bool, Soccer:Mode choice 0|1|2|3`). Settings the link never sends (`[Modules]`, `General:Map`, `General:LevelFiles`, `General:ScoreGroup`, `General:NeedCap`, `Misc:LevelFiles`) and anything in `[Packs]` are ignored with a warning. Since zone-link 0.31.0 the list may go on in `OwnerSettings2`, `OwnerSettings3` and so on up to `OwnerSettings16` ([Several keys](#several-keys)). |
 | `WritesPerMinute` | Writes begun for one arena in any 60 seconds, refused ones and staff ones included (0–65535). |
 | `FeaturesMax` | Most owner features one arena may have (0–64). |
+| `TimersMax` | Most [owner timers](#owner-timers) one arena may have (0–16). |
 | `MapMaxBytes` | Largest map (at most 2 MiB). |
 | `FilesMax` | Most level files an owner adds to one arena (0–65535). |
 | `FileMaxBytes` | Largest level file (at most 8 MiB). |
@@ -499,6 +501,8 @@ In the arena's folder the zone keeps:
   and so on, keeping earlier ones). `{}`, or an object of only fields this
   server doesn't know, is not damaged: it reads as no scripts and is
   replaced as before.
+- `timers.json`: the arena's [owner timers](#owner-timers), likewise no
+  part of the configuration.
 
 ### How a write is checked
 
@@ -668,6 +672,70 @@ them as they should be before putting it back.
 The server does not run owner scripts yet: an enabled script is
 `stopped`, never `running`, and its log and data hold only what is there
 already.
+
+## Owner timers
+
+Since zone-link 0.32.0 an arena may have up to 16 named timers: countdowns
+that start, stop and restart on what happens in the arena, and do something
+when they run out. They are off until the operator lists `timers` on
+`OwnerWrites`; `TimersMax` (default 8) caps how many one arena may have.
+
+```ini
+[Arenas]
+OwnerWrites = settings, timers
+TimersMax = 8
+```
+
+`get_arena_timers` and `set_arena_timers` are in scope `arenas` and need
+`arena_settings` in the arena (its owner and co-moderators) or
+`zonelink_arenas` zone-wide. `set_arena_timers` is an owner write, checked
+and counted as the others ([How a write is checked](#how-a-write-is-checked)),
+and refused to staff too while `timers` is not on `OwnerWrites`;
+`get_arena_timers` is not, and answers for a record in any state. Both take
+a zone arena as the other owner writes do.
+
+A timer names its `id`, `label` and `seconds`, and may give where the HUD
+draws it, its look, colour and team, the triggers that start, stop and
+restart it (`set`, `occupied`, `empty`, `flag_win`, `ball_goal`,
+`end:<id>`), and up to four actions when it runs out (`message`, `banner`,
+`start`, `reset_flags`). The spec's [Owner
+timers](https://github.com/subspace-foundation/subspace-extensions/blob/main/spec/zone-link.md#owner-timers)
+gives every rule; a list that breaks one is refused with `bad_timer`, which
+names the timer and the member.
+
+In the zone:
+
+- The timers run while the arena is live. They start from `set` when it
+  loads, or restarts, and when `set_arena_timers` replaces them; the
+  replacement first clears every timer that was running.
+- An arena runs the timers kept for its own name, except that every
+  public arena (`0`, `1`, ...) runs those of the public arenas' folder,
+  so a `set_arena_timers` on `0` reaches every live public arena.
+- `occupied` is the first player in an empty arena and `empty` the last one
+  out, in a ship or spectating; bots don't count.
+- `flag_win` is a win of the arena's own flag game, the one its
+  configuration attaches (`fg_wz`, say). When a module has taken the flags,
+  its wins start nothing, and `reset_flags` leaves its flags alone.
+  `reset_flags` ends the arena's own game with no winner, so it is never a
+  `flag_win`.
+- `ball_goal` is a goal with any ball.
+- Players whose pack declares `game_hud` 0.4.0 or later see the timers
+  drawn (`HUD_TIMER`): the arena's `[Lua] HudPack` when they hold it and it
+  does, else the first such pack they hold. A team's timer goes only to
+  that team. They get every timer they should see when they enter, take the
+  pack, change team, or when another pack takes over drawing them (the
+  first then has every row cleared); a timer that starts or stops reaches
+  them at most 10 times in any one second, held and never dropped, the
+  clears first.
+- Everyone else hears a timer's end in an arena message, `<label>: time is
+  up.`, and a `banner` action's text as an arena message.
+
+This server keeps the timers in `timers.json` in the arena's folder ([Where
+it goes](#where-it-goes)). A file that is damaged, or holds a timer that
+breaks the rules (edited by hand, say), is logged and read as no timers, so
+the arena runs none; the next `set_arena_timers` replaces it. While it
+can't be read for another reason, the timer ops answer `internal` and
+write nothing over it.
 
 ## Known limits
 

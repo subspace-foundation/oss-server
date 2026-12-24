@@ -401,6 +401,8 @@ pub fn known_op(op: &str) -> bool {
                 | "remove_arena_script"
                 | "set_arena_script_enabled"
                 | "wipe_arena_script_data"
+                | "get_arena_timers"
+                | "set_arena_timers"
                 | "install_arena_feature"
                 | "set_arena_feature_settings"
                 | "remove_arena_feature"
@@ -498,7 +500,9 @@ pub fn may_caps(
                 || r.zone_has(player, CAP_ZONE),
         ),
         "arena_content" | "list_arena_scripts" | "get_arena_script" | "arena_script_log"
-        | "set_arena_settings" => Verdict::of(cap(r, "arena_settings", false) || staff),
+        | "set_arena_settings" | "get_arena_timers" | "set_arena_timers" => {
+            Verdict::of(cap(r, "arena_settings", false) || staff)
+        }
         "set_arena_feature_settings" => Verdict::of(cap(r, "arena_settings", false) || features),
         "set_arena_map" | "add_arena_file" | "remove_arena_file" | "set_arena_pack"
         | "set_arena_npc_pack" => Verdict::of(cap(r, "arena_upload", false) || staff),
@@ -552,6 +556,7 @@ pub fn switches_allow(
         "add_arena_file" | "remove_arena_file" => write("files"),
         "set_arena_pack" => write("pack"),
         "set_arena_npc_pack" => write("npcs"),
+        "set_arena_timers" => write("timers"),
         "set_arena_script" => sw.scripts_on(),
         "set_arena_script_enabled" => {
             args.get("enabled").and_then(Value::as_bool) != Some(true) || sw.scripts_on()
