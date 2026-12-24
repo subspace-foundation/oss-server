@@ -91,9 +91,12 @@ fn a_mode_whose_bundle_ships_a_hud_pack_names_it_in_its_manifest() {
     }
 }
 
+/// Each module's version is its bundle's: 0.2.2 and 0.2.1 for the HUD pack
+/// (oss-server#264), 0.2.3 and 0.2.2 for the bundles' README wording
+/// (oss-server#551, website#368).
 #[test]
 fn ctf_and_hold_base_moved_on_a_version_for_it() {
-    for (module, version) in [("ctf", "0.2.2"), ("hold-base", "0.2.1")] {
+    for (module, version) in [("ctf", "0.2.3"), ("hold-base", "0.2.2")] {
         let m = manifest(&examples().join(module));
         assert_eq!(
             m.get("version").and_then(|v| v.as_str()),
