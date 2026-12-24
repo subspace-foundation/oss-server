@@ -403,10 +403,14 @@ fn read_settings(
 /// An unloading version's effects without `hud.state`, `hud.marker` and
 /// `hud.track`: the version that would own them is going, so they would
 /// outlive their module.
+/// `module.unload`'s effects, less those that outlive the version: its HUD
+/// state, and its NPC spawns and handle actions (0.10.0), whose handles
+/// are the version's own and gone with it (a reload's new version numbers
+/// its own from 1).
 fn without_hud(effects: Vec<Out>) -> Vec<Out> {
     effects
         .into_iter()
-        .filter(|o| !matches!(o, Out::HudState(_) | Out::HudMark { .. }))
+        .filter(|o| !matches!(o, Out::HudState(_) | Out::HudMark { .. }) && !o.is_npc_change())
         .collect()
 }
 

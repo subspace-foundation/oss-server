@@ -520,18 +520,24 @@ own pack, or `<pack_id>/<id>` in any pack the module may use.
   its id as `<pack_id>/<id>`; every other player's `npc` is `nil`.
 
 A spawn, a handle action, a grant or a flag is made at the server's next
-tick (10 ms) after the call that asked for it, so in that same call a new
-handle's `h:pid()`, `h:hp()`, `h:state()` and `h:phase()` are `nil`, and
-`h:pos()` is the point asked for. Once it is made, later calls read the NPC.
-If the world still has no room when the spawn is made, the handle is dead,
-and so is every handle whose world is dropped (an arena left with no NPCs
-for a while drops it) or built anew (when the arena's NPC packs or limits
-change). A grant or flag for a player who left the arena before it is made
-is not made.
+tick (10 ms) after the call that asked for it, in the order they were
+asked for, so in that same call a new handle's `h:pid()`, `h:hp()`,
+`h:hp_max()`, `h:state()` and `h:phase()` are `nil`, and `h:pos()` is the
+point asked for; `h:pid()` stays `nil` until the NPC's player has joined.
+An action on a handle not spawned yet answers `true` and is made after its
+spawn. Once a spawn is made, later calls read the NPC. If the world still
+has no room when the spawn is made, the handle is dead, and so is every
+handle whose world is dropped (an arena left with no NPCs for a while drops
+it) or built anew (when the arena's NPC packs or limits change). A grant or
+flag for a player who left the arena before it is made (or whose id another
+player took) is not made.
 
 A reload starts the module with no handles: the NPCs its old version
 spawned stay in the world, owned by no module, until they die or the world
-is dropped. A spawn asked for just before a reload or a stop is not made.
+is dropped. The old version's `module.unload` handlers spawn and change no
+NPCs, nor does a version that fails to load (a failed reload keeps the old
+version and its handles). A spawn or action asked for just before a reload
+or a stop is not made.
 
 **`rpg`**, the `rpg` module's records:
 

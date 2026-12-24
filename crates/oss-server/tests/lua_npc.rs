@@ -130,6 +130,9 @@ command.add('ab', 'absent', function(p)
   say(p, npc.spawn_group, npc.spawner, npc.roll_loot, npc.on, npc.on_group_cleared, quest,
     h.set_state, h.use_skill, h.move_to, h.say, h.damage, h.set_encounter_open)
 end)
+-- the old version's NPCs stay when it goes; this asks to despawn its first,
+-- which a reload's new version, numbering its own from 1, must not see
+on('module.unload', function() if first then first:despawn() end end)
 -- a level-up spawns a drone and wakes it: a handler that may run inside
 -- the NPC module's step (a kill's rewards)
 rpg.on('level_up', function(pid, level)
@@ -184,7 +187,7 @@ fn zone_dir() -> TempDir {
         (
             "conf/groupdef.conf",
             b"[default]\ncmd_n = 1\ncmd_s = 1\ncmd_h = 1\ncmd_k = 1\ncmd_f = 1\ncmd_g = 1\n\
-              cmd_x = 1\ncmd_q = 1\ncmd_w = 1\ncmd_pl = 1\ncmd_ou = 1\ncmd_ab = 1\ncmd_sq = 1\ncmd_h1 = 1\n"
+              cmd_x = 1\ncmd_q = 1\ncmd_w = 1\ncmd_pl = 1\ncmd_ou = 1\ncmd_ab = 1\ncmd_sq = 1\ncmd_h1 = 1\ncmd_luareload = 1\n"
                 .to_vec(),
         ),
         ("conf/staff.conf", Vec::new()),
@@ -322,6 +325,31 @@ impl H {
                 String::from_utf8_lossy(&S2CChat::decode(&d).expect("chat").0.text).into_owned()
             })
             .collect()
+    }
+
+    /// Sends `text` in public chat, with no tick after it.
+    fn chat_now(&mut self, p: PlayerId, text: &str) {
+        let mut buf = Vec::new();
+        c2s::C2SChat(ChatBody {
+            kind: chat_type::PUBLIC,
+            sound: 0,
+            pid: 0,
+            text: text.as_bytes().to_vec(),
+        })
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+    }
+
+    /// Replaces the `riftmode` module's main chunk.
+    fn rewrite(&self, source: &str) {
+        std::fs::write(self.dir.0.join("lua/riftmode/main.lua"), source).expect("write");
+    }
+
+    /// The arena's living NPCs' ids, sorted.
+    fn ids(&self, p: PlayerId) -> Vec<String> {
+        let mut ids: Vec<String> = self.alive(p).into_iter().map(|n| n.0).collect();
+        ids.sort();
+        ids
     }
 
     /// The probe's answer to `text`.
@@ -616,4 +644,65 @@ fn a_grant_to_a_player_not_in_the_arena_is_unknown() {
     let mut h = H::new();
     let p = h.join("Wren");
     assert_eq!(h.probe(p, "?g 999 10"), "nil unknown");
+}
+
+/// A reload's old version goes with its handles: its `module.unload`
+/// handler's despawn of its handle 1 is not made, so neither its drone nor
+/// the new version's own handle 1 (a scout its main chunk spawns) goes.
+#[test]
+fn a_reloads_unload_changes_no_npc() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    assert_eq!(h.probe(p, "?s drone home"), "riftmode/drone nil");
+    h.tick(5);
+    h.rewrite(&format!("{RIFT}\nnpc.spawn('scout', {{ at = 'home' }})\n"));
+    h.say(p, "?luareload riftmode");
+    h.tick(5);
+    assert_eq!(h.ids(p), ["drone", "scout"]);
+}
+
+/// A reload that fails keeps the old version and its handles, and the
+/// failed chunk's spawn (its own handle 1) is not made onto the old one.
+#[test]
+fn a_failed_reload_spawns_nothing_and_keeps_the_old_handles() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    h.probe(p, "?s drone home");
+    h.tick(5);
+    let before = h.probe(p, "?h1");
+    assert!(before.starts_with("true "), "{before}");
+    h.rewrite("npc.spawn('scout', { at = { 8400, 8300 } })\nerror('broken')\n");
+    h.say(p, "?luareload riftmode");
+    h.tick(5);
+    assert_eq!(h.ids(p), ["drone"], "no scout");
+    assert_eq!(h.probe(p, "?h1"), before, "the old handle unchanged");
+}
+
+/// A spawn asked for in the tick a reload comes is not made: its handle
+/// went with the old version.
+#[test]
+fn a_spawn_before_a_reload_is_not_made() {
+    let mut h = H::new();
+    let p = h.join("Wren");
+    h.chat_now(p, "?s drone home");
+    h.chat_now(p, "?luareload riftmode");
+    h.tick(5);
+    let lines = h.chat(p);
+    assert!(
+        lines.contains(&"probe: riftmode/drone nil".to_owned()),
+        "asked: {lines:?}"
+    );
+    assert!(h.ids(p).is_empty(), "{:?}", h.ids(p));
+}
+
+/// A module that fails to load spawns nothing, though its chunk asked
+/// before the error.
+#[test]
+fn a_module_that_fails_to_load_spawns_nothing() {
+    let h = H::new();
+    h.rewrite("npc.spawn('scout', { at = 'home' })\nerror('broken')\n");
+    let mut h = h.restart();
+    let p = h.join("Wren");
+    h.tick(5);
+    assert!(h.ids(p).is_empty(), "{:?}", h.ids(p));
 }

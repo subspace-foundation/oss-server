@@ -506,6 +506,15 @@ pub enum Out {
     },
 }
 
+impl Out {
+    /// An NPC spawn or handle action (0.10.0): it names a handle of the
+    /// version that asked, so it is dropped when that version is gone
+    /// (its `module.unload`, a load that failed).
+    pub fn is_npc_change(&self) -> bool {
+        matches!(self, Out::NpcSpawn { .. } | Out::NpcAction { .. })
+    }
+}
+
 /// A handle action the engine has a host call for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NpcAct {

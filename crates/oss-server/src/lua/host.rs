@@ -131,6 +131,9 @@ struct Later {
     /// The module's view when it asked: a spawn or an action of a module
     /// reloaded or stopped since is not made.
     view: std::rc::Weak<RefCell<npc::NpcView>>,
+    /// For a grant or flag, the player's name when it asked: a player who
+    /// left since, or another who took their id, is not paid.
+    player: Option<String>,
     out: Out,
 }
 
@@ -1443,7 +1446,14 @@ fn npc_later(zone: &mut Zone) {
                 }
             }
             out @ (Out::RpgGrant { .. } | Out::RpgFlag { .. }) => {
-                rpg_apply(zone, l.arena, &arena_name, &l.module, &out);
+                rpg_apply(
+                    zone,
+                    l.arena,
+                    &arena_name,
+                    &l.module,
+                    l.player.as_deref(),
+                    &out,
+                );
             }
             _ => {}
         }
@@ -1556,7 +1566,14 @@ fn npc_act(
 
 /// Pays `rpg.grant` and stores `rpg.set_flag` through the zone's
 /// [`Progression`](crate::modules::npc::dialogue::Progression).
-fn rpg_apply(zone: &mut Zone, arena: ArenaId, arena_name: &str, module: &str, out: &Out) {
+fn rpg_apply(
+    zone: &mut Zone,
+    arena: ArenaId,
+    arena_name: &str,
+    module: &str,
+    player: Option<&str>,
+    out: &Out,
+) {
     let Some(prog) = crate::modules::npc::dialogue::progression(zone) else {
         tracing::warn!(target: "lua", arena = arena_name, module, "rpg: no progression module loaded");
         return;
@@ -1566,7 +1583,11 @@ fn rpg_apply(zone: &mut Zone, arena: ArenaId, arena_name: &str, module: &str, ou
     let (Out::RpgGrant { pid, .. } | Out::RpgFlag { pid, .. }) = out else {
         return;
     };
-    if zone.players.get(PlayerId(*pid)).and_then(|p| p.arena) != Some(arena) {
+    let here = zone
+        .players
+        .get(PlayerId(*pid))
+        .is_some_and(|p| p.arena == Some(arena) && Some(p.name.as_str()) == player);
+    if !here {
         tracing::info!(target: "lua", arena = arena_name, module, pid, "rpg: the player left before the change was made");
         return;
     }
@@ -1888,11 +1909,18 @@ fn apply(zone: &mut Zone, mut d: Done) {
                 })
                 .flatten()
                 .unwrap_or_default();
+                let player = match &out {
+                    Out::RpgGrant { pid, .. } | Out::RpgFlag { pid, .. } => {
+                        zone.players.get(PlayerId(*pid)).map(|p| p.name.clone())
+                    }
+                    _ => None,
+                };
                 with_zone(zone, |zl| {
                     zl.later.push(Later {
                         arena: d.arena,
                         module: d.module.clone(),
                         view,
+                        player,
                         out,
                     });
                 });
@@ -2791,8 +2819,13 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
             }
             Some((step, r.pack.clone()))
         });
-        if let Some((step, pack)) = step {
+        if let Some((mut step, pack)) = step {
             tracing::info!(target: "lua", arena = %arena_name, module = name, ok = step.result.is_ok(), "reloaded");
+            // a failed version's spawns and actions name its own handles,
+            // and the old version's view is back
+            if step.result.is_err() {
+                step.effects.retain(|e| !e.is_npc_change());
+            }
             // like its commands and flags, the old version's HUD state goes;
             // the new one sets its own
             if step.result.is_ok() {
@@ -2821,7 +2854,7 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
     sh.store = load_store(store_path.as_deref());
     sh.npc = admitted;
     fill(name, &BTreeMap::new(), &mut sh, &v);
-    let (engine, step) = Engine::load_with(
+    let (engine, mut step) = Engine::load_with(
         &source,
         files,
         Rc::new(RefCell::new(sh)),
@@ -2829,6 +2862,10 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
         now,
         manifest,
     );
+    // a module that failed to load spawns nothing
+    if step.result.is_err() {
+        step.effects.retain(|e| !e.is_npc_change());
+    }
     tracing::info!(target: "lua", arena = %arena_name, module = name, ok = step.result.is_ok(), "started");
     ZONES.with(|z| {
         z.borrow_mut()
