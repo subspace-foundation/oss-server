@@ -293,38 +293,45 @@ fn a_changed_mode_is_read_again_when_the_config_changes() {
     assert_eq!(goal(&mut h)[..2], [1, 1], "mode 1 after the change");
 }
 
-#[test]
-fn a_switch_from_four_teams_to_two_starts_the_scores_again() {
-    // oss-server#598: one capture point each, goals steal them
+/// oss-server#598: corners (mode 3), one capture point each, goals steal
+/// them, and two players on freqs 0 and 1.
+fn corners_game() -> H {
     let settings: HashMap<String, i64> = [("mode", 3), ("cpts", 1)]
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v))
         .collect();
     let mut h = H::new(&settings, true);
     h.seat("0w.1w.");
+    h
+}
+
+/// A goal in the top right, for freq 0, and the scores after it. In the
+/// corners it is freq 1's goal; under left and right it counts for freq
+/// 0, from freq 1.
+fn top_right_goal(h: &mut H) -> [i32; points_goal::MAX_FREQ] {
+    let (arena, player) = (h.arena, h.players[0]);
+    h.zone.fire(&Goal {
+        arena,
+        player,
+        ball: 0,
+        x: 600,
+        y: 100,
+    });
+    h.lo.collect(&mut h.zone);
+    points_goal::score(&mut h.zone, arena).expect("scores")
+}
+
+/// Sets `Soccer:Mode` and fires the arena's `ConfChanged`; the scores
+/// after it.
+fn change_mode(h: &mut H, mode: &str) -> [i32; points_goal::MAX_FREQ] {
     let arena = h.arena;
-    // a goal in the top right, for freq 0: in the corners it is freq 1's
-    // goal, and under left and right it counts for freq 0, from freq 1
-    let goal = |h: &mut H| {
-        let player = h.players[0];
-        h.zone.fire(&Goal {
-            arena,
-            player,
-            ball: 0,
-            x: 600,
-            y: 100,
-        });
-        h.lo.collect(&mut h.zone);
-        points_goal::score(&mut h.zone, arena).expect("scores")
-    };
-    assert_eq!(goal(&mut h)[..4], [2, 0, 1, 1], "corners: freq 1 is out");
     let file = h
         .zone
         .arenas
         .get(arena)
         .map(|a| a.cfg.clone())
         .expect("cfg");
-    let next = h.zone.cfg.set(&file, "Soccer", "Mode", "1", None, false);
+    let next = h.zone.cfg.set(&file, "Soccer", "Mode", mode, None, false);
     if let Some(a) = h.zone.arenas.get_mut(arena) {
         a.cfg = next;
     }
@@ -333,18 +340,49 @@ fn a_switch_from_four_teams_to_two_starts_the_scores_again() {
         action: ArenaActionKind::ConfChanged,
     });
     h.lo.collect(&mut h.zone);
+    points_goal::score(&mut h.zone, arena).expect("scores")
+}
+
+#[test]
+fn a_switch_from_four_teams_to_two_starts_the_scores_again() {
+    let mut h = corners_game();
+    assert_eq!(top_right_goal(&mut h)[..4], [2, 0, 1, 1], "freq 1 is out");
     assert_eq!(
-        points_goal::score(&mut h.zone, arena).expect("scores"),
+        change_mode(&mut h, "1"),
         [1; points_goal::MAX_FREQ],
         "the two-team game starts again"
     );
-    let after = goal(&mut h);
+    let after = top_right_goal(&mut h);
     assert!(after.iter().all(|&v| v >= 0), "no score below 0: {after:?}");
     assert_eq!(
-        points_goal::end_games(&mut h.zone, arena),
+        points_goal::end_games(&mut h.zone, h.arena),
         1,
         "freq 0 took freq 1's last point and won"
     );
+}
+
+#[test]
+fn scores_held_through_every_goal_still_start_again_for_two_teams() {
+    // oss-server#598: GOAL_ALL keeps no scores, so it holds the four-team
+    // game's until a mode that keeps them takes over
+    let mut h = corners_game();
+    assert_eq!(top_right_goal(&mut h)[..4], [2, 0, 1, 1], "freq 1 is out");
+    assert_eq!(change_mode(&mut h, "0")[..4], [2, 0, 1, 1], "held");
+    assert_eq!(
+        change_mode(&mut h, "1"),
+        [1; points_goal::MAX_FREQ],
+        "the two-team game starts again"
+    );
+    let after = top_right_goal(&mut h);
+    assert!(after.iter().all(|&v| v >= 0), "no score below 0: {after:?}");
+}
+
+#[test]
+fn a_switch_that_keeps_four_teams_keeps_the_scores() {
+    // oss-server#598: corners to sides
+    let mut h = corners_game();
+    assert_eq!(top_right_goal(&mut h)[..4], [2, 0, 1, 1], "freq 1 is out");
+    assert_eq!(change_mode(&mut h, "5")[..4], [2, 0, 1, 1], "kept");
 }
 
 /// Replays the transcript, writing `Soccer:Mode` as [`H::new`] says.
