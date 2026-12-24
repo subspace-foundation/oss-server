@@ -592,7 +592,11 @@ pub fn effective<R: Rights + ?Sized>(r: &mut R, groups: &[(String, From)]) -> (S
         .unwrap_or(("default".to_owned(), From::Zone))
 }
 
-/// What `my_rights` answers for `player` (lower case).
+/// What `my_rights` answers for `player` (lower case). Each arena entry
+/// merges every group that counts there into `group`, `from` and
+/// `capabilities`, and since 0.34.0 also gives the staff list's line for the
+/// arena on its own in `staff` (its group, level and arena capabilities, or
+/// `null`): a numbered copy holds `zone`'s capabilities and `staff`'s.
 pub fn rights<R: Rights + ?Sized>(r: &mut R, book: &Book, player: &str) -> Value {
     let zone = r.zone_group(player);
     let zone_level = r.level(&zone);
@@ -628,12 +632,26 @@ pub fn rights<R: Rights + ?Sized>(r: &mut R, book: &Book, player: &str) -> Value
                 }
             })
             .collect();
+        // since 0.34.0 the staff list's line on its own, so a site can tell
+        // what holds in a numbered copy, where the record does not count
+        let staff = match r.staff_group(player, &name) {
+            Some(g) => {
+                let level = r.level(&g);
+                let caps: Vec<&str> = page_caps(r, &g)
+                    .into_iter()
+                    .filter(|c| !ZONE_ONLY.contains(c))
+                    .collect();
+                json!({ "group": g, "level": level.name(), "capabilities": caps })
+            }
+            None => Value::Null,
+        };
         arenas.push(json!({
             "arena": name,
             "group": group,
             "level": level.name(),
             "from": from.name(),
             "record": record,
+            "staff": staff,
             "capabilities": caps,
         }));
     }

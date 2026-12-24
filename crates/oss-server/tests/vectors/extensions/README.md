@@ -304,3 +304,12 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   `oss_server::modules::zonelink::writes::owner_settings_entries` reads.
   `tests/zonelink_vectors.rs` runs every case and checks the case count;
   the other files stay at the commits above.
+- `zone-link/my-rights-staff.json` (copied at commit
+  `efbe2e0b6034a6a67b2e1d9129ba67dded122ad5`, zone-link 0.34.0): each
+  `my_rights` entry's staff list line on its own, in `staff`, which
+  `oss_server::modules::zonelink::rights::rights` gives.
+  `tests/zonelink_staff_levels.rs` runs its `rights` and `may` cases and
+  `tests/zonelink_vectors.rs` its `answer` case, each checking the case
+  count. The `rights` results and `my_rights` answers of
+  `staff-levels.json`, written before 0.34.0, are compared without
+  `staff`, as the spec says.
