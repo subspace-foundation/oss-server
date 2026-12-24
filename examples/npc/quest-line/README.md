@@ -69,7 +69,7 @@ mkdir -p myzone/packs/quest-line.npcs myzone/arenas/cove
 cp -R examples/npc/quest-line/server myzone/packs/quest-line.npcs/
 cp examples/npc/quest-line/arena.conf myzone/arenas/cove/arena.conf
 cargo run -p oss-server --example make_quest_line_map -- myzone/arenas/cove/cove.lvl
-printf 'fg_wz\nnpc\nrpg\n' >> myzone/conf/modules.conf
+printf 'npc\nrpg\n' >> myzone/conf/modules.conf
 cargo run --release -p oss-server -- --zone myzone
 ```
 
@@ -80,10 +80,10 @@ with any name and that password, then type `?go cove`.
 What each step is for:
 
 - **The modules.** `npc` runs NPCs and quests (it needs `fake`, which the
-  bundled zone loads), `rpg` keeps players' levels and experience, and
-  `fg_wz` is the flag game that puts flags in the arena. Each goes on its
-  own line of `conf/modules.conf`. A zone that already loads one doesn't
-  need it twice.
+  bundled zone loads) and `rpg` keeps players' levels and experience.
+  Each goes on its own line of `conf/modules.conf`. The flag game that puts
+  flags in the arena, `fg_wz`, is already loaded by the bundled zone; a
+  zone made before it was (or not from `--init-zone`) adds `fg_wz` too.
 - **`arena.conf`** includes `arenas/(default)/arena.conf`, so the arena has
   the usual ships, weapons, ball and flag settings, and then sets what the
   line needs: the map; `fg_wz` among the attached modules; a spawn on the
