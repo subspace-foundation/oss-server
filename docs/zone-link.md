@@ -9,7 +9,8 @@ with bots' skill from 0.11.0 and senses from 0.12.0,
 `zone_info`'s `play_url` from 0.7.0, owner pack ids from 0.8.0,
 arena co-moderators from 0.10.0, arena controls from 0.16.0,
 `adopt_arena` from 0.20.1, arena limits from 0.21.0, and staff levels and
-`my_rights` from 0.28.0 (see [Who may use the link](#who-may-use-the-link)).
+`my_rights` from 0.28.0, with each arena's staff line from 0.34.0 (see
+[Who may use the link](#who-may-use-the-link)).
 
 - **The zone dials out.** It opens a WebSocket (`wss://`) to the site and keeps
   it open. The zone opens no port and works behind NAT.
@@ -117,7 +118,13 @@ their zone-wide group with its level and capabilities, and each arena where
 they have a staff list group or own a record that is not declined, with
 the group they are reported in there, its level, where it comes from
 (`zone`, `staff`, `owner` or `comod`), the record's state, and the
-capabilities that hold there. A group's level is `default`, `mod`, `smod`
+capabilities that hold there. Since zone-link 0.34.0 each arena also gives
+the staff list's line for the player there on its own, in `staff` (its
+group, level and arena capabilities, or `null` when there is none): the
+other members merge every group that counts there, a record's included,
+while a staff line also covers the arena's numbered copies, where a record
+does not count, so in a copy the capabilities that hold are the zone-wide
+group's and `staff`'s. A group's level is `default`, `mod`, `smod`
 or `sysop`: the built-in groups as named (`god` ranks as `sysop`),
 `arenaowner` as `smod` and `arenacomod` as `mod`. A group of the zone's own
 ranks one level above the highest built-in group it has a

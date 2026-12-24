@@ -51,12 +51,12 @@ const INSTALL: &[&str] = &[
     "cp -R examples/npc/quest-line/server myzone/packs/quest-line.npcs/",
     "cp examples/npc/quest-line/arena.conf myzone/arenas/cove/arena.conf",
     "cargo run -p oss-server --example make_quest_line_map -- myzone/arenas/cove/cove.lvl",
-    "printf 'fg_wz\\nnpc\\nrpg\\n' >> myzone/conf/modules.conf",
+    "printf 'npc\\nrpg\\n' >> myzone/conf/modules.conf",
     "cargo run --release -p oss-server -- --zone myzone",
 ];
 
 /// The modules the README's `printf` adds to `conf/modules.conf`.
-const ADDED_MODULES: &str = "fg_wz\nnpc\nrpg\n";
+const ADDED_MODULES: &str = "npc\nrpg\n";
 
 /// The line, in order: `(id, name, the Keeper's option for it)`.
 const LINE: [(&str, &str, &str); 6] = [
