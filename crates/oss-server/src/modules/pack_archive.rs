@@ -958,6 +958,105 @@ pub fn check_listed(
     Ok(pack)
 }
 
+// ---- signatures ---------------------------------------------------------------
+
+/// Largest pack signature file, in bytes (spec, "Signature file").
+pub const MAX_SIGNATURE: usize = 512;
+
+/// A pack signature file's key and signature, as bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackSig {
+    /// Ed25519 public key.
+    pub key: [u8; 32],
+    /// Ed25519 signature.
+    pub sig: [u8; 64],
+}
+
+fn lower_hex<const N: usize>(s: &str) -> Option<[u8; N]> {
+    if s.len() != 2 * N
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+fn bad_signature_file() -> PackError {
+    PackError::new(
+        "bad_signature_file",
+        None,
+        "The signature file is not a pack signature.".into(),
+    )
+}
+
+/// Reads a pack signature file (spec `pack-format`, "Signature file"):
+/// exactly `pack-signature 1`, `key <64 hex>` and `sig <128 hex>`, each
+/// ending in a line feed, lower-case hex, at most [`MAX_SIGNATURE`] bytes.
+pub fn parse_pack_signature(text: &str) -> Result<PackSig, PackError> {
+    if text.len() > MAX_SIGNATURE {
+        return Err(bad_signature_file());
+    }
+    let body = text.strip_suffix('\n').ok_or_else(bad_signature_file)?;
+    let lines: Vec<&str> = body.split('\n').collect();
+    let [head, key, sig] = lines[..] else {
+        return Err(bad_signature_file());
+    };
+    if head != "pack-signature 1" {
+        return Err(bad_signature_file());
+    }
+    let key = key
+        .strip_prefix("key ")
+        .and_then(lower_hex::<32>)
+        .ok_or_else(bad_signature_file)?;
+    let sig = sig
+        .strip_prefix("sig ")
+        .and_then(lower_hex::<64>)
+        .ok_or_else(bad_signature_file)?;
+    Ok(PackSig { key, sig })
+}
+
+/// Verifies a pack signature file over `archive_sha256` against the
+/// `trusted` keys (spec `pack-format`, "Verifying"), in the spec's order:
+/// `bad_signature_file`, `untrusted_key`, `bad_signature`. Gives the key and
+/// signature when it verifies.
+///
+/// A zone checks a `.pack.sig` it serves with the key the file carries as
+/// the one trusted key (spec, "Where a signature travels"): that proves the
+/// signature belongs to this archive, not that anyone should trust the key.
+pub fn verify_pack_signature(
+    archive_sha256: &[u8; 32],
+    text: &str,
+    trusted: &[[u8; 32]],
+) -> Result<PackSig, PackError> {
+    let s = parse_pack_signature(text)?;
+    if !trusted.contains(&s.key) {
+        return Err(PackError::new(
+            "untrusted_key",
+            None,
+            "The pack is signed with a key that is not trusted here.".into(),
+        ));
+    }
+    let message = format!("pack/1 sign\n{}\n", hex(archive_sha256));
+    // ring's Ed25519 checks RFC 8032 5.1.7, refusing S at or above the group
+    // order; the spec's `s-plus-order` vector holds it to that.
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, s.key)
+        .verify(message.as_bytes(), &s.sig)
+        .map_err(|_| {
+            PackError::new(
+                "bad_signature",
+                None,
+                "The signature does not match the pack.".into(),
+            )
+        })?;
+    Ok(s)
+}
+
 /// A valid pack archive of `files` (pack path, contents), stored: a
 /// manifest with `pack_id`, `version`, `api_version` 1, a name and a
 /// description, `extra` (more manifest lines, written before `[files]`), and

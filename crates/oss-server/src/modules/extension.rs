@@ -120,6 +120,20 @@
 //!
 //! `pack_list` is granted whenever the client offers it (see "Packs" above).
 //!
+//! `staff_levels` is granted whenever the client offers it; a granted player
+//! is marked with [`StaffLevelsGranted`] and gets `STAFF_LEVELS` while the
+//! zone shows staff levels ([`super::stafflevels`], loaded with this module).
+//!
+//! `pack_signatures` is granted whenever the client offers it. A pack whose
+//! archive has a `<pack_id>-<version>.pack.sig` beside it in the pack folder
+//! that verifies against the archive's hash, with the key it carries
+//! ([`pack_archive::verify_pack_signature`]), is signed in a granted
+//! client's `CAPS_ACK`, `PACK_LIST` and `PACK_LIST_ADD` entries; one that
+//! doesn't verify is logged when the pack loads and never sent. A `CAPS_ACK`
+//! whose packs don't all fit loses signatures, the last first, before it
+//! loses packs. A client that doesn't offer the capability gets the same
+//! frames as from a zone with no signatures.
+//!
 //! Nothing else the client offers is granted yet.
 //!
 //! # Pack data
@@ -136,8 +150,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use oss_proto::ext::{
-    self, AckPack, Capabilities, Caps, CapsAck, ExtError, Frame, Message, PackEntry, Via,
-    check_ack, compress, compression,
+    self, AckPack, Capabilities, Caps, CapsAck, ExtError, Frame, Message, PackEntry, PackSignature,
+    Via, check_ack, compress, compression,
 };
 use sha2::{Digest, Sha256};
 
@@ -297,6 +311,10 @@ pub struct ZonePack {
     pub game_hud: Option<[u16; 3]>,
     /// The complete `PACK_BLOB` frame, sent as a sized transfer.
     blob: Arc<[u8]>,
+    /// The publisher's signature from `<pack_id>-<version>.pack.sig` beside
+    /// the archive, kept only if it verified against the archive's hash
+    /// (spec `pack-format`, "Where a signature travels").
+    pub signature: Option<PackSignature>,
 }
 
 impl ZonePack {
@@ -305,6 +323,52 @@ impl ZonePack {
             id: self.pack_id.clone(),
             version: self.version,
             sha256: self.sha256,
+        }
+    }
+
+    /// The pack's entry at `pack_idx`, signed when `signed` (the session
+    /// granted `pack_signatures`) and the zone holds a signature for it.
+    fn ack(&self, required: bool, pack_idx: u16, signed: bool) -> AckPack {
+        AckPack {
+            pack: self.entry(),
+            required,
+            pack_idx,
+            signature: if signed { self.signature.clone() } else { None },
+        }
+    }
+}
+
+/// Reads `<dir>/<pack_id>-<version>.pack.sig` beside a pack archive and
+/// verifies it against the archive's hash, with the key it carries as the
+/// one trusted key (spec `pack-format`, "Where a signature travels"). No
+/// file is no signature; one that doesn't verify is logged and not kept.
+fn read_pack_signature(
+    zone: &Zone,
+    dir: &std::path::Path,
+    r: &PackRef,
+    sha256: &[u8; 32],
+) -> Option<PackSignature> {
+    let path = dir.join(format!("{}-{}.pack.sig", r.pack_id, r.version));
+    let bytes = zone.cfg.source().read(&path)?;
+    let checked = std::str::from_utf8(&bytes)
+        .map_err(|_| "The signature file is not a pack signature.".to_string())
+        .and_then(|text| {
+            let key = pack_archive::parse_pack_signature(text)
+                .map_err(|e| e.message)?
+                .key;
+            pack_archive::verify_pack_signature(sha256, text, &[key]).map_err(|e| e.message)
+        });
+    match checked {
+        Ok(s) => {
+            tracing::info!(target: "extension", pack = %r.pack_id, version = %r.version, key = %pack_archive::hex(&s.key), "pack signature loaded");
+            Some(PackSignature {
+                key: s.key,
+                sig: s.sig,
+            })
+        }
+        Err(why) => {
+            tracing::warn!(target: "extension", file = %path.display(), "pack signature not sent: {why}");
+            None
         }
     }
 }
@@ -418,6 +482,7 @@ fn load_pack_as(
             return None;
         }
     };
+    let signature = read_pack_signature(zone, &dir, r, &sha256);
     let pack = Arc::new(ZonePack {
         pack_id: r.pack_id.clone(),
         version,
@@ -427,6 +492,7 @@ fn load_pack_as(
         cosmetic,
         game_hud,
         blob,
+        signature,
     });
     tracing::info!(target: "extension", pack = %r.pack_id, version = %r.version, arena_only, "pack loaded");
     let c = zone.res.get_or_default::<Catalog>();
@@ -672,6 +738,9 @@ struct Session {
     /// Granted `pack_list`: the list came in `PACK_LIST` frames, and packs the
     /// zone adds during the session follow in `PACK_LIST_ADD`.
     pack_list: bool,
+    /// Granted `pack_signatures`: entries for packs the zone holds a
+    /// signature for carry it, in every message that lists packs.
+    pack_signatures: bool,
 }
 
 /// How frames to and from `player` travel in datagrams: with the session's
@@ -1007,8 +1076,10 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
     let grant_commands = caps.caps.commands && zone.res.get::<CommandDiscovery>().is_some();
     let grant_ship_visual = caps.caps.ship_visual && zone.res.get::<ShipVisuals>().is_some();
     let grant_pack_list = caps.caps.pack_list;
+    let grant_pack_signatures = caps.caps.pack_signatures;
     let grant_pack_settings =
         caps.caps.pack_settings && zone.res.get::<PackSettingsStore>().is_some();
+    let grant_staff_levels = caps.caps.staff_levels;
     if grant_pack_list {
         // pack_idx is a u16 below 0xFFFF; a list that long can't be offered
         packs.truncate(usize::from(ext::CONTROL));
@@ -1016,11 +1087,7 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
     let listed: Vec<AckPack> = packs
         .iter()
         .enumerate()
-        .map(|(i, (p, required))| AckPack {
-            pack: p.entry(),
-            required: *required,
-            pack_idx: i as u16,
-        })
+        .map(|(i, (p, required))| p.ack(*required, i as u16, grant_pack_signatures))
         .collect();
     let mut ack = CapsAck {
         ext_protocol: caps.ext_protocol.min(ext::PROTO),
@@ -1037,6 +1104,8 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
             ship_visual: grant_ship_visual,
             pack_list: grant_pack_list,
             pack_settings: grant_pack_settings,
+            staff_levels: grant_staff_levels,
+            pack_signatures: grant_pack_signatures,
             ..Capabilities::default()
         },
         // with pack_list the list follows in PACK_LIST frames
@@ -1050,6 +1119,14 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         let f = Frame::control(Message::CapsAck(ack.clone()));
         match f.encode(Via::DATAGRAM) {
             Ok(_) => break f,
+            // signatures go before packs (extension-packet, "Signed pack
+            // entries"), the last signed entry first
+            Err(_) if ack.packs.iter().any(|p| p.signature.is_some()) => {
+                if let Some(p) = ack.packs.iter_mut().rev().find(|p| p.signature.is_some()) {
+                    p.signature = None;
+                    tracing::warn!(target: "extension", pack = %p.pack.id, "pack list too long for CAPS_ACK; signature left out");
+                }
+            }
             Err(_) if !ack.packs.is_empty() => {
                 let dropped = ack.packs.pop();
                 tracing::warn!(target: "extension", pack = ?dropped.map(|p| p.pack.id), "pack list too long for CAPS_ACK and the client did not offer pack_list; pack left out");
@@ -1081,6 +1158,7 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         waiting: Mutex::new(None),
         max_frame: grant.max_frame,
         pack_list: grant_pack_list,
+        pack_signatures: grant_pack_signatures,
     };
     if let Some(p) = zone.players.get_mut(player) {
         p.ext.insert(session);
@@ -1105,6 +1183,9 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         }
         if grant_pack_settings {
             p.ext.insert(PackSettingsGranted);
+        }
+        if grant_staff_levels {
+            p.ext.insert(StaffLevelsGranted);
         }
     }
     // reliable, and queued before any POS_EXT, so the grant arrives first.
@@ -1256,14 +1337,11 @@ fn add_to_list(zone: &mut Zone, player: PlayerId, mut new: Vec<(Arc<ZonePack>, b
             tracing::warn!(target: "extension", pid = player.0, "no pack_idx left in this session; new packs not announced");
             return false;
         }
+        let signed = s.pack_signatures;
         let entries: Vec<AckPack> = new
             .iter()
             .enumerate()
-            .map(|(i, (p, required))| AckPack {
-                pack: p.entry(),
-                required: *required,
-                pack_idx: (first + i) as u16,
-            })
+            .map(|(i, (p, required))| p.ack(*required, (first + i) as u16, signed))
             .collect();
         let max_frame = s.max_frame;
         let frames = match ext::split_pack_list_add(&entries, max_frame) {
@@ -1465,6 +1543,11 @@ pub struct ShipVisuals;
 /// `CAPS_ACK` is sent, removed with the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShipVisualGranted;
+
+/// Marks a player whose `CAPS_ACK` granted `staff_levels`. Inserted when that
+/// `CAPS_ACK` is sent, removed with the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StaffLevelsGranted;
 
 /// A `CMD_LIST_REQ` from a client granted `commands`, for the module that
 /// answers it (`cmdlist`).
@@ -1793,6 +1876,7 @@ impl Module for ExtensionModule {
             .provide::<dyn ArenaEntryGate>(me, Scope::Global, Arc::new(Gate));
         zone.on_packet(me, ext::TYPE, on_ext_packet);
         zone.on::<ArenaAction>(me, Scope::Global, |z, ev| on_arena(z, ev.arena, ev.action));
+        super::stafflevels::load(zone, me);
         zone.on::<PlayerAction>(me, Scope::Global, |z, ev| {
             if ev.action == Action::PreEnterArena
                 && let Some(arena) = ev.arena
@@ -1805,6 +1889,7 @@ impl Module for ExtensionModule {
 
     fn unload(&self, zone: &mut Zone, _me: Owner) {
         zone.res.remove::<Catalog>();
+        super::stafflevels::unload(zone);
         for id in zone.arenas.ids() {
             if let Some(a) = zone.arenas.get_mut(id) {
                 a.ext.remove::<ArenaPacks>();
@@ -1819,6 +1904,7 @@ impl Module for ExtensionModule {
                 p.ext.remove::<CommandsGranted>();
                 p.ext.remove::<ShipVisualGranted>();
                 p.ext.remove::<PackSettingsGranted>();
+                p.ext.remove::<StaffLevelsGranted>();
             }
         }
     }

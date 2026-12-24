@@ -1,0 +1,838 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "feature-bundle",
+  "spec_version": "0.11.0",
+  "description": "NPC packs in bundles (kind = \"npcs\"), mode bundles that require them, and arena/ files (0.11.0).",
+  "cases": [
+    {
+      "id": "parse-kind-npcs",
+      "description": "kind = \"npcs\" and [uses] banners are read; kind is null and banners [] when absent.",
+      "section": "manifest-fields",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.npc-rift\"\nversion = \"1.0.0\"\nname = \"Rift NPCs\"\nsummary = \"The drones of the rift.\"\nlicense = \"MIT\"\nmodule = \"server/\"\nkind = \"npcs\"\n\n[requires]\nserver_api = \">=0.10\"\nserver = [\"npc>=1\"]\nfeatures = []\n\n[uses]\nbanners = [\"example.banners-rift\"]\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "feature": {
+            "id": "example.npc-rift",
+            "version": "1.0.0",
+            "name": "Rift NPCs",
+            "summary": "The drones of the rift.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": "server/",
+            "pack": null,
+            "requires": {
+              "server_api": ">=0.10",
+              "client_api": null,
+              "server": [
+                "npc>=1"
+              ],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ],
+              "banners": [
+                "example.banners-rift"
+              ]
+            },
+            "migrate": {},
+            "owner": null,
+            "pack_settings": {},
+            "kind": "npcs"
+          }
+        }
+      }
+    },
+    {
+      "id": "parse-kind-bad",
+      "description": "kind has one value in this version.",
+      "section": "manifest-fields",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.npc-rift\"\nversion = \"1.0.0\"\nname = \"Rift NPCs\"\nsummary = \"The drones of the rift.\"\nlicense = \"MIT\"\nmodule = \"server/\"\nkind = \"boss\"\n\n[requires]\nserver_api = \">=0.10\"\nserver = [\"npc>=1\"]\nfeatures = []\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_kind",
+          "where": "kind",
+          "message": "kind must be \"npcs\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "parse-npc-not-required",
+      "description": "An NPC pack needs the zone's NPC engine: [requires] server names npc.",
+      "section": "manifest-fields",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.npc-rift\"\nversion = \"1.0.0\"\nname = \"Rift NPCs\"\nsummary = \"The drones of the rift.\"\nlicense = \"MIT\"\nmodule = \"server/\"\nkind = \"npcs\"\n\n[requires]\nserver_api = \">=0.10\"\nserver = []\nfeatures = []\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "npc_not_required",
+          "where": "requires.server",
+          "message": "kind = \"npcs\" needs \"npc\" in [requires] server."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "parse-banners-without-kind",
+      "description": "[uses] banners is only for an NPC pack.",
+      "section": "manifest-fields",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.npc-rift\"\nversion = \"1.0.0\"\nname = \"Rift NPCs\"\nsummary = \"The drones of the rift.\"\nlicense = \"MIT\"\nmodule = \"server/\"\n\n[requires]\nserver_api = \">=0.10\"\nserver = []\nfeatures = []\n\n[uses]\nbanners = [\"example.banners-rift\"]\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_uses",
+          "where": "uses.banners",
+          "message": "uses \"banners\" is not allowed in [uses]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "parse-banners-bad-id",
+      "description": "[uses] banners holds pack ids.",
+      "section": "manifest-fields",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.npc-rift\"\nversion = \"1.0.0\"\nname = \"Rift NPCs\"\nsummary = \"The drones of the rift.\"\nlicense = \"MIT\"\nmodule = \"server/\"\nkind = \"npcs\"\n\n[requires]\nserver_api = \">=0.10\"\nserver = [\"npc>=1\"]\nfeatures = []\n\n[uses]\nbanners = [\"Rift Banners\"]\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_uses",
+          "where": "uses.banners",
+          "message": "uses.banners \"Rift Banners\" is not allowed in [uses]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "npc-pack",
+      "description": "An NPC pack with hooks: kind = \"npcs\", a module with npc = true holding the hooks file its NPC names, and its NPC, loot, quest, places and rewards files, which check_npc_pack passes. It installs signed, as any module does.",
+      "section": "npc-packs",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-npc-pack.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "50678088852df987574af0e62d42189ae83363156fa910b4707491281510fc8c",
+          "feature": {
+            "id": "example.npc-rift",
+            "version": "1.0.0",
+            "name": "Rift NPCs",
+            "summary": "The drones of the rift.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": "server/",
+            "pack": null,
+            "requires": {
+              "server_api": ">=0.10",
+              "client_api": null,
+              "server": [
+                "npc>=1"
+              ],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ],
+              "banners": []
+            },
+            "migrate": {},
+            "owner": null,
+            "pack_settings": {},
+            "kind": "npcs"
+          },
+          "module": {
+            "id": "rift_npcs",
+            "version": "1.0.0",
+            "api": "0.10.0"
+          },
+          "pack": null,
+          "npc_pack": {
+            "npcs": [
+              "drone"
+            ],
+            "quests": [
+              "first-blood"
+            ],
+            "hooks": true
+          }
+        }
+      }
+    },
+    {
+      "id": "data-only",
+      "description": "A data-only NPC pack: no module, only NPC files. It runs no Lua, so an arena's owner may install it through set_arena_npc_pack.",
+      "section": "npc-packs",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-data-only.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "abc0eb0a3682dd81bb2063b05717a1c91ab3be9164674ca490867fd7696ea86e",
+          "feature": {
+            "id": "example.npc-rift",
+            "version": "1.0.0",
+            "name": "Rift NPCs",
+            "summary": "The drones of the rift.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": null,
+            "pack": null,
+            "requires": {
+              "server_api": null,
+              "client_api": null,
+              "server": [
+                "npc>=1"
+              ],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ],
+              "banners": []
+            },
+            "migrate": {},
+            "owner": null,
+            "pack_settings": {},
+            "kind": "npcs"
+          },
+          "module": null,
+          "pack": null,
+          "npc_pack": {
+            "npcs": [
+              "drone"
+            ],
+            "quests": [
+              "first-blood"
+            ],
+            "hooks": false
+          }
+        }
+      }
+    },
+    {
+      "id": "data-only-owner",
+      "description": "A data-only pack under an arena's owner. prefix, as the zone link's set_arena_npc_pack takes it: valid as a bundle.",
+      "section": "npc-packs",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-data-only-owner.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "8ca6981c6fc153bcddfefd6bfc7ac8b1418b560cd40ef0ff5d4e1e0407bfcd2f",
+          "feature": {
+            "id": "owner.skyhall.rift-npcs",
+            "version": "1.0.0",
+            "name": "Rift NPCs",
+            "summary": "The drones of the rift.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": null,
+            "pack": null,
+            "requires": {
+              "server_api": null,
+              "client_api": null,
+              "server": [
+                "npc>=1"
+              ],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ],
+              "banners": []
+            },
+            "migrate": {},
+            "owner": null,
+            "pack_settings": {},
+            "kind": "npcs"
+          },
+          "module": null,
+          "pack": null,
+          "npc_pack": {
+            "npcs": [
+              "drone"
+            ],
+            "quests": [
+              "first-blood"
+            ],
+            "hooks": false
+          }
+        }
+      }
+    },
+    {
+      "id": "data-only-names-hooks",
+      "description": "A data-only pack whose NPC names a hooks file: it can hold none, so check_npc_pack refuses it.",
+      "section": "npc-packs",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-data-only-names-hooks.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "npc_pack_invalid",
+          "where": "server/npcs/drone.npc.toml",
+          "message": "server/npcs/drone.npc.toml is not a valid NPC pack file: hooks names \"scripts/rift.lua\", but the pack has no file server/scripts/rift.lua.",
+          "inner": "missing_file"
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "data-only-with-script",
+      "description": "A Lua file makes a module: without module = \"server/\" it is module_undeclared.",
+      "section": "npc-packs",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-data-only-with-script.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "module_undeclared",
+          "where": "module",
+          "message": "The bundle has a server/ folder, but feature.toml does not set module = \"server/\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "data-only-pack-scripts",
+      "description": "A data-only pack's pack may hold art and sounds only: one with scripts/main.lua would run client Lua unsigned.",
+      "section": "npc-packs",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-data-only-pack-scripts.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "npc_pack_scripts",
+          "where": "pack/example.beacon-hud-0.2.0.zip",
+          "message": "pack/example.beacon-hud-0.2.0.zip holds client scripts, which a data-only NPC pack's pack may not have."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "npc-pack-invalid",
+      "description": "An NPC file with an error: the bundle is invalid, with the NPC checker's first error.",
+      "section": "npc-packs",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-npc-pack-invalid.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "npc_pack_invalid",
+          "where": "server/npcs/drone.npc.toml",
+          "message": "server/npcs/drone.npc.toml is not a valid NPC pack file: stats.hp must be from 1 to 10000000.",
+          "inner": "out_of_range"
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "npc-files-undeclared",
+      "description": "NPC files in a bundle that is not of kind npcs.",
+      "section": "npc-packs",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-npc-files-undeclared.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "npc_files_undeclared",
+          "where": "server/npcs/drone.npc.toml",
+          "message": "server/npcs/drone.npc.toml is an NPC pack file, but feature.toml does not set kind = \"npcs\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "npc-kind-mismatch",
+      "description": "An NPC pack whose module manifest does not set npc = true.",
+      "section": "npc-packs",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-npc-kind-mismatch.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "npc_kind_mismatch",
+          "where": "server/module.toml",
+          "message": "server/module.toml must set npc = true in a bundle of kind \"npcs\", and only there."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "banners-not-used",
+      "description": "rewards.toml uses a banner pack that [uses] banners does not list.",
+      "section": "npc-packs",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-banners-not-used.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "banners_not_used",
+          "where": "server/rewards.toml",
+          "message": "server/rewards.toml uses the banner pack \"example.banners-rift\", which [uses] banners does not list."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "banners-used",
+      "description": "A banner pack named in uses_banners and [uses] banners.",
+      "section": "npc-packs",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-banners-used.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "41ab188707481030030e8a442b4bab561b122c995e3afaa49b29b90cc20475c8",
+          "feature": {
+            "id": "example.npc-rift",
+            "version": "1.0.0",
+            "name": "Rift NPCs",
+            "summary": "The drones of the rift.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": "server/",
+            "pack": null,
+            "requires": {
+              "server_api": ">=0.10",
+              "client_api": null,
+              "server": [
+                "npc>=1"
+              ],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ],
+              "banners": [
+                "example.banners-rift"
+              ]
+            },
+            "migrate": {},
+            "owner": null,
+            "pack_settings": {},
+            "kind": "npcs"
+          },
+          "module": {
+            "id": "rift_npcs",
+            "version": "1.0.0",
+            "api": "0.10.0"
+          },
+          "pack": null,
+          "npc_pack": {
+            "npcs": [
+              "drone"
+            ],
+            "quests": [
+              "first-blood"
+            ],
+            "hooks": true
+          }
+        }
+      }
+    },
+    {
+      "id": "arena-in-npc-pack",
+      "description": "An NPC pack holds no arena/ files: those belong to a mode.",
+      "section": "npc-packs",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-arena-in-npc-pack.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "arena_in_npc_pack",
+          "where": "arena/rift.lvl",
+          "message": "arena/rift.lvl is an arena file, which a bundle of kind \"npcs\" may not have."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "mode-with-arena",
+      "description": "A mode that requires an NPC pack, names it in its module's npcs, and brings a map and a level file for its arenas.",
+      "section": "mode-bundles",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-mode-with-arena.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "03e0518ff9bb55b2b262d711ce8159f2ff768bc34fff182862f263021fdda810",
+          "feature": {
+            "id": "example.rift-raid",
+            "version": "1.0.0",
+            "name": "Rift NPCs",
+            "summary": "The drones of the rift.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": "server/",
+            "pack": null,
+            "requires": {
+              "server_api": ">=0.10",
+              "client_api": null,
+              "server": [
+                "npc>=1"
+              ],
+              "features": [
+                "example.npc-rift>=1.0"
+              ]
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ],
+              "banners": []
+            },
+            "migrate": {},
+            "owner": null,
+            "pack_settings": {},
+            "kind": null
+          },
+          "module": {
+            "id": "rift_raid",
+            "version": "1.0.0",
+            "api": "0.10.0"
+          },
+          "pack": null,
+          "npc_pack": null
+        }
+      }
+    },
+    {
+      "id": "npcs-not-required",
+      "description": "A module's npcs must each be a feature the bundle requires.",
+      "section": "mode-bundles",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-npcs-not-required.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "npcs_not_required",
+          "where": "server/module.toml",
+          "message": "server/module.toml uses the NPC pack \"example.npc-rift\", which [requires] features does not name."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "mode-npc-not-required",
+      "description": "A module with npcs needs the zone's NPC engine too.",
+      "section": "mode-bundles",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-mode-npc-not-required.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "npc_not_required",
+          "where": "requires.server",
+          "message": "A module with npcs needs \"npc\" in [requires] server."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "arena-two-maps",
+      "description": "An arena/ folder has at most one map.",
+      "section": "mode-bundles",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-arena-two-maps.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "too_many_maps",
+          "where": "arena/second.lvl",
+          "message": "arena/second.lvl is a second map; arena/ may hold one."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "arena-bad-level-file",
+      "description": "An arena file must pass the zone link's file check.",
+      "section": "mode-bundles",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-arena-bad-level-file.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "arena_file_invalid",
+          "where": "arena/rift.lvz",
+          "message": "arena/rift.lvz does not pass the zone link's check for a level file."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "arena-bad-name",
+      "description": "An arena file's name is a zone link file name.",
+      "section": "mode-bundles",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-arena-bad-name.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "arena_file_invalid",
+          "where": "arena/rift.v2.lvz",
+          "message": "arena/rift.v2.lvz does not pass the zone link's check for a level file."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "arena-too-many-files",
+      "description": "The map and 16 level files exceed the arena/ limit.",
+      "section": "limits",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-arena-too-many-files.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "too_many_files",
+          "where": "arena/",
+          "message": "The bundle has 17 files in arena/; bundles may have at most 16 there."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "npc-bad-ending",
+      "description": "server/npcs/a.toml fails the file type check at step 4.",
+      "section": "file-types",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-npc-bad-ending.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "file_type",
+          "where": "server/npcs/a.toml",
+          "message": "server/npcs/a.toml has a file type bundles may not contain there."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "npc-nested",
+      "description": "server/npcs/sub/a.npc.toml fails the file type check at step 4.",
+      "section": "file-types",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-npc-nested.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "file_type",
+          "where": "server/npcs/sub/a.npc.toml",
+          "message": "server/npcs/sub/a.npc.toml has a file type bundles may not contain there."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "arena-nested",
+      "description": "arena/sub/a.lvz fails the file type check at step 4.",
+      "section": "file-types",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-arena-nested.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "file_type",
+          "where": "arena/sub/a.lvz",
+          "message": "arena/sub/a.lvz has a file type bundles may not contain there."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "banners-too-many",
+      "description": "[uses] banners may list at most 16 packs.",
+      "section": "manifest-fields",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-banners-too-many.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "too_many",
+          "where": "uses.banners",
+          "message": "uses.banners may list at most 16 entries."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "npc-setting-clash",
+      "description": "An NPC error without a file reports server/.",
+      "section": "npc-packs",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-npc-setting-clash.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "npc_pack_invalid",
+          "where": "server/",
+          "message": "server/ is not a valid NPC pack file: The pack setting \"PlayerScaling\" has the name of a standard NPC setting.",
+          "inner": "setting_clash"
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "banners-before-scope",
+      "description": "Without kind, banners is refused before an empty scope.",
+      "section": "manifest-fields",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/npc-banners-before-scope.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_uses",
+          "where": "uses.banners",
+          "message": "uses \"banners\" is not allowed in [uses]."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}
