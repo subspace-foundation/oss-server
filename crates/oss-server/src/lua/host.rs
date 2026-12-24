@@ -936,7 +936,11 @@ fn grant_view(zone: &Zone, players: &[PlayerInfo]) -> GrantView {
         .map(|kind| {
             let items = grants::items(zone, kind)
                 .into_iter()
-                .map(|(id, name)| GrantItem { id, name })
+                .map(|l| GrantItem {
+                    id: l.id,
+                    name: l.name,
+                    by_key: l.by_key,
+                })
                 .collect();
             (kind.clone(), items)
         })
@@ -959,12 +963,14 @@ fn grant_view(zone: &Zone, players: &[PlayerInfo]) -> GrantView {
         script_kinds,
         items,
         held,
+        db: persist::db_handle(zone),
     }
 }
 
-/// Stores a module's `grants.give` or `grants.take` in the grant store,
-/// under the player's name; the kind's module hears of it as for any grant.
-fn store_grant(zone: &mut Zone, arena: &str, module: &str, out: Out) {
+/// What follows a module's `grants.give` or `grants.take`, which the call
+/// wrote to the grant store already: the player's cached grants are brought
+/// up to date and the kind's module hears of it, as for any grant.
+fn grant_stored(zone: &mut Zone, arena: &str, module: &str, out: &Out) {
     let (give, pid, kind, item, id, reason) = match out {
         Out::GrantGive {
             pid,
@@ -972,36 +978,26 @@ fn store_grant(zone: &mut Zone, arena: &str, module: &str, out: Out) {
             item,
             id,
             reason,
-        } => (true, pid, kind, item, id, reason),
+        } => (true, *pid, kind, item, *id, reason),
         Out::GrantTake {
             pid,
             kind,
             item,
             id,
             reason,
-        } => (false, pid, kind, item, id, reason),
+        } => (false, *pid, kind, item, *id, reason),
         _ => return,
     };
-    let reason = reason.unwrap_or_default();
+    let reason = reason.as_deref().unwrap_or_default();
+    let call = if give { "grants.give" } else { "grants.take" };
+    // the call ran this tick, so the player is still here; one who is not
+    // has no cache to update and is told nothing
     let Some(name) = zone.players.get(PlayerId(pid)).map(|p| p.name.clone()) else {
-        tracing::warn!(target: "lua", arena, module, kind, item, "grant change for a player gone: not stored");
+        tracing::info!(target: "lua", arena, module, kind, item, reason, "{call} (player gone)");
         return;
     };
-    let stored = if give {
-        grants::grant(zone, &kind, &name, id, &format!("lua:{module}"), &reason)
-    } else {
-        grants::revoke(zone, &kind, &name, id)
-    };
-    match stored {
-        Ok(_) => tracing::info!(
-            target: "lua", arena, module, name = %name, kind, item, %reason,
-            "{}", if give { "grants.give" } else { "grants.take" }
-        ),
-        Err(e) => tracing::warn!(
-            target: "lua", arena, module, name = %name, kind, item, %reason, error = ?e,
-            "{} could not be stored", if give { "grants.give" } else { "grants.take" }
-        ),
-    }
+    tracing::info!(target: "lua", arena, module, name = %name, kind, item, reason, "{call}");
+    grants::stored(zone, kind, &name, id, give);
 }
 
 /// Brings a module's view of its arena up to date before a call.
@@ -1194,6 +1190,14 @@ fn apply(zone: &mut Zone, mut d: Done) {
     // a load error comes after what the chunk printed before it failed
     let load_error = error.clone();
     let effects = std::mem::take(&mut d.step.effects);
+    // grant changes first: they are stored already, so the cached grants
+    // catch up before anything below can set off another module's call,
+    // whose view is read from them
+    for out in &effects {
+        if matches!(out, Out::GrantGive { .. } | Out::GrantTake { .. }) {
+            grant_stored(zone, &arena_name, &d.module, out);
+        }
+    }
     // players the run's ledger changes reached, in order, and whether their
     // items changed: told once when the run is over (0.7.0), errors or not
     let mut told: Vec<(PlayerId, bool)> = Vec::new();
@@ -1296,9 +1300,8 @@ fn apply(zone: &mut Zone, mut d: Done) {
                     changed(p, true);
                 }
             }
-            out @ (Out::GrantGive { .. } | Out::GrantTake { .. }) => {
-                store_grant(zone, &arena_name, &d.module, out);
-            }
+            // done first, above
+            Out::GrantGive { .. } | Out::GrantTake { .. } => {}
             out => game_action(zone, d.arena, &d.module, out),
         }
     }
@@ -1716,7 +1719,7 @@ fn prize(zone: &mut Zone, to: &[PlayerId], prize: i8, count: u8) {
 /// again here: the module saw the arena as it was when its call began.
 fn game_action(zone: &mut Zone, arena: ArenaId, module: &str, out: Out) {
     match out {
-        // ledger changes are committed, and grant changes stored, in `apply`
+        // ledger and grant changes are stored during the call, and told in `apply`
         Out::Wallet { .. } | Out::Item { .. } | Out::GrantGive { .. } | Out::GrantTake { .. } => {}
         // the module's own matches only: an id it holds may since name
         // another mode's match (matchmaking reloaded), or none

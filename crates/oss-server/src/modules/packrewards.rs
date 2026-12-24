@@ -3,6 +3,7 @@
 //! a sheet number. Ships and props use the spelling from global.conf.
 //! Numeric ids stay reserved even when the owning pack is absent.
 
+use super::grants::Listed;
 use super::{extension, items, persist, skins, titles};
 use crate::zone::Zone;
 use rusqlite::{OptionalExtension, params};
@@ -75,10 +76,21 @@ pub(super) fn find(zone: &Zone, kind: &str, text: &str) -> Option<u32> {
 
 /// Every reward of `kind` while its pack is installed, each with the name a
 /// Lua module's `grants` calls give it: `<pack>/<local id>`.
-pub(super) fn list(zone: &Zone, kind: &str) -> Vec<(u32, String)> {
+pub(super) fn list(zone: &Zone, kind: &str) -> Vec<Listed> {
     rewards(zone, kind)
-        .map(|r| (u32::from(r.id), r.key.replacen(':', "/", 1)))
+        .map(|r| Listed::named(u32::from(r.id), lua_name(&r.key)))
         .collect()
+}
+
+/// The name a Lua module's `grants` calls give reward `id` of `kind`, while
+/// its pack is installed: `<pack>/<local id>`.
+pub(super) fn lua_name_of(zone: &Zone, kind: &str, id: u32) -> Option<String> {
+    key(zone, kind, id).map(lua_name)
+}
+
+/// `<pack>:<local id>` as `<pack>/<local id>`.
+fn lua_name(key: &str) -> String {
+    key.replacen(':', "/", 1)
 }
 
 pub(super) fn describe(zone: &Zone, kind: &str, id: u32) -> Option<String> {

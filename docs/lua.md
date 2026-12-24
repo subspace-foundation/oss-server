@@ -426,22 +426,34 @@ trusts every module it runs with it. Load `persist`, then `grants`, then
 the module that registers the kind (`banners` for `banner`, `skins` for
 `skin`, `nameeffects` for `name-effect`, `titles` for `title`).
 
-`item` is a banner's ref, `<pack_id>/<key>`, or its bare key where only one
-of the zone's banner packs has it; for the other kinds, the name `?grants`
-shows. `reason`, up to 64 bytes, goes to the zone's log with the change. A
-refused call answers `nil` and a code and changes nothing: `not_allowed`
-(the kind isn't listed; `has` too), `unknown` (no such player in the arena,
-or no such item), `bot` (`give` to a bot; `has` answers `false` for one) or
-`quota`. `give` and `take` share the 100 a second of the other actions
-(`score.add`, `player.*`, ...), and cost one each once the kind is allowed,
-whatever they answer; `has` costs nothing.
+`item` names the item, case ignored:
 
-A change is answered at once and stored in the grant store when the call
-ends (the module's top level, a handler, timer or command), even if the
-call then fails; the kind's module hears of it as of any grant, so a player
-granted a banner while wearing only a still banner wears it at once. Every
-change is logged at info level (target `lua`) with the module, the player,
-the item and the reason; one that can't be stored is logged as a warning.
+- what a pack brings is named `<pack_id>/<local id>`: a banner of a banner
+  pack (`example.banners/lanternkeeper`), and the titles, looks (`skin`) and
+  banners of a pack's rewards (`example.quest/win`);
+- a banner pack's banner may also be named by its bare key where no other
+  banner pack has that key; nothing else is named by a bare key;
+- a skin of the zone's `[Skins]` settings and a name effect are named by
+  their name.
+
+A name two items of the kind share names neither. `reason`, up to 64 bytes,
+goes to the zone's log with the change. A refused call answers `nil` and a
+code and changes nothing: `not_allowed` (the kind isn't listed; `has` too),
+`unknown` (no such player in the arena, or no such item), `bot` (`give` to
+a bot; `has` answers `false` for one), `quota`, or `failed` (the grant store
+couldn't write the change). `give` and `take` share the 100 a second of the
+other actions (`score.add`, `player.*`, ...), and cost one each once the
+kind is allowed, whatever they answer; `has` costs nothing.
+
+A change is written to the grant store before the call answers, so a module
+that charges for an item can give it first and charge only on `true`, or
+refund on a refusal, as the shop example does. The kind's module hears of
+the change when the call ends (the module's top level, a handler, timer or
+command), even if the call then fails, and before any event the call set
+off reaches the arena's modules; so a player granted a banner while wearing
+only a still banner wears it at once. Every change is logged at info level
+(target `lua`) with the module, the player, the item and the reason; one
+that can't be written is logged as a warning.
 
 ## Example
 

@@ -641,12 +641,12 @@ fn describe_kind(zone: &Zone, id: u32) -> Option<String> {
     catalog(zone)?.effect(id).map(|e| e.name.clone())
 }
 
-/// The `name-effect` kind's items, as [`describe_kind`] names them.
-fn list_kind(zone: &Zone) -> Vec<(u32, String)> {
+/// The `name-effect` kind's items, by the names [`describe_kind`] gives.
+fn list_kind(zone: &Zone) -> Vec<grants::Listed> {
     catalog(zone).map_or_else(Vec::new, |c| {
         c.effects
             .iter()
-            .map(|e| (u32::from(e.id), e.name.clone()))
+            .map(|e| grants::Listed::named(u32::from(e.id), e.name.clone()))
             .collect()
     })
 }

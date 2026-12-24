@@ -438,7 +438,12 @@ fn grant_view(host: &Json, players: &[PlayerInfo]) -> GrantView {
         let items = strings(names)
             .into_iter()
             .zip(1..)
-            .map(|(name, id)| GrantItem { id, name })
+            .map(|(name, id)| GrantItem {
+                id,
+                name,
+                // a bare key is matched against the banner ids
+                by_key: kind == "banner",
+            })
             .collect();
         view.items.insert(kind.clone(), items);
     }

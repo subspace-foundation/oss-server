@@ -482,12 +482,19 @@ fn describe_kind(zone: &Zone, id: u32) -> Option<String> {
     catalog(zone)?.skin(id).map(|s| s.name.clone())
 }
 
-/// The `skin` kind's items, as [`describe_kind`] names them.
-fn list_kind(zone: &Zone) -> Vec<(u32, String)> {
+/// The `skin` kind's items, each skin [`describe_kind`] names: a pack's
+/// look (`rewards.toml`) as `<pack>/<local id>`, a skin of the zone's
+/// settings by its name.
+fn list_kind(zone: &Zone) -> Vec<grants::Listed> {
     catalog(zone).map_or_else(Vec::new, |c| {
         c.skins
             .iter()
-            .map(|s| (u32::from(s.id), s.name.clone()))
+            .map(|s| {
+                let id = u32::from(s.id);
+                let name = super::packrewards::lua_name_of(zone, KIND, id)
+                    .unwrap_or_else(|| s.name.clone());
+                grants::Listed::named(id, name)
+            })
             .collect()
     })
 }

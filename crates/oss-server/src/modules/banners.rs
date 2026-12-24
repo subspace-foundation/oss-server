@@ -605,13 +605,17 @@ pub(super) fn kind_describe(z: &Zone, id: u32) -> Option<String> {
         .or_else(|| packrewards::describe(z, KIND, id))
 }
 
-/// The `banner` grant kind's items, as [`kind_describe`] names them: each
-/// banner pack banner by its ref, then the banners packs' `rewards.toml`
-/// registered.
-pub(super) fn kind_list(z: &Zone) -> Vec<(u32, String)> {
-    let mut out: Vec<(u32, String)> = items(z)
+/// The `banner` grant kind's items: each banner pack banner by its ref
+/// (which its bare key may stand for), then the banners packs'
+/// `rewards.toml` registered, as `<pack>/<local id>`.
+pub(super) fn kind_list(z: &Zone) -> Vec<grants::Listed> {
+    let mut out: Vec<grants::Listed> = items(z)
         .iter()
-        .map(|i| (i.id, i.reference.clone()))
+        .map(|i| grants::Listed {
+            id: i.id,
+            name: i.reference.clone(),
+            by_key: true,
+        })
         .collect();
     out.extend(packrewards::list(z, KIND));
     out

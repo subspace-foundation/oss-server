@@ -3,8 +3,10 @@
 //! to global.conf's `[Grants] ScriptKinds`. The `shop` example
 //! (`examples/lua/shop`) sells a banner of a banner pack with
 //! `grants.give`, and a small module checks the three calls against the
-//! store, with `ScriptKinds` set and empty. Every name and price in the zone
-//! is invented for the test.
+//! store, with `ScriptKinds` set and empty: a banner pack's banners, a
+//! pack's `rewards.toml` looks, titles and banners (`<pack>/<local id>`),
+//! and the settings' skins and name effects (by name). Every name and price
+//! in the zone is invented for the test.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,7 +18,7 @@ use oss_proto::s2c::{self, ChatBody, S2CChat};
 use oss_proto::wire::FixedStr;
 use oss_server::modules::DEFAULT_MODULES;
 use oss_server::modules::core as core_mod;
-use oss_server::modules::{grants, items, pack_archive};
+use oss_server::modules::{grants, items, pack_archive, packrewards, persist};
 use oss_server::net::Loopback;
 use oss_server::player::{ClientKind, PlayerId};
 use oss_server::runtime::ServerBuilder;
@@ -25,6 +27,25 @@ use oss_server::zone::Zone;
 
 const BANNERS: &str = "example.banners";
 const LANTERN: &str = "example.banners/lanternkeeper";
+
+/// A pack's rewards: a look, a title and a banner, each `win`, and a second
+/// banner whose local id is a banner pack banner's key.
+const REWARDS_PACK: &str = "example.quest";
+const REWARDS: &str = r#"
+[[titles]]
+id="win"
+name="Champion"
+[[looks]]
+id="win"
+name="Golden"
+sheet=1
+[[banners]]
+id="win"
+name="Laurel"
+[[banners]]
+id="ember"
+name="Ember Reward"
+"#;
 
 /// An indexed 24x8 PNG: one frame of a banner.
 const PNG: &[u8] = &[
@@ -77,6 +98,13 @@ Optional = example.shop 1.0.0, example.banners 1.0.0
 [Banners]
 Packs = example.banners
 MaxFrames = 5
+[Skins]
+Pack = example.zone
+Skin2 = all, Rustwing
+Skin3 = all, Twin
+Skin4 = all, Twin
+[NameEffects]
+Effect1 = Sparkle
 [Grants]
 ScriptKinds = {script_kinds}
 [Items]
@@ -209,11 +237,22 @@ impl H {
         // grants before banners, which registers the banner kind with it
         let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
         modules.retain(|m| *m != "banners");
-        modules.extend(["grants", "banners", "extension", "items", "lua"]);
-        let zone = ServerBuilder::new(&dir.0)
+        modules.extend([
+            "grants",
+            "banners",
+            "extension",
+            "shipvisual",
+            "skins",
+            "titles",
+            "nameeffects",
+            "items",
+            "lua",
+        ]);
+        let mut zone = ServerBuilder::new(&dir.0)
             .modules(modules)
             .build_zone()
             .expect("zone");
+        packrewards::register_pack_rewards(&mut zone, REWARDS_PACK, REWARDS).expect("rewards");
         Self {
             zone,
             lo: Loopback::default(),
@@ -317,7 +356,21 @@ impl H {
 
     /// The banner ids stored for `name` in the grant store.
     fn stored(&self, name: &str) -> Vec<u32> {
-        grants::held_by_name(&self.zone, name, "banner").expect("grant store")
+        self.stored_of(name, "banner")
+    }
+
+    /// The ids of `kind` stored for `name` in the grant store.
+    fn stored_of(&self, name: &str, kind: &str) -> Vec<u32> {
+        grants::held_by_name(&self.zone, name, kind).expect("grant store")
+    }
+
+    /// The id of `kind` listed under `name`.
+    fn listed(&self, kind: &str, name: &str) -> u32 {
+        grants::items(&self.zone, kind)
+            .into_iter()
+            .find(|l| l.name == name)
+            .unwrap_or_else(|| panic!("{kind} {name} not listed"))
+            .id
     }
 
     fn lantern(&self) -> u32 {
@@ -439,4 +492,135 @@ fn give_take_and_has_reach_the_grant_store_and_last_past_the_session() {
     assert_eq!(grants::held(&h.zone, p, "banner"), vec![ember]);
     assert_eq!(h.probe(p, &format!("?t {pid} banner {LANTERN}")), "false");
     assert_eq!(h.probe(p, &format!("?h {pid} banner {LANTERN}")), "false");
+}
+
+/// Each kind names its items as a module calls them: what a pack brings as
+/// `<pack>/<local id>` (a banner pack's banners also by bare key), the
+/// settings' skins and name effects by name.
+#[test]
+fn every_kind_lists_its_items_by_the_names_modules_use() {
+    let dir = temp_zone("banner");
+    let h = H::new(&dir);
+    let names = |kind: &str| -> Vec<(String, bool)> {
+        let mut v: Vec<(String, bool)> = grants::items(&h.zone, kind)
+            .into_iter()
+            .map(|l| (l.name, l.by_key))
+            .collect();
+        v.sort();
+        v
+    };
+    let own = |n: &str, by_key: bool| (n.to_owned(), by_key);
+    assert_eq!(
+        names("banner"),
+        vec![
+            own("example.banners/ember", true),
+            own(LANTERN, true),
+            own("example.quest/ember", false),
+            own("example.quest/win", false),
+        ]
+    );
+    assert_eq!(
+        names("skin"),
+        vec![
+            own("Rustwing", false),
+            own("Twin", false),
+            own("Twin", false),
+            own("example.quest/win", false),
+        ]
+    );
+    assert_eq!(names("title"), vec![own("example.quest/win", false)]);
+    assert_eq!(names("name-effect"), vec![own("Sparkle", false)]);
+    // each listed id is one the kind knows: what ?grant would give
+    for kind in ["banner", "skin", "title", "name-effect"] {
+        for l in grants::items(&h.zone, kind) {
+            assert!(
+                grants::find(&h.zone, kind, &l.id.to_string()).is_some()
+                    || grants::find(&h.zone, kind, &l.name).is_some(),
+                "{kind} {}",
+                l.name
+            );
+        }
+    }
+}
+
+#[test]
+fn pack_looks_titles_and_settings_skins_are_given_by_their_names() {
+    let dir = temp_zone("banner skin title name-effect");
+    let mut h = H::new(&dir);
+    let p = h.join("Gilder");
+    let pid = p.0;
+    let look = h.listed("skin", "example.quest/win");
+    let title = h.listed("title", "example.quest/win");
+    let rust = h.listed("skin", "Rustwing");
+    let sparkle = h.listed("name-effect", "Sparkle");
+
+    assert_eq!(
+        h.probe(p, &format!("?g {pid} skin example.quest/win")),
+        "true"
+    );
+    assert_eq!(
+        h.probe(p, &format!("?g {pid} title example.quest/win")),
+        "true"
+    );
+    // a pack look is not named by its display name
+    assert_eq!(h.probe(p, &format!("?g {pid} skin golden")), "nil unknown");
+    assert_eq!(
+        h.probe(p, &format!("?h {pid} skin example.quest/win")),
+        "true"
+    );
+    let mut skins = h.stored_of("Gilder", "skin");
+    skins.sort_unstable();
+    assert_eq!(skins, vec![look]);
+    assert_eq!(h.stored_of("Gilder", "title"), vec![title]);
+    // the look is the zone's: the skins module's cache has it
+    assert_eq!(grants::held(&h.zone, p, "skin"), vec![look]);
+    assert_eq!(grants::held(&h.zone, p, "title"), vec![title]);
+
+    // a settings skin and a name effect by name, case ignored
+    assert_eq!(h.probe(p, &format!("?g {pid} skin rustwing")), "true");
+    let mut skins = h.stored_of("Gilder", "skin");
+    skins.sort_unstable();
+    let mut want = vec![look, rust];
+    want.sort_unstable();
+    assert_eq!(skins, want);
+    let lua = format!("?g {pid} name-effect sparkle");
+    assert_eq!(h.probe(p, &lua), "true");
+    assert_eq!(h.stored_of("Gilder", "name-effect"), vec![sparkle]);
+    // a name two skins have names neither
+    assert_eq!(h.probe(p, &format!("?g {pid} skin Twin")), "nil unknown");
+
+    // a bare key names a banner pack's banner only: `win` is a reward's
+    assert_eq!(h.probe(p, &format!("?g {pid} banner win")), "nil unknown");
+    // `ember` is a banner pack's key and a reward's local id: the banner
+    // pack's is the only one a bare key may name
+    let ember = h.listed("banner", "example.banners/ember");
+    assert_eq!(h.probe(p, &format!("?g {pid} banner ember")), "true");
+    assert_eq!(h.stored("Gilder"), vec![ember]);
+}
+
+/// A change is written to the store during the call, so a write that fails
+/// answers `failed`, changes nothing, and the shop refunds the price.
+#[test]
+fn a_change_the_store_cannot_write_answers_failed_and_the_shop_refunds() {
+    let dir = temp_zone("banner");
+    let mut h = H::new(&dir);
+    let p = h.join("Lamplighter");
+    let pid = p.0;
+    persist::with_db(&h.zone, |db| {
+        db.execute_batch("ALTER TABLE grants RENAME TO grants_away")
+    })
+    .expect("persist")
+    .expect("renamed");
+    assert_eq!(
+        h.probe(p, &format!("?g {pid} banner {LANTERN}")),
+        "nil failed"
+    );
+    assert_eq!(h.probe(p, &format!("?h {pid} banner {LANTERN}")), "false");
+    assert!(grants::held(&h.zone, p, "banner").is_empty());
+    let got = h.say(p, "?buy lanternkeeper");
+    assert_eq!(
+        got,
+        vec!["The banner couldn't be given (failed). Your money was refunded."]
+    );
+    assert_eq!(items::money(&h.zone, p), Some(1000));
 }
