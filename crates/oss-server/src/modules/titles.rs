@@ -119,6 +119,11 @@ impl Module for TitlesModule {
                 } else {
                     banners::kind_describe
                 },
+                list: if kind == KIND {
+                    |z| packrewards::list(z, KIND)
+                } else {
+                    banners::kind_list
+                },
                 changed: if kind == KIND {
                     |z, p, i, given| {
                         if !given && selected(z, p) == Some(i) {

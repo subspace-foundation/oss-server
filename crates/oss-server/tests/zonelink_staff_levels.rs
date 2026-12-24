@@ -1,18 +1,33 @@
 //! zone-link 0.28.0 staff levels and scopes (0.28.1: staff list entries by
 //! base name): the `rights` and `may` harness
-//! ops of `staff-levels.json` against [`zonelink::rights`]. Its `answer`
-//! cases run in `zonelink_vectors`.
+//! ops of `staff-levels.json` against [`zonelink::rights`], and those of
+//! `my-rights-staff.json` (0.34.0: each `my_rights` entry's staff line on its
+//! own). Their `answer` cases run in `zonelink_vectors`.
 
 use oss_server::modules::zonelink::arenas::{Book, Record};
 use oss_server::modules::zonelink::rights::{self, ByGroups, Level, Rights, Switches};
 use serde_json::{Value, json};
 
-fn load() -> Vec<Value> {
-    let v: Value = serde_json::from_str(include_str!(
-        "vectors/extensions/zone-link/staff-levels.json"
-    ))
-    .expect("json");
+fn load(text: &str) -> Vec<Value> {
+    let v: Value = serde_json::from_str(text).expect("json");
     v["cases"].as_array().expect("cases").clone()
+}
+
+/// A `rights` result with each arena entry's `staff` left out: the spec
+/// compares the results in a file written before 0.34.0 without it.
+fn before_staff(mut v: Value) -> Value {
+    if let Some(arenas) = v
+        .get_mut("ok")
+        .and_then(|o| o.get_mut("arenas"))
+        .and_then(Value::as_array_mut)
+    {
+        for a in arenas {
+            if let Some(o) = a.as_object_mut() {
+                o.remove("staff");
+            }
+        }
+    }
+    v
 }
 
 /// A harness input's groups.
@@ -113,15 +128,14 @@ fn run(c: &Value) -> Value {
     }
 }
 
-#[test]
-fn staff_level_rights_and_may_vectors() {
-    let cases = load();
-    assert_eq!(cases.len(), 1003);
+/// Runs the `rights` and `may` cases of `cases`, `old` for a file written
+/// before 0.34.0; the number run and the failures.
+fn run_all(cases: &[Value], old: bool) -> (usize, Vec<String>) {
     let mut failed = Vec::new();
     let mut ran = 0;
     for c in cases.iter().filter(|c| c["op"] != "answer") {
         ran += 1;
-        let got = run(c);
+        let got = if old { before_staff(run(c)) } else { run(c) };
         if got != c["expect"] {
             failed.push(format!(
                 "{}: expected {} got {}",
@@ -131,7 +145,37 @@ fn staff_level_rights_and_may_vectors() {
             ));
         }
     }
+    (ran, failed)
+}
+
+#[test]
+fn staff_level_rights_and_may_vectors() {
+    let cases = load(include_str!(
+        "vectors/extensions/zone-link/staff-levels.json"
+    ));
+    assert_eq!(cases.len(), 1003);
+    let (ran, failed) = run_all(&cases, true);
     assert_eq!(ran, 990);
+    assert!(
+        failed.is_empty(),
+        "{} of {ran} failed:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
+/// zone-link 0.34.0: `my_rights` gives each entry's staff line on its own
+/// (an owner whose staff line outranks the record and one whose does not,
+/// no line, a zone-wide group beside a line), and `may` in a numbered copy
+/// holds exactly `zone`'s capabilities and that line's.
+#[test]
+fn my_rights_staff_vectors() {
+    let cases = load(include_str!(
+        "vectors/extensions/zone-link/my-rights-staff.json"
+    ));
+    assert_eq!(cases.len(), 10);
+    let (ran, failed) = run_all(&cases, false);
+    assert_eq!(ran, 9);
     assert!(
         failed.is_empty(),
         "{} of {ran} failed:\n{}",

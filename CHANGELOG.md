@@ -7,6 +7,54 @@ notes on GitHub cover what is listed under its version here.
 
 ### Added
 
+- **Lua modules give, take and check grants** (oss-server#309,
+  lua-server-api 0.11.1 "Grants"). `grants.give`, `grants.take` and
+  `grants.has` reach the zone's grant store for the kinds `[Grants]
+  ScriptKinds` lists in global.conf, none by default. A change is stored
+  before the call answers; one the store can't write answers `failed`. The
+  shop example sells a banner with them. See
+  [docs/lua.md](docs/lua.md#grants).
+- **NPC timing counters** (oss-server#430). Each arena's NPC world keeps
+  cumulative times for its npc tick and its hit tracking,
+  `npc::world::timings(zone, arena)`; the NPC benchmark reports them
+  (oss-server#524).
+- **NPC benchmark rows for tick, tracking and empty arenas** (oss-server#524).
+  `tests/npc_bench.rs` reports NPC + tracking and tracking time at p99, and
+  fails if an arena with no NPC pack spends any time in the npc tick.
+- **Owner settings over several keys** (oss-server#518, zone-link 0.31.0
+  "Several keys"). `[Arenas] OwnerSettings` may go on in `OwnerSettings2`
+  to `OwnerSettings16`, read in order as one list; reading stops at the
+  first absent key, and the zone warns about keys it skips.
+- **Damaged owner scripts are kept** (oss-server#526). Before a script
+  write replaces a `scripts.json` that doesn't parse, the zone moves it to
+  `scripts.json.damaged` (or `.damaged.2` and on) and logs where it went.
+- **Staff list lines in `my_rights`** (oss-server#510, zone-link 0.34.0).
+  `my_rights` gives each arena entry's staff list line on its own, in
+  `staff`, so a site can tell a numbered copy's capabilities.
+- **Quests tell several NPCs of one pack id apart** (oss-server#515,
+  npc 0.20.0 and 0.24.0). The quest host gives each spawned NPC of a pack
+  id its own instance number, so an `npc_hp` on the id reads the lowest health among
+  the living ones, a `near` on the id is near any living one, and each
+  death counts once. Before, the NPCs of an id were one NPC to the quests:
+  a health threshold could cross back and forth as different ones were
+  hit, and a `near` centred on whichever was reported last. Numbers run
+  one after another from 0 for each id in an arena, a respawn taking the
+  next. The death of a pack NPC whose id a `near` or an `npc_hp` reads
+  reaches the quests even while no quest runs, and so does any change of
+  its health (a heal, a reset or a rescale) once the quests hold its
+  health. An NPC removed right as it spawns (no room for its fake players,
+  or no free slot) is never told to the quests, and one despawned without
+  a death leaves them as gone (npc 0.24.0 `npc_gone`): no death counted,
+  and its health and place no longer read.
+- **Quests see the zone's own flags again** (oss-server#515, npc 0.25.0).
+  Since npc 0.23.0 the engine counted a flag report only for a flag a
+  quest spawned, so a pickup or drop of the flag game's flags met no quest
+  goal. The host now reports them as the engine's arena flags, so a
+  `flag_pickup` or `flag_drop` goal with no `flag` meets them again, and
+  `ball_carry` with `to` counts their carriers. A flag the carrier's
+  client drops, by hand or by its drop timer, is a `flag_drop`. A flag
+  game reset ends no quest carry yet: that waits for npc 0.26.0's
+  `flag_lost` (oss-server#533).
 - **Owner script ops** (oss-server#312, zone-link 0.27.0 "Owner scripts").
   With `[Arenas] OwnerScripts = on` and `scripts` on `OwnerWrites`, an
   arena's owner and staff keep up to 8 Lua scripts in it from the site
@@ -72,6 +120,9 @@ notes on GitHub cover what is listed under its version here.
 
 ### Changed
 
+- **Bundled zone:** `conf/modules.conf` loads `fg_wz`, so the ctf arena of
+  a new `--init-zone` zone has its flag game. An existing zone adds `fg_wz`
+  to its own `conf/modules.conf` (#478).
 - **Over the zone link, a staff list entry counts by the arena's base name**
   (oss-server#500, zone-link 0.28.1). A `[duel]` entry covers `duel2`, and
   a public arena (`0`, `1`, ...) takes the `[(public)]` entry, as in the game,

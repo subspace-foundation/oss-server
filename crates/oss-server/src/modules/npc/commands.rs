@@ -282,7 +282,7 @@ fn on_npc(zone: &mut Zone, p: PlayerId, arena: ArenaId, sub: &str, n: usize) {
         match sub {
             "reset" => st.world.reset(n),
             "kill" => st.world.kill(n, None, KillMode::NoRewards),
-            _ => world::despawn(zone, st, n),
+            _ => world::despawn(zone, arena, st, n),
         }
     }
     super::put(zone, npcs);
