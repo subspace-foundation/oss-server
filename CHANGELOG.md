@@ -7,6 +7,17 @@ notes on GitHub cover what is listed under its version here.
 
 ### Added
 
+- **Owner timers** (oss-server#521, zone-link 0.32.0 "Owner timers",
+  game-hud 0.4.0 `HUD_TIMER`). An arena may keep up to 16 named countdowns
+  (`TimersMax`, default 8), set from the site with `set_arena_timers` and
+  read with `get_arena_timers`. They start, stop and restart on what
+  happens in the arena (when they are set, the first player in, the last
+  one out, a win of the arena's own flag game, a goal, another timer's end)
+  and, when they run out, send a message or banner, start another timer or
+  reset the flags. Off until `timers` is on `[Arenas] OwnerWrites`. Players
+  whose pack reads game_hud 0.4.0 see them drawn; everyone else hears when
+  one runs out. They are kept in the arena's `timers.json`. See
+  [docs/arenaown.md](docs/arenaown.md#owner-timers).
 - **Signed pack entries** (oss-server#529, extension-packet 0.17.0 "Signed
   pack entries", pack-format 0.15.0 "Where a signature travels"). Put a
   publisher's `<pack_id>-<version>.pack.sig` beside the pack's archive in
