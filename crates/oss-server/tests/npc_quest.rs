@@ -4247,6 +4247,103 @@ fn a_flag_reset_with_no_quest_running_still_ends_a_carry_an_attempt_saw() {
 }
 
 #[test]
+fn a_flag_dropped_with_no_quest_running_still_ends_a_carry_an_attempt_saw() {
+    // oss-server#575: the flag is taken during an attempt, which then ends;
+    // the drop comes with nothing running, and a later quest must not count
+    // the flag
+    let mut h = H::new();
+    let p = h.join("flag-bearer", false, "pier");
+    let a = h.arena_of(p);
+    h.at(p, FAR_OFF);
+    h.start(a, p, "flagto");
+    h.zone.fire(&FlagGain {
+        arena: a,
+        player: p,
+        fid: 3,
+        how: GainHow::Pickup,
+    });
+    h.tick(2);
+    h.at(p, IN_DROP_ZONE);
+    h.tick(5);
+    assert!(has(&h.chats(p), "Flag To: complete."), "the first attempt");
+    assert_eq!(h.status(p).running, 0);
+    h.at(p, FAR_OFF);
+    h.tick(2);
+    let lost = h.flag_losts(|h| {
+        h.zone.fire(&FlagLost {
+            arena: a,
+            player: p,
+            fid: 3,
+            reason: Cleanup::Dropped,
+        });
+        h.zone.fire(&FlagOnMap {
+            arena: a,
+            fid: 3,
+            x: 250,
+            y: 250,
+            freq: -1,
+        });
+        h.tick(2);
+    });
+    assert_eq!(lost.len(), 1, "the idle drop is a flag_lost: {lost:?}");
+    h.start(a, p, "flagto");
+    h.got(p);
+    h.at(p, IN_DROP_ZONE);
+    h.tick(5);
+    assert!(
+        !has(&h.chats(p), "Flag To: complete."),
+        "the flag was dropped before"
+    );
+    // and a flag taken again is carried again
+    h.zone.fire(&FlagGain {
+        arena: a,
+        player: p,
+        fid: 3,
+        how: GainHow::Pickup,
+    });
+    h.tick(5);
+    assert!(has(&h.chats(p), "Flag To: complete."), "carried again");
+}
+
+#[test]
+fn a_flag_dropped_while_a_quest_runs_is_a_drop_not_a_loss() {
+    // while a quest runs the drop goes to the engine as a flag_drop, as
+    // before, and meets a flag_drop goal; no flag_lost goes with it
+    let mut h = H::new();
+    let p = h.join("flag-bearer", false, "pier");
+    let a = h.arena_of(p);
+    h.at(p, FAR_OFF);
+    h.start(a, p, "flagdrop");
+    h.got(p);
+    h.zone.fire(&FlagGain {
+        arena: a,
+        player: p,
+        fid: 3,
+        how: GainHow::Pickup,
+    });
+    h.tick(2);
+    let lost = h.flag_losts(|h| {
+        h.zone.fire(&FlagLost {
+            arena: a,
+            player: p,
+            fid: 3,
+            reason: Cleanup::Dropped,
+        });
+        // the drop is reported where the flag is put, inside the zone
+        h.zone.fire(&FlagOnMap {
+            arena: a,
+            fid: 3,
+            x: IN_DROP_ZONE.0 / 16,
+            y: IN_DROP_ZONE.1 / 16,
+            freq: -1,
+        });
+        h.tick(5);
+    });
+    assert!(lost.is_empty(), "{lost:?}");
+    assert!(has(&h.chats(p), "Flag Drop: complete."));
+}
+
+#[test]
 fn a_quest_flag_taken_back_at_its_attempts_end_is_lost_under_its_own_index() {
     // the attempt ends with its flag carried: the take-back is a flag_lost
     // of the quest flag's index, not an arena flag's
