@@ -124,8 +124,8 @@ the staff list's line for the player there on its own, in `staff` (its
 group, level and arena capabilities, or `null` when there is none): the
 other members merge every group that counts there, a record's included,
 while a staff line also covers the arena's numbered copies, where a record
-does not count, so in a copy the capabilities that hold are the zone-wide
-group's and `staff`'s. A group's level is `default`, `mod`, `smod`
+does not count, so in a numbered copy that has no entry of its own the
+capabilities that hold are the zone-wide group's and `staff`'s. A group's level is `default`, `mod`, `smod`
 or `sysop`: the built-in groups as named (`god` ranks as `sysop`),
 `arenaowner` as `smod` and `arenacomod` as `mod`. A group of the zone's own
 ranks one level above the highest built-in group it has a
