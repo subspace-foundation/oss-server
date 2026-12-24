@@ -173,9 +173,13 @@
 //!   the engine's life, for the arena's next quest flag, and given back to
 //!   the game (`flagcore::release_flag`). A ball or flag the
 //!   quests didn't spawn reaches the engine under an index no spawn is
-//!   given ([`ARENA_BALL`] plus its id, npc 0.19.0), so a goal on a `@ref`
-//!   counts only the one it names, and the engine follows the carrier of a
-//!   zone ball as of a quest's.
+//!   given ([`ARENA_BALL`] plus its id, npc 0.19.0; a flag [`ARENA_FLAG`]
+//!   plus its id, npc 0.25.0), so a goal on a `@ref` counts only the one it
+//!   names, and the engine follows the carrier of a zone ball or flag as of
+//!   a quest's. A flag the carrier's client drops, by hand or by its drop
+//!   timer, is a `flag_drop`. A flag game reset takes flags back with no
+//!   drop and ends no quest carry yet: that waits for npc 0.26.0's
+//!   `flag_lost`.
 //! - **Other world actions.** `prize` gives each
 //!   participant in a ship the prize, as a purchase does; `warp` sends them
 //!   to the place's point. A ball's `lvz` has no host call to draw an object
@@ -794,6 +798,11 @@ fn prize_name(n: i16) -> Option<&'static str> {
 /// no ball or flag counts any.
 pub use oss_npc::quest::ARENA_BALL;
 
+/// Where the indices of the zone's own flags start: the flag's id plus this
+/// (npc 0.25.0's arena flags, after the arena balls'). Like [`ARENA_BALL`],
+/// no spawn reaches it and no `@ref` names it.
+pub use oss_npc::quest::ARENA_FLAG;
+
 /// The quest engine's ball index for the zone's ball `ball`: the index of
 /// the quest ball `spawn_ball` made there, else [`ARENA_BALL`] plus its id.
 fn ball_index(zone: &Zone, arena: ArenaId, ball: usize) -> usize {
@@ -806,8 +815,9 @@ fn ball_index(zone: &Zone, arena: ArenaId, ball: usize) -> usize {
     .unwrap_or(ARENA_BALL.saturating_add(ball))
 }
 
-/// The quest engine's flag index for the zone's flag `fid`, as
-/// [`ball_index`] for balls.
+/// The quest engine's flag index for the zone's flag `fid`: the index of
+/// the quest flag `spawn_flag` made there, else [`ARENA_FLAG`] plus its id
+/// (an id past 255 reaches no quest).
 fn flag_index(zone: &Zone, arena: ArenaId, fid: usize) -> usize {
     super::with(zone, |n| {
         n.quests
@@ -815,7 +825,7 @@ fn flag_index(zone: &Zone, arena: ArenaId, fid: usize) -> usize {
             .and_then(|q| q.flags.get(&fid).map(|h| h.index))
     })
     .flatten()
-    .unwrap_or(ARENA_BALL.saturating_add(fid))
+    .unwrap_or(ARENA_FLAG.saturating_add(fid))
 }
 
 /// `BallPickup`: the zone's ball `ev.ball` was picked up: `ball_carry`.
