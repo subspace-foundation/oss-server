@@ -1,0 +1,407 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "pack-format",
+  "spec_version": "0.15.0",
+  "description": "Verifying a pack's detached signature (verify_pack_signature).",
+  "cases": [
+    {
+      "id": "valid",
+      "description": "Signed by a trusted key.",
+      "section": "verifying",
+      "op": "verify_pack_signature",
+      "input": {
+        "archive_file": "pack-format/explicit-entry.zip",
+        "signature": "pack-signature 1\nkey 8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b\nsig 7b9c09d415f729c35ce1ec04d6796b5fde297f3ed29daa4f623aa9f81d3ff9d8dd08d34f9353172f0fa9ed74683cd3c0fe12bf419be318d3fde143e320cb8a0b\n",
+        "keys": [
+          "8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "key": "8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b"
+        }
+      }
+    },
+    {
+      "id": "valid-second-key",
+      "description": "The signing key is one of several trusted.",
+      "section": "verifying",
+      "op": "verify_pack_signature",
+      "input": {
+        "archive_file": "pack-format/explicit-entry.zip",
+        "signature": "pack-signature 1\nkey 8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b\nsig 7b9c09d415f729c35ce1ec04d6796b5fde297f3ed29daa4f623aa9f81d3ff9d8dd08d34f9353172f0fa9ed74683cd3c0fe12bf419be318d3fde143e320cb8a0b\n",
+        "keys": [
+          "c8ffaae264c9d1f4b6816a5c77d32877e891b6ca87fe765d1f4f198222e6709f",
+          "8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "key": "8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b"
+        }
+      }
+    },
+    {
+      "id": "upper-case-trusted-key",
+      "description": "A trusted key written in upper case is the same key.",
+      "section": "verifying",
+      "op": "verify_pack_signature",
+      "input": {
+        "archive_file": "pack-format/explicit-entry.zip",
+        "signature": "pack-signature 1\nkey 8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b\nsig 7b9c09d415f729c35ce1ec04d6796b5fde297f3ed29daa4f623aa9f81d3ff9d8dd08d34f9353172f0fa9ed74683cd3c0fe12bf419be318d3fde143e320cb8a0b\n",
+        "keys": [
+          "8DF0E938E841F2A0B5B05A96ACAEF9EBBA44DCD5D33E78F394F24A6A5B33ED0B"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "key": "8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b"
+        }
+      }
+    },
+    {
+      "id": "untrusted",
+      "description": "Signed by a key that is not trusted.",
+      "section": "verifying",
+      "op": "verify_pack_signature",
+      "input": {
+        "archive_file": "pack-format/explicit-entry.zip",
+        "signature": "pack-signature 1\nkey c8ffaae264c9d1f4b6816a5c77d32877e891b6ca87fe765d1f4f198222e6709f\nsig 0cc47392a007ecbb834738d6497be38d939dfde05416737c437ed90721e3fe8c4385cbcf538e463d288150af35b55336107e1607287dafcc3b9d19966783700f\n",
+        "keys": [
+          "8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "untrusted_key",
+          "where": null,
+          "message": "The pack is signed with a key that is not trusted here."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "no-keys",
+      "description": "A checker that trusts no key trusts no pack.",
+      "section": "verifying",
+      "op": "verify_pack_signature",
+      "input": {
+        "archive_file": "pack-format/explicit-entry.zip",
+        "signature": "pack-signature 1\nkey 8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b\nsig 7b9c09d415f729c35ce1ec04d6796b5fde297f3ed29daa4f623aa9f81d3ff9d8dd08d34f9353172f0fa9ed74683cd3c0fe12bf419be318d3fde143e320cb8a0b\n",
+        "keys": []
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "untrusted_key",
+          "where": null,
+          "message": "The pack is signed with a key that is not trusted here."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "other-archive",
+      "description": "A valid signature, for another pack.",
+      "section": "verifying",
+      "op": "verify_pack_signature",
+      "input": {
+        "archive_file": "pack-format/explicit-entry.zip",
+        "signature": "pack-signature 1\nkey 8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b\nsig 0367875c175b4271429d6b0bd1b647d87c8460fa628980612f47531164875dc786dfa0b5d8cb2e25354a8ed949f6e0afcc35d8311f8e67494bb370f8481efd09\n",
+        "keys": [
+          "8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_signature",
+          "where": null,
+          "message": "The signature does not match the pack."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "tampered-signature",
+      "description": "One bit of the signature changed.",
+      "section": "verifying",
+      "op": "verify_pack_signature",
+      "input": {
+        "archive_file": "pack-format/explicit-entry.zip",
+        "signature": "pack-signature 1\nkey 8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b\nsig 7b9c09d415f729c35ce1ec04d6796b5fde297f3ed29daa4f623aa9f81d3ff9d8dd08d34f9353172f0ea9ed74683cd3c0fe12bf419be318d3fde143e320cb8a0b\n",
+        "keys": [
+          "8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_signature",
+          "where": null,
+          "message": "The signature does not match the pack."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "tampered-archive",
+      "description": "The signature of the pack above, checked against another archive.",
+      "section": "verifying",
+      "op": "verify_pack_signature",
+      "input": {
+        "archive_file": "pack-format/asset-only.zip",
+        "signature": "pack-signature 1\nkey 8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b\nsig 7b9c09d415f729c35ce1ec04d6796b5fde297f3ed29daa4f623aa9f81d3ff9d8dd08d34f9353172f0fa9ed74683cd3c0fe12bf419be318d3fde143e320cb8a0b\n",
+        "keys": [
+          "8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_signature",
+          "where": null,
+          "message": "The signature does not match the pack."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "s-plus-order",
+      "description": "S + L: the equation still holds, but S must be less than the group order.",
+      "section": "verifying",
+      "op": "verify_pack_signature",
+      "input": {
+        "archive_file": "pack-format/explicit-entry.zip",
+        "signature": "pack-signature 1\nkey 8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b\nsig 7b9c09d415f729c35ce1ec04d6796b5fde297f3ed29daa4f623aa9f81d3ff9d8cadcc8acadb62987e545e5174736b2d5fe12bf419be318d3fde143e320cb8a1b\n",
+        "keys": [
+          "8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_signature",
+          "where": null,
+          "message": "The signature does not match the pack."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "bundle-signature-reused",
+      "description": "The key's feature bundle signature over the same hash is not a pack signature.",
+      "section": "what-is-signed",
+      "op": "verify_pack_signature",
+      "input": {
+        "archive_file": "pack-format/explicit-entry.zip",
+        "signature": "pack-signature 1\nkey 8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b\nsig e37df8032dc5ab12907c65f74b97707d8cffc46f8600f6ec48cd97fedffa4a4f6dee319abf53a1bcce8eadc473e938039f5fad1e80294c918cd0308b5799f604\n",
+        "keys": [
+          "8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_signature",
+          "where": null,
+          "message": "The signature does not match the pack."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "bundle-signature-file",
+      "description": "A feature bundle signature file.",
+      "section": "signature-file",
+      "op": "verify_pack_signature",
+      "input": {
+        "archive_file": "pack-format/explicit-entry.zip",
+        "signature": "feature-bundle-signature 1\nkey 8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b\nsig e37df8032dc5ab12907c65f74b97707d8cffc46f8600f6ec48cd97fedffa4a4f6dee319abf53a1bcce8eadc473e938039f5fad1e80294c918cd0308b5799f604\n",
+        "keys": [
+          "8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_signature_file",
+          "where": null,
+          "message": "The signature file is not a pack signature."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "upper-hex",
+      "description": "Hex in capitals.",
+      "section": "signature-file",
+      "op": "verify_pack_signature",
+      "input": {
+        "archive_file": "pack-format/explicit-entry.zip",
+        "signature": "pack-signature 1\nkey 8DF0E938E841F2A0B5B05A96ACAEF9EBBA44DCD5D33E78F394F24A6A5B33ED0B\nsig 7B9C09D415F729C35CE1EC04D6796B5FDE297F3ED29DAA4F623AA9F81D3FF9D8DD08D34F9353172F0FA9ED74683CD3C0FE12BF419BE318D3FDE143E320CB8A0B\n",
+        "keys": [
+          "8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_signature_file",
+          "where": null,
+          "message": "The signature file is not a pack signature."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "no-final-newline",
+      "description": "The last line has no line feed.",
+      "section": "signature-file",
+      "op": "verify_pack_signature",
+      "input": {
+        "archive_file": "pack-format/explicit-entry.zip",
+        "signature": "pack-signature 1\nkey 8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b\nsig 7b9c09d415f729c35ce1ec04d6796b5fde297f3ed29daa4f623aa9f81d3ff9d8dd08d34f9353172f0fa9ed74683cd3c0fe12bf419be318d3fde143e320cb8a0b",
+        "keys": [
+          "8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_signature_file",
+          "where": null,
+          "message": "The signature file is not a pack signature."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "crlf",
+      "description": "Lines ending in CR LF.",
+      "section": "signature-file",
+      "op": "verify_pack_signature",
+      "input": {
+        "archive_file": "pack-format/explicit-entry.zip",
+        "signature": "pack-signature 1\r\nkey 8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b\r\nsig 7b9c09d415f729c35ce1ec04d6796b5fde297f3ed29daa4f623aa9f81d3ff9d8dd08d34f9353172f0fa9ed74683cd3c0fe12bf419be318d3fde143e320cb8a0b\r\n",
+        "keys": [
+          "8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_signature_file",
+          "where": null,
+          "message": "The signature file is not a pack signature."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "extra-line",
+      "description": "A comment after the signature.",
+      "section": "signature-file",
+      "op": "verify_pack_signature",
+      "input": {
+        "archive_file": "pack-format/explicit-entry.zip",
+        "signature": "pack-signature 1\nkey 8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b\nsig 7b9c09d415f729c35ce1ec04d6796b5fde297f3ed29daa4f623aa9f81d3ff9d8dd08d34f9353172f0fa9ed74683cd3c0fe12bf419be318d3fde143e320cb8a0b\n# signed for the vectors\n",
+        "keys": [
+          "8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_signature_file",
+          "where": null,
+          "message": "The signature file is not a pack signature."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "other-format-version",
+      "description": "A format version this page does not define.",
+      "section": "signature-file",
+      "op": "verify_pack_signature",
+      "input": {
+        "archive_file": "pack-format/explicit-entry.zip",
+        "signature": "pack-signature 2\nkey 8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b\nsig 7b9c09d415f729c35ce1ec04d6796b5fde297f3ed29daa4f623aa9f81d3ff9d8dd08d34f9353172f0fa9ed74683cd3c0fe12bf419be318d3fde143e320cb8a0b\n",
+        "keys": [
+          "8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_signature_file",
+          "where": null,
+          "message": "The signature file is not a pack signature."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "empty",
+      "description": "An empty file.",
+      "section": "signature-file",
+      "op": "verify_pack_signature",
+      "input": {
+        "archive_file": "pack-format/explicit-entry.zip",
+        "signature": "",
+        "keys": [
+          "8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_signature_file",
+          "where": null,
+          "message": "The signature file is not a pack signature."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}
