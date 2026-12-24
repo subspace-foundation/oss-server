@@ -106,6 +106,42 @@ jobs:
           fi
           echo "rev=${rev}" >> "$GITHUB_OUTPUT"
 
+      # Pull both base images before the build, retrying when the registry is
+      # busy. public.ecr.aws serves anonymous pulls under a rate limit, and on
+      # a busy day it answers 429 Too Many Requests; without this the job fails
+      # in seconds for a reason that has nothing to do with the change (#562).
+      # Only a 429, a 5xx or a dropped connection is retried, five tries in all
+      # with 10, 20, 40 and 80 s between them; anything else, such as a digest
+      # the registry doesn't have, fails at once. The images stay pinned by
+      # digest, and `docker build` uses these local copies rather than
+      # fetching them again.
+      - name: Pull the base images
+        shell: bash
+        run: |
+          set -uo pipefail
+          pull() {
+            local image="$1" try out wait=10
+            for try in 1 2 3 4 5; do
+              if out="$(docker pull --quiet "$image" 2>&1)"; then
+                echo "pulled $image"
+                return 0
+              fi
+              echo "$out"
+              if ! grep -Eiq 'toomanyrequests|too many requests|\b(429|5[0-9]{2})\b|bad gateway|service unavailable|gateway time-?out|internal server error|i/o timeout|connection reset|TLS handshake timeout' <<<"$out"; then
+                echo "::error::pulling $image failed, and not for a reason worth retrying"
+                return 1
+              fi
+              if [ "$try" = 5 ]; then
+                echo "::error::pulling $image still failed after $try tries"
+                return 1
+              fi
+              echo "::warning::the registry refused $image (try $try of 5); trying again in ${wait}s"
+              sleep "$wait"
+              wait=$((wait * 2))
+            done
+          }
+          pull "$RUST_IMAGE" && pull "$RUNTIME_IMAGE"
+
       - uses: actions/download-artifact@v4
         with:
           name: oss-bot
