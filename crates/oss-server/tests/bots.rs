@@ -1174,10 +1174,12 @@ fn write_script(path: &std::path::Path, text: impl AsRef<[u8]>) {
 
 /// A guard against a launcher test that hangs: long past anything a busy
 /// machine needs, so it never decides a result, only ends a stuck run.
+#[cfg(unix)]
 const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Waits until `done`, with no limit that decides the result: past
 /// [`HANG_GUARD`] the test panics "hung".
+#[cfg(unix)]
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     let guard = std::time::Instant::now() + HANG_GUARD;
     while !done() {
