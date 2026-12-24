@@ -47,6 +47,7 @@ pub mod rights;
 pub mod scripts;
 pub mod serve;
 pub mod store;
+pub mod timers;
 pub mod writes;
 
 use std::collections::BTreeMap;

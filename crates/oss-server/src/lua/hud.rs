@@ -30,6 +30,8 @@ pub const HUD_DIALOG: u8 = 0x0B;
 pub const HUD_QUEST: u8 = 0x0C;
 /// `HUD_TITLE` (0.3.0).
 pub const HUD_TITLE: u8 = 0x0D;
+/// `HUD_TIMER` (0.4.0).
+pub const HUD_TIMER: u8 = 0x0E;
 /// `DIALOG_PICK` (0.3.0), the one client-to-server message.
 pub const DIALOG_PICK: u8 = 0x81;
 /// "None" in a pid, unit or node field.
@@ -1911,6 +1913,118 @@ pub const MAX_PICKS_PER_SEC: u32 = 5;
 /// 0.3.0 or a later minor version of the same major.
 pub fn reads_030(v: [u16; 3]) -> bool {
     v[0] == 0 && v[1] >= 3
+}
+
+/// Whether a pack declaring `game_hud` version `v` reads 0.4.0's
+/// `HUD_TIMER`: 0.4.0 or a later minor version of the same major.
+pub fn reads_040(v: [u16; 3]) -> bool {
+    v[0] == 0 && v[1] >= 4
+}
+
+/// What a `HUD_TIMER` `set` shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimerView<'a> {
+    /// 1–32 of `a`–`z`, `0`–`9`, `_` and `-`.
+    pub id: &'a str,
+    /// The time left, 0 to `total_ms`.
+    pub ms: u32,
+    /// 1–86400000.
+    pub total_ms: u32,
+    /// Counting down.
+    pub running: bool,
+    /// 0–8, `tl` to `br`.
+    pub anchor: u8,
+    pub dx: i16,
+    pub dy: i16,
+    /// 0 `clock`, 1 `bar`.
+    pub look: u8,
+    pub colour: [u8; 3],
+    /// The team, or [`NO_FREQ`] for everyone.
+    pub freq: u16,
+    /// 1–32 bytes.
+    pub label: &'a str,
+}
+
+/// The `HUD_TIMER` payload: `set` with the timer, or a `clear` (`None`).
+pub fn timer(id: &str, view: Option<&TimerView<'_>>) -> Vec<u8> {
+    let id = &id.as_bytes()[..id.len().min(32)];
+    let mut b = vec![HUD_TIMER, u8::from(view.is_some()), id.len() as u8];
+    b.extend_from_slice(id);
+    let Some(v) = view else {
+        return b;
+    };
+    b.extend_from_slice(&v.ms.min(v.total_ms).to_le_bytes());
+    b.extend_from_slice(&v.total_ms.to_le_bytes());
+    b.push(u8::from(v.running));
+    b.push(v.anchor.min(8));
+    b.extend_from_slice(&v.dx.to_le_bytes());
+    b.extend_from_slice(&v.dy.to_le_bytes());
+    b.push(v.look.min(1));
+    b.extend_from_slice(&v.colour);
+    b.extend_from_slice(&v.freq.to_le_bytes());
+    let label = &v.label.as_bytes()[..v.label.len().min(32)];
+    b.push(label.len() as u8);
+    b.extend_from_slice(label);
+    b
+}
+
+/// The pack `player`'s `HUD_TIMER`s go to: the arena's `[Lua] HudPack`
+/// when they hold it and it declares `game_hud` 0.4.0 or later, else the
+/// first pack they hold that does. `None` when they hold none: they are
+/// sent no `HUD_TIMER`.
+pub fn timer_pack(zone: &Zone, player: PlayerId) -> Option<String> {
+    let packs: Vec<String> = extension::held_game_hud(zone, player)
+        .into_iter()
+        .filter(|(_, v)| reads_040(*v))
+        .map(|(p, _)| p)
+        .collect();
+    let own = arena_of(zone, player).map(|a| arena_pack(zone, a));
+    own.filter(|o| packs.contains(o))
+        .or_else(|| packs.into_iter().next())
+}
+
+/// Whether `player` sees banners on a HUD pack: one that reads 0.3.0's
+/// messages, or the arena's own HUD pack.
+pub fn shows_banners(zone: &Zone, player: PlayerId) -> bool {
+    npc_pack(zone, player).is_some()
+        || arena_of(zone, player)
+            .is_some_and(|a| extension::has_pack(zone, player, &arena_pack(zone, a)))
+}
+
+/// Sends `player` a banner as [`banner_to`] would, on their 0.3.0 pack or
+/// else the arena's HUD pack. False when they hold neither.
+pub fn banner_one(
+    zone: &mut Zone,
+    player: PlayerId,
+    style: Style,
+    freq: Option<u16>,
+    ms: u16,
+    text: &[u8],
+) -> bool {
+    let msg = |style| Message::Banner {
+        style,
+        freq,
+        ms,
+        text: text.to_vec(),
+    };
+    if let Some(pack) = npc_pack(zone, player) {
+        return msg(style)
+            .encode()
+            .is_ok_and(|b| extension::send_data(zone, player, &pack, &b));
+    }
+    let Some(own) = arena_of(zone, player).map(|a| arena_pack(zone, a)) else {
+        return false;
+    };
+    if !extension::has_pack(zone, player, &own) {
+        return false;
+    }
+    let style = match style {
+        Style::Boss | Style::Quest => Style::Info,
+        s => s,
+    };
+    msg(style)
+        .encode()
+        .is_ok_and(|b| extension::send_data(zone, player, &own, &b))
 }
 
 /// A fixed one-second window: at most `max` in each whole second.
