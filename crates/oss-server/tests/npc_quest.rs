@@ -275,6 +275,34 @@ rules = [ { on = "talk", npc = "warden", node = "t", do = [ { do = "despawn", np
 goals = [ { id = "sunk", on = "kill", npc = "@scout", text = "Scout sunk" } ]
 "#;
 
+/// Spawns its scout, and at a report to the warden sends away every
+/// skiff by NPC id (not by `@ref`).
+const PURGE: &str = r#"format = 1
+id = "purge"
+name = "Purge"
+repeat = "always"
+start = { on = "signal", name = "purge" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "spawn", npc = "skiff", at = "moor", ref = "scout" } ]
+rules = [ { on = "talk", npc = "warden", node = "t", do = [ { do = "despawn", npc = "skiff" } ] } ]
+goals = [ { id = "wait", on = "elapsed", seconds = 3600 } ]
+"#;
+
+/// Spawns sixteen skiffs, each under its own ref, and a seventeenth at a
+/// report to the warden: one more than may wait for room.
+const SWARM: &str = r#"format = 1
+id = "swarm"
+name = "Swarm"
+repeat = "always"
+start = { on = "signal", name = "swarm" }
+[[stage]]
+id = "s"
+on_enter = [ { do = "spawn", npc = "skiff", at = "moor", ref = "s1" }, { do = "spawn", npc = "skiff", at = "moor", ref = "s2" }, { do = "spawn", npc = "skiff", at = "moor", ref = "s3" }, { do = "spawn", npc = "skiff", at = "moor", ref = "s4" }, { do = "spawn", npc = "skiff", at = "moor", ref = "s5" }, { do = "spawn", npc = "skiff", at = "moor", ref = "s6" }, { do = "spawn", npc = "skiff", at = "moor", ref = "s7" }, { do = "spawn", npc = "skiff", at = "moor", ref = "s8" }, { do = "spawn", npc = "skiff", at = "moor", ref = "s9" }, { do = "spawn", npc = "skiff", at = "moor", ref = "s10" }, { do = "spawn", npc = "skiff", at = "moor", ref = "s11" }, { do = "spawn", npc = "skiff", at = "moor", ref = "s12" }, { do = "spawn", npc = "skiff", at = "moor", ref = "s13" }, { do = "spawn", npc = "skiff", at = "moor", ref = "s14" }, { do = "spawn", npc = "skiff", at = "moor", ref = "s15" }, { do = "spawn", npc = "skiff", at = "moor", ref = "s16" } ]
+rules = [ { on = "talk", npc = "warden", node = "t", do = [ { do = "spawn", npc = "skiff", at = "moor", ref = "s17" } ] } ]
+goals = [ { id = "wait", on = "elapsed", seconds = 3600 } ]
+"#;
+
 /// Raises the raid: sets its world flag.
 const ALARM: &str = r#"format = 1
 id = "alarm"
@@ -1357,6 +1385,8 @@ fn zone(npc: &str) -> TempDir {
         (format!("{h}/quests/alarm.quest.toml"), ALARM.into()),
         (format!("{h}/quests/decoy.quest.toml"), DECOY.into()),
         (format!("{h}/quests/recall.quest.toml"), RECALL.into()),
+        (format!("{h}/quests/purge.quest.toml"), PURGE.into()),
+        (format!("{h}/quests/swarm.quest.toml"), SWARM.into()),
         (
             format!("{h}/quests/ballcarry.quest.toml"),
             BALL_CARRY.into(),
@@ -2741,6 +2771,81 @@ fn a_waiting_spawn_goes_on_a_despawn_of_its_ref() {
     h.tick(300);
     assert_eq!(h.status(p).running, 1, "still running");
     assert!(h.spawned(p).is_empty(), "the scout never comes");
+}
+
+#[test]
+fn a_waiting_spawn_goes_on_a_despawn_of_its_npc_id() {
+    let mut h = H::new();
+    let p = h.join("purge-pilot", false, "berth");
+    let a = h.arena_of(p);
+    h.start(a, p, "purge");
+    assert!(h.spawned(p).is_empty(), "refused: no room");
+    // reported: every skiff is sent away by id, the berth's own too, which
+    // frees a place; the scout waiting for one is sent away with them
+    h.talk(p, "Warden", "hi");
+    h.talk(p, "Warden", "5");
+    h.talk(p, "Warden", "bye");
+    h.tick(300);
+    assert_eq!(h.status(p).running, 1, "still running");
+    assert!(h.spawned(p).is_empty(), "the scout never comes");
+}
+
+#[test]
+fn past_the_cap_a_refused_spawn_is_not_kept() {
+    let mut h = H::new();
+    let p = h.join("swarm-pilot", false, "berth");
+    let a = h.arena_of(p);
+    // sixteen refs refused, then a seventeenth: one past the cap
+    h.start(a, p, "swarm");
+    h.talk(p, "Warden", "hi");
+    h.talk(p, "Warden", "5");
+    h.talk(p, "Warden", "bye");
+    assert!(h.spawned(p).is_empty(), "refused: no room");
+    // one place, freed again and again: each waiting spawn comes in turn
+    let own = h.npcs(p, "skiff");
+    assert_eq!(own.len(), 1);
+    h.sink(p, own[0], None);
+    let mut came = 0;
+    for _ in 0..20 {
+        h.tick(100);
+        let now = h.spawned(p);
+        if now.is_empty() {
+            break;
+        }
+        assert_eq!(now.len(), 1, "one place");
+        came += 1;
+        h.sink(p, now[0], None);
+    }
+    assert_eq!(
+        came,
+        quest::MAX_WAITING_SPAWNS,
+        "the seventeenth was not kept"
+    );
+    h.tick(300);
+    assert!(h.spawned(p).is_empty(), "and never comes");
+}
+
+#[test]
+fn waiting_spawns_go_with_a_world_dropped_as_idle() {
+    // the lighthouse's two NPCs fill the zone, so the reef's scout waits
+    let mut h = H::open(zone("MaxPerZone = 2"));
+    let keeper = h.join("lamp-keeper", false, "lighthouse");
+    let p = h.join("reef-scout", false, "reef");
+    let a = h.arena_of(p);
+    h.start(a, p, "recall");
+    assert_eq!(h.status(p).running, 1);
+    assert!(npc::has_world(&h.zone, a), "built for the spawn");
+    assert!(h.spawned(p).is_empty(), "refused: no room");
+    // the reef has no spawn lines: its empty world goes after 60 s
+    h.tick(62 * 100);
+    assert!(!npc::has_world(&h.zone, a), "dropped while empty");
+    // room again: the retry builds no world, and the scout is gone
+    for n in h.npcs(keeper, "keeper") {
+        h.sink(keeper, n, None);
+    }
+    h.tick(300);
+    assert!(!npc::has_world(&h.zone, a), "not built again");
+    assert_eq!(h.status(p).running, 1, "the attempt runs on");
 }
 
 #[test]
