@@ -199,6 +199,77 @@ checks and journal as any bundle, but nothing runs on the server:
 - `list_features` reports each arena `running` or `stopped`, as the arena
   is, and `feature_log` has no lines.
 
+### NPC packs
+
+A bundle of kind `"npcs"` is an NPC pack (feature-bundle 0.9.0): NPCs,
+places, spawners, quests, rewards and loot that the zone's NPC engine reads.
+The zone must load the `npc` module, which gives it the native capability
+`npc` 1 that an NPC pack's `[requires] server = ["npc>=1"]` names; without
+it the install is `unmet`. A data-only NPC pack, one with no module, goes
+through the same fetch, signature and journal as any bundle:
+
+- **Checking** reads every NPC file. A pack whose files do not pass is
+  refused with `invalid_bundle`, its `check` code `npc_pack_invalid`, with
+  the file and the inner code (`wrong_type`, `unknown_key`, ...).
+- **Installing** unpacks it under `features/<id>/<version>/` and adds that
+  folder to `[Npc] Packs` of each arena it reaches, after the arena's own
+  packs and after the features' folders already listed there, which keep
+  their places. The arena's NPC world is built again from the new list with no
+  restart, and the pack's `server/spawners.toml` fills it; its NPCs stay in
+  that arena. Installed zone-wide, it goes in the default arena's list, and
+  an arena that includes `arenas/(default)/arena.conf` with no `[Npc] Packs`
+  of its own takes it from there, as it does a zone-wide module.
+- **Its client half**, if it has a pack, is listed in `[Packs]` as any
+  feature's pack is.
+- **Several packs in one arena** combine into one world, the arena's own
+  packs and every NPC pack feature that reaches it: their files are read
+  together, as one pack. They may not share a file: two packs with the same
+  `server/places.toml`, `server/spawners.toml`, `server/rewards.toml` or NPC
+  file would leave the arena with no world. So **checking** builds, for each
+  arena the install or update reaches, a throwaway world from the
+  `[Npc] Packs` the store would write there: the arena's own packs, the
+  features' folders in their order with this one in them (in place of an
+  earlier version of it), and the zone-wide features' folders the store adds
+  to an arena once a feature reaches it. An arena is read from its base
+  name's folder, as it runs (`0` from `(public)`, `duel2` from `duel`), and
+  a zone-wide pack is also checked against `arenas/(public)/arena.conf`,
+  whether or not a public arena runs. The build uses the arena's map,
+  limits, reserved ships and settings, as the arena's own build does. If it
+  does not build, the install or update is refused (`load_failed`, at
+  `checking`, with the arena and the problem) and nothing changes. An arena
+  owner's `install_arena_feature` is checked the same way for the owner's
+  arena, whether it installs the pack or adds the arena to one installed,
+  and refuses an NPC pack with hooks. Places and spawners are not
+  merged or renamed: give each pack its own files.
+- **Progress** (experience, flags, standings, quest state, the HUD track) is
+  kept by the pack id of the arena's first NPC pack. A feature's NPC pack id
+  is its feature id: its folder `features/<id>/<version>` gives `<id>`, not
+  the version, so progress carries across updates, and two features keep
+  theirs apart. An arena's own pack listed first gives its id to the arena's
+  world, as before. Installing another feature never changes an arena's
+  pack id, since the new folder goes last. Removing the arena's first pack
+  does: the next one names the world. Progress kept under the old id stays,
+  but a pack installed again also goes last, so it names the arena again
+  only if no other pack is ahead of it.
+- **Updating** puts the new version's folder in place of the old in
+  `[Npc] Packs`, and the world is built again from it. The rebuild ends the
+  arena's live NPCs and quest runs, as any change to `[Npc] Packs` does: a
+  quest under way ends as failed, and its players' record of it stays; the
+  spawners fill the new world.
+- **Removing** takes the folder off `[Npc] Packs`, and its client half off
+  `[Packs]`. The world is built again from the packs left, ending live runs
+  as an update does; an arena left with no NPC packs drops its world and its
+  NPCs. Players' stored progress is kept, for a later install of the same
+  feature.
+
+An NPC pack with hooks, a module with `npc = true`, is refused for now
+(`load_failed`, at `checking`): the Lua host cannot yet run NPC hooks
+(oss-server#305).
+
+A mode bundle's `arena/` map and level files are not written into its arenas
+yet: once an install or update is done, the zone says so in the log
+(target `features`), and the mode runs on the arena's own map.
+
 ### Pack choices
 
 A bundle may name choices for its pack in `[pack_settings]`
@@ -385,6 +456,18 @@ through the `webstatus` chat bridge; see
 A token login is never a verified password (a MUST since zone-link 0.30.0):
 it gets no staff group, and `?passwd` refuses it while
 `RequireAuthenticationToSetPassword` is on (the default).
+
+With a biller as the zone's authenticator, tokens log in only with
+`[Billing] TrustedLogins = 1` (default 0): a token login then goes to the
+biller as a trusted login (zone-link 0.38.0, "Token logins through a
+biller"), never as a password. It may only read: for the rest of its session
+the zone forwards to the biller `?find`, `?squad`, `?squadlist` and a bare
+`?chat`, and none of its banner or demographics, and refuses `?password=`,
+the squad commands that change a squad and `?chat=` with a message.
+`oss-biller` honours a trusted login only from a zone that holds a non-empty
+password or key alone, never makes an account for one, and refuses the same
+commands itself. See
+[Logging in from a site account](webstatus.md#logging-in-from-a-site-account).
 
 ### Join links
 

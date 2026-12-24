@@ -179,7 +179,9 @@
 //!   plus its id, npc 0.25.0), so a goal on a `@ref` counts only the one it
 //!   names, and the engine follows the carrier of a zone ball or flag as of
 //!   a quest's. A flag the carrier's client drops, by hand or by its drop
-//!   timer, is a `flag_drop`. A flag that leaves its carrier with no drop
+//!   timer, is a `flag_drop`, or, while nothing wants a `flag_drop`, a
+//!   `flag_lost`, so it still ends a carry an earlier attempt saw begin
+//!   (oss-server#575). A flag that leaves its carrier with no drop
 //!   is a `flag_lost` (npc 0.26.0): a flag game's reset or victory, for
 //!   each flag still carried that no module holds, and any other take-back
 //!   (`Cleanup::Other`), such as a standalone reset or a quest flag taken
@@ -944,7 +946,10 @@ pub fn on_flag_gain(zone: &mut Zone, ev: &flagcore::FlagGain) {
 /// hands it to the killer via `FlagGain`, and a ship change, a frequency
 /// change and leaving the arena are carry-ending entries of their own. Any
 /// other take-back (`Cleanup::Other`) is a `flag_lost` (npc 0.26.0): the
-/// carry ends with no drop and no trigger.
+/// carry ends with no drop and no trigger. So is a drop while the arena's
+/// engine wants no `flag_drop` (no quest running, and none starting on one):
+/// it ends a carry an earlier attempt saw begin, which a later quest would
+/// otherwise still count, and meets no goal (oss-server#575).
 pub fn on_flag_lost(zone: &mut Zone, ev: &flagcore::FlagLost) {
     let carried = zone
         .res
@@ -963,6 +968,9 @@ pub fn on_flag_lost(zone: &mut Zone, ev: &flagcore::FlagLost) {
         return;
     }
     if !wants(zone, ev.arena, "flag_drop") {
+        if let Some((_, flag)) = carried {
+            lose_flag(zone, ev.arena, ev.player, flag);
+        }
         return;
     }
     super::with(zone, |n| {

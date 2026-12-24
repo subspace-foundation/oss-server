@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, Once};
 use std::thread::ThreadId;
 
-use oss_proto::c2s::{self, Login};
+use oss_proto::Packet;
+use oss_proto::c2s::{self, GoArena, Login};
 use oss_proto::ext::{self, AckPack, Capabilities, Caps, Frame, Message, PackSignature, Via};
 use oss_proto::wire::FixedStr;
 use oss_server::modules::DEFAULT_MODULES;
@@ -172,8 +173,14 @@ struct H {
 
 impl H {
     fn new(dir: &TempDir) -> Self {
+        Self::with(dir, &[])
+    }
+
+    /// A zone running `more` modules as well.
+    fn with(dir: &TempDir, more: &[&'static str]) -> Self {
         let mut modules: Vec<&str> = DEFAULT_MODULES.to_vec();
         modules.push("extension");
+        modules.extend(more);
         let zone = ServerBuilder::new(&dir.0)
             .modules(modules)
             .build_zone()
@@ -221,6 +228,22 @@ impl H {
         self.zone.handle_packet(p, &buf);
         self.tick(10);
         p
+    }
+
+    /// Asks for an arena by name.
+    fn go(&mut self, p: PlayerId, arena: &str) {
+        let mut buf = Vec::new();
+        GoArena {
+            ship: 8,
+            x_res: 1024,
+            y_res: 768,
+            arena_type: -3,
+            arena: FixedStr::new(arena.as_bytes()),
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        self.zone.handle_packet(p, &buf);
+        self.tick(10);
     }
 
     /// The extension packets the player was sent since the last call, as
@@ -304,6 +327,7 @@ fn three() -> Vec<Pack> {
 
 #[derive(Clone, Debug)]
 struct Line {
+    level: tracing::Level,
     target: String,
     message: String,
     fields: Vec<(String, String)>,
@@ -338,6 +362,7 @@ impl<S: tracing::Subscriber> Layer<S> for Capture {
             sink.push((
                 std::thread::current().id(),
                 Line {
+                    level: *ev.metadata().level(),
                     target: ev.metadata().target().to_owned(),
                     message: r.message,
                     fields: r.fields,
@@ -564,14 +589,33 @@ fn a_full_caps_ack_drops_signatures_before_packs() {
         let n = plain.packs.len();
 
         let p = h.login("signed-ack");
-        let (ack, _, _) = answer(&h.caps(
-            p,
-            Capabilities {
-                pack_signatures: true,
-                ..Capabilities::default()
-            },
-        ));
+        let (sent, log) = with_logs(|| {
+            h.caps(
+                p,
+                Capabilities {
+                    pack_signatures: true,
+                    ..Capabilities::default()
+                },
+            )
+        });
+        let (ack, _, _) = answer(&sent);
         assert!(ack.caps.pack_signatures);
+        // one line for the CAPS_ACK, at debug, however many it left out
+        let left_out: Vec<&Line> = log
+            .iter()
+            .filter(|l| l.target == "extension" && l.message.contains("signature"))
+            .collect();
+        assert_eq!(left_out.len(), 1, "{count}: {log:?}");
+        assert_eq!(left_out[0].level, tracing::Level::DEBUG, "{count}");
+        // every signature it took off, including those of packs cut after
+        let dropped = count - ack.packs.iter().filter(|a| a.signature.is_some()).count();
+        assert!(
+            left_out[0]
+                .fields
+                .iter()
+                .any(|(k, v)| k == "signatures" && *v == dropped.to_string()),
+            "{count}: {left_out:?}"
+        );
         assert_eq!(
             ack.packs.len(),
             n,
@@ -653,5 +697,67 @@ fn an_added_pack_is_signed_in_pack_list_add() {
             ("example.signed-hud", 1)
         );
         assert_eq!(entry.signature, want);
+    }
+}
+
+/// An owner arena's pack (arena-only, zone-link 0.5.0) is signed like any
+/// other: a granted client entering the arena gets its entry signed in
+/// `PACK_LIST_ADD`, and one that wasn't granted gets it plain.
+#[test]
+fn an_arena_only_pack_is_signed_in_pack_list_add() {
+    let zone_pack = pack("example.plain-sounds", Sig::None);
+    let owner = pack("example.owner-skin", Sig::Good);
+    let sig = owner.sig.clone().expect("sig");
+    let mut files = zone_files(&[zone_pack], true);
+    files.extend([
+        ("packs/example.owner-skin-1.0.0.zip".into(), owner.zip.clone()),
+        (
+            "packs/example.owner-skin-1.0.0.pack.sig".into(),
+            sig.clone().into_bytes(),
+        ),
+        (
+            "data/arenas.json".into(),
+            br#"{"records": [{"name": "duel", "owner": "duel owner", "state": "active", "template": "default", "pitch": "Two ships.", "reason": null}], "log": []}"#.to_vec(),
+        ),
+        (
+            "arenas/duel/arena.conf".into(),
+            b"[Packs]\nOptional = example.owner-skin 1.0.0\n".to_vec(),
+        ),
+    ]);
+    let dir = temp_zone(&files);
+    let mut h = H::with(&dir, &["arenaown"]);
+    for (name, signed, want) in [
+        ("owner-signed", true, Some(wire_sig(&sig))),
+        ("owner-plain", false, None),
+    ] {
+        let p = h.login(name);
+        let (_, list, _) = answer(&h.caps(
+            p,
+            Capabilities {
+                pack_signatures: signed,
+                pack_list: true,
+                ..Capabilities::default()
+            },
+        ));
+        assert_eq!(sigs(&list), vec![("example.plain-sounds", None)], "{name}");
+        h.go(p, "duel");
+        let adds: Vec<AckPack> = h
+            .ext_packets(p)
+            .iter()
+            .filter_map(|d| match decode(d).message {
+                Message::PackListAdd(a) => Some(a.packs),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        let [entry] = &adds[..] else {
+            panic!("{name}: expected one added entry, got {adds:?}");
+        };
+        assert_eq!(
+            (entry.pack.id.as_str(), entry.pack_idx, entry.required),
+            ("example.owner-skin", 1, false),
+            "{name}"
+        );
+        assert_eq!(entry.signature, want, "{name}");
     }
 }
