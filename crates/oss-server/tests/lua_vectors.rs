@@ -31,6 +31,7 @@ const MATCHMAKING: &str = include_str!("vectors/extensions/lua-server-api/matchm
 /// Copied unchanged from subspace-extensions at commit
 /// `cd73289d385b557ccd316e006d39bc3e75300acd` (lua-server-api 0.11.1).
 const GRANTS: &str = include_str!("vectors/extensions/lua-server-api/grants.json");
+const GRANTS_FAILED: &str = include_str!("vectors/extensions/lua-server-api/grants-failed.json");
 const SANDBOX: [(&str, &str, usize); 5] = [
     (
         "globals",
@@ -420,7 +421,9 @@ fn shared(host: &Json) -> Rc<RefCell<Shared>> {
 /// The test zone's grant store (0.11.0), `host.grants`: `items` (kind → the
 /// items' full names, numbered from 1 in order), `script_kinds`, and `held`
 /// (pid → `<kind>:<item>`), kept under the player's name as the zone keeps
-/// it.
+/// it. With `write_fails` (0.15.0) the store cannot write: the view keeps
+/// its table in a database that has none, so every give or take that would
+/// change something fails.
 fn grant_view(host: &Json, players: &[PlayerInfo]) -> GrantView {
     let g = &host["grants"];
     let strings = |j: &Json| -> Vec<String> {
@@ -434,6 +437,10 @@ fn grant_view(host: &Json, players: &[PlayerInfo]) -> GrantView {
         script_kinds: strings(&g["script_kinds"]).into_iter().collect(),
         ..GrantView::default()
     };
+    if g["write_fails"].as_bool().unwrap_or(false) {
+        let db = rusqlite::Connection::open_in_memory().expect("database");
+        view.db = Some(std::sync::Arc::new(std::sync::Mutex::new(db)));
+    }
     for (kind, names) in g["items"].as_object().into_iter().flatten() {
         let items = strings(names)
             .into_iter()
@@ -831,6 +838,11 @@ fn server_matchmaking_vectors() {
 #[test]
 fn server_grants_vectors() {
     check("grants", GRANTS, 18);
+}
+
+#[test]
+fn server_grants_failed_vectors() {
+    check("grants-failed", GRANTS_FAILED, 6);
 }
 
 #[test]
