@@ -55,6 +55,11 @@ struct Args {
     /// What to do with names that have no account.
     #[arg(long, value_enum, default_value = "ask")]
     registration: Reg,
+    /// Honour trusted logins (a zone's token logins) from the zone that
+    /// connects with the zone password. Only when that one zone alone holds
+    /// the password; needs a password.
+    #[arg(long)]
+    trusted_logins: bool,
     /// Ban an account and exit.
     #[arg(long, value_name = "NAME")]
     ban: Option<String>,
@@ -114,6 +119,13 @@ fn password_from(
     zone_password(&bytes).map(|p| Some((p, source)))
 }
 
+/// Whether `--trusted-logins` may be on with this zone password: only with
+/// one that is not empty, since a zone is trusted only by a password it
+/// alone holds.
+fn trusted_logins_allowed(trusted_logins: bool, password: Option<&str>) -> bool {
+    !trusted_logins || password.is_some_and(|p| !p.is_empty())
+}
+
 fn main() -> std::process::ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -158,6 +170,15 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
+    if !trusted_logins_allowed(
+        args.trusted_logins,
+        password.as_ref().map(|(p, _)| p.as_str()),
+    ) {
+        eprintln!(
+            "--trusted-logins needs a zone password: a zone is trusted only by a password it alone holds"
+        );
+        return std::process::ExitCode::FAILURE;
+    }
     match &password {
         Some((_, Source::CommandLine)) => tracing::warn!(
             target: "biller",
@@ -178,6 +199,7 @@ fn main() -> std::process::ExitCode {
             Reg::Auto => Registration::Auto,
             Reg::Closed => Registration::Closed,
         },
+        trust_password_zone: args.trusted_logins,
         ..BillerConfig::default()
     };
     let socket = match std::net::UdpSocket::bind(args.bind) {
@@ -224,6 +246,15 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
         }
+    }
+
+    #[test]
+    fn trusted_logins_need_a_password_that_is_not_empty() {
+        assert!(!trusted_logins_allowed(true, None));
+        assert!(!trusted_logins_allowed(true, Some("")));
+        assert!(trusted_logins_allowed(true, Some("zone-secret")));
+        assert!(trusted_logins_allowed(false, None));
+        assert!(trusted_logins_allowed(false, Some("")));
     }
 
     #[test]

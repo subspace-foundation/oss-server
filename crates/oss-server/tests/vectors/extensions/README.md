@@ -327,3 +327,9 @@ The frame codec's own vectors run in oss-core (`oss-proto`).
   and checks the case count, comparing `after.content` without `npc_pack`
   and the features' `graphics` and `graphics_name`, parts of the page this
   server's `arena_content` does not build yet.
+- `lua-server-api/grants-failed.json` (copied at commit
+  `af53cda607dfeb7b83301e8d04990ad604247f69`, lua-server-api 0.15.0):
+  `grants.give` and `grants.take` when the grant store cannot write,
+  answering `nil, "failed"`. `tests/lua_vectors.rs` runs every case with
+  the test host's `grants.write_fails`, which keeps the grant table in a
+  database that has none, so every write fails.
