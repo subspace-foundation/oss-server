@@ -120,6 +120,10 @@
 //!
 //! `pack_list` is granted whenever the client offers it (see "Packs" above).
 //!
+//! `staff_levels` is granted whenever the client offers it; a granted player
+//! is marked with [`StaffLevelsGranted`] and gets `STAFF_LEVELS` while the
+//! zone shows staff levels ([`super::stafflevels`], loaded with this module).
+//!
 //! Nothing else the client offers is granted yet.
 //!
 //! # Pack data
@@ -1009,6 +1013,7 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
     let grant_pack_list = caps.caps.pack_list;
     let grant_pack_settings =
         caps.caps.pack_settings && zone.res.get::<PackSettingsStore>().is_some();
+    let grant_staff_levels = caps.caps.staff_levels;
     if grant_pack_list {
         // pack_idx is a u16 below 0xFFFF; a list that long can't be offered
         packs.truncate(usize::from(ext::CONTROL));
@@ -1020,6 +1025,7 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
             pack: p.entry(),
             required: *required,
             pack_idx: i as u16,
+            signature: None,
         })
         .collect();
     let mut ack = CapsAck {
@@ -1037,6 +1043,7 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
             ship_visual: grant_ship_visual,
             pack_list: grant_pack_list,
             pack_settings: grant_pack_settings,
+            staff_levels: grant_staff_levels,
             ..Capabilities::default()
         },
         // with pack_list the list follows in PACK_LIST frames
@@ -1105,6 +1112,9 @@ fn on_caps(zone: &mut Zone, player: PlayerId, caps: &Caps) {
         }
         if grant_pack_settings {
             p.ext.insert(PackSettingsGranted);
+        }
+        if grant_staff_levels {
+            p.ext.insert(StaffLevelsGranted);
         }
     }
     // reliable, and queued before any POS_EXT, so the grant arrives first.
@@ -1263,6 +1273,7 @@ fn add_to_list(zone: &mut Zone, player: PlayerId, mut new: Vec<(Arc<ZonePack>, b
                 pack: p.entry(),
                 required: *required,
                 pack_idx: (first + i) as u16,
+                signature: None,
             })
             .collect();
         let max_frame = s.max_frame;
@@ -1465,6 +1476,11 @@ pub struct ShipVisuals;
 /// `CAPS_ACK` is sent, removed with the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShipVisualGranted;
+
+/// Marks a player whose `CAPS_ACK` granted `staff_levels`. Inserted when that
+/// `CAPS_ACK` is sent, removed with the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StaffLevelsGranted;
 
 /// A `CMD_LIST_REQ` from a client granted `commands`, for the module that
 /// answers it (`cmdlist`).
@@ -1793,6 +1809,7 @@ impl Module for ExtensionModule {
             .provide::<dyn ArenaEntryGate>(me, Scope::Global, Arc::new(Gate));
         zone.on_packet(me, ext::TYPE, on_ext_packet);
         zone.on::<ArenaAction>(me, Scope::Global, |z, ev| on_arena(z, ev.arena, ev.action));
+        super::stafflevels::load(zone, me);
         zone.on::<PlayerAction>(me, Scope::Global, |z, ev| {
             if ev.action == Action::PreEnterArena
                 && let Some(arena) = ev.arena
@@ -1805,6 +1822,7 @@ impl Module for ExtensionModule {
 
     fn unload(&self, zone: &mut Zone, _me: Owner) {
         zone.res.remove::<Catalog>();
+        super::stafflevels::unload(zone);
         for id in zone.arenas.ids() {
             if let Some(a) = zone.arenas.get_mut(id) {
                 a.ext.remove::<ArenaPacks>();
@@ -1819,6 +1837,7 @@ impl Module for ExtensionModule {
                 p.ext.remove::<CommandsGranted>();
                 p.ext.remove::<ShipVisualGranted>();
                 p.ext.remove::<PackSettingsGranted>();
+                p.ext.remove::<StaffLevelsGranted>();
             }
         }
     }

@@ -7,6 +7,17 @@ notes on GitHub cover what is listed under its version here.
 
 ### Added
 
+- **Staff levels for extension clients' player lists** (oss-server#544,
+  extension-packet 0.18.0 `STAFF_LEVELS`, zone-link 0.37.0 "Showing staff
+  levels"). Off by default: `[Staff] ShowLevels` in global.conf names the
+  lowest level shown, `none` (the default), `mod`, `smod` or `sysop`; any
+  other value is `none`, with a warning. The `extension` module grants
+  `staff_levels` to clients that offer it and, while it is on, sends each
+  one the zone-wide level of the staff in its arena, which such a client
+  tags `M`, `S` or `Z`. Arena-only staff, owners and co-mods never show.
+  Turning it off sends one last empty list. oss-core is now at b4b41aa
+  (signed pack entries and `STAFF_LEVELS`); pack entries carry no
+  signature yet.
 - **Lua modules give, take and check grants** (oss-server#309,
   lua-server-api 0.11.1 "Grants"). `grants.give`, `grants.take` and
   `grants.has` reach the zone's grant store for the kinds `[Grants]
