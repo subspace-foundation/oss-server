@@ -55,18 +55,23 @@ impl T {
     /// and `duel`, Alice's; `public` gives the public arenas a folder of
     /// their own, as `arenas/(public)/arena.conf`.
     fn new(public: Option<&str>) -> T {
+        T::with_global(public, GLOBAL)
+    }
+
+    /// [`T::new`] with `global` as `conf/global.conf`.
+    fn with_global(public: Option<&str>, global: &str) -> T {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("zone-arenas-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let w = |p: &str, data: &[u8]| write(&dir, p, data);
-        w("conf/global.conf", GLOBAL.as_bytes());
+        w("conf/global.conf", global.as_bytes());
         w(
             "conf/groupdef.conf",
             b"[default]\ncmd_go\n[arenaowner]\ncmd_go\n[sysop]\ncmd_go\nzonelink_arenas\n[helper]\ncmd_go\nzonelink_zone\nzonelink_features\n",
         );
         w(
             "conf/staff.conf",
-            b"[(global)]\nzone op = sysop\nzone help = helper\n",
+            b"[(global)]\nzone op = sysop\nzone mod = sysop\nzone help = helper\n",
         );
         w(
             "conf/passwd.conf",
@@ -95,6 +100,7 @@ impl T {
             .expect("zone");
         let bindings = [
             ("b_op", "Zone Op"),
+            ("b_mod", "Zone Mod"),
             ("b_help", "Zone Help"),
             ("b_alice", "Alice"),
             ("b_bob", "Bob"),
@@ -480,6 +486,68 @@ fn a_set_arena_settings_dry_run_on_a_zone_arena_is_not_audited() {
         .map(|l| (l.op, l.result))
         .collect();
     assert_eq!(ops, [("set_arena_settings".to_owned(), "done".to_owned())]);
+}
+
+/// zone-link 0.41.0, `zone-arenas-audit.json`: each case's request on a
+/// live zone with the case's owner policy, its `res` as the case's, and
+/// the zone's audit log afterwards as its `after.zone_audit` (the model
+/// runner in `zonelink_vectors.rs` checks the rest of `after`).
+#[test]
+fn the_zone_arena_audit_vectors_on_a_live_zone() {
+    let text = include_str!("vectors/extensions/zone-link/zone-arenas-audit.json");
+    let v: Value = serde_json::from_str(text).expect("json");
+    assert_eq!(v["spec_version"], "0.41.0");
+    let cases = v["cases"].as_array().expect("cases");
+    assert_eq!(cases.len(), 4);
+    for c in cases {
+        let id = c["id"].as_str().expect("id");
+        let i = &c["input"];
+        assert_eq!(i["zone_audit"], true, "{id}");
+        let policy = &i["policy"];
+        let global = format!(
+            "[Directory]\nName = Invented Zone\n[Arenas]\nOwnerWrites = {}\nOwnerSettings = {}\n",
+            policy["owner_writes"].as_str().expect("owner_writes"),
+            policy["owner_settings"].as_str().expect("owner_settings"),
+        );
+        let mut t = T::with_global(Some("[Lua]\nModules =\n"), &global);
+        t.join("Carol", "0");
+        let r = &i["request"];
+        let binding = r["binding"].as_str().expect("binding");
+        assert_eq!(
+            t.bindings.get(binding).map(|n| n.to_ascii_lowercase()),
+            i["bindings"][binding].as_str().map(str::to_ascii_lowercase),
+            "{id}: the binding's player"
+        );
+        let (mut res, events) = t.write(binding, r["op"].as_str().expect("op"), r["args"].clone());
+        assert!(events.is_empty(), "{id}");
+        let want = &c["expect"]["ok"];
+        let mut want_res = want["frames"][0].clone();
+        want_res["id"] = Value::Null;
+        res["id"] = Value::Null;
+        // the vectors leave messages blank
+        if let Some(e) = res.get_mut("error").and_then(Value::as_object_mut) {
+            e.insert("message".to_owned(), json!(""));
+        }
+        assert_eq!(res, want_res, "{id}: res");
+        let got: Vec<Value> = arenaown::read_zone_audit(&t.zone)
+            .into_iter()
+            .map(|l| {
+                assert!(l.time > 0, "{id}");
+                json!({
+                    "binding": l.binding,
+                    "name": l.player.map(|p| p.to_ascii_lowercase()),
+                    "op": l.op,
+                    "arena": l.arena,
+                    "result": l.result,
+                })
+            })
+            .collect();
+        assert_eq!(
+            Value::Array(got),
+            want["after"]["zone_audit"],
+            "{id}: zone_audit"
+        );
+    }
 }
 
 #[test]
