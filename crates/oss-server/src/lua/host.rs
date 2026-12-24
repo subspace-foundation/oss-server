@@ -62,6 +62,7 @@ use crate::modules::game::{ChangeAdvisor, Kill, RegionChange, ShipFreqChange};
 use crate::modules::matchmaking::{
     self as mm, EndReason, Events, MatchEnd, MatchId, MatchInfo, Mode,
 };
+use crate::modules::npc::rpg::{self, LevelUp};
 use crate::modules::persist;
 use crate::modules::stats::{Stats, stat};
 use crate::modules::{anticheat, mapdata};
@@ -72,8 +73,8 @@ use oss_proto::common::chat_type;
 use oss_proto::s2c::{PrizeReceive, ShipReset, WarpTo};
 
 use super::api::{
-    BallView, FlagView, GroupFrom, LargeSends, Level, Out, PlayerInfo, RecordRole, Shared, Staff,
-    Standing, Target,
+    BallView, FlagView, GroupFrom, LargeSends, Level, NpcAct, Out, PlayerInfo, RecordRole, Shared,
+    Staff, Standing, Target,
 };
 use super::engine::{Engine, Step};
 use super::grants::{GrantItem, GrantView};
@@ -81,6 +82,7 @@ use super::hud;
 use super::ledger::{Access, Cap, PlayerStore, Store};
 use super::map::{Region, Regions};
 use super::matchmaking::{MatchStart, MmEvent};
+use super::npc;
 use super::settings::{self, Manifest, SettingsError};
 
 /// The pack game HUD messages go to when nothing else names one: not the
@@ -117,9 +119,29 @@ struct Running {
     alerted: bool,
 }
 
+/// An NPC or progress change a module asked for (0.10.0), made at the
+/// host's next tick ([`npc_later`]). Never when the call returns: a call
+/// may run inside the NPC module's step, which has taken the worlds (a
+/// handler of a kill, of a level-up its rewards bring, or of an NPC's fake
+/// player arriving), and a spawn or a handle action then would reach the
+/// stand-in the step leaves, not the worlds.
+struct Later {
+    arena: ArenaId,
+    module: String,
+    /// The module's view when it asked: a spawn or an action of a module
+    /// reloaded or stopped since is not made.
+    view: std::rc::Weak<RefCell<npc::NpcView>>,
+    /// For a grant or flag, the player's name when it asked: a player who
+    /// left since, or another who took their id, is not paid.
+    player: Option<String>,
+    out: Out,
+}
+
 #[derive(Default)]
 struct ZoneLua {
     arenas: HashMap<ArenaId, BTreeMap<String, Running>>,
+    /// The NPC and progress changes waiting for the next tick.
+    later: Vec<Later>,
     /// Players killed and not yet back in play.
     dead: std::collections::HashSet<PlayerId>,
     /// The module running each arena's flags, and its flag game.
@@ -359,8 +381,12 @@ fn global_dir(zone: &Zone, key: &str, default: &str) -> PathBuf {
 /// A module's main chunk and its other files, path → bytes.
 type Sources = (Vec<u8>, BTreeMap<String, Vec<u8>>);
 
-/// The module's manifest, if it has one, checked against its name.
-fn read_manifest(dir: &Path, name: &str) -> Option<Result<Manifest, SettingsError>> {
+/// The module's manifest, if it has one, checked against its name and
+/// the API the zone reports: `features::ServerApi` when set, else this
+/// server's ([`settings::API`]). Only tests set `ServerApi` (a test zone
+/// that models another server, such as one with all of 0.10.0); a running
+/// zone never does, so there a manifest is checked against `API`.
+fn read_manifest(zone: &Zone, dir: &Path, name: &str) -> Option<Result<Manifest, SettingsError>> {
     let bad = |why: &str| Some(Err(SettingsError::BadManifest(why.to_owned())));
     let path = dir.join("module.toml");
     use std::io::Read as _;
@@ -382,7 +408,14 @@ fn read_manifest(dir: &Path, name: &str) -> Option<Result<Manifest, SettingsErro
     let Ok(text) = String::from_utf8(bytes) else {
         return bad("module.toml is not UTF-8");
     };
-    Some(settings::parse_manifest(&text).and_then(|m| {
+    let parsed = match zone.res.get::<crate::modules::features::ServerApi>() {
+        Some(a) => {
+            let [maj, min, patch] = a.0.map(u64::from);
+            settings::parse_manifest_for(&text, (maj, min, patch))
+        }
+        None => settings::parse_manifest(&text),
+    };
+    Some(parsed.and_then(|m| {
         if m.id == name {
             Ok(m)
         } else {
@@ -497,6 +530,7 @@ fn info(p: &crate::player::Player) -> PlayerInfo {
         flags: p.flags_carried.max(0) as u16,
         points: i64::from(p.score.kill_points) + i64::from(p.score.flag_points),
         bot: p.kind == crate::player::ClientKind::Fake,
+        npc: None,
     }
 }
 
@@ -567,6 +601,9 @@ struct ArenaView {
     /// The grant store as `grants` sees it (0.11.0), one for every module
     /// of the call, so what one module gives the next sees.
     grant_view: Rc<RefCell<GrantView>>,
+    /// The arena's NPCs and progress (0.10.0), when a module there is
+    /// admitted to them.
+    npc: Option<NpcArena>,
 }
 
 /// `player`'s staff level in `arena` as a module there counts it, as
@@ -819,8 +856,14 @@ fn pstores(
     pstores
 }
 
-fn view(zone: &mut Zone, arena: ArenaId, except: Option<PlayerId>) -> ArenaView {
-    view_for(zone, arena, except, None)
+/// [`view_for`]; with `npc`, the NPC view of the arena too.
+fn view(zone: &mut Zone, arena: ArenaId, except: Option<PlayerId>, npc: bool) -> ArenaView {
+    let mut v = view_for(zone, arena, except, None);
+    if npc {
+        let packs = npc_packs(zone, arena);
+        v.npc = (!packs.is_empty()).then(|| npc_arena(zone, arena, &v.players, &packs));
+    }
+    v
 }
 
 /// [`view`], ready for `extra` too (a module starting or stopping, not in
@@ -908,6 +951,8 @@ fn view_for(
         large: with_zone(zone, |zl| zl.large.clone()).unwrap_or_default(),
         staff,
         grant_view,
+        // read by the callers that call into a module admitted to NPCs
+        npc: None,
     }
 }
 
@@ -1048,6 +1093,9 @@ fn fill(name: &str, own: &BTreeMap<String, String>, sh: &mut Shared, v: &ArenaVi
     if let Some(ps) = v.pstores.get(name) {
         sh.pstore = ps.clone();
     }
+    if let Some(a) = &v.npc {
+        fill_npc(sh, a);
+    }
     sh.mm.granted = v.mm_on && !withholds_mm(&v.cfg, name);
     sh.mm.taken = v
         .modes
@@ -1055,6 +1103,508 @@ fn fill(name: &str, own: &BTreeMap<String, String>, sh: &mut Shared, v: &ArenaVi
         .filter(|(_, owner)| owner.as_deref() != Some(name))
         .map(|(t, _)| t.clone())
         .collect();
+}
+
+/// The arena's NPC world, as [`npc_arena`] read it.
+#[derive(Default)]
+enum WorldRead {
+    /// Not readable now: the NPC module is stepping the worlds (they are
+    /// taken, and the table holds a stand-in with no arenas or packs), or
+    /// isn't loaded. The handles keep what they had.
+    #[default]
+    Unread,
+    /// The arena has no world: never built, or dropped. Its handles' NPCs
+    /// are gone.
+    Gone,
+    /// Its NPCs by index, and the zone tick the world was built at.
+    Read(i64, BTreeMap<usize, npc::WorldNpc>),
+}
+
+/// What a module admitted to NPCs reads of its arena's NPCs and players
+/// (lua-server-api 0.10.0), gathered once per dispatch that calls into one.
+#[derive(Default)]
+struct NpcArena {
+    /// The arena's world.
+    world: WorldRead,
+    /// The NPCs' bodies: player id → bare NPC id.
+    bodies: BTreeMap<u16, String>,
+    /// The arena's pack id (its first `[Npc] Packs` directory's), for an
+    /// NPC no admitted module's packs name.
+    pack: String,
+    /// Places for an ordinary spawn now.
+    room: usize,
+    /// Each player's experience and level.
+    rpg: BTreeMap<u16, (u64, i64)>,
+    /// Each pack's flags, by player.
+    flags: BTreeMap<String, BTreeMap<u16, BTreeSet<String>>>,
+}
+
+/// The packs that the admitted modules of `arena` may use.
+fn npc_packs(zone: &Zone, arena: ArenaId) -> BTreeSet<String> {
+    let Some(k) = key(zone) else {
+        return BTreeSet::new();
+    };
+    ZONES.with(|z| {
+        z.borrow()
+            .get(&k)
+            .and_then(|zl| zl.arenas.get(&arena))
+            .map(|mods| {
+                mods.values()
+                    .filter_map(|r| r.engine.shared().borrow().npc.clone())
+                    .flat_map(|v| v.borrow().usable.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// [`NpcArena`] for `arena`, with the flags of `packs`.
+fn npc_arena(
+    zone: &Zone,
+    arena: ArenaId,
+    players: &[PlayerInfo],
+    packs: &BTreeSet<String>,
+) -> NpcArena {
+    let fakes = crate::modules::npc::players::count(zone);
+    let now = zone.now().0 as i64;
+    let mut gone = false;
+    let world = crate::modules::npc::with(zone, |n| {
+        // every arena the module synced has its packs read; the stand-in
+        // left while the worlds are taken has none
+        gone = n.packs.contains_key(&arena) && !n.arenas.contains_key(&arena);
+        let room = crate::modules::npc::places(zone, n, None).room(arena, Vec::new());
+        let room = if room.min_prominence == 0 {
+            room.open
+        } else {
+            0
+        };
+        let st = n.arenas.get(&arena)?;
+        let room = room.min((st.limits.max_npc_fake.max(0) as usize).saturating_sub(fakes));
+        let summary = st.world.summary();
+        let mut world = BTreeMap::new();
+        let mut bodies = BTreeMap::new();
+        for e in summary.as_array().into_iter().flatten() {
+            let Some(index) = e["npc"].as_u64().and_then(|i| usize::try_from(i).ok()) else {
+                continue;
+            };
+            let id = e["id"].as_str().unwrap_or_default().to_owned();
+            let alive = e["alive"].as_bool().unwrap_or(false);
+            let pid = st.fakes.get(&index).map(|f| f.body.0);
+            if alive && let Some(pid) = pid {
+                bodies.insert(pid, id.clone());
+            }
+            let coord = |v: &serde_json::Value| npc::clamp(v.as_i64().unwrap_or(0));
+            world.insert(
+                index,
+                npc::WorldNpc {
+                    id,
+                    alive,
+                    pid,
+                    pos: (coord(&e["x"]), coord(&e["y"])),
+                    hp: (
+                        e["hp"].as_i64().unwrap_or(0),
+                        e["hp_max"].as_i64().unwrap_or(0),
+                    ),
+                    state: e["state"].as_str().unwrap_or_default().to_owned(),
+                    phase: e["phase"].as_i64().unwrap_or(0),
+                },
+            );
+        }
+        Some((
+            (now - st.t, world),
+            bodies,
+            room,
+            crate::modules::npc::dialogue::pack_id(&st.packs),
+        ))
+    })
+    .flatten();
+    let prog = crate::modules::npc::dialogue::progression(zone);
+    let humans = || players.iter().filter(|p| !p.bot);
+    let rpg = prog
+        .as_ref()
+        .map(|g| {
+            humans()
+                .map(|p| {
+                    let id = PlayerId(p.pid);
+                    (
+                        p.pid,
+                        (g.xp(zone, id).unwrap_or(0), g.level(zone, id).max(1)),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let flags = prog
+        .as_ref()
+        .map(|_| {
+            packs
+                .iter()
+                .map(|pack| {
+                    let by = humans()
+                        .map(|p| (p.pid, rpg::read_flags(zone, PlayerId(p.pid), pack)))
+                        .filter(|(_, f)| !f.is_empty())
+                        .collect();
+                    (pack.clone(), by)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    match world {
+        Some(((born, world), bodies, room, pack)) => NpcArena {
+            world: WorldRead::Read(born, world),
+            bodies,
+            pack,
+            room,
+            rpg,
+            flags,
+        },
+        None => NpcArena {
+            world: if gone {
+                WorldRead::Gone
+            } else {
+                WorldRead::Unread
+            },
+            rpg,
+            flags,
+            ..NpcArena::default()
+        },
+    }
+}
+
+/// Brings an admitted module's NPC view up to date before a call, and
+/// names the NPCs among its players.
+fn fill_npc(sh: &mut Shared, a: &NpcArena) {
+    let Some(view) = sh.npc.clone() else {
+        return;
+    };
+    let mut v = view.borrow_mut();
+    match &a.world {
+        WorldRead::Unread => {}
+        WorldRead::Gone => {
+            v.world.clear();
+            v.sync(None);
+            // a spawn builds the world; its room is read then
+            v.room = None;
+        }
+        WorldRead::Read(born, world) => {
+            v.world = world.clone();
+            v.sync(Some(*born));
+            v.room = Some(a.room);
+        }
+    }
+    v.rpg = a
+        .rpg
+        .iter()
+        .map(|(pid, (xp, level))| {
+            let flags = a
+                .flags
+                .iter()
+                .filter(|(pack, _)| v.usable.contains(*pack))
+                .flat_map(|(pack, by)| {
+                    by.get(pid)
+                        .into_iter()
+                        .flatten()
+                        .map(move |f| format!("{pack}/{f}"))
+                })
+                .collect();
+            (
+                *pid,
+                npc::RpgPlayer {
+                    xp: *xp,
+                    level: *level,
+                    flags,
+                },
+            )
+        })
+        .collect();
+    for p in &mut sh.players {
+        let Some(bare) = a.bodies.get(&p.pid) else {
+            continue;
+        };
+        let named = v
+            .npc_of(p.pid)
+            .map(str::to_owned)
+            .or_else(|| {
+                v.defs
+                    .keys()
+                    .find(|k| k.rsplit_once('/').is_some_and(|(_, b)| b == bare))
+                    .cloned()
+            })
+            .unwrap_or_else(|| format!("{}/{bare}", a.pack));
+        p.npc = Some(named);
+    }
+}
+
+/// The id of the installed feature bundle that carries `module` in `arena`
+/// (one installed in the arena before one installed zone-wide), if any.
+fn bundle_of(zone: &Zone, arena: &str, module: &str) -> Option<String> {
+    use crate::modules::features::{ops, store};
+    let records = store::read_records(&ops::paths(zone)).ok()?;
+    let carries = |r: &&store::Record| {
+        r.module
+            .as_deref()
+            .is_some_and(|m| m.eq_ignore_ascii_case(module))
+    };
+    let here = records
+        .values()
+        .filter(carries)
+        .find(|r| r.arenas.iter().any(|a| a.eq_ignore_ascii_case(arena)));
+    here.or_else(|| records.values().filter(carries).find(|r| r.scope == "zone"))
+        .map(|r| r.id.clone())
+}
+
+/// What module `name` (in `dir`) may reach of the NPC engine in `arena`,
+/// if the zone admits it there ([`npc`]): `None` gives it no `npc` or
+/// `rpg`.
+fn npc_admission(zone: &Zone, arena: ArenaId, name: &str, dir: &Path) -> Option<npc::NpcView> {
+    let text = std::fs::read_to_string(dir.join("module.toml")).ok()?;
+    let fields = settings::npc_fields(&text).ok()?;
+    if !fields.npc && fields.npcs.is_empty() {
+        return None;
+    }
+    if !zone.modules.is_loaded("npc") {
+        return None;
+    }
+    let a = zone.arenas.get(arena)?;
+    let bundle = bundle_of(zone, &a.name, name);
+    let setting = zone.cfg.global().get("Lua", "NpcModules");
+    if !npc::admitted(setting, name, bundle.is_some()) {
+        tracing::info!(target: "lua", arena = %a.name, module = name, "not admitted to NPCs ([Lua] NpcModules)");
+        return None;
+    }
+    let own = bundle.unwrap_or_else(|| name.to_owned());
+    let usable: BTreeSet<String> = std::iter::once(own.clone()).chain(fields.npcs).collect();
+    let mut view = npc::NpcView {
+        own,
+        access: fields.npc_access.into_iter().collect(),
+        ..npc::NpcView::default()
+    };
+    let base = root(zone);
+    for dir in crate::modules::npc::limits::packs(&a.cfg) {
+        let safe = Path::new(&dir)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+        let Some(pack) = safe
+            .then(|| npc::read_pack(&base.join(&dir), &dir))
+            .flatten()
+        else {
+            continue;
+        };
+        if !usable.contains(&pack.id) {
+            continue;
+        }
+        for (id, info) in pack.npcs {
+            view.defs.insert(format!("{}/{id}", pack.id), info);
+        }
+        for (place, at) in pack.places {
+            view.places.insert(format!("{}/{place}", pack.id), at);
+        }
+    }
+    view.usable = usable;
+    Some(view)
+}
+
+/// The NPC and progress changes asked for since the last tick, in order;
+/// a spawn or handle action only while the module that asked runs the
+/// same version. Called from the host's tick, never inside the NPC
+/// module's step. What they set off (a level-up's handlers) waits for the
+/// next tick in turn.
+fn npc_later(zone: &mut Zone) {
+    let later = with_zone(zone, |zl| std::mem::take(&mut zl.later)).unwrap_or_default();
+    for l in later {
+        let arena_name = zone
+            .arenas
+            .get(l.arena)
+            .map(|a| a.name.clone())
+            .unwrap_or_default();
+        match l.out {
+            Out::NpcSpawn {
+                handle,
+                id,
+                x,
+                y,
+                params,
+                ..
+            } => match l.view.upgrade() {
+                Some(view) => npc_spawn(
+                    zone,
+                    l.arena,
+                    &view,
+                    &l.module,
+                    handle,
+                    &id,
+                    (x, y),
+                    &params,
+                ),
+                None => {
+                    tracing::info!(target: "lua", arena = %arena_name, module = %l.module, handle, id = %id, "npc spawn not made: the module was reloaded or stopped");
+                }
+            },
+            Out::NpcAction { handle, act, .. } => {
+                if let Some(view) = l.view.upgrade() {
+                    npc_act(zone, l.arena, &view, handle, &act);
+                }
+            }
+            out @ (Out::RpgGrant { .. } | Out::RpgFlag { .. }) => {
+                rpg_apply(
+                    zone,
+                    l.arena,
+                    &arena_name,
+                    &l.module,
+                    l.player.as_deref(),
+                    &out,
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Spawns NPC `id` (`<pack_id>/<id>`) at `(x, y)` in `arena` for handle
+/// `handle` of `view` (`module`'s), through the NPC module's spawn path
+/// (the one `?npc spawn` takes): the handle learns its world index, or is
+/// dead if the world refuses.
+#[allow(clippy::too_many_arguments)]
+fn npc_spawn(
+    zone: &mut Zone,
+    arena: ArenaId,
+    view: &Rc<RefCell<npc::NpcView>>,
+    module: &str,
+    handle: u32,
+    id: &str,
+    at: (u16, u16),
+    params: &[(String, String)],
+) {
+    use crate::modules::npc as m;
+    let bare = id.rsplit_once('/').map_or(id, |(_, b)| b).to_owned();
+    if m::ensure_world(zone, arena, false).is_err() {
+        npc_spawned(view, handle, None);
+        return;
+    }
+    let fakes = m::players::count(zone);
+    let now = zone.now().0 as i64;
+    let Some(mut npcs) = m::take(zone) else {
+        npc_spawned(view, handle, None);
+        return;
+    };
+    let room = m::places(zone, &npcs, None).room(arena, Vec::new());
+    let index = npcs.arenas.get_mut(&arena).and_then(|st| {
+        let need = st.defs.get(&bare).map(m::players::NpcDef::fakes)?;
+        if fakes + need > st.limits.max_npc_fake.max(0) as usize {
+            return None;
+        }
+        st.world.set_spawn_room(Some(room));
+        let at = (i64::from(at.0), i64::from(at.1));
+        let n = st.world.spawn(&bare, at, m::world::params(params));
+        match n {
+            Some(_) => st.pending += 1,
+            None => {
+                st.world.take_waiting();
+            }
+        }
+        n.map(|n| (n, now - st.t))
+    });
+    m::put(zone, npcs);
+    let arena_name = zone
+        .arenas
+        .get(arena)
+        .map(|a| a.name.clone())
+        .unwrap_or_default();
+    match index {
+        Some((n, _)) => {
+            tracing::info!(target: "lua", arena = %arena_name, module, handle, id, npc = n, "npc spawned")
+        }
+        None => {
+            tracing::warn!(target: "lua", arena = %arena_name, module, handle, id, "npc spawn refused by the world")
+        }
+    }
+    npc_spawned(view, handle, index);
+}
+
+/// Tells handle `handle` its world index and its world's build tick, or
+/// that it died unspawned.
+fn npc_spawned(view: &Rc<RefCell<npc::NpcView>>, handle: u32, spawned: Option<(usize, i64)>) {
+    let mut v = view.borrow_mut();
+    if let Some(h) = v.handle_mut(handle) {
+        match spawned {
+            Some((n, born)) => {
+                h.npc = Some(n);
+                h.born = born;
+            }
+            None => {
+                h.npc = None;
+                h.alive = false;
+            }
+        }
+    }
+}
+
+/// A handle action on NPC `handle` of `view` in `arena`.
+fn npc_act(
+    zone: &mut Zone,
+    arena: ArenaId,
+    view: &Rc<RefCell<npc::NpcView>>,
+    handle: u32,
+    act: &NpcAct,
+) {
+    use crate::modules::npc as m;
+    let Some(n) = view.borrow().handle(handle).and_then(|h| h.npc) else {
+        return;
+    };
+    let Some(mut npcs) = m::take(zone) else {
+        return;
+    };
+    if let Some(st) = npcs.arenas.get_mut(&arena) {
+        match act {
+            NpcAct::Signal(name) => st.world.signal(Some(n), name),
+            NpcAct::Heal(amount) => st.world.heal(n, *amount),
+            NpcAct::Despawn => m::world::despawn(zone, arena, st, n),
+        }
+    }
+    m::put(zone, npcs);
+}
+
+/// Pays `rpg.grant` and stores `rpg.set_flag` through the zone's
+/// [`Progression`](crate::modules::npc::dialogue::Progression).
+fn rpg_apply(
+    zone: &mut Zone,
+    arena: ArenaId,
+    arena_name: &str,
+    module: &str,
+    player: Option<&str>,
+    out: &Out,
+) {
+    let Some(prog) = crate::modules::npc::dialogue::progression(zone) else {
+        tracing::warn!(target: "lua", arena = arena_name, module, "rpg: no progression module loaded");
+        return;
+    };
+    // the call answered for a player of the arena; one who left since (or
+    // whose id another took) is not paid
+    let (Out::RpgGrant { pid, .. } | Out::RpgFlag { pid, .. }) = out else {
+        return;
+    };
+    let here = zone
+        .players
+        .get(PlayerId(*pid))
+        .is_some_and(|p| p.arena == Some(arena) && Some(p.name.as_str()) == player);
+    if !here {
+        tracing::info!(target: "lua", arena = arena_name, module, pid, "rpg: the player left before the change was made");
+        return;
+    }
+    match out {
+        Out::RpgGrant {
+            pid, xp, reason, ..
+        } => {
+            let kept = prog.give_xp_kept(zone, PlayerId(*pid), *xp, reason);
+            tracing::info!(target: "lua", arena = arena_name, module, pid, xp, kept, reason = %reason, "rpg.grant");
+        }
+        Out::RpgFlag { pid, name, on } => {
+            if let Some((pack, flag)) = name.split_once('/') {
+                prog.set_flag(zone, PlayerId(*pid), pack, flag, *on);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Whether the arena's `[Lua] WithholdMatchmaking` names `module` (a list
@@ -1105,19 +1655,66 @@ fn one(
         .next()
 }
 
+/// Which modules a [`dispatch`] may call into, for what it reads first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Calls {
+    /// Any: the NPC view ([`NpcArena`]) is read when an admitted module runs
+    /// in the arena.
+    Any,
+    /// Only those with a timer due (the tick's): the NPC view is read only
+    /// when an admitted module has one, not at every tick.
+    Timers,
+}
+
 fn dispatch(
     zone: &mut Zone,
     arena: ArenaId,
     pack: Option<&str>,
     module: Option<&str>,
     except: Option<PlayerId>,
+    f: impl FnMut(&mut Engine, u64) -> Step,
+) -> Vec<Vec<Value>> {
+    dispatch_with(zone, arena, pack, module, except, Calls::Any, f)
+}
+
+/// [`dispatch`] to every module of `arena`, for `calls`.
+fn dispatch_as(
+    zone: &mut Zone,
+    arena: ArenaId,
+    calls: Calls,
+    f: impl FnMut(&mut Engine, u64) -> Step,
+) -> Vec<Vec<Value>> {
+    dispatch_with(zone, arena, None, None, None, calls, f)
+}
+
+fn dispatch_with(
+    zone: &mut Zone,
+    arena: ArenaId,
+    pack: Option<&str>,
+    module: Option<&str>,
+    except: Option<PlayerId>,
+    calls: Calls,
     mut f: impl FnMut(&mut Engine, u64) -> Step,
 ) -> Vec<Vec<Value>> {
     let Some(k) = key(zone) else {
         return Vec::new();
     };
-    let v = view(zone, arena, except);
     let now = now_ms(zone);
+    // the NPC view only for an admitted module that may run
+    let npc_due = ZONES.with(|z| {
+        z.borrow()
+            .get(&k)
+            .and_then(|zl| zl.arenas.get(&arena))
+            .is_some_and(|mods| {
+                mods.iter().any(|(name, r)| {
+                    pack.is_none_or(|p| r.pack.as_deref() == Some(p))
+                        && module.is_none_or(|m| m == name)
+                        && r.engine.shared().borrow().npc.is_some()
+                        && (calls == Calls::Any || r.engine.timer_due(now))
+                })
+            })
+    });
+    let v = view(zone, arena, except, npc_due);
     let mut done = Vec::new();
     ZONES.with(|z| {
         let mut z = z.borrow_mut();
@@ -1302,6 +1899,32 @@ fn apply(zone: &mut Zone, mut d: Done) {
             }
             // done first, above
             Out::GrantGive { .. } | Out::GrantTake { .. } => {}
+            // NPCs and progress (0.10.0): at the next tick
+            out @ (Out::NpcSpawn { .. }
+            | Out::NpcAction { .. }
+            | Out::RpgGrant { .. }
+            | Out::RpgFlag { .. }) => {
+                let view = with_running(zone, d.arena, &d.module, |r| {
+                    r.engine.shared().borrow().npc.as_ref().map(Rc::downgrade)
+                })
+                .flatten()
+                .unwrap_or_default();
+                let player = match &out {
+                    Out::RpgGrant { pid, .. } | Out::RpgFlag { pid, .. } => {
+                        zone.players.get(PlayerId(*pid)).map(|p| p.name.clone())
+                    }
+                    _ => None,
+                };
+                with_zone(zone, |zl| {
+                    zl.later.push(Later {
+                        arena: d.arena,
+                        module: d.module.clone(),
+                        view,
+                        player,
+                        out,
+                    });
+                });
+            }
             out => game_action(zone, d.arena, &d.module, out),
         }
     }
@@ -1721,6 +2344,11 @@ fn game_action(zone: &mut Zone, arena: ArenaId, module: &str, out: Out) {
     match out {
         // ledger and grant changes are stored during the call, and told in `apply`
         Out::Wallet { .. } | Out::Item { .. } | Out::GrantGive { .. } | Out::GrantTake { .. } => {}
+        // done in `apply`
+        Out::NpcSpawn { .. }
+        | Out::NpcAction { .. }
+        | Out::RpgGrant { .. }
+        | Out::RpgFlag { .. } => {}
         // the module's own matches only: an id it holds may since name
         // another mode's match (matchmaking reloaded), or none
         Out::MmScore { id, .. } | Out::MmLives { id, .. } | Out::MmEnd { id, .. }
@@ -2142,7 +2770,7 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
             return;
         }
     };
-    let manifest = read_manifest(&dir, name);
+    let manifest = read_manifest(zone, &dir, name);
     let hud = manifest
         .as_ref()
         .and_then(|m| m.as_ref().ok())
@@ -2162,24 +2790,48 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
             .and_then(|zl| zl.arenas.get(&arena))
             .is_some_and(|m| m.contains_key(name))
     });
-    let v = view_for(zone, arena, None, Some(name));
+    // NPC access (0.10.0) is read as the module loads; a reload reads it
+    // again, its handles begun anew
+    let admitted = npc_admission(zone, arena, name, &dir);
+    let mut v = view_for(zone, arena, None, Some(name));
+    if let Some(a) = &admitted {
+        let mut packs = npc_packs(zone, arena);
+        packs.extend(a.usable.iter().cloned());
+        v.npc = Some(npc_arena(zone, arena, &v.players, &packs));
+    }
+    let admitted = admitted.map(|a| Rc::new(RefCell::new(a)));
     if existing {
         let step = ZONES.with(|z| {
             let mut z = z.borrow_mut();
             let r = z.get_mut(&k)?.arenas.get_mut(&arena)?.get_mut(name)?;
+            {
+                let sh = r.engine.shared();
+                let mut sh = sh.borrow_mut();
+                let was = std::mem::replace(&mut sh.npc, admitted);
+                sh.npc_old = was;
+            }
             refresh(name, r, &v);
             let step = r.engine.reload_with(&source, files, now, manifest);
-            // A failed reload keeps the running version, and its pack.
+            let was = r.engine.shared().borrow_mut().npc_old.take();
+            // A failed reload keeps the running version, and its pack and
+            // NPC handles.
             if step.result.is_ok() {
                 r.pack = pack.clone();
                 r.hud = hud;
                 r.bundle_hud = bundle_hud;
                 r.warnings.clear();
+            } else {
+                r.engine.shared().borrow_mut().npc = was;
             }
             Some((step, r.pack.clone()))
         });
-        if let Some((step, pack)) = step {
+        if let Some((mut step, pack)) = step {
             tracing::info!(target: "lua", arena = %arena_name, module = name, ok = step.result.is_ok(), "reloaded");
+            // a failed version's spawns and actions name its own handles,
+            // and the old version's view is back
+            if step.result.is_err() {
+                step.effects.retain(|e| !e.is_npc_change());
+            }
             // like its commands and flags, the old version's HUD state goes;
             // the new one sets its own
             if step.result.is_ok() {
@@ -2206,8 +2858,9 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
     });
     let mut sh = Shared::default();
     sh.store = load_store(store_path.as_deref());
+    sh.npc = admitted;
     fill(name, &BTreeMap::new(), &mut sh, &v);
-    let (engine, step) = Engine::load_with(
+    let (engine, mut step) = Engine::load_with(
         &source,
         files,
         Rc::new(RefCell::new(sh)),
@@ -2215,6 +2868,10 @@ fn start(zone: &mut Zone, arena: ArenaId, name: &str, pack: Option<String>) {
         now,
         manifest,
     );
+    // a module that failed to load spawns nothing
+    if step.result.is_err() {
+        step.effects.retain(|e| !e.is_npc_change());
+    }
     tracing::info!(target: "lua", arena = %arena_name, module = name, ok = step.result.is_ok(), "started");
     ZONES.with(|z| {
         z.borrow_mut()
@@ -2531,6 +3188,21 @@ fn on_flag_reset(zone: &mut Zone, ev: &FlagResetDone) {
     });
 }
 
+/// A player's level rose: `rpg.on("level_up")` in their arena's modules
+/// (0.10.0). Only modules admitted to NPCs have `rpg`, so only theirs hear it.
+fn on_level_up(zone: &mut Zone, ev: &LevelUp) {
+    let Some(arena) = ev.arena else {
+        return;
+    };
+    let args = [
+        Value::Number(f64::from(ev.player.0)),
+        Value::Number(ev.level as f64),
+    ];
+    each(zone, arena, None, None, |e, now| {
+        e.fire(npc::LEVEL_UP, &args, now)
+    });
+}
+
 fn on_goal(zone: &mut Zone, ev: &Goal) {
     let Some([p, b]) = ball_args(zone, ev.arena, ev.player, ev.ball) else {
         return;
@@ -2638,8 +3310,9 @@ fn tick(zone: &mut Zone) -> bool {
             .map(|zl| zl.arenas.keys().copied().collect())
             .unwrap_or_default()
     });
+    npc_later(zone);
     for arena in arenas {
-        each(zone, arena, None, None, |e, now| e.advance_to(now));
+        dispatch_as(zone, arena, Calls::Timers, |e, now| e.advance_to(now));
     }
     if zone.now().0.is_multiple_of(HUD_CHECK_TICKS) {
         send_hud_states(zone);
@@ -2864,6 +3537,7 @@ impl Module for LuaModule {
         zone.on::<ShipFreqChange>(me, Scope::Global, on_ship_freq);
         zone.on::<RegionChange>(me, Scope::Global, on_region);
         zone.on::<FlagResetDone>(me, Scope::Global, on_flag_reset);
+        zone.on::<LevelUp>(me, Scope::Global, on_level_up);
         zone.on::<FlagGain>(me, Scope::Global, on_flag_gain);
         zone.on::<FlagLost>(me, Scope::Global, on_flag_lost);
         zone.on::<BallPickup>(me, Scope::Global, on_ball_pickup);

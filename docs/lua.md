@@ -105,8 +105,8 @@ read its own settings.
   `cmd_join = 1` under `[default]`. A name the server already has, such as
   `go`, can't be added. A reload that drops a command removes it.
 - Staff levels (lua-server-api 0.13.0 "Staff levels"; the manifest `api`
-  stays 0.9.0, since this server doesn't have 0.10.0's NPCs or 0.11.0's
-  grants yet):
+  stays 0.9.0, since this server has only part of 0.10.0's NPCs, see
+  [NPCs and progress](#npcs-and-progress)):
   - `player.level(pid)` is the player's staff level in the module's arena,
     `"default"`, `"mod"`, `"smod"` or `"sysop"`: the highest level among the
     groups that count for their capabilities there, as the game counts them:
@@ -455,6 +455,107 @@ only a still banner wears it at once. Every change is logged at info level
 (target `lua`) with the module, the player, the item and the reason; one
 that can't be written is logged as a warning.
 
+## NPCs and progress
+
+Since API 0.10.0 (in part) a module the zone admits can spawn and drive the
+NPCs of the zone's NPC packs, and read and give players' progress. This
+server has `npc` and `rpg`; the rest of 0.10.0 is still to come, and until
+then it is absent (`nil`), so a module can test for it:
+
+| Not yet | Waits on |
+|---|---|
+| `quest` | oss-server#550 |
+| `npc.on`, `npc.on_group_cleared`, spawns that wait for room (`queue = true`) | oss-server#561 |
+| `npc.spawn_group`, `npc.spawner`, `npc.roll_loot`; the handle actions `set_state`, `use_skill`, `move_to`, `say`, `damage` and `set_encounter_open` | oss-server#579 |
+
+Until those land this server still reports API 0.9.0, so a manifest that
+names `api = "0.10.0"` doesn't load; write `api = "0.9.0"` with the NPC
+fields below.
+
+**Who gets them.** `npc` and `rpg` are tables only for a module that
+
+- has `npc = true` (it is the server half of an NPC pack) or a non-empty
+  `npcs` (the other packs it uses) in its manifest,
+- runs in a zone with the `npc` module loaded, and
+- is admitted by global.conf's `[Lua] NpcModules`.
+
+```ini
+; global.conf
+[Lua]
+NpcModules = bundles riftmode  ; module ids, and `bundles` for every module
+                               ; a feature bundle installed (the default);
+                               ; empty admits none
+```
+
+Every other module sees `nil`, and an arena owner's script never has them.
+`npc_access` in the manifest lists what the module may change: `spawn`
+(spawning and the handle actions; the default) and `rewards` (`rpg.grant`
+and `rpg.set_flag`). Reads need nothing.
+
+**Packs.** The module's own pack has the id of the feature bundle that
+installed it, or else its own `id`. It may also use the packs `npcs`
+names. Its NPCs and places are those of the arena's `[Npc] Packs`
+directories that name one of those ids (a directory's last part, or `<id>`
+for an installed bundle's `features/<id>/<version>`), read when the module
+starts or reloads. An NPC, a place or a flag is named by its bare id in the
+own pack, or `<pack_id>/<id>` in any pack the module may use.
+
+**`npc`:**
+
+- `npc.spawn(id, { at, params, queue })` spawns an NPC through the same
+  path as `?npc spawn`, and returns its handle. `at` is `{ x, y }` in
+  pixels, a place of a pack, or a map region (its centre). `params` gives
+  the NPC's spawn parameters. A refusal answers `nil` and a code:
+  `not_allowed` (no `spawn` access, or a pack the module may not use),
+  `unknown` (no such NPC or place), `missing_param`, `full` (the arena has
+  no room) or `quota`. Until oss-server#561, `queue = true` changes
+  nothing: a spawn at the limit is `nil, "full"` either way.
+- `npc.find({ id, alive, group })` returns the module's own NPCs that match,
+  in the order they spawned.
+- A handle reads `h:id()` (also after death), `h:alive()`, `h:pending()`
+  (always `false` for now), `h:pid()`, `h:hp()`, `h:hp_max()`, `h:pos()`,
+  `h:state()`, `h:phase()` and `h:group()` (`nil`: no groups yet). Its
+  actions are `h:signal(name)`, `h:heal(amount)` and `h:despawn()`. They
+  need `spawn` and answer `true`, or `nil, "dead"`.
+- An NPC flies as a player: its player table has `bot = true` and `npc`,
+  its id as `<pack_id>/<id>`; every other player's `npc` is `nil`.
+
+A spawn, a handle action, a grant or a flag is made at the server's next
+tick (10 ms) after the call that asked for it, in the order they were
+asked for, so in that same call a new handle's `h:pid()`, `h:hp()`,
+`h:hp_max()`, `h:state()` and `h:phase()` are `nil`, and `h:pos()` is the
+point asked for; `h:pid()` stays `nil` until the NPC's player has joined.
+An action on a handle not spawned yet answers `true` and is made after its
+spawn. Once a spawn is made, later calls read the NPC. If the world still
+has no room when the spawn is made, the handle is dead, and so is every
+handle whose world is dropped (an arena left with no NPCs for a while drops
+it) or built anew (when the arena's NPC packs or limits change). A grant or
+flag for a player who left the arena before it is made (or whose id another
+player took) is not made.
+
+A reload starts the module with no handles: the NPCs its old version
+spawned stay in the world, owned by no module, until they die or the world
+is dropped. The old version's `module.unload` handlers see its own handles,
+not the new version's, and spawn and change no NPCs, nor does a version that fails to load (a failed reload keeps the old
+version and its handles). A spawn or action asked for just before a reload
+or a stop is not made.
+
+**`rpg`**, the `rpg` module's records:
+
+- `rpg.xp(pid)` and `rpg.level(pid)` read a player's experience and level;
+- `rpg.grant(pid, xp, reason)` adds 1–1000000 experience, kept as kills and
+  quests keep it, and returns the new total; a bot is `nil, "bot"`, and a
+  player not in the module's arena `nil, "unknown"` (so is `set_flag`'s);
+- `rpg.flag(pid, name)` reads a flag of a pack the module may use;
+  `rpg.set_flag(pid, name, on)` sets or clears one of the own pack;
+- `rpg.on("level_up", fn)` calls `fn(pid, level)` when a player in the
+  module's arena reaches a new level, by any gain.
+
+`npc.spawn` costs 5 of the 100 actions a second the module shares with
+`score.add`, `grants.give` and the rest; every other action and `rpg.grant`
+or `rpg.set_flag` costs 1. Reads cost nothing. A call that refuses for its
+arguments raises a `runtime` error.
+
 ## Example
 
 [`examples/lua/flag-announcer`](../examples/lua/flag-announcer/README.md)
@@ -530,4 +631,7 @@ test zone, and `crates/oss-server/tests/lua_ledger.rs` a module using the
 ledger and per-player data. `crates/oss-server/tests/lua_shop.rs` runs the
 shop example against the shop pack's messages, and
 `crates/oss-server/tests/lua_grants.rs` runs `grants` against the zone's
-grant store, the shop selling a banner with it.
+grant store, the shop selling a banner with it. `lua_vectors.rs` also runs
+the NPC vectors this server supports, skipping the rest by name with the
+issue each waits on, and `crates/oss-server/tests/lua_npc.rs` runs `npc`
+and `rpg` against the zone's NPC and `rpg` modules.

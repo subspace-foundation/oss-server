@@ -119,6 +119,8 @@ pub struct PlayerInfo {
     /// A player the zone itself drives (a bot or another fake player), not
     /// a client (0.6.0).
     pub bot: bool,
+    /// For an NPC's body, its id as `<pack_id>/<id>` (0.10.0).
+    pub npc: Option<String>,
 }
 
 impl Default for PlayerInfo {
@@ -134,6 +136,7 @@ impl Default for PlayerInfo {
             flags: 0,
             points: 0,
             bot: false,
+            npc: None,
         }
     }
 }
@@ -200,13 +203,18 @@ impl PlayerInfo {
     /// The player as an event argument.
     pub fn value(&self) -> oss_sandbox::Value {
         use oss_sandbox::Value;
-        Value::Object(BTreeMap::from([
-            ("pid".into(), Value::Number(f64::from(self.pid))),
-            ("name".into(), Value::str(&self.name)),
-            ("ship".into(), Value::Number(f64::from(self.ship))),
-            ("freq".into(), Value::Number(f64::from(self.freq))),
-            ("bot".into(), Value::Bool(self.bot)),
-        ]))
+        Value::Object(
+            [
+                ("pid".into(), Value::Number(f64::from(self.pid))),
+                ("name".into(), Value::str(&self.name)),
+                ("ship".into(), Value::Number(f64::from(self.ship))),
+                ("freq".into(), Value::Number(f64::from(self.freq))),
+                ("bot".into(), Value::Bool(self.bot)),
+            ]
+            .into_iter()
+            .chain(self.npc.as_deref().map(|n| ("npc".into(), Value::str(n))))
+            .collect(),
+        )
     }
 }
 
@@ -451,6 +459,71 @@ pub enum Out {
         /// The module's reason, if it gave one.
         reason: Option<String>,
     },
+    /// `npc.spawn` (0.10.0): the host spawns NPC `id` through the NPC
+    /// module's spawn path.
+    NpcSpawn {
+        /// The module's handle for it.
+        handle: u32,
+        /// `<pack_id>/<id>`.
+        id: String,
+        /// Its player id, from a host that spawns as the call runs.
+        pid: Option<u16>,
+        /// Where, in pixels.
+        x: u16,
+        /// Where, in pixels.
+        y: u16,
+        /// Its spawn parameters, name and value as `?npc spawn` takes them.
+        params: Vec<(String, String)>,
+    },
+    /// A handle action (0.10.0) on a module's NPC.
+    NpcAction {
+        /// The module's handle.
+        handle: u32,
+        /// `<pack_id>/<id>`.
+        id: String,
+        /// What to do.
+        act: NpcAct,
+    },
+    /// `rpg.grant` (0.10.0): experience for a player.
+    RpgGrant {
+        /// Player.
+        pid: u16,
+        /// Experience added.
+        xp: i64,
+        /// The module's reason.
+        reason: String,
+        /// The total, as the module was answered.
+        total: u64,
+    },
+    /// `rpg.set_flag` (0.10.0): a flag of the module's own pack.
+    RpgFlag {
+        /// Player.
+        pid: u16,
+        /// `<pack_id>/<name>`.
+        name: String,
+        /// Set or cleared.
+        on: bool,
+    },
+}
+
+impl Out {
+    /// An NPC spawn or handle action (0.10.0): it names a handle of the
+    /// version that asked, so it is dropped when that version is gone
+    /// (its `module.unload`, a load that failed).
+    pub fn is_npc_change(&self) -> bool {
+        matches!(self, Out::NpcSpawn { .. } | Out::NpcAction { .. })
+    }
+}
+
+/// A handle action the engine has a host call for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NpcAct {
+    /// `h:signal(name)`.
+    Signal(String),
+    /// `h:heal(amount)`.
+    Heal(i64),
+    /// `h:despawn()`.
+    Despawn,
 }
 
 /// The module's data that outlives a version of its script: saved data, the
@@ -526,6 +599,13 @@ pub struct Shared {
     /// The zone's grant store as `grants` sees it (0.11.0), shared by the
     /// arena's modules for the call.
     pub grants: Rc<RefCell<super::grants::GrantView>>,
+    /// For a module the zone admits to NPCs (0.10.0), what its `npc` and
+    /// `rpg` calls answer from; `None`: it has neither.
+    pub npc: Option<Rc<RefCell<super::npc::NpcView>>>,
+    /// During a reload, the running version's `npc` view, which its
+    /// `module.unload` handlers answer from while the new version's chunk
+    /// has `npc` ([`super::engine::Engine::reload`]).
+    pub npc_old: Option<Rc<RefCell<super::npc::NpcView>>>,
 }
 
 pub use crate::modules::zonelink::rights::Level;
@@ -835,7 +915,34 @@ fn player_table(lua: &Lua, p: &PlayerInfo) -> mlua::Result<Table> {
     t.raw_set("ship", p.ship)?;
     t.raw_set("freq", p.freq)?;
     t.raw_set("bot", p.bot)?;
+    t.raw_set("npc", p.npc.as_deref())?;
     Ok(t)
+}
+
+/// Adds `f` to the handlers of `event`, which
+/// [`Engine::fire`](super::engine::Engine::fire) calls in order.
+pub(crate) fn add_handler(
+    lua: &Lua,
+    version: &Rc<RefCell<Version>>,
+    event: &str,
+    f: Function,
+) -> mlua::Result<()> {
+    let handlers: Table = lua.named_registry_value(HANDLERS)?;
+    let list: Table = match handlers.raw_get::<Option<Table>>(event)? {
+        Some(t) => t,
+        None => {
+            let t = lua.create_table()?;
+            handlers.raw_set(event, t.clone())?;
+            t
+        }
+    };
+    list.raw_push(f)?;
+    *version
+        .borrow_mut()
+        .handlers
+        .entry(event.to_owned())
+        .or_insert(0) += 1;
+    Ok(())
 }
 
 impl Api for ServerApi {
@@ -854,17 +961,7 @@ impl Api for ServerApi {
                 let mlua::Value::Function(f) = f else {
                     return Err(runtime("the handler must be a function"));
                 };
-                let list: Table = match handlers.raw_get::<Option<Table>>(name.as_str())? {
-                    Some(t) => t,
-                    None => {
-                        let t = lua.create_table()?;
-                        handlers.raw_set(name.as_str(), t.clone())?;
-                        t
-                    }
-                };
-                list.raw_push(f)?;
-                *version.borrow_mut().handlers.entry(name).or_insert(0) += 1;
-                Ok(())
+                add_handler(lua, &version, &name, f)
             })?,
         )?;
 
@@ -1039,6 +1136,7 @@ impl Api for ServerApi {
         super::matchmaking::install(self, lua, env, host)?;
         super::grants::install(self, lua, env, host)?;
         super::game::install(self, lua, env, host)?;
+        super::npc::install(self, lua, env, host)?;
         if self.shared.borrow().owner_script {
             leave_out_for_owner_scripts(env)?;
         }
