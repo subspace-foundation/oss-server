@@ -137,7 +137,9 @@
 //!   none of its players left (the last one left), the NPCs it spawned are
 //!   despawned; an event's stay, since it goes on with nobody in it.
 //!   `despawn` and `bark` act on the quest's NPC, or on the living NPCs of
-//!   the id. `message` goes to the participants or the arena as an arena
+//!   the id; a `despawn` also drops the spawn it names still waiting for
+//!   room, or by id the attempt's waiting spawns of that id (while one by
+//!   id leaves the quest's own spawns already made: oss-server#556). `message` goes to the participants or the arena as an arena
 //!   message, `banner` to the HUD (and as a message to players without a
 //!   game HUD), and `sound` as the sound byte of an empty arena message, at
 //!   most [`TEXTS_PER_SECOND`] of the three each second to each audience:
@@ -3130,9 +3132,15 @@ fn action(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests, a: Do, row: &J) 
         }
         Do::SpawnGroup { npc, at, index } => spawn(zone, arena, q, (i, None), &npc, &at, &index),
         Do::Despawn { npc, index } => {
-            // one still waiting for room is never spawned
-            if let Some(n) = index {
-                q.waiting.retain(|w| w.index != n);
+            // one still waiting for room is never spawned: by `@ref` the
+            // spawn it names, by NPC id the attempt's waiting spawns of
+            // that id. Not the same as for spawns already made: `targets`
+            // by id leaves the quest's own NPCs alone, so whether a quest
+            // spawn outlives a despawn by id depends on whether the room let
+            // it in. To be made one rule: oss-server#556
+            match index {
+                Some(n) => q.waiting.retain(|w| w.index != n),
+                None => q.waiting.retain(|w| Some(w.inst) != i || w.npc != npc),
             }
             let ns = targets(zone, arena, &npc, index);
             on_world(zone, arena, |zone, st| {
@@ -3297,7 +3305,7 @@ fn spawn(
         // the ref names this spawn now: an older one could never meet it
         q.waiting.retain(|w| w.inst != i || w.name != name);
     }
-    let refused = spawn_at(zone, arena, npc, point, index);
+    let refused = spawn_at(zone, arena, npc, point, index).refused;
     if let Some((i, name)) = named {
         for index in refused {
             if q.waiting.len() >= MAX_WAITING_SPAWNS {
@@ -3316,22 +3324,31 @@ fn spawn(
     }
 }
 
+/// What [`spawn_at`] did with each of the quest's indices: an index in
+/// neither list was refused for another reason (an unknown or disabled
+/// NPC, no world), which it warns of.
+#[derive(Debug, Default)]
+struct Spawned {
+    /// The indices spawned.
+    made: Vec<usize>,
+    /// The indices the arena's NPC room refused.
+    refused: Vec<usize>,
+}
+
 /// Spawns NPC `npc` at `point` into `arena`'s world, once for each of the
-/// quest's indices `index`. Returns the indices the arena's NPC room
-/// refused; one refused for another reason (an unknown or disabled NPC, no
-/// world) is warned of and not returned.
+/// quest's indices `index`.
 fn spawn_at(
     zone: &mut Zone,
     arena: ArenaId,
     npc: &str,
     point: (i64, i64),
     index: &[usize],
-) -> Vec<usize> {
+) -> Spawned {
     if let Err(e) = super::ensure_world(zone, arena, false) {
         tracing::warn!(target: "npc", npc, "quest spawn: no world: {e:?}");
-        return Vec::new();
+        return Spawned::default();
     }
-    let mut refused = Vec::new();
+    let mut out = Spawned::default();
     super::with(zone, |w| {
         // the room the zone's limits leave, as for the engine's own spawns:
         // the queue's places and the boss reserve kept
@@ -3345,6 +3362,7 @@ fn spawn_at(
                 Some(n) => {
                     st.pending += 1;
                     st.quest_spawns.insert(n, i);
+                    out.made.push(i);
                 }
                 None => {
                     // the room's refusals are listed as the host's
@@ -3354,7 +3372,7 @@ fn spawn_at(
                         .iter()
                         .any(|x| x.id == npc && x.from == SpawnFrom::Host);
                     if room {
-                        refused.push(i);
+                        out.refused.push(i);
                     } else {
                         tracing::warn!(target: "npc", npc, index = i, "quest spawn refused: unknown, disabled or over the arena's limit");
                     }
@@ -3362,7 +3380,7 @@ fn spawn_at(
             }
         }
     });
-    refused
+    out
 }
 
 /// Tries again, once a second, the quest spawns the arena's NPC room
@@ -3387,10 +3405,14 @@ fn respawn_waiting(zone: &mut Zone, arena: ArenaId, q: &mut ArenaQuests) {
         if !q.runs.get(&w.inst).is_some_and(|r| !r.ended) {
             continue;
         }
-        if spawn_at(zone, arena, &w.npc, w.at, &[w.index]).is_empty() {
+        let s = spawn_at(zone, arena, &w.npc, w.at, &[w.index]);
+        if s.made.contains(&w.index) {
             tracing::info!(target: "npc", npc = w.npc, index = w.index, "quest spawn made, after waiting for room");
-        } else {
+        } else if s.refused.contains(&w.index) {
             q.waiting.push(w);
+        } else {
+            // spawn_at has warned why
+            tracing::warn!(target: "npc", npc = w.npc, index = w.index, "waiting quest spawn dropped: refused for a reason other than room");
         }
     }
 }
